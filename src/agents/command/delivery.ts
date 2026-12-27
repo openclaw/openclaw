@@ -92,6 +92,7 @@ type DeliverAgentCommandResultParams = {
   sessionEntry: SessionEntry | undefined;
   result: RunResult;
   payloads: ReplyPayload[] | undefined;
+  suppressionReason?: "cancelled";
   /** Channel plugin already selected and bootstrapped by the caller. */
   preparedPlugin?: ChannelPlugin;
   assertDeliveryCurrent?: SessionSourceAssertion;
@@ -118,14 +119,17 @@ export async function deliverAgentCommandResult(
     deliveryRequested && params.payloads
       ? selectSourceDeliverablePayloads(params.payloads, opts)
       : params.payloads;
-  const suppressAutomaticDelivery =
-    deliveryRequested &&
+  const automaticDeliverySuppression =
+    params.suppressionReason ??
+    (deliveryRequested &&
     opts.sourceReplyDeliveryMode === "message_tool_only" &&
-    !sourcePayloads?.length;
+    !sourcePayloads?.length
+      ? "message_tool_only"
+      : undefined);
   // Host-owned diagnostics/media retain their explicit source-suppression grant.
   // A mixed result must not carry ordinary model text along with that grant.
-  const payloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
-  const deliver = deliveryRequested && !suppressAutomaticDelivery;
+  const payloads = automaticDeliverySuppression ? params.payloads : sourcePayloads;
+  const deliver = deliveryRequested && !automaticDeliverySuppression;
   const bestEffortDeliver = opts.bestEffortDeliver === true;
   const turnSourceChannel = opts.runContext?.messageChannel ?? opts.messageChannel;
   const turnSourceTo = opts.runContext?.currentChannelId ?? opts.to;
@@ -590,12 +594,9 @@ export async function deliverAgentCommandResult(
     // Retain the final in the transcript/result, but do not cross the transport
     // boundary. This receipt distinguishes policy suppression from an empty or
     // failed turn so completion owners do not generate another reply.
-    return deliveryRequested && suppressAutomaticDelivery
+    return deliveryRequested && automaticDeliverySuppression
       ? completeDelivery(
-          {
-            ...noVisiblePayloadStatus(),
-            reason: "message_tool_only",
-          },
+          { ...noVisiblePayloadStatus(), reason: automaticDeliverySuppression },
           true,
         )
       : completeDelivery();
