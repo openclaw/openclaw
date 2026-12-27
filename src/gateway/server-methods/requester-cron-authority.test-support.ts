@@ -184,6 +184,8 @@ export function createCronFixture(
   deps: Partial<
     Pick<
       CronServiceDeps,
+      | "cronConfig"
+      | "nowMs"
       | "runIsolatedAgentJob"
       | "runSessionEvent"
       | "enqueueSessionEvent"

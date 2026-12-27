@@ -534,11 +534,18 @@ it.each([
   },
 );
 
-async function createRenewalAlertFixture() {
-  const detail = {
-    kind: "missing-creator-channel",
-    requiresGatewayAuthorization: false,
+function blockedRenewalRun() {
+  const detail = { kind: "missing-creator-channel", requiresGatewayAuthorization: false } as const;
+  return {
+    status: "error",
+    executionStarted: false,
+    error: new MissingCronCreatorChannelError("scheduled").message,
+    errorClassification: detail,
+    failureNotificationDetail: detail,
   } as const;
+}
+
+async function createRenewalAlertFixture(cronConfig?: CronServiceDeps["cronConfig"]) {
   const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
     sendGatewayCronFailureAlert({
@@ -549,19 +556,151 @@ async function createRenewalAlertFixture() {
     }),
   );
   const { context, job, resolver } = await createNoticeFixture({
-    runIsolatedAgentJob: async () => ({
-      status: "error",
-      executionStarted: false,
-      error: new MissingCronCreatorChannelError("scheduled").message,
-      errorClassification: detail,
-      failureNotificationDetail: detail,
-    }),
+    cronConfig,
+    runIsolatedAgentJob: async () => blockedRenewalRun(),
     enqueueSessionEvent: enqueue,
     sendCronFailureAlert: send,
   });
   enqueue.mockImplementation(resolver.enqueueSessionEvent);
   return { context, job, resolver, enqueue, send };
 }
+
+it("reopens the private renewal reminder after a day or a successful run", async () => {
+  let now = Date.now();
+  let blocked = true;
+  const { context, job } = await createNoticeFixture({
+    nowMs: () => now,
+    runIsolatedAgentJob: async () => (blocked ? blockedRenewalRun() : { status: "ok" }),
+  });
+  await context.cron.update(job.id, { failureAlert: false });
+  const run = async (advance: number, count: number) => {
+    now += advance;
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await waitForGatewayRootWorkIdle({});
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
+    expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+      "not-requested",
+    );
+  };
+  const hour = 60 * 60_000;
+  await run(1, 1);
+  await run(23 * hour, 1);
+  await run(hour, 2);
+  blocked = false;
+  await run(1, 2);
+  blocked = true;
+  await run(1, 3);
+});
+
+it.each([
+  { route: "disabled", attempts: [0, 0, 0, 0] },
+  { route: "below threshold", attempts: [0, 0, 0, 0] },
+  { route: "webhook", attempts: [0, 0, 1, 1] },
+  { route: "rejected webhook", attempts: [0, 0, 1, 2] },
+] as const)(
+  "keeps one private renewal notice across consecutive failures with $route alerts",
+  async ({ route, attempts }) => {
+    const url = "https://example.invalid/threshold";
+    const routed = route === "webhook" || route === "rejected webhook";
+    const rejected = route === "rejected webhook";
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockResolvedValue({
+      response: new Response(null, { status: rejected ? 400 : 204 }),
+      finalUrl: url,
+      release: async () => {},
+    });
+    const { context, job, enqueue, send } = await createRenewalAlertFixture();
+    await context.cron.update(job.id, {
+      failureAlert:
+        route === "disabled"
+          ? false
+          : { after: 3, ...(routed ? { mode: "webhook" as const, to: url } : {}) },
+    });
+    for (const [index, expected] of attempts.entries()) {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+      await waitForGatewayRootWorkIdle({});
+      if (expected > (attempts[index - 1] ?? 0)) {
+        const receipt = send.mock.results.at(-1)?.value;
+        if (rejected) {
+          await expect(receipt).rejects.toThrow("HTTP 400");
+        } else {
+          await expect(receipt).resolves.toBeUndefined();
+        }
+      }
+      expect(send).toHaveBeenCalledTimes(expected);
+      expect(webhook).toHaveBeenCalledTimes(expected);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+      expect(context.cron.getJob(job.id)?.state.consecutiveErrors).toBe(index + 1);
+    }
+    const { entries } = readCronRunHistoryPageForTests({
+      storeKey: cronStoreKey(context.cronStorePath),
+      jobId: job.id,
+    });
+    expect(entries).toHaveLength(4);
+    expect(entries.filter((entry) => entry.failureNotificationDelivery)).toHaveLength(attempts[3]);
+    await expectOnlyNextQuestion();
+  },
+);
+
+it.each([204, 400, "lost response"] as const)(
+  "uses the inherited webhook for a blocked one-time job (%s)",
+  async (outcome) => {
+    const url = "https://example.invalid/inherited";
+    using webhook = vi
+      .spyOn(fetchGuard, "fetchWithSsrFGuard")
+      .mockImplementation(async (request) => {
+        request.beforeRequest?.();
+        if (outcome === "lost response") {
+          throw new Error(outcome);
+        }
+        request.onResponse?.(outcome);
+        return {
+          response: new Response(null, { status: outcome }),
+          finalUrl: url,
+          release: async () => {},
+        };
+      });
+    const { context, job, enqueue, send } = await createRenewalAlertFixture({
+      failureAlert: { enabled: true, after: 3, mode: "webhook", to: url },
+    });
+    await context.cron.update(job.id, { schedule: { kind: "at", at: new Date().toISOString() } });
+    expect(await context.cron.run(job.id, "due")).toEqual({ ok: true, ran: true });
+    await waitForGatewayRootWorkIdle({});
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ mode: "webhook", to: url });
+    const receipt = send.mock.results[0]?.value;
+    if (outcome === 204) {
+      await expect(receipt).resolves.toBeUndefined();
+    } else {
+      await expect(receipt).rejects.toThrow(outcome === 400 ? "HTTP 400" : outcome);
+    }
+    expect(webhook).toHaveBeenCalledOnce();
+    const refused = outcome === 400;
+    expect(enqueue).toHaveBeenCalledTimes(refused ? 1 : 0);
+    if (refused) {
+      expect(enqueue.mock.calls[0]?.[1]).toMatchObject({
+        sessionKey: SESSION,
+        requireExactSessionKey: true,
+        noticeMode: "owner-post",
+        deliver: false,
+      });
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    }
+    await vi.waitFor(() =>
+      expect(context.cron.getJob(job.id)?.state).toMatchObject({
+        oneShotEnded: true,
+        lastFailureNotificationDeliveryStatus:
+          outcome === "lost response" ? "unknown" : "delivered",
+        ...(refused
+          ? { lastFailureNotificationDeliveryError: expect.stringContaining("HTTP 400") }
+          : {}),
+      }),
+    );
+    expect(await shownNoticeRoles(SESSION, "one-time automation")).toEqual(
+      refused ? ["assistant"] : [],
+    );
+  },
+);
 
 it.each([
   ["read failed", "conversation lookup failed"],
@@ -646,22 +785,12 @@ it.each([
   "permanently refused",
   "permanently refused before rebound",
 ] as const)("settles owner renewal notices when the first post is %s", async (first) => {
-  const detail = {
-    kind: "missing-creator-channel",
-    requiresGatewayAuthorization: false,
-  } as const;
   const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>();
   const origin = vi.fn<NonNullable<CronServiceDeps["resolveOriginDeliveryContext"]>>();
   const { context, job, resolver } = await createNoticeFixture({
     resolveOriginDeliveryContext: origin,
-    runIsolatedAgentJob: async () => ({
-      status: "error",
-      executionStarted: false,
-      error: new MissingCronCreatorChannelError("scheduled").message,
-      errorClassification: detail,
-      failureNotificationDetail: detail,
-    }),
+    runIsolatedAgentJob: async () => blockedRenewalRun(),
     enqueueSessionEvent: enqueue,
     sendCronFailureAlert: send,
   });

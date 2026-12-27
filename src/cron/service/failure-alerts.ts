@@ -531,7 +531,7 @@ export function retargetFailureDelivery(
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
-type FailureAlertSignal = Required<FailureAlertIncident>;
+type FailureAlertSignal = Required<Pick<FailureAlertIncident, "scope" | "signature">>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -742,9 +742,21 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   const current = job.state.failureAlertIncident;
   const streak = current?.signature?.split("~")[1];
   job.state.failureAlertIncident = {
+    // Keep only the current reminder. Older stores can contain retired repair markers.
+    ...(current?.renewalOutcome ? { renewalOutcome: current.renewalOutcome } : {}),
     signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
+}
+
+function inFailureAlertCooldown(
+  now: number,
+  lastAlert: number | undefined,
+  sameFailure: boolean,
+  cooldownMs: number,
+) {
+  const quietMs = sameFailure ? Math.max(SAME_FAILURE_REMINDER_MS, cooldownMs) : cooldownMs;
+  return lastAlert !== undefined && lastAlert <= now && now - lastAlert < quietMs;
 }
 
 function requestFailureNotification(
@@ -755,15 +767,11 @@ function requestFailureNotification(
   previousAlert?: CronFailureNotificationDelivery,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
-  const lastAlert = job.state.lastFailureAlertAtMs;
-  const sinceLastAlert =
-    typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
   const sameFailure =
     job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
-  const quietMs = sameFailure
-    ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
-    : Math.max(0, alertConfig.cooldownMs);
-  if (sinceLastAlert < quietMs) {
+  if (
+    inFailureAlertCooldown(now, job.state.lastFailureAlertAtMs, sameFailure, alertConfig.cooldownMs)
+  ) {
     if (!sameFailure) {
       return false;
     }
@@ -1008,12 +1016,40 @@ function maybeEmitFailureAlert(
   const alertConfig = params.alertConfig;
   const missingCreatorChannel =
     params.failureNotificationDetail?.kind === "missing-creator-channel";
+  // A private run outcome shares the incident and reminder policy. It neither
+  // starts a delivery receipt nor consumes a configured alert at its threshold.
+  const ownerIncident = missingCreatorChannel
+    ? failureIncident({ ...params, route: AGENT_SESSION_NOTICE })
+    : undefined;
+  const prior = params.job.state.failureAlertIncident;
+  const now = state.deps.nowMs();
+  const cooldownMs = (alertConfig ?? AGENT_SESSION_NOTICE).cooldownMs;
+  const ownerNoticeInCooldown =
+    !terminal &&
+    ownerIncident !== undefined &&
+    inFailureAlertCooldown(
+      now,
+      prior?.renewalOutcome?.atMs,
+      prior?.renewalOutcome?.signature === ownerIncident.signature,
+      cooldownMs,
+    );
   if (
     !alertConfig ||
     (!terminal && params.consecutiveCount < alertConfig.after) ||
     (params.job.delivery?.bestEffort === true && !params.job.failureAlert)
   ) {
-    if (missingCreatorChannel && params.eventPlan) {
+    if (ownerIncident && params.eventPlan) {
+      const alertInCooldown = inFailureAlertCooldown(
+        now,
+        params.job.state.lastFailureAlertAtMs,
+        prior?.signature?.split("~")[0] === ownerIncident.signature,
+        cooldownMs,
+      );
+      if (!terminal && (ownerNoticeInCooldown || alertInCooldown)) {
+        return;
+      }
+      const incident = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+      incident.renewalOutcome = { atMs: now, signature: ownerIncident.signature };
       params.eventPlan.renewalOutcomeNotice = true;
       return;
     }
@@ -1033,7 +1069,7 @@ function maybeEmitFailureAlert(
     ) {
       const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
       if (terminal) {
-        startFailureAlertCycle(params.job, incident, state.deps.nowMs());
+        startFailureAlertCycle(params.job, incident, now);
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
@@ -1072,9 +1108,14 @@ function maybeEmitFailureAlert(
     params.status === "error" &&
     !transportOnly &&
     !params.hadPotentialSideEffects &&
+    // A terminal job can ask for repair despite an inherited webhook.
+    // For renewal, the resolved failure destination takes precedence.
+    (!missingCreatorChannel || (alertConfig.mode === "announce" && !alertConfig.alternateRoute)) &&
     canRequestOwnerRepair(params.job, alertConfig, terminal);
-  const repairPending =
-    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  if (ownerConversation && ownerNoticeInCooldown) {
+    return;
+  }
+  const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&
@@ -1082,9 +1123,11 @@ function maybeEmitFailureAlert(
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
-    : failureIncident({ ...params, route: alertConfig });
+    : ownerConversation && ownerIncident
+      ? ownerIncident
+      : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
-    startFailureAlertCycle(params.job, incident, state.deps.nowMs());
+    startFailureAlertCycle(params.job, incident, now);
   } else {
     const notification = requestFailureNotification(
       state,
@@ -1134,7 +1177,9 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...sessionNotice,
-    ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
+    ...(ownerNoticeInCooldown || (transportOnly && !params.hadPotentialSideEffects)
+      ? { skipSessionFallback: true }
+      : {}),
     job,
     payload,
     ...(missingCreatorChannel && alertConfig.mode === "webhook"

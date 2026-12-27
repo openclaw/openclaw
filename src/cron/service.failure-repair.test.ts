@@ -598,12 +598,11 @@ describe("CronService failure repair", () => {
     "asks the creator to renew a missing channel without starting an owner repair (%s)",
     async (scenario) => {
       const timed = scenario !== "recurring";
+      const inherited = scenario === "timed with inherited webhook";
+      const url = "https://example.invalid/alerts";
       await withFailureAlertCron(
         {
-          failureAlert:
-            scenario === "timed with inherited webhook"
-              ? { mode: "webhook", to: "https://example.invalid/alerts" }
-              : undefined,
+          failureAlert: inherited ? { mode: "webhook", to: url } : undefined,
           runResult: {
             status: "error",
             error: "missing creator channel",
@@ -623,7 +622,17 @@ describe("CronService failure repair", () => {
             schedule: timed ? oneShot() : { kind: "every", everyMs: 3_600_000 },
           });
           await f.cron.run(job.id, timed ? "due" : "force");
-          expectNotifications(f, 0, 0, 1);
+          if (inherited) {
+            expectNotifications(f, 0, 1, 0);
+            const alert = alertCallArg(f.sendCronFailureAlert);
+            expect(alert).toMatchObject({ mode: "webhook", to: url });
+            await alert.onDeliverySettled({
+              delivered: false,
+              status: "not-delivered",
+              error: "HTTP 400",
+            });
+          }
+          expectNotifications(f, 0, Number(inherited), 1);
           expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
             expect.stringContaining('toolsAllowMode to "exact"'),
             expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
@@ -636,7 +645,7 @@ describe("CronService failure repair", () => {
             expectDisabled(await f.cron.readJob(job.id), 1);
             await f.cron.run(job.id, "due");
             expect(f.runIsolatedAgentJob).toHaveBeenCalledOnce();
-            expectNotifications(f, 0, 0, 1);
+            expectNotifications(f, 0, Number(inherited), 1);
           }
         },
       );
