@@ -49,6 +49,7 @@ import {
   stopTalkRealtimeRelaySession,
 } from "./talk/relay/operations.js";
 import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { relaySessions } from "./talk/relay/state.js";
 import { rememberUnifiedTalkSession } from "./talk/session-registry.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
@@ -592,7 +593,7 @@ it.each([
   },
 );
 
-it("speaks a steered follow-up's answer while the original spoken task still runs", async () => {
+it("settles a steered follow-up only once the running task's answer reaches the voice", async () => {
   await prepare({});
   const started = createDeferredCore<string>();
   const finish = createDeferredCore();
@@ -671,8 +672,12 @@ it("speaks a steered follow-up's answer while the original spoken task still run
     });
     await ask("wifi", "What is the guest network called?");
     await vi.waitFor(() =>
-      expect(sent()).toEqual([{ callId: "wifi", text: "already_delivered", continues: false }]),
+      expect(
+        relaySessions.get(relaySessionId)?.activeAgentToolCalls.get("wifi")?.awaitingSteeredAnswer,
+      ).toBe(true),
     );
+    await submit("wifi", "OpenClaw finished with no text.");
+    expect(sent()).toEqual([]);
     emitAgentEvent({
       runId,
       stream: "item",
@@ -683,14 +688,19 @@ it("speaks a steered follow-up's answer while the original spoken task still run
         progressText: "The guest network is Blue Pelican.",
       },
     });
-    await submit("wifi", "OpenClaw finished with no text.");
+    await vi.waitFor(() =>
+      expect(sent()).toEqual([
+        { callId: "storage", text: "The guest network is Blue Pelican.", continues: true },
+        { callId: "wifi", text: "already_delivered", continues: false },
+      ]),
+    );
     finish.resolve();
     await submit("storage", "Storage check done.");
-    expect(sent()).toEqual([
-      { callId: "wifi", text: "already_delivered", continues: false },
-      { callId: "storage", text: "The guest network is Blue Pelican.", continues: true },
-      { callId: "storage", text: "Storage check done.", continues: false },
-    ]);
+    expect(sent().at(-1)).toEqual({
+      callId: "storage",
+      text: "Storage check done.",
+      continues: false,
+    });
   } finally {
     finish.resolve();
     await stopTalkRealtimeRelaySession(relay);

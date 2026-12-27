@@ -313,6 +313,7 @@ function speakForcedConsult(
   session: RelaySession,
   consult: RealtimeVoiceForcedConsultHandle,
   send: () => void,
+  progress = false,
 ): void {
   const epoch = session.toolResultEpoch;
   const run = session.activeAgentToolCalls.get(consult.id)?.run;
@@ -326,6 +327,7 @@ function speakForcedConsult(
       session.toolResultEpoch === epoch &&
       !signal?.aborted &&
       !session.harness.forcedConsults.isCancelled(consult),
+    progress,
   );
 }
 
@@ -391,8 +393,11 @@ export function submitForcedTalkRealtimeRelayToolResult(
     maxChars: Number.MAX_SAFE_INTEGER,
   });
   const speakReply = (reply: string) =>
-    speakForcedConsult(session, forcedConsult, () =>
-      speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
+    speakForcedConsult(
+      session,
+      forcedConsult,
+      () => speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final),
+      !final,
     );
   const providerOptions = suppressedToolResultOptions(session);
   const openNativeCallIds = session.harness.forcedConsults

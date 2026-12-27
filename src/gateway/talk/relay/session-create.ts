@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
@@ -56,7 +57,6 @@ import {
   TalkRealtimeRelayOutputOwnership,
   type TalkRealtimeRelaySessionResult,
 } from "./state.js";
-import { streamSteeredRelayReplies } from "./steered-replies.js";
 import {
   MAX_RELAY_TOOL_CALL_IDENTITIES,
   MAX_RELAY_TOOL_CALL_IDENTITY_BYTES,
@@ -165,7 +165,12 @@ export function createTalkRealtimeRelaySession(
       return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
     },
     () => bridgeRef.current?.bridge.isConnected() === true,
-    (error) => bridgeRequest.onError?.(toStringifiedError(error)),
+    (error, progress) =>
+      progress
+        ? params.context.logGateway.warn(
+            `realtime relay progress update was not spoken; the closing answer still carries it: ${formatErrorMessage(error)}`,
+          )
+        : bridgeRequest.onError?.(toStringifiedError(error)),
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -492,9 +497,6 @@ export function createTalkRealtimeRelaySession(
         }
         if (isRealtimeVoiceAgentCancelRequest(question)) {
           relay.lateResults.discard();
-        }
-        if (params.forceAgentConsultOnFinalTranscript === true) {
-          streamSteeredRelayReplies(relay);
         }
         if (runControl.handleSpoken(question)) {
           return;

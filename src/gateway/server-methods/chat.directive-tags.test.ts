@@ -547,7 +547,7 @@ const voiceSteerMocks = vi.hoisted(() => ({ settled: [] as string[] }));
 
 vi.mock("../talk/relay/steered-replies.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../talk/relay/steered-replies.js")>()),
-  settleSteeredRelayConsult: (runId: string) => voiceSteerMocks.settled.push(runId),
+  followSteeredRelayConsult: (runId: string) => voiceSteerMocks.settled.push(runId),
 }));
 
 vi.mock("../../talk/client-voice-session.js", async (importOriginal) => {

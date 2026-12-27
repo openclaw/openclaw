@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
@@ -340,6 +341,13 @@ export function submitTalkRealtimeRelayToolResult(params: {
     .find((handle) => handle.id === params.callId);
 
   const final = params.options?.willContinue !== true;
+  if (
+    final &&
+    session.activeAgentToolCalls.get(params.callId)?.awaitingSteeredAnswer &&
+    asOptionalRecord(params.result)?.status !== "cancelled"
+  ) {
+    return;
+  }
   const stopped = session.toolCalls.isStopped(params.callId);
   if (stopped && !final) {
     return;

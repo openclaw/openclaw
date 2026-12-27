@@ -1,5 +1,8 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION } from "../../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
@@ -33,8 +36,7 @@ function findForcedConsult(session: RelaySession, callId: string) {
   return session.harness.forcedConsults.handles().find((handle) => handle.id === callId);
 }
 
-export function streamSteeredRelayReplies(session: RelaySession): void {
-  session.steeredRun = undefined;
+export function followSteeredRelayRun(session: RelaySession, followUpCallId?: string): void {
   const target = resolveOwnedActiveTalkRunTarget({
     clientConnId: session.connId,
     sessionTarget: session.sessionTarget,
@@ -44,7 +46,7 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   const slot = [...session.activeAgentToolCalls].find(
     ([, { run, isCurrent }]) => run === activeRun && isCurrent(),
   );
-  if (!target?.signal || !slot) {
+  if (!target?.signal || !slot || slot[0] === followUpCallId) {
     return;
   }
   const [callId, registration] = slot;
@@ -52,12 +54,20 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
   if (!forcedConsult && session.bridge.bridge.supportsToolResultContinuation !== true) {
     return;
   }
-  session.steeredRun = registration.run;
   session.outputOwnership.orderSpeech();
-  if (registration.steering) {
+  const followUp = followUpCallId ? session.activeAgentToolCalls.get(followUpCallId) : undefined;
+  if (followUp && followUpCallId) {
+    followUp.awaitingSteeredAnswer = true;
+  }
+  const following = registration.steering;
+  if (following) {
+    if (followUpCallId) {
+      following.add(followUpCallId);
+    }
     return;
   }
-  registration.steering = true;
+  const followUps = new Set(followUpCallId ? [followUpCallId] : []);
+  registration.steering = followUps;
   const { signal } = target;
   const epoch = session.toolResultEpoch;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
@@ -68,8 +78,26 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
           !signal.aborted &&
           session.toolResultEpoch === epoch &&
           relaySessions.get(session.id) === session,
+        progress,
       );
   }
+  const settleFollowUps = (result: unknown) => {
+    for (const id of followUps) {
+      const pending = session.activeAgentToolCalls.get(id);
+      if (pending) {
+        delete pending.awaitingSteeredAnswer;
+      }
+      void submitRelayResult(
+        session,
+        id,
+        result,
+        findForcedConsult(session, id)
+          ? { suppressResponse: true }
+          : suppressedToolResultOptions(session),
+      );
+    }
+    followUps.clear();
+  };
   const deliver = (text: string) => {
     if (text.trim()) {
       void submitRelayResult(
@@ -78,6 +106,7 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
         { result: text, instruction: REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION },
         { willContinue: true },
       );
+      settleFollowUps(buildAlreadyDeliveredToolResult());
     }
   };
   let cursor: { itemId?: string; text: string; start: number } | undefined;
@@ -88,15 +117,32 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       deliver(text);
     }
   };
-  let unsubscribe = () => {};
+  const unsubscribes: Array<() => void> = [];
   const stop = () => {
-    unsubscribe();
+    for (const unsubscribe of unsubscribes.splice(0)) {
+      unsubscribe();
+    }
     signal.removeEventListener("abort", stop);
     if (signal.aborted && forcedConsult) {
       session.harness.forcedConsults.markCancelled(forcedConsult);
     }
+    settleFollowUps(signal.aborted ? { status: "cancelled" } : buildAlreadyDeliveredToolResult());
   };
-  unsubscribe = onAgentEventForRun(target.runId, ({ stream, data }) => {
+  unsubscribes.push(
+    onInternalSessionTranscriptUpdate(({ agentId, sessionKey, message }) => {
+      const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
+      if (
+        agentId === session.sessionTarget.agentId &&
+        sessionKey === session.sessionTarget.canonicalKey &&
+        mirror?.kind === "message-tool-source-reply" &&
+        mirror.final === false
+      ) {
+        flush();
+        deliver(extractAssistantPhaseText(message) ?? "");
+      }
+    }),
+  );
+  const unsubscribeEvents = onAgentEventForRun(target.runId, ({ stream, data }) => {
     if (
       !registration.isCurrent() ||
       !target.isCurrent() ||
@@ -159,27 +205,21 @@ export function streamSteeredRelayReplies(session: RelaySession): void {
       flush();
     }
   });
+  unsubscribes.push(unsubscribeEvents);
   signal.addEventListener("abort", stop, { once: true });
 }
 
-export function settleSteeredRelayConsult(runId: string): void {
+export function followSteeredRelayConsult(runId: string): void {
   const binding = resolveClientVoiceRunBinding(runId);
   const session = binding && relaySessions.get(binding.voiceSessionId);
-  const activeRun = session?.activeAgentRuns.get(runId);
-  if (!session?.steeredRun || !activeRun || session.steeredRun === activeRun) {
+  const followUpRun = session?.activeAgentRuns.get(runId);
+  if (!session || !followUpRun) {
     return;
   }
-  const callId = [...session.activeAgentToolCalls].find(
-    ([, { run, isCurrent }]) => run === activeRun && isCurrent("completion"),
+  const followUpCallId = [...session.activeAgentToolCalls].find(
+    ([, { run, isCurrent }]) => run === followUpRun && isCurrent("completion"),
   )?.[0];
-  if (callId) {
-    void submitRelayResult(
-      session,
-      callId,
-      buildAlreadyDeliveredToolResult(),
-      findForcedConsult(session, callId)
-        ? { suppressResponse: true }
-        : suppressedToolResultOptions(session),
-    );
+  if (followUpCallId) {
+    followSteeredRelayRun(session, followUpCallId);
   }
 }

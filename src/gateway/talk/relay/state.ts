@@ -120,7 +120,8 @@ export class TalkRealtimeRelayOutputOwnership {
   private orderedSpeech = false;
   private speechPending = false;
   private outputInterrupted = false;
-  private speechQueue: Array<{ send: () => void; isCurrent: () => boolean }> = [];
+  private speechQueue: Array<{ send: () => void; isCurrent: () => boolean; replaceable: boolean }> =
+    [];
 
   constructor(
     private readonly activeTurnId: () => string | undefined,
@@ -128,7 +129,7 @@ export class TalkRealtimeRelayOutputOwnership {
     private readonly fail: (message: string) => void,
     private readonly outputStartsResponse: () => boolean,
     private readonly isConnected: () => boolean = () => true,
-    private readonly speechFailed: (error: unknown) => void = () => {},
+    private readonly speechFailed: (error: unknown, progress: boolean) => void = () => {},
   ) {}
 
   orderSpeech(): void {
@@ -139,13 +140,16 @@ export class TalkRealtimeRelayOutputOwnership {
     this.speechQueue = [];
   }
 
-  speak(send: () => void, isCurrent: () => boolean = () => true): void {
+  speak(send: () => void, isCurrent: () => boolean = () => true, replaceable = false): void {
     if (!this.orderedSpeech) {
       this.speechPending = true;
       send();
       return;
     }
-    this.speechQueue.push({ send, isCurrent });
+    if (replaceable) {
+      this.speechQueue = this.speechQueue.filter((item) => !item.replaceable);
+    }
+    this.speechQueue.push({ send, isCurrent, replaceable });
     this.sendNextSpeech();
   }
 
@@ -175,7 +179,7 @@ export class TalkRealtimeRelayOutputOwnership {
       try {
         next.send();
       } catch (error) {
-        this.speechFailed(error);
+        this.speechFailed(error, next.replaceable);
         this.releaseSpeech();
       }
     }
@@ -369,7 +373,8 @@ export type RelayAgentRunRegistration = {
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
   speakSteeredResult?: (text: string, progress: boolean) => void;
-  steering?: true;
+  steering?: Set<string>;
+  awaitingSteeredAnswer?: true;
 };
 
 export type RelaySession = {
@@ -412,7 +417,6 @@ export type RelaySession = {
     resume: () => void;
     close: () => void;
   };
-  steeredRun?: RelayAgentRun;
   voiceConfig?: OpenClawConfig;
   voiceSessionSource?: ClientVoiceSessionSource;
   voiceSessionCreated: boolean;

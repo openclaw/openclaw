@@ -666,8 +666,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         (dispatchResult.deferredToActiveRun === "steer" || acceptedMessageInjection) &&
         resolveClientVoiceRunBinding(clientRunId)
       ) {
-        const { settleSteeredRelayConsult } = await steeredRepliesLoader.load();
-        settleSteeredRelayConsult(clientRunId);
+        const { followSteeredRelayConsult } = await steeredRepliesLoader.load();
+        followSteeredRelayConsult(clientRunId);
       }
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
