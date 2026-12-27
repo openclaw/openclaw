@@ -155,10 +155,18 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   createEffect(
     () => ({
       context: context(),
+      gateway: currentProps.contextGateway,
+      auth: currentProps.gatewayClient?.auth,
+      presented:
+        currentProps.composerPresented !== false &&
+        currentProps.canSend &&
+        !currentProps.queue.length &&
+        !currentProps.runActive &&
+        !currentProps.startupStatus,
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
     }),
-    ({ context: current, predictions, commands }, previous) => {
+    ({ context: current, predictions, commands, gateway, presented, auth }, previous) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
       const before = previous?.commands;
       if (
@@ -188,7 +196,26 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       }
       state.tasks()?.syncDraft(current.visibleDraft);
       const options = current.dictationOptions;
-      voice.picker.syncCatalog(options.client, options.connected, options.sessionKey);
+      const { client, connected, sessionKey } = options;
+      const controls = current.runControlsProps;
+      const idle =
+        presented &&
+        Boolean(sessionKey && controls.onToggleVoice) &&
+        !controls.voiceActive &&
+        !controls.isBusy &&
+        !controls.canStop &&
+        !controls.submissionLabel &&
+        current.canCompose &&
+        !controls.preparingAttachments &&
+        !voice.dictation.locksComposer &&
+        !controls.draft &&
+        !controls.hasAttachments &&
+        !controls.submitPending &&
+        !controls.submitDisabledReason;
+      if (previous && (previous.gateway !== gateway || previous.auth !== auth)) {
+        voice.picker.syncCatalog(null, false, sessionKey);
+      }
+      voice.picker.syncCatalog(client, connected, sessionKey, gateway && idle, gateway);
       voice.dictation.update(options);
       prediction.sync(predictions);
       if (current.queuedSubmitDue) {
@@ -237,6 +264,7 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         state.stopRunFromEscape = null;
       }
       if (state.sendDraft === send) {
+        voice.picker.syncCatalog(null, false);
         state.sendDraft = null;
       }
     };
