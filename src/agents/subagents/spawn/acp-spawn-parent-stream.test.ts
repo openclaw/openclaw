@@ -111,6 +111,29 @@ describe("startAcpSpawnParentStreamRelay", () => {
       "timeout",
     ],
     ["failure", { phase: "error", error: "boom" }, "codex run failed: boom", "error"],
+    [
+      "cancelled failure",
+      {
+        phase: "error",
+        aborted: true,
+        stopReason: "restart",
+        error: "AcpRuntimeError [ACP_TURN_FAILED]: agent run aborted for restart",
+      },
+      "codex run failed: AcpRuntimeError [ACP_TURN_FAILED]: agent run aborted for restart",
+      "error",
+    ],
+    [
+      "manager timeout failure",
+      {
+        phase: "error",
+        aborted: true,
+        status: "timed_out",
+        stopReason: "timeout",
+        error: "AcpRuntimeError [ACP_TURN_FAILED]: ACP turn timed out after 30s.",
+      },
+      "codex run failed: AcpRuntimeError [ACP_TURN_FAILED]: ACP turn timed out after 30s.",
+      "error",
+    ],
   ] as const)("relays progress and %s", (_name, terminal, notice, suffix) => {
     const deliveryContext = progressCommentaryDeliveryContext;
     const relay = createRelay({

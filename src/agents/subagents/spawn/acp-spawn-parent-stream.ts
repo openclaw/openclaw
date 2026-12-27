@@ -362,9 +362,12 @@ export function startAcpSpawnParentStreamRelay(params: {
       appendVisibleProgress(replaceableAssistantSnapshot, "assistant:replaceable");
     }
     flushPending();
-    const outcome = classifyAgentRunTerminalOutcome(
-      resolveAgentRunLifecycleTerminalFacts({ phase, data: event.data }),
-    );
+    const outcome =
+      phase === "end"
+        ? classifyAgentRunTerminalOutcome(
+            resolveAgentRunLifecycleTerminalFacts({ phase, data: event.data }),
+          )
+        : "failure";
     if (outcome === "success") {
       const startedAt = asFiniteNumber(event.data.startedAt);
       const endedAt = asFiniteNumber(event.data.endedAt);
