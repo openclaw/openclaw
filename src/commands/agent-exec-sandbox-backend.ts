@@ -108,7 +108,9 @@ export async function withAgentExecSandboxBackend<T>(
       getSandboxBackendCapabilities(params.backend)?.runtimeLifetime !== "command"
     ) {
       throw new Error(
-        `Sandbox backend "${params.backend}" requires persistent runtime state. Pass --state-dir with an existing directory.`,
+        `Sandbox backend "${params.backend}" does not declare support for temporary runs. ` +
+          `Update the installed "${owner.id}" plugin to a version supporting per-command runtimes. ` +
+          `For a backend with persistent resources, run agent exec directly with --state-dir and an existing directory.`,
       );
     }
     return invoke();
