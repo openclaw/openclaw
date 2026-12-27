@@ -22,6 +22,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  resolveSessionControllerInjectionSignal,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
@@ -163,9 +164,10 @@ async function beginSessionControllerInputSteer(
       get userTurnTranscriptRecorder() {
         return params.options.userTurnTranscriptRecorder;
       },
-      abortSignal: params.options.abortSignal
-        ? AbortSignal.any([params.input.abortSignal, params.options.abortSignal])
-        : params.input.abortSignal,
+      abortSignal: resolveSessionControllerInjectionSignal(
+        params.input,
+        params.options.abortSignal,
+      ),
       toolAuthorityPreparation: {
         ...prepared,
         authorityKind:
