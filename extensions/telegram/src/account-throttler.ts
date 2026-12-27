@@ -394,9 +394,14 @@ class GroupRequestScheduler {
     replaceable:
       | { preview: GroupPreviewRequest; skip: (waitMs: number, reason: string) => T }
       | undefined,
+    signal: TelegramApiSignal,
   ): Promise<T> {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
+    }
+    const canceled = () => new DOMException("Telegram group request canceled", "AbortError");
+    if (signal?.aborted) {
+      return Promise.reject(canceled());
     }
     const yieldToReply = (
       preview: GroupPreviewRequest,
@@ -418,9 +423,27 @@ class GroupRequestScheduler {
           : run,
         skip: replaceable?.skip,
         preview: replaceable?.preview,
-        resolve: resolve as (value: unknown) => void,
-        reject,
+        resolve: (value) => {
+          signal?.removeEventListener("abort", cancel);
+          (resolve as (value: unknown) => void)(value);
+        },
+        reject: (err) => {
+          signal?.removeEventListener("abort", cancel);
+          reject(err);
+        },
       };
+      const cancel = () => {
+        const queue = this.lanes.get(laneKey);
+        const index = queue?.indexOf(request) ?? -1;
+        // A request that already left the queue is settled by its own call.
+        if (index < 0) {
+          return;
+        }
+        queue?.splice(index, 1);
+        request.reject(canceled());
+        this.wakeBlockedDrain?.();
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
       const existing = this.lanes.get(laneKey);
       if (existing) {
         existing.push(request);
@@ -712,6 +735,7 @@ function createTelegramAccountThrottler(
           preview,
           skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true),
         },
+        signal,
       );
     };
 

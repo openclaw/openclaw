@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { INGRESS_SESSION_RESTART_REQUIRED_REASON } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -38,7 +39,7 @@ const restart = { reason: INGRESS_SESSION_RESTART_REQUIRED_REASON };
 
 // Notice memory lives for the process, so each test uses its own account.
 function setup(accountId: string, config: OpenClawConfig = cfg) {
-  const sendMessage = vi.fn(async () => ({}));
+  const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
   const onLog = vi.fn();
   const create = () =>
     createTelegramDeadLetterNotice({
@@ -80,6 +81,41 @@ it("keeps one notice per chat across ingress monitor replacements and concurrent
   ]);
   await create()(tap(OWNER_ID), restart, signal);
   expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it("tells a chat again after the Gateway restarts in the same process", async () => {
+  const { create, sendMessage, signal } = setup("in-process-restart");
+  await create()(tap(OWNER_ID), restart, signal);
+  // SAFETY: Gateway close runs the resets that global singletons register under this key.
+  const resets = Reflect.get(
+    globalThis,
+    Symbol.for("openclaw.globalSingletonLifecycleResets"),
+  ) as Map<symbol, { lifecycle: string; reset: () => void | Promise<void> }>;
+  const notices = resets.get(Symbol.for("openclaw.telegram.restart-notices"));
+  expect(notices?.lifecycle).toBe("close-and-restart");
+  await notices?.reset();
+
+  await create()(tap(OWNER_ID), restart, signal);
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+});
+
+it("lets the next refusal notify the chat when a queued notice misses its deadline", async () => {
+  const { notice, sendMessage, signal } = setup("missed-deadline");
+  const deadline = new AbortController();
+  sendMessage.mockImplementationOnce(() => {
+    queueMicrotask(() => deadline.abort());
+    return new Promise(() => {});
+  });
+  const outcome = notice(tap(OWNER_ID), restart, deadline.signal).catch((error: unknown) => error);
+  await new Promise<void>((resolve) => {
+    deadline.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  expect(await Promise.race([outcome, setImmediate("still claimed")])).toMatchObject({
+    name: "AbortError",
+  });
+
+  await notice(tap(OWNER_ID), restart, signal);
+  expect(sendMessage).toHaveBeenCalledTimes(2);
 });
 
 it("follows reply visibility for ordinary messages but still answers a button tap", async () => {

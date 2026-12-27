@@ -4,6 +4,8 @@ import {
   resolveChannelMessageSourceReplyDeliveryMode,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { buildTelegramThreadParams, resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import {
   isTelegramSpooledUpdateSenderAuthorized,
@@ -24,9 +26,12 @@ type TelegramDeadLetterApi = {
   ) => Promise<unknown>;
 };
 
-// A session stays restart-only until the Gateway process exits, so the record of who was told
-// lives as long. Polling recovery and webhook restarts replace the ingress monitor, not the refusal.
-const notifiedChatsByAccount = new Map<string, Set<string>>();
+// Gateway close clears the refusal, also when it restarts in the same process, so the record of
+// who was told ends there too. Polling recovery replaces the ingress monitor, not the refusal.
+const notifiedChatsByAccount = resolveGlobalMap<string, Set<string>>(
+  Symbol.for("openclaw.telegram.restart-notices"),
+  "close-and-restart",
+);
 
 /**
  * Tells an operator once per chat that its session needs a Gateway restart.
@@ -104,13 +109,17 @@ export function createTelegramDeadLetterNotice(params: {
     }
     notifiedChats.add(key);
     try {
-      await params.api.sendMessage(
-        chat.chatId,
-        TELEGRAM_SESSION_RESTART_REQUIRED_TEXT,
-        threadParams,
-        // grammY types a legacy AbortSignal; its client reads only `aborted` and the abort event.
-        // SAFETY: the reporter's standard AbortSignal provides both.
-        signal as TelegramApiSignal,
+      // A send queued behind other calls can settle long after the deadline; the claim must not.
+      await racePromiseWithAbortSignal(
+        params.api.sendMessage(
+          chat.chatId,
+          TELEGRAM_SESSION_RESTART_REQUIRED_TEXT,
+          threadParams,
+          // grammY types a legacy AbortSignal; its client reads only `aborted` and the abort event.
+          // SAFETY: the reporter's standard AbortSignal provides both.
+          signal as TelegramApiSignal,
+        ),
+        signal,
       );
     } catch (error) {
       notifiedChats.delete(key);
