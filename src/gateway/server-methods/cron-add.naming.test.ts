@@ -88,6 +88,21 @@ describe("cron.add naming", () => {
     );
   });
 
+  it("passes the cron-specific cutoff to naming instead of the shorter shared title budget", async () => {
+    vi.useFakeTimers();
+    getRuntimeConfig.mockReturnValue({
+      timeouts: { "gateway.cron-add-naming": 45_000, "session-title": 1_000 },
+    });
+    try {
+      generateAutomationName.mockResolvedValue("Morning inbox summary");
+      const deadline = performance.now() + 45_000;
+      await addJob(unnamedParams("Summarize my inbox every morning"));
+      expect(generateAutomationName).toHaveBeenCalledWith(expect.objectContaining({ deadline }));
+    } finally {
+      getRuntimeConfig.mockReturnValue({});
+    }
+  });
+
   it("keeps the prompt-derived name when no model answers", async () => {
     generateAutomationName.mockResolvedValue(null);
     const job = await addJob(

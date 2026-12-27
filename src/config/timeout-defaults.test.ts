@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "./runtime-snapshot.js";
 import { resolveTimeoutMs, resolveTimeoutSeconds } from "./timeout-defaults.js";
+import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
 afterEach(() => {
@@ -32,8 +33,16 @@ it("resolves only the selected operation and follows the current published snaps
 });
 
 it("rejects invalid durations and malformed names without changing omitted defaults", () => {
+  type Timeouts = OpenClawConfig["timeouts"];
+  expectTypeOf<Timeouts>().toEqualTypeOf<Record<string, number> | undefined>();
+  expectTypeOf<NonNullable<Timeouts>[string]>().toEqualTypeOf<number>();
+  expectTypeOf<number>().not.toExtend<Timeouts>();
+
   const schema = OpenClawSchemaShape.timeouts;
   expect(schema.parse(undefined)).toBeUndefined();
+  for (const input of [null, 1000, "5000", []]) {
+    expect(schema.safeParse(input).success).toBe(false);
+  }
   expect(schema.parse({ "session-title": 1, "plugin.example.download": 2_147_000_000 })).toEqual({
     "session-title": 1,
     "plugin.example.download": 2_147_000_000,

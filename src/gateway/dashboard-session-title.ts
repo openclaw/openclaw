@@ -34,9 +34,14 @@ import {
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
-import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
+import {
+  monotonicDeadlineAfter,
+  monotonicNow,
+  remainingMonotonicMs,
+} from "../shared/monotonic-time.js";
 import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
@@ -351,6 +356,7 @@ async function generateDashboardSessionTitle(params: {
         return null;
       }
       return await generateConversationLabelWithFallback({
+        deadline,
         timeoutMs,
         userMessage: sourceText,
         prompt: DASHBOARD_SESSION_TITLE_PROMPT,
@@ -454,6 +460,7 @@ export async function generateAutomationName(params: {
   cfg: OpenClawConfig;
   agentId: string;
   message: string;
+  deadline: number;
   abortSignal?: AbortSignal;
   operatorAuthority: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
@@ -600,8 +607,16 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   const deadline =
     params.deadline ?? (params.openingReply ? undefined : sessionTitleModelDeadline(params.cfg));
   const run = async (markStarted: (started?: boolean) => void) => {
-    const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    const entry = await awaitWithinDeadline(
+      () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
+      deadline,
+      monotonicNow,
+    );
+    if (
+      entry === ABSOLUTE_DEADLINE_EXPIRED ||
+      entry?.sessionId !== params.sessionId ||
+      hasExplicitSessionName(entry)
+    ) {
       return false;
     }
     const deferred = Boolean(params.openingReply);
@@ -610,13 +625,21 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       await finish(entry, Promise.resolve(null), false);
     }
     markStarted(!deferred);
-    const skillCommands = await prepareTitleSkillCommands({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      entry,
-      sessionKey,
-      assertCurrent: assertMemoryCurrent,
-    });
+    const skillCommands = await awaitWithinDeadline(
+      () =>
+        prepareTitleSkillCommands({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          entry,
+          sessionKey,
+          assertCurrent: assertMemoryCurrent,
+        }),
+      deadline,
+      monotonicNow,
+    );
+    if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
+      return false;
+    }
     const transcriptScope = {
       agentId: params.agentId,
       sessionEntry: entry,
@@ -625,12 +648,18 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       storePath: params.storePath,
     };
     const replyOnly = deferred && !params.userMessage.trim();
-    const transcriptSource = replyOnly
+    const transcript = replyOnly
       ? null
-      : (await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }))
-          .firstUserMessage;
+      : await awaitWithinDeadline(
+          () => readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }),
+          deadline,
+          monotonicNow,
+        );
+    if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
+      return false;
+    }
     assertMemoryCurrent();
-    const transcriptText = transcriptSource ?? "";
+    const transcriptText = transcript?.firstUserMessage ?? "";
     const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
     const worktreeSource = replyOnly
       ? null
