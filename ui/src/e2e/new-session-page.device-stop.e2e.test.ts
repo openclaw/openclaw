@@ -120,7 +120,7 @@ suite.define(() => {
         .getByRole("button", { name: "Stop", exact: true })
         .click();
       const reclaim = await gateway.waitForRequest("sessions.reclaim");
-      expect(reclaim.params).toEqual({ key, agentId: "main" });
+      expect(reclaim.params).toEqual({ key, agentId: "main", discardUnsaved: true });
       const stopNotice = page.getByRole("alert").filter({ hasText: "Device stop requested." });
       await pollText(stopNotice).toContain(
         "Device stop requested. Review the initial message before retrying.",

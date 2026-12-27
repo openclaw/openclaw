@@ -517,7 +517,7 @@ describe("cloud placement stop confirmation authority", () => {
       expect(pane.context.placementStartup.pause).toHaveBeenCalledOnce();
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",
-        { key: session.key, agentId: "main" },
+        { key: session.key, agentId: "main", discardUnsaved: true },
         { timeoutMs: null },
       );
       expect(reconcileMutation).toHaveBeenCalledWith("main");
