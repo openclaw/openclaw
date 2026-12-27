@@ -15,7 +15,7 @@ import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-tr
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { mcpStdioTraceTarget } from "./mcp-stdio.js";
-import { traceMcpHandshake } from "./mcp-tool-call.js";
+import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -365,13 +365,14 @@ it("finishes modern discovery before waiting for a subscription acknowledgement"
   );
   const [transport, peer] = InMemoryTransport.createLinkedPair();
   const controller = new AbortController();
-  const client = new Client(
+  const client = new TracingClient(
     { name: "probe", version: "1" },
     {
       versionNegotiation: { mode: "auto" },
       listChanged: { tools: { autoRefresh: false, onChanged: () => {} } },
     },
   );
+  client.traceTarget = { serverName: "probe", transport: "streamable-http" };
   onTestFinished(() => client.close());
   let completionsBeforeAck = 0;
   // oxlint-disable-next-line unicorn/prefer-add-event-listener -- MCP Transport exposes a single message callback.
@@ -402,7 +403,7 @@ it("finishes modern discovery before waiting for a subscription acknowledgement"
     ),
   ).rejects.toBeDefined();
   expect(completionsBeforeAck).toBe(1);
-  expect(end.mock.calls).toEqual([[undefined]]);
+  expect(end.mock.calls).toEqual([[undefined], [{ type: "timeout" }]]);
 });
 
 it("keeps an accepted initialize successful when the subsequent notification fails", async () => {

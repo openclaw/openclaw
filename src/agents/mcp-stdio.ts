@@ -73,11 +73,18 @@ export function sameMcpStdioLaunch(before: unknown, after: unknown): boolean {
 }
 
 export function mcpStdioTraceTarget(
+  ...args: Parameters<typeof resolveStdioTraceTarget>
+): string | undefined {
+  const result = resolveStdioTraceTarget(...args);
+  return result && "target" in result ? result.target : undefined;
+}
+
+export function resolveStdioTraceTarget(
   name: string,
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
-): string | undefined {
+): { target: string } | { reason: "ambiguous" } | undefined {
   const launch = normalizedStdioLaunch(server);
   if (!launch || parseMcpDockerCommand(launch.command, launch.args).kind !== "other") {
     return undefined;
@@ -118,7 +125,7 @@ export function mcpStdioTraceTarget(
         }
         const file = fs.realpathSync.native(match);
         if (executable && executable !== file) {
-          return undefined;
+          return { reason: "ambiguous" };
         }
         executable = file;
       }
@@ -132,7 +139,7 @@ export function mcpStdioTraceTarget(
         return undefined;
       }
     }
-    return "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient]));
+    return { target: "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient])) };
   } catch {
     return undefined;
   }

@@ -55,11 +55,7 @@ import {
   toLegacyMcpListResourceTemplatesResult,
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
-import {
-  createMcpStartupBackoff,
-  McpStartupBackoffError,
-  runInDetachedMcpStartupContext,
-} from "./mcp-startup-backoff.js";
+import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
@@ -349,7 +345,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client, SessionMcpClient, traceMcpHandshake },
+        client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -532,7 +528,7 @@ function createServerMcpRuntime(
                 transport: connectingSession.transport,
               },
               () =>
-                runInDetachedMcpStartupContext(() =>
+                runDetachedMcpCatalogSetup(connectingSession.client, () =>
                   initializeWithDiscoveryContext(connectingSession, () =>
                     ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
                   ),
@@ -577,7 +573,7 @@ function createServerMcpRuntime(
         if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
           // The change stream is session-owned like the connection, so it starts detached too.
-          await runInDetachedMcpStartupContext(async () => {
+          await runDetachedMcpCatalogSetup(subscribedSession.client, async () => {
             const subscription = subscribedSession.nativeBridge
               ? await subscribedSession.nativeBridge.listenForCatalogChanges(
                   subscribedSession.requestTimeoutMs,

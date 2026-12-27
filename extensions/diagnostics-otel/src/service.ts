@@ -64,6 +64,7 @@ import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./servi
 const mcpMethods = new Set([
   "initialize",
   "server/discover",
+  "subscriptions/listen",
   "ping",
   "tools/list",
   "tools/call",

@@ -8,6 +8,7 @@ import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import {
   cleanupMcpCliTestState,
@@ -962,6 +963,28 @@ it("reports serve flag errors as-is and start failures with one hint period", as
     "serve",
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "explains how to disambiguate a macOS stdio trace target",
+  async () => {
+    const root = path.dirname(configPath);
+    const bins = [path.join(root, "bin-a"), path.join(root, "bin-b")];
+    for (const dir of bins) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "trace-probe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    await writeMcpServers({
+      local: { command: "trace-probe", env: { PATH: bins.join(path.delimiter) } },
+    });
+    const failure = await withMockedPlatform("darwin", () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/multiple executables.*absolute path/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(root);
+  },
+);
 
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({

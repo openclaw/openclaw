@@ -13,7 +13,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
-import { mcpStdioTraceTarget } from "../agents/mcp-stdio.js";
+import { resolveStdioTraceTarget } from "../agents/mcp-stdio.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
@@ -502,8 +502,17 @@ export function registerMcpCli(program: Command) {
         }
         const server = requireMcpServer(loaded, name, opts);
         const launch = resolveMcpTransportConfig(name, server, { logWarnings: false });
-        const target =
-          launch?.kind === "http" ? new URL(launch.url).origin : mcpStdioTraceTarget(name, server);
+        const resolved =
+          launch?.kind === "http"
+            ? { target: new URL(launch.url).origin }
+            : resolveStdioTraceTarget(name, server);
+        if (resolved && "reason" in resolved) {
+          fail(
+            "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+            opts.json,
+          );
+        }
+        const target = resolved?.target;
         if (!target) {
           fail(
             "Cannot determine a trace target. Check the command or URL with openclaw mcp doctor <name>.",

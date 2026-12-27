@@ -12,6 +12,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  type DiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
@@ -23,6 +24,7 @@ import type { BundleMcpSession } from "./agent-bundle-mcp-runtime-shared.js";
 import { isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { isMcpRequestTimeoutError, McpSessionInputRefusalError } from "./mcp-error.js";
 import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
+import { runInDetachedMcpStartupContext } from "./mcp-startup-backoff.js";
 
 type MethodArgs<M extends RequestMethod> = [
   request: { method: M; params?: Record<string, unknown> },
@@ -158,8 +160,46 @@ export async function traceMcpHandshake(
   }
 }
 
+const startupParents = new WeakMap<SdkClient, DiagnosticTraceContext>();
+
+export async function runDetachedMcpCatalogSetup<T>(
+  client: SdkClient,
+  start: () => Promise<T>,
+): Promise<T> {
+  const parent = getActiveDiagnosticTraceContext();
+  if (!parent) {
+    return runInDetachedMcpStartupContext(start);
+  }
+  startupParents.set(client, parent);
+  try {
+    return await runInDetachedMcpStartupContext(start);
+  } finally {
+    startupParents.delete(client);
+  }
+}
+
 export class Client extends SdkClient {
   traceTarget?: { serverName: string; transport: "stdio" | "sse" | "streamable-http" };
+
+  override async listen(...args: Parameters<SdkClient["listen"]>): ReturnType<SdkClient["listen"]> {
+    const span =
+      this.traceTarget &&
+      startDiagnosticMcpRequest(
+        { ...this.traceTarget, method: "subscriptions/listen" },
+        startupParents.get(this),
+      );
+    if (!span) {
+      return super.listen(...args);
+    }
+    try {
+      const subscription = await super.listen(...args);
+      span.end();
+      return subscription;
+    } catch (error) {
+      span.end(failureForError(error, args[1]?.signal));
+      throw error;
+    }
+  }
 
   override request<M extends RequestMethod>(...args: MethodArgs<M>): Promise<ResultTypeMap[M]>;
   override request<S extends StandardSchemaV1>(

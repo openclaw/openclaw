@@ -458,7 +458,14 @@ test.each(["streamable-http", "sse"] as const)(
     const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
     const clients = spans.filter((span) => span.kind === SpanKind.CLIENT);
     const requests = cold
-      ? ["server/discover", "tools/list", "tools/call", "tools/call", "tools/list"]
+      ? [
+          "server/discover",
+          "subscriptions/listen",
+          "tools/list",
+          "tools/call",
+          "tools/call",
+          "tools/list",
+        ]
       : ["tools/call", "tools/call", "tools/list"];
     expect(clients.map((span) => span.name)).toEqual(requests);
     expect(clients.every((span) => span.parentSpanContext?.spanId === parent.spanId)).toBe(true);
@@ -495,13 +502,13 @@ test.each(["streamable-http", "sse"] as const)(
     const parents = clients.map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`);
     const states = requests.map(() => "vendor=value");
     if (cold) {
-      expect(probe.methods).toEqual([
-        "server/discover",
-        "subscriptions/listen",
-        ...requests.slice(1),
-      ]);
-      expect(probe.seen).toEqual([parents[0], undefined, ...parents.slice(1)]);
-      expect(probe.states).toEqual([states[0], undefined, ...states.slice(1)]);
+      expect(clients[1]?.attributes).toMatchObject({
+        "mcp.method.name": "subscriptions/listen",
+        "openclaw.outcome": "success",
+      });
+      expect(probe.methods).toEqual(requests);
+      expect(probe.seen).toEqual([parents[0], undefined, ...parents.slice(2)]);
+      expect(probe.states).toEqual([states[0], undefined, ...states.slice(2)]);
     } else {
       expect(probe.seen).toEqual(parents);
       expect(probe.states).toEqual(states);
