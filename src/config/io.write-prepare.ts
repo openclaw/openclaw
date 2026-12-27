@@ -468,7 +468,6 @@ function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigr
 function projectRootAuthoredIncludeSibling(params: {
   path: string[];
   removed: string[][];
-  nested?: boolean;
   authored: unknown;
   baseline: unknown;
   sourceBeforeMigrations: unknown;
@@ -487,9 +486,7 @@ function projectRootAuthoredIncludeSibling(params: {
     if (collectIncludeOwnedPaths(params.authored).length > 0) {
       return { ok: false };
     }
-    if (params.nested || params.path[0] === "mcp") {
-      params.removed.push(params.path);
-    }
+    params.removed.push(params.path);
     return { ok: true, present: false };
   }
   const nestedInclude = hasOwnValidIncludeDirective(params.authored);
@@ -564,7 +561,6 @@ function projectRootAuthoredIncludeSibling(params: {
     const projected = projectRootAuthoredIncludeSibling({
       path: [...params.path, key],
       removed: params.removed,
-      nested: params.nested || nestedInclude,
       authored: authoredPresent ? params.authored[key] : {},
       baseline: params.baseline[key],
       sourceBeforeMigrations: getPathValue(params.sourceBeforeMigrations, [key]),

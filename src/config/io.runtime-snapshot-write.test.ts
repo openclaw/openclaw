@@ -145,12 +145,19 @@ it.each(["replace", "remove", "remove last"] as const)(
   },
 );
 
-it.each([true, false])(
-  "checks that a removed nested override stays absent (inherited: %s)",
-  async (inherited) => {
+const overrideLayouts = [
+  { nested: false, inherited: true },
+  { nested: false, inherited: false },
+  { nested: true, inherited: true },
+  { nested: true, inherited: false },
+];
+
+it.each(overrideLayouts)(
+  "checks that a removed proxy override stays absent (nested: $nested, inherited: $inherited)",
+  async ({ nested, inherited }) => {
     const { readSourceConfigSnapshot } = await import("./io.js");
     const root = {
-      $include: "./defaults.json",
+      ...(nested ? { $include: "./defaults.json" } : {}),
       gateway: { $include: "./gateway.json", trustedProxies: ["192.0.2.20"] },
     };
     await withTempHomeConfig(root, async ({ configPath }) => {
@@ -184,14 +191,17 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
-  "checks a removed override inside an included array entry (inherited: %s)",
-  async (inherited) => {
+it.each(overrideLayouts)(
+  "checks a removed override inside an array entry (nested: $nested, inherited: $inherited)",
+  async ({ nested, inherited }) => {
     const { readSourceConfigSnapshot } = await import("./io.js");
     const root = {
       hooks: {
         mappings: [
-          { $include: "./mapping.json", match: { $include: "./match.json", source: "root" } },
+          {
+            ...(nested ? { $include: "./mapping.json" } : { id: "probe", action: "wake" }),
+            match: { $include: "./match.json", source: "root" },
+          },
         ],
       },
     };
