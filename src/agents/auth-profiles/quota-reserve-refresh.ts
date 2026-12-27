@@ -10,6 +10,7 @@ import {
   hasQuotaReserves,
   isQuotaReserveRefreshDue,
   listQuotaReserveProfileIds,
+  readQuotaReserveState,
   recordQuotaReserveReading,
 } from "./quota-reserve.js";
 import { ensureAuthProfileStoreAsync } from "./store-runtime.js";
@@ -100,6 +101,7 @@ export async function resolveAutomaticAuthProfileId(params: {
   agentDir?: string;
   provider: string;
   preferredProfile?: string;
+  keepPreferredProfile?: boolean;
 }): Promise<string | undefined> {
   const store =
     params.store ??
@@ -110,6 +112,14 @@ export async function resolveAutomaticAuthProfileId(params: {
       externalCliProviderIds: [params.provider],
     }));
   await refreshAuthProfileQuotaReserves({ ...params, store });
+  const attached = params.keepPreferredProfile ? params.preferredProfile : undefined;
+  if (attached) {
+    const state = readQuotaReserveState({ cfg: params.cfg, store, profileId: attached });
+    if (state && state.status !== "available") {
+      throw createQuotaReserveError({ ...params, store, profileIds: [attached] });
+    }
+    return attached;
+  }
   const order = resolveAuthProfileOrderWithMetadata({
     ...params,
     store,

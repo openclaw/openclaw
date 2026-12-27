@@ -244,6 +244,11 @@ describe("Codex command RPC helpers", () => {
       enforceQuotaReserve: false,
       preparedAuth: { kind: "profile", profileId: reserved },
     });
+    expect(requestMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        requestParams: { threadId: "thread-1", config: { "features.goals": false } },
+      }),
+    );
   });
 
   it("honors the user-pinned API profile from the admitted explicit store", async () => {

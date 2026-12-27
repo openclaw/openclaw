@@ -29,6 +29,7 @@ import {
   CodexThreadDirectInputError,
 } from "./app-server/protocol-validators.js";
 import type { CodexTurnStartResponse } from "./app-server/protocol.js";
+import { codexQuotaReserveThreadConfig } from "./app-server/quota-reserve-gate.js";
 import { CodexAppServerRpcError, isCodexThreadReadMissingError } from "./app-server/rpc-error.js";
 import { assertNativeConversationApprovalPolicySupported } from "./app-server/sandbox-guard.js";
 import {
@@ -257,7 +258,14 @@ async function runBoundTurn(params: {
               };
               const threadRequest = await buildConversationThreadRequestForClient(
                 requestClient,
-                threadRequestRuntime,
+                {
+                  ...threadRequestRuntime,
+                  quotaReserveConfig: await codexQuotaReserveThreadConfig({
+                    authProfileId,
+                    config: agentLookup.config,
+                    session: params.data.source,
+                  }),
+                },
                 serviceTier,
                 requestOptions,
               );

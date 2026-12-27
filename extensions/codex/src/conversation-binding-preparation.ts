@@ -51,7 +51,12 @@ import type {
   CodexThreadResumeResponse,
   CodexThreadStartParams,
   CodexThreadStartResponse,
+  JsonObject,
 } from "./app-server/protocol.js";
+import {
+  codexQuotaReserveThreadConfig,
+  isCodexAuthProfileUserChosen,
+} from "./app-server/quota-reserve-gate.js";
 import {
   assertNativeConversationApprovalPolicySupported,
   resolveCodexNativeExecutionBlock,
@@ -108,19 +113,7 @@ export async function resolveConversationAuthProfileId(
   if (!lookup.authProfileId || !hasQuotaReserve(lookup.config)) {
     return lookup.authProfileId;
   }
-  const session =
-    source &&
-    (await getSessionEntryByIdAsync({
-      agentId: source.agentId,
-      sessionId: source.sessionId,
-      storePath:
-        source.storePath ??
-        resolveStorePath(lookup.config?.session?.store, { agentId: source.agentId }),
-    }));
-  const chosen =
-    session?.entry.authProfileOverride === lookup.authProfileId &&
-    session.entry.authProfileOverrideSource !== "auto" &&
-    session.entry.authProfileOverrideCompactionCount === undefined;
+  const chosen = await isCodexAuthProfileUserChosen({ ...lookup, session: source });
   return chosen ? lookup.authProfileId : resolveCodexBoundAuthProfileId(lookup);
 }
 
@@ -329,6 +322,11 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
   let transferred = false;
   using _ = { [Symbol.dispose]: () => !transferred && release() };
   assertNativeConversationApprovalPolicySupported(runtime);
+  const quotaReserveConfig = await codexQuotaReserveThreadConfig({
+    authProfileId: params.authProfileId,
+    config: params.config,
+    session: params.source,
+  });
   const clientOptions = {
     assertCurrentAsync: assertCurrent,
     startOptions: runtime.start,
@@ -349,6 +347,7 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
     model: modelSelection?.model,
     modelProvider: modelSelection?.modelProvider ?? modelProvider,
     clientOptions,
+    quotaReserveConfig,
   };
 }
 
@@ -357,6 +356,7 @@ export async function buildConversationThreadRequestForClient(
   resolved: Pick<ConversationAppServerRuntime, "runtime" | "workspaceDir" | "assertCurrent"> & {
     model?: string;
     modelProvider?: string;
+    quotaReserveConfig?: JsonObject;
   },
   serviceTier: CodexServiceTier | null | undefined,
   requestOptions: () => CodexAppServerLeasedRequestOptions,
@@ -371,7 +371,11 @@ export async function buildConversationThreadRequestForClient(
   await resolved.assertCurrent();
   const { runtime } = resolved;
   const config = buildCodexProjectDocThreadConfig(
-    mergeCodexThreadConfigs(runtime.networkProxy?.configPatch, buildDisabledAppsConfigPatch()),
+    mergeCodexThreadConfigs(
+      runtime.networkProxy?.configPatch,
+      buildDisabledAppsConfigPatch(),
+      resolved.quotaReserveConfig,
+    ),
     effectiveConfig,
   );
   return {

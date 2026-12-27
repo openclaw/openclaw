@@ -15,6 +15,7 @@ import {
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
+import { isQuotaReserveError } from "./auth-profile-selection.js";
 import { resolveCodexBindingAppServerConnection } from "./binding-connection.js";
 import {
   consumeCodexAppServerLiveThread,
@@ -44,6 +45,10 @@ import { getCodexInferenceThreadQualification } from "./inference-routing.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { JsonObject } from "./protocol.js";
+import {
+  assertCodexAttachedAccountOutsideReserve,
+  codexQuotaReserveThreadConfig,
+} from "./quota-reserve-gate.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import { prepareCodexNativeExecutionBlock } from "./sandbox-guard.js";
@@ -75,6 +80,14 @@ type CodexAppServerCompactOptions = {
   nativeCompletionTimeoutMs?: number;
   nativeInterruptGraceMs?: number;
 };
+
+/** The refusal names no account: compaction reasons reach bound and group chats. */
+function quotaReserveCompactionResult(error: unknown): EmbeddedAgentCompactResult {
+  if (!isQuotaReserveError(error) || !error.userMessage) {
+    throw error;
+  }
+  return { ok: false, compacted: false, reason: error.userMessage };
+}
 
 export async function maybeCompactCodexAppServerSession(
   params: AgentHarnessCompactParams<2> & { sandbox?: SandboxContext | null },
@@ -239,6 +252,23 @@ export async function maybeCompactCodexAppServerSession(
         reason: "Prepared Codex Platform compaction route is missing its resolved API key.",
       };
     }
+    const attachedAccount = {
+      authProfileId: preparedApiKey ? null : connection.clientAuthProfileId,
+      config: params.config,
+      agentDir: resolveAgentDir(params.config ?? {}, bindingIdentity.agentId),
+      session: {
+        agentId: bindingIdentity.agentId,
+        sessionId: params.sessionId,
+        storePath: params.sessionTarget?.storePath,
+      },
+    };
+    let goalsOff: Awaited<ReturnType<typeof codexQuotaReserveThreadConfig>>;
+    try {
+      await assertCodexAttachedAccountOutsideReserve(attachedAccount);
+      goalsOff = await codexQuotaReserveThreadConfig(attachedAccount);
+    } catch (error) {
+      return quotaReserveCompactionResult(error);
+    }
     return await runWithAsyncWorkResources(async (onAcquired) => {
       const modelSource = params.hostCapabilities.retainSourceAuthority();
       let modelSourceTransferred = false;
@@ -395,7 +425,11 @@ export async function maybeCompactCodexAppServerSession(
                   const resumed = await resumeCodexAppServerThread({
                     client,
                     abandonClient: async () => closeCodexStartupClientBestEffort(client),
-                    request: { threadId: binding.threadId, excludeTurns: true },
+                    request: {
+                      threadId: binding.threadId,
+                      excludeTurns: true,
+                      ...(goalsOff ? { config: goalsOff } : {}),
+                    },
                     timeoutMs: timeoutMs ?? appServer.requestTimeoutMs,
                     assertCurrent: assertAdmissionCurrent,
                     withCurrent,
@@ -690,7 +724,7 @@ export async function maybeCompactCodexAppServerSession(
         if (attempt.abortSignal.aborted) {
           return abortedResult(attempt, initialBinding.threadId, binding.threadId);
         }
-        throw error;
+        return quotaReserveCompactionResult(error);
       }
     });
   } finally {

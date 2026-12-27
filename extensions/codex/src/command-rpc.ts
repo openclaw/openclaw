@@ -15,6 +15,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeCodexStartupClientBestEffort } from "./app-server/attempt-client-cleanup.js";
 import { prepareCodexAppServerAuthBinding } from "./app-server/auth-binding.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./app-server/auth-bridge.js";
+import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
@@ -47,6 +48,10 @@ import type {
   JsonValue,
 } from "./app-server/protocol.js";
 import { isJsonObject } from "./app-server/protocol.js";
+import {
+  assertCodexAttachedAccountOutsideReserve,
+  codexQuotaReserveThreadConfig,
+} from "./app-server/quota-reserve-gate.js";
 import type { CodexControlRequestObservation } from "./app-server/request-observation.js";
 import {
   codexRequestUsesQuota,
@@ -315,6 +320,42 @@ export async function codexControlRequest(
           clientOptions: { authProfileId: options.authProfileId },
         };
   try {
+    const usesQuota = codexRequestUsesQuota(method, requestParams);
+    const attached = {
+      authProfileId:
+        options.authProfileId === null || startOptions.homeScope === "user"
+          ? null
+          : auth.authProfileId,
+      config: options.config,
+      agentDir: options.agentDir,
+      session: {
+        agentId:
+          options.agentId ??
+          (hasQuotaReserve(options.config) && options.config && options.sessionKey
+            ? resolveSessionAgentIdsStrict({
+                config: options.config,
+                sessionKey: options.sessionKey,
+              }).sessionAgentId
+            : undefined),
+        sessionId: options.sessionId,
+        storePath: options.storePath,
+      },
+    };
+    if (usesQuota) {
+      await assertCodexAttachedAccountOutsideReserve(attached);
+    }
+    const goalsOff =
+      method === "thread/resume" ? await codexQuotaReserveThreadConfig(attached) : undefined;
+    const dispatchParams =
+      goalsOff && isJsonObject(requestParams)
+        ? {
+            ...requestParams,
+            config: {
+              ...(isJsonObject(requestParams.config) ? requestParams.config : {}),
+              ...goalsOff,
+            },
+          }
+        : requestParams;
     const controlRequestOptions = {
       pluginConfig,
       timeoutMs: options.timeoutMs ?? runtime.requestTimeoutMs,
@@ -329,7 +370,7 @@ export async function codexControlRequest(
       storePath: options.storePath,
       agentDir: options.agentDir,
       isolated: options.isolated,
-      enforceQuotaReserve: codexRequestUsesQuota(method, requestParams),
+      enforceQuotaReserve: usesQuota,
       ...(options.catalogPreview
         ? {
             catalogPreview: true as const,
@@ -348,21 +389,25 @@ export async function codexControlRequest(
           scope.assertCurrent();
           let response: unknown;
           if (method === "thread/resume") {
-            if (!isJsonObject(requestParams) || typeof requestParams.threadId !== "string") {
+            if (!isJsonObject(dispatchParams) || typeof dispatchParams.threadId !== "string") {
               throw new Error("Codex thread/resume requires a thread id.");
             }
             response = await resumeCodexAppServerThread({
               client,
-              request: { ...requestParams, threadId: requestParams.threadId },
+              request: { ...dispatchParams, threadId: dispatchParams.threadId },
               requestResume: () =>
-                request({ method, requestParams, assertCurrent: options.assertOwnerCurrent }),
+                request({
+                  method,
+                  requestParams: dispatchParams,
+                  assertCurrent: options.assertOwnerCurrent,
+                }),
               abandonClient: () => closeCodexStartupClientBestEffort(client),
             });
           } else {
             try {
               response = await request({
                 method,
-                requestParams,
+                requestParams: dispatchParams,
                 assertCurrent: options.assertOwnerCurrent,
               });
             } catch (error) {
@@ -394,7 +439,7 @@ export async function codexControlRequest(
     }
     return await requestCodexAppServerJson({
       method,
-      requestParams,
+      requestParams: dispatchParams,
       ...controlRequestOptions,
       ...(options.assertOwnerCurrent
         ? {

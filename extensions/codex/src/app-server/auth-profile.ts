@@ -33,6 +33,7 @@ export async function resolveModelBackedReviewerPolicyProvider(params: {
 }
 
 export const {
+  assertCodexAuthProfileOutsideQuotaReserve,
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileIdForAgent,
   resolveCodexAppServerAuthProfileStore,

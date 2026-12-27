@@ -54,7 +54,13 @@ const execApprovalsRuntimeMocks = vi.hoisted(() => ({
 }));
 
 const agentRuntimeMocks = vi.hoisted(() => ({
-  ensureAuthProfileStoreAsync: vi.fn(async () => ({ version: 1, profiles: {} })),
+  ensureAuthProfileStoreAsync: vi.fn(
+    async (): Promise<{
+      version: number;
+      profiles: Record<string, unknown>;
+      order?: Record<string, string[]>;
+    }> => ({ version: 1, profiles: {} }),
+  ),
   loadAuthProfileStoreForSecretsRuntime: vi.fn(),
   resolveApiKeyForProfile: vi.fn(),
   resolveDefaultAgentDir: vi.fn(() => "/agent"),
@@ -1634,6 +1640,40 @@ it.each([
     expect.objectContaining({ authProfileId: serves }),
   );
   await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: serves });
+});
+
+it.each([
+  { reserve: 20, goals: { "features.goals": false } },
+  { reserve: 0, goals: {} },
+])("loads a bound thread for a $reserve% reserve", async ({ reserve, goals }) => {
+  const sessionFile = await boundSession("reserve-goals.jsonl", { threadId: "thread-1" });
+  const { client, notify, request } = conversationClient(
+    {
+      "thread/read": { thread: threadResult(tempDir, "thread-1").thread },
+      "thread/resume": () => threadResult(tempDir, "thread-1"),
+      "turn/start": () => {
+        setImmediate(() => notify(turnCompleted("thread-1", "turn-1", "Served")));
+        return { turn: { id: "turn-1" } };
+      },
+    },
+    "client-for-selected-account",
+  );
+  acquireClient.mockResolvedValue(client);
+
+  await claimData(conversationData(legacyCodexConversationBindingId(sessionFile)), {
+    config: {
+      auth: {
+        profiles: {
+          "openai:reserved": { provider: "openai", mode: "token", quotaReservePercent: reserve },
+        },
+      },
+    },
+  });
+
+  const resume = request.mock.calls.find(([method]) => method === "thread/resume");
+  const resumed = resume?.[1] as { config?: Record<string, unknown> } | undefined;
+  expect(resumed?.config).toEqual(expect.objectContaining(goals));
+  expect(Object.hasOwn(resumed?.config ?? {}, "features.goals")).toBe(reserve > 0);
 });
 
 it("does not name the account when a bound turn stops at the quota reserve", async () => {
