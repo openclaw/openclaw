@@ -202,13 +202,8 @@ it.each(["match", "unoffered", "changed", "role", "unsupported", "missing"])(
     const caps = [catalog];
     const revision = "a".repeat(43);
     const { client, socket, onHelloOk } = connect({}, { caps });
-    socket.respond({
-      type: "hello-ok",
-      features: {
-        catalogRevision: revision,
-        capabilities: kind === "unsupported" ? [] : ["session-message-order-v1"],
-      },
-    });
+    const capabilities = kind === "unsupported" ? [] : ["session-message-order-v1"];
+    socket.respond({ type: "hello-ok", features: { catalogRevision: revision, capabilities } });
     await vi.advanceTimersByTimeAsync(0);
     expect(client.orderedSessionMessages).toBe(kind !== "unsupported");
     socket.close(1012);
@@ -222,15 +217,11 @@ it.each(["match", "unoffered", "changed", "role", "unsupported", "missing"])(
     if (kind === "unoffered") {
       caps.push(offer);
     }
-    next.respond({
-      type: "hello-ok",
-      auth: { role: kind === "role" ? "node" : "operator" },
-      features: {
-        catalogUnchanged: true,
-        catalogRevision:
-          kind === "missing" ? undefined : kind === "changed" ? "b".repeat(43) : revision,
-      },
-    });
+    const role = kind === "role" ? "node" : "operator";
+    const current = kind === "changed" ? "b".repeat(43) : revision;
+    const catalogRevision = kind === "missing" ? undefined : current;
+    const features = { catalogUnchanged: true, catalogRevision };
+    next.respond({ type: "hello-ok", auth: { role }, features });
     await vi.advanceTimersByTimeAsync(0);
     expect(onHelloOk).toHaveBeenCalledTimes(2);
     expect(client.orderedSessionMessages).toBe(kind === "match");

@@ -525,7 +525,9 @@ export class GatewayClient {
         };
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
-      onHello: (hello) => this.opts.onHelloOk?.(hello),
+      onHello: (hello) => {
+        this.opts.onHelloOk?.(hello);
+      },
       onConnectFailure: (error, context) => {
         const assembled = context.plan;
         if (assembled.persistenceFailed) {

@@ -149,6 +149,9 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
+    if (this.#connectFailure && options?.initialHistoryResponseWindow === "afterHello") {
+      return Promise.reject(this.#connectFailure.error);
+    }
     let defer: boolean | "cursor" = this.#handshake !== Handshake.Ready;
     if (
       this.#handshake === Handshake.ConnectSent &&
@@ -462,6 +465,7 @@ export class GatewayProtocolClient<TPlan> {
         if (decision.keepOpen) {
           this.#clearHandshakeTimer();
           this.#requests.settleCursor?.(requestError);
+          this.#requests.flush(requestError);
           return;
         }
         if (decision.stop) {

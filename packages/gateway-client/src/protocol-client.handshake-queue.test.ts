@@ -174,7 +174,7 @@ it("pipelines only the first cursor subscription on each advertising socket", as
     await vi.advanceTimersToNextTimerAsync();
   }
 });
-function startCursorWindow(supported = true, beforeHelloMs?: number, timeout: number | null = 10) {
+function startCursorWindow(supported = true, beforeHelloMs?: number, replyMs: number | null = 10) {
   const acceptance = createDeferred();
   const timing = vi.fn();
   const controller = new AbortController();
@@ -190,19 +190,31 @@ function startCursorWindow(supported = true, beforeHelloMs?: number, timeout: nu
     capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
   });
   const method = "sessions.messages.subscribe";
+  const initialHistoryResponseWindow = beforeHelloMs === undefined ? undefined : { beforeHelloMs };
   const result = client
     .request(
       method,
       { key: "main", initialHistory: { cursor: "saved" } },
-      {
-        timeoutMs: timeout,
-        signal: controller.signal,
-        initialHistoryResponseWindow: beforeHelloMs === undefined ? undefined : { beforeHelloMs },
-      },
+      { timeoutMs: replyMs, signal: controller.signal, initialHistoryResponseWindow },
     )
     .catch((error: unknown) => error);
   return { acceptance, client, connection, result, controller, method, timing };
 }
+it("waits through the challenge and sign-in before starting the reply clock", async () => {
+  const { client, connection } = startProtocolHarness({ connectTimeoutMs: 200 });
+  connection.handlers.open();
+  const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
+  const result = client
+    .request("sessions.messages.subscribe", { key: "main" }, options)
+    .catch((err: unknown) => err);
+  await vi.advanceTimersByTimeAsync(90);
+  receive(connection, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
+  await vi.advanceTimersByTimeAsync(150);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(5);
+  respond(connection, lastFrame(connection).id, "history");
+  await expect(result).resolves.toBe("history");
+});
 it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const late = startCursorWindow(pipeline, 20, null);
   const ready = startCursorWindow(pipeline, 20, null);
@@ -216,20 +228,26 @@ it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
   const timeout = { code: "CLIENT_TIMEOUT", requestSent: pipeline, timeoutMs: 20 };
   await expect(late.result).resolves.toMatchObject(timeout);
 });
-it.each([19, 20])("bounds a pipelined cursor with hello at %i ms", async (elapsed) => {
+it.each([19, 20, "now", "microtask"])("bounds a pipelined cursor at hello: %s", async (when) => {
   const { connection, result, acceptance, timing, method } = startCursorWindow(true, 20);
-  await vi.advanceTimersByTimeAsync(elapsed);
+  if (typeof when === "number") {
+    await vi.advanceTimersByTimeAsync(when);
+  } else {
+    vi.setSystemTime(Date.now() + 21);
+  }
   receiveHello(connection);
+  if (when === "microtask") {
+    await Promise.resolve();
+  }
+  if (typeof when === "string") {
+    respond(connection, lastFrame(connection).id, "late");
+  }
   await vi.advanceTimersByTimeAsync(9);
-  expect(timing.mock.calls.filter(([event]) => event.method === method)).toHaveLength(
-    elapsed === 20 ? 1 : 0,
-  );
+  const calls = timing.mock.calls.filter(([event]) => event.method === method);
+  expect(calls).toHaveLength(when === 19 ? 0 : 1);
   await vi.advanceTimersByTimeAsync(1);
-  await expect(result).resolves.toMatchObject({
-    code: "CLIENT_TIMEOUT",
-    requestSent: true,
-    timeoutMs: elapsed < 20 ? 10 : 20,
-  });
+  const expiry = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
+  await expect(result).resolves.toMatchObject(expiry);
   acceptance.resolve();
 });
 it.each(["reply", "timeout"])(

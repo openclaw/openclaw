@@ -15,12 +15,7 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import {
-  addSafeTimeoutDelayGraceMs,
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
-  resolveFiniteTimeoutDelayMs,
-  resolveSafeTimeoutDelayMs,
-} from "./timeouts.js";
+import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -54,6 +49,7 @@ type GatewayPendingRequest = {
   prepareRetry: () => boolean;
   waitingForResume?: boolean;
   afterHello?: () => void;
+  expireIfDue?: (now: number) => boolean;
 };
 
 type GatewayPendingRequestsOptions = Pick<
@@ -62,7 +58,6 @@ type GatewayPendingRequestsOptions = Pick<
   | "createRequestError"
   | "createRequestTimeoutError"
   | "createRequestAbortError"
-  | "connectTimeoutMs"
   | "requestTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
@@ -248,26 +243,31 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       const responseWindow = deferUntilHello && options?.initialHistoryResponseWindow;
-      let deadline = Infinity;
+      let deadline: number | undefined;
       const armTimeout = (start: number, timeoutMs = requestMs) => {
-        if (start >= deadline) {
+        if (pending.expireIfDue?.(start)) {
           return;
         }
         clearTimeout(timeout);
         if (timeoutMs === undefined) {
-          deadline = Infinity;
+          deadline = undefined;
           return;
         }
         deadline = start + timeoutMs;
-        timeout = setTimeout(() => {
+        const expire = () => {
           if (!retire("CLIENT_TIMEOUT")) {
-            return;
+            return false;
           }
           reject(
             this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
               new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
           );
-        }, timeoutMs);
+          return true;
+        };
+        if (typeof responseWindow === "object") {
+          pending.expireIfDue = (now) => now >= (deadline ?? Infinity) && expire();
+        }
+        timeout = setTimeout(expire, timeoutMs);
         timeout.unref?.();
       };
       if (deferUntilHello === "cursor") {
@@ -283,17 +283,13 @@ export class GatewayPendingRequests {
         };
       }
       if (typeof responseWindow === "object") {
-        armTimeout(
-          pending.startedAtMs,
-          resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 }),
-        );
-      } else if (deferUntilHello !== "cursor" || responseWindow === false) {
-        let waitMs = requestMs;
-        if (responseWindow === "afterHello" && requestMs !== undefined) {
-          const connectMs = this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
-          waitMs = addSafeTimeoutDelayGraceMs(connectMs, requestMs);
-        }
+        const waitMs = resolveSafeTimeoutDelayMs(responseWindow.beforeHelloMs, { minMs: 0 });
         armTimeout(pending.startedAtMs, waitMs);
+      } else if (
+        responseWindow !== "afterHello" &&
+        (deferUntilHello !== "cursor" || responseWindow === false)
+      ) {
+        armTimeout(pending.startedAtMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -312,7 +308,11 @@ export class GatewayPendingRequests {
         // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
         const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
         const send = (startInitialHistoryWindow = false) => {
-          if (!isPending() || signal?.aborted || this.nowMs() >= deadline) {
+          if (
+            !isPending() ||
+            signal?.aborted ||
+            (deadline !== undefined && this.nowMs() >= deadline)
+          ) {
             return;
           }
           const pause = pending.resend ? this.#bootstrapPause : undefined;
@@ -377,7 +377,7 @@ export class GatewayPendingRequests {
 
   handleResponse(frame: ResponseFrame): void {
     const pending = this.#pending.get(frame.id);
-    if (!pending) {
+    if (!pending || pending.expireIfDue?.(this.nowMs())) {
       return;
     }
     const status = (frame.payload as { status?: unknown } | undefined)?.status;
