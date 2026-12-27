@@ -615,12 +615,31 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
+  let heldNotice: RegExpExecArray | null = null;
+  const trailingNotice = (joined: string) => {
+    const direct = AGY_NOTICE.exec(joined);
+    if (direct || !heldNotice) {
+      return direct;
+    }
+    const continued = AGY_NOTICE.exec(heldNotice[0] + segmentText);
+    const body = continued?.[1] ?? "";
+    if (
+      continued?.index !== 0 ||
+      (!continued[2] &&
+        !body.startsWith("agent executor error:") &&
+        !"agent executor error:".startsWith(body))
+    ) {
+      return null;
+    }
+    continued.index = heldNotice.index;
+    return continued;
+  };
   const visibleText = () => {
     if (!antigravity) {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    const notice = AGY_NOTICE.exec(joined);
+    const notice = trailingNotice(joined);
     const continuation = notice?.[2];
     if (!notice) {
       return joined;
@@ -639,6 +658,7 @@ export async function runAcpHarnessAttempt(params: {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
+      heldNotice = antigravity ? trailingNotice(text) : null;
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -648,6 +668,7 @@ export async function runAcpHarnessAttempt(params: {
   let reasoning = "";
   let started = false;
   let backendFailed = false;
+  let generationFailure: Error | undefined;
   let backendReplayBlocked = false;
   let settled = false;
   let lastActivityAtMs = 0;
@@ -1863,6 +1884,7 @@ export async function runAcpHarnessAttempt(params: {
                 if (text.trim()) {
                   preToolFallbackText = text;
                   text = "";
+                  heldNotice = null;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1925,7 +1947,8 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      const notice = heldNotice;
+      heldNotice = null;
       const body = notice?.[1] ?? "";
       const exhausted = notice?.[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
       const backend = AGY_BACKEND_ERROR.exec(body);
@@ -1948,13 +1971,10 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
       }
       if (exhausted) {
-        const message = `${params.label} generation failed. ${notice[2]}. Check earlier actions before resending with another model.`;
-        return {
-          retry: false,
-          error: backendReplayBlocked
-            ? new AgentHarnessPreflightError(message, { userMessage: message })
-            : new Error(message),
-        };
+        generationFailure = new Error(
+          `${params.label} generation failed. ${notice[2]}. Check earlier actions before resending with another model.`,
+        );
+        return { retry: false, error: generationFailure };
       }
       if (!backend) {
         return {
@@ -2235,6 +2255,12 @@ export async function runAcpHarnessAttempt(params: {
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
+  const canReplay =
+    !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked));
+  if (!canReplay && generationFailure && failure === generationFailure) {
+    const message = generationFailure.message;
+    failure = new AgentHarnessPreflightError(message, { userMessage: message });
+  }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -2274,11 +2300,7 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTargets: [],
     ...deliveredFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: {
-      hadPotentialSideEffects,
-      replaySafe:
-        !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked)),
-    },
+    replayMetadata: { hadPotentialSideEffects, replaySafe: canReplay },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

@@ -3618,13 +3618,13 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     executor +
     "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
 
-  async function streamNotice(text: string, split = false) {
+  async function streamNotice(text: string, splitBefore?: string) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
         await params.onPromptStarted?.({ authoritative: true });
         for (const chunk of text.split(/(?=\s)/)) {
-          if (split && chunk.startsWith("\n")) {
+          if (chunk === splitBefore) {
             await params.onEvent?.(usageUpdate(100));
           }
           await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: chunk });
@@ -3656,13 +3656,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
-  it("holds an exhaustion notice across a usage update", async () => {
-    const { result, onPartialReply } = await streamNotice(exhausted, true);
-    expect(result.terminal.kind).toBe("failed");
-    expect(result.replayMetadata?.replaySafe).toBe(true);
-    expect(onPartialReply).not.toHaveBeenCalled();
-    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  });
+  it.each(["\nOutput", " attempts", " executor"])(
+    "holds an exhaustion notice across a usage update before %j",
+    async (chunk) => {
+      const { result, onPartialReply } = await streamNotice(exhausted, chunk);
+      expect(result.terminal.kind).toBe("failed");
+      expect(result.replayMetadata?.replaySafe).toBe(true);
+      expect(onPartialReply).not.toHaveBeenCalled();
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a final coded notice independent of a preceding executor line", async () => {
     const { result } = await streamNotice(generation + "\n⚠ PERMISSION_DENIED (code 403): Denied.");
@@ -3681,8 +3684,11 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it("blocks replay after a host tool call without an ACP tool update", async () => {
     toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
-    const { result } = await streamNotice(exhausted);
-    expect(result.terminal.kind).toBe("failed");
+    const { result } = await streamNotice(exhausted, " attempts");
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { userMessage: expect.stringContaining("Output retries exhausted after 4 attempts") },
+    });
     expect(result.replayMetadata).toMatchObject({
       hadPotentialSideEffects: true,
       replaySafe: false,
