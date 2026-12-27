@@ -144,6 +144,8 @@ const enSettings = {
       voiceOff: "Off",
       voiceOn: "On",
       voiceModelUnset: "No voice model",
+      voiceModelCustom: "Custom model reference",
+      voiceModelPlaceholder: "provider/model, e.g. ollama/clowy-lora:latest",
       voiceModel: "Voice model",
       voiceModelHelp:
         "Model that rewrites the answer, for example a local persona model. Fails open: if it is unreachable or too slow, the original reply goes out.",

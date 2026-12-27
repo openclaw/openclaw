@@ -325,6 +325,11 @@ export function DefaultModels(props: DefaultModelsViewProps) {
       options: voiceOptions(),
       disabled: modelControlsDisabled() || saving(),
       title: title() || (voiceModel() ?? ""),
+      custom: {
+        label: t("agents.overview.voiceModelCustom"),
+        placeholder: t("agents.overview.voiceModelPlaceholder"),
+        commit: "change" as const,
+      },
       onChange: props.onVoiceModelChange,
     },
   });

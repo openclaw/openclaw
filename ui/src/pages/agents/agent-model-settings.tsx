@@ -258,6 +258,11 @@ export function AgentModelSettings(props: Props) {
             value: voiceModelValue() ?? "",
             options: voiceOptions(),
             title: voiceModelValue() || undefined,
+            custom: {
+              label: t("agents.overview.voiceModelCustom"),
+              placeholder: t("agents.overview.voiceModelPlaceholder"),
+              commit: "change" as const,
+            },
             onChange: (value) => props.onVoiceModelChange(id(), value || null),
           },
         }}
