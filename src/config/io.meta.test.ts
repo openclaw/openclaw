@@ -94,23 +94,30 @@ describe("config write metadata stamping", () => {
     ).toBe(expected);
   });
 
+  function withAgentIndex(agentId: string, meta: object, run: (env: NodeJS.ProcessEnv) => void) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
+    try {
+      const agentDir = path.join(stateDir, "agents", agentId, "agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      const db = new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite"));
+      db.exec("CREATE TABLE memory_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      db.prepare("INSERT INTO memory_index_meta VALUES ('memory_index_meta_v1', ?)").run(
+        JSON.stringify(meta),
+      );
+      db.close();
+      run({ OPENCLAW_STATE_DIR: stateDir });
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  }
+
   it.each([
     ["an OpenAI index", "openai", "text-embedding-3-small", undefined],
     ["a keyword-only index", "none", "fts-only", true],
   ] as const)(
     "treats an unstamped config with %s the same before and after its first save",
     (_name, provider, model, expected) => {
-      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
-      try {
-        const agentDir = path.join(stateDir, "agents", "main", "agent");
-        fs.mkdirSync(agentDir, { recursive: true });
-        const db = new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite"));
-        db.exec("CREATE TABLE memory_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-        db.prepare("INSERT INTO memory_index_meta VALUES ('memory_index_meta_v1', ?)").run(
-          JSON.stringify({ provider, model }),
-        );
-        db.close();
-        const env = { OPENCLAW_STATE_DIR: stateDir };
+      withAgentIndex("main", { provider, model }, (env) => {
         expect(usesImplicitMemoryEmbeddings({}, env)).toBe(expected === undefined);
         for (const previous of [{}, null]) {
           expect(
@@ -118,11 +125,22 @@ describe("config write metadata stamping", () => {
               ?.explicitMemoryProvider,
           ).toBe(expected);
         }
-      } finally {
-        fs.rmSync(stateDir, { recursive: true, force: true });
-      }
+      });
     },
   );
+
+  it("ignores an index built under another agent's provider choice", () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {}, work: { memory: { search: { provider: "openai" } } } } },
+    };
+    withAgentIndex("work", { provider: "openai", model: "text-embedding-3-small" }, (env) => {
+      expect(usesImplicitMemoryEmbeddings(config, env)).toBe(false);
+      expect(
+        stampConfigWriteMetadata(config, undefined, config, env).meta?.migrations
+          ?.explicitMemoryProvider,
+      ).toBe(true);
+    });
+  });
 
   it.each([
     { database: { engine: "postgres" as const } },

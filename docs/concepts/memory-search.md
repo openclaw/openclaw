@@ -13,7 +13,7 @@ The number of results is set with `maxResults` (an integer of at least 1). `max_
 
 ## Quick start
 
-Without a provider, memory search uses keywords only and sends nothing to an embedding provider. Configs written by earlier releases keep using OpenAI embeddings until you choose a provider. After you set one on a keyword-only index, memory search keeps answering by keyword while it builds the embeddings in the background. To use embeddings, set one:
+In a new config without a provider, memory search uses keywords only and sends nothing to an embedding provider. Existing installs keep using OpenAI embeddings until you choose a provider. After you set one on a keyword-only index, a running Gateway keeps answering by keyword while it builds the embeddings in the background; `openclaw memory search` without a Gateway builds them before it answers. To use embeddings, set one:
 
 ```json5
 {

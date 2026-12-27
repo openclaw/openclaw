@@ -33,9 +33,9 @@ modeling across sessions.
 
 ## Getting started
 
-With no embedding provider set, memory search is keyword-only and sends nothing
-to an embedding provider. Set a provider to add search by meaning. Configs written
-by earlier releases keep using OpenAI embeddings until you choose a provider.
+In a new config with no embedding provider set, memory search is keyword-only and
+sends nothing to an embedding provider. Set a provider to add search by meaning.
+Existing installs keep using OpenAI embeddings until you choose a provider.
 
 To set a provider explicitly:
 

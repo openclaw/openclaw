@@ -723,6 +723,7 @@ src/config/gateway-portal-ingress.ts
 src/config/gateway-public-origin.ts
 src/config/github-identity-profile-id.ts
 src/config/implicit-agent-roster.ts
+src/config/implicit-memory-embedding-era.ts
 src/config/implicit-primary-era.ts
 src/config/include-write-boundary.ts
 src/config/includes.ts
@@ -774,6 +775,7 @@ src/config/legacy.ts
 src/config/materialize.ts
 src/config/mcp-config-normalize.ts
 src/config/mcp-traceparent-origin.ts
+src/config/memory-embedding-index-evidence.ts
 src/config/merge-missing.ts
 src/config/merge-patch.ts
 src/config/model-config-vocabulary.ts
@@ -1382,6 +1384,7 @@ src/infra/sqlite-database-admission.ts
 src/infra/sqlite-database-generation.ts
 src/infra/sqlite-error-diagnostics.ts
 src/infra/sqlite-existing-database.ts
+src/infra/sqlite-existing-readonly.ts
 src/infra/sqlite-file-copy.ts
 src/infra/sqlite-file-generation-worker.ts
 src/infra/sqlite-file-generation.ts
