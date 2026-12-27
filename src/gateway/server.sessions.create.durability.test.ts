@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -29,12 +30,14 @@ import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
 import type { StartChatDispatchParams } from "./server-methods/chat-send-agent-dispatch.types.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
 import {
   chatSendOwner,
   dashboardTitleScheduleMocks,
   setupSessionCreateTestHarness,
 } from "./server.sessions.create.test-support.js";
 import { rpcReq } from "./test-helpers.js";
+import { sessionHookMocks } from "./test/server-sessions.test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
@@ -535,3 +538,324 @@ test("dispatches the original bytes of a committed initial input", async () => {
     ws.close();
   }
 });
+
+test("recovers a create after the original connection closes during profile preparation", async ({
+  signal,
+}) => {
+  dashboardTitleScheduleMocks.schedule.mockImplementation(() => {});
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  const params = {
+    agentId: "main",
+    idempotencyKey: "reconnect-once",
+    message: "Synthetic reconnect request",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const access = await import("./server-methods/users-model-account-access.js");
+  const profiles = await import("../state/user-channel-identity-operations.js");
+  const prepare = access.prepareSessionModelAccountAccess;
+  const read = profiles.prepareUserProfileRolePolicyAuthority;
+  vi.spyOn(access, "prepareSessionModelAccountAccess").mockImplementationOnce(
+    async (options, model) => {
+      const connection = expectDefined(options.client?.connectionSignal, "connected client");
+      connection.addEventListener("abort", () => closed.resolve(), { once: true });
+      vi.spyOn(profiles, "prepareUserProfileRolePolicyAuthority").mockImplementationOnce(
+        async (...args) => {
+          const identity = await read(...args);
+          entered.resolve();
+          await resume.promise;
+          return identity;
+        },
+      );
+      return prepare(options, model);
+    },
+  );
+  const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof ws | undefined;
+  let keys: string[] = [];
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((r) => {
+        throw new Error(`missed profile gate ${r?.ok} ${r?.error?.code}`);
+      }),
+    ]);
+    ws.close();
+    await closed.promise;
+    const retry = await openClient();
+    next = retry.ws;
+    const send = () =>
+      rpcReq<{ key: string; sessionId: string; runStarted: boolean }>(
+        retry.ws,
+        "sessions.create",
+        params,
+        signal,
+      );
+    const both = Promise.all([send(), send()]);
+    const conflict = await rpcReq(
+      retry.ws,
+      "sessions.create",
+      { ...params, message: "Different intent" },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    const reduced = await openClient({ scopes: ["operator.write"] });
+    const downgraded = await rpcReq(reduced.ws, "sessions.create", params, signal);
+    reduced.ws.close();
+    expect(downgraded.error?.code).toBe("FORBIDDEN");
+    resume.resolve();
+    const replies = await both;
+    keys = [...new Set(replies.flatMap((r) => (r.payload?.key ? [r.payload.key] : [])))];
+    const rows = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(retry.ws, "sessions.list", {}),
+    );
+    const created = rows.sessions.filter((s) => s.key.includes(":dashboard:"));
+    let messages = 0;
+    for (const { key: sessionKey } of created) {
+      const target = { agentId: "main", storePath, sessionKey };
+      const { sessionId } = expectDefined(loadSessionEntry(target), "persisted session");
+      messages += (await matchingTranscript({ ...target, sessionId }, params.message)).length;
+    }
+    expect(replies.map((r) => r.ok)).toEqual([true, true]);
+    expect(keys).toHaveLength(1);
+    expect(created).toHaveLength(1);
+    expect(messages).toBe(1);
+    expect(dispatch.start).toHaveBeenCalledOnce();
+    expect((await rpcReq(next, "chat.history", { sessionKey: keys[0] })).ok).toBe(true);
+  } finally {
+    resume.resolve();
+    ws.close();
+    next?.close();
+    if (keys.length) {
+      await drainDispatches(storePath, keys);
+    }
+  }
+});
+
+test.for([
+  { stage: "worktree validation", worktreeBaseRef: undefined },
+  { stage: "local base lookup", worktreeBaseRef: "feature" },
+])(
+  "recovers a create after the original connection closes during $stage",
+  async ({ worktreeBaseRef }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "validate-once");
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `validate-${worktreeBaseRef ?? "checkout"}`,
+      worktree: true,
+      worktreeBaseRef,
+      worktreeName: "validate-once",
+    };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const git = await import("../agents/worktrees/git.js");
+    const { insideGitCheckout, runGit } = git;
+    if (worktreeBaseRef) {
+      await git.requireGit(repo, ["branch", worktreeBaseRef]);
+      vi.spyOn(git, "runGit").mockImplementation(async (...args) => {
+        const result = await runGit(...args);
+        if (args[1].includes(`${worktreeBaseRef}^{commit}`)) {
+          entered.resolve();
+          await resume.promise;
+        }
+        return result;
+      });
+    } else {
+      vi.spyOn(git, "insideGitCheckout").mockImplementationOnce(async (start) => {
+        const inside = await insideGitCheckout(start);
+        entered.resolve();
+        await resume.promise;
+        return inside;
+      });
+    }
+    const { ws } = await openClient();
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        first.then((reply) => {
+          throw new Error(`missed worktree validation: ${JSON.stringify(reply?.error)}`);
+        }),
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      next = (await openClient()).ws;
+      const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      resume.resolve();
+
+      const { key } = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+      expect(created.map((session) => session.key)).toEqual([key]);
+    } finally {
+      resume.resolve();
+      await first;
+      ws.close();
+      next?.close();
+    }
+  },
+);
+
+test("recovers a create after the original connection closes when no parent hook runs", async ({
+  signal,
+}) => {
+  const fixture = await inputFixture("agent:main:hook-parent");
+  await fixture.create();
+  sessionHookMocks.hasInternalHookListeners.mockReturnValue(false);
+  const params = {
+    agentId: "main",
+    parentSessionKey: fixture.key,
+    emitCommandHooks: true,
+    idempotencyKey: "hook-once",
+  };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const targets = await import("./session-create-target.js");
+  const read = targets.readSessionCreateTarget;
+  vi.spyOn(targets, "readSessionCreateTarget").mockImplementationOnce(async (...args) => {
+    const target = await read(...args);
+    entered.resolve();
+    await resume.promise;
+    return target;
+  });
+  const first = rpcReq(fixture.ws, "sessions.create", params, signal).catch(() => undefined);
+  let next: typeof fixture.ws | undefined;
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then((reply) => {
+        throw new Error(`missed target read: ${JSON.stringify(reply?.error)}`);
+      }),
+    ]);
+    const closed = once(fixture.ws, "close");
+    fixture.ws.close();
+    await closed;
+    next = (await openClient()).ws;
+    const retry = accepted(rpcReq<{ key: string }>(next, "sessions.create", params, signal));
+    const conflict = await rpcReq(
+      next,
+      "sessions.create",
+      { ...params, emitCommandHooks: false },
+      signal,
+    );
+    expect(conflict.error?.code).toBe("INVALID_REQUEST");
+    resume.resolve();
+
+    const { key } = await retry;
+    const { sessions } = await accepted(
+      rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+    );
+    const created = sessions.filter((session) => session.key.includes(":dashboard:"));
+    expect(created.map((session) => session.key)).toEqual([key]);
+  } finally {
+    resume.resolve();
+    await first;
+    fixture.ws.close();
+    next?.close();
+  }
+});
+
+test.for([
+  { outcome: "succeeds", exitCode: 0, retryAfterFailure: false },
+  { outcome: "fails", exitCode: 1, retryAfterFailure: false },
+  { outcome: "has already failed", exitCode: 1, retryAfterFailure: true },
+])(
+  "does not repeat worktree setup that $outcome after the original connection closes",
+  async ({ outcome, exitCode, retryAfterFailure }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "setup-once");
+    const runs = path.join(dir, "setup-runs");
+    const release = path.join(dir, "setup-release");
+    const setup = path.join(repo, ".openclaw", "worktree-setup.sh");
+    await fs.mkdir(path.dirname(setup));
+    await fs.writeFile(
+      setup,
+      `#!/bin/sh\necho run >> "${runs}"\nwhile [ ! -e "${release}" ]; do sleep 0.05; done\nexit ${exitCode}\n`,
+      { mode: 0o755 },
+    );
+    const connection = {
+      client: { id: "cli", version: "1.0.0", platform: "test", mode: "cli" },
+      scopes: ["operator.admin"],
+    } satisfies Parameters<typeof openClient>[0];
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `setup-${outcome}`,
+      worktree: true,
+      worktreeName: "setup-once",
+    };
+    const service = await import("./session-create-service.js");
+    const create = service.createGatewaySession;
+    const settled = Promise.withResolvers<void>();
+    vi.spyOn(service, "createGatewaySession").mockImplementationOnce(async (request) => {
+      try {
+        return await create(request);
+      } finally {
+        settled.resolve();
+      }
+    });
+    const { ws } = await openClient(connection);
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
+    try {
+      await Promise.race([
+        vi.waitFor(async () => expect(await fs.readFile(runs, "utf8")).toBe("run\n"), 20_000),
+        first.then((reply) => {
+          throw new Error(`setup did not start: ${JSON.stringify(reply?.error)}`);
+        }),
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      if (retryAfterFailure) {
+        await fs.writeFile(release, "");
+        await settled.promise;
+      }
+      next = (await openClient(connection)).ws;
+      const retry = rpcReq<{ key: string }>(next, "sessions.create", params, signal);
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      await fs.writeFile(release, "");
+
+      const reply = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter(({ key }) => key.includes(":dashboard:"));
+      expect(await fs.readFile(runs, "utf8")).toBe("run\n");
+      if (exitCode === 0) {
+        expect(reply).toMatchObject({ ok: true, payload: { key: expect.any(String) } });
+        expect(created.map(({ key }) => key)).toEqual([reply.payload?.key]);
+      } else {
+        expect(reply.ok).toBe(false);
+        expect(reply.error?.message).toContain("worktree setup failed");
+        expect(created).toEqual([]);
+      }
+    } finally {
+      await fs.writeFile(release, "");
+      await first;
+      ws.close();
+      next?.close();
+    }
+  },
+);

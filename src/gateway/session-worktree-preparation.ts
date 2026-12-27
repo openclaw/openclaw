@@ -128,6 +128,7 @@ export async function prepareSessionWorktree(params: {
   runSetupScript: boolean;
   signal?: AbortSignal;
   commitGuard?: () => void;
+  markEffects?: () => void;
   withSource?: WorktreeSourceStage;
   waitBudget?: WorktreeWaitBudget;
   acceptedSource?: AcceptedWorktreeSource;
@@ -333,6 +334,7 @@ export async function prepareSessionWorktree(params: {
           }
         : {}),
     };
+    params.markEffects?.();
     const {
       record: worktree,
       materialized,
@@ -469,6 +471,7 @@ export async function prepareSessionWorktreeCreation(params: {
   runSetupScript: boolean;
   signal?: AbortSignal;
   commitGuard: () => void;
+  markEffects?: () => void;
   onTitleError: (error: unknown) => void;
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
@@ -538,6 +541,7 @@ export async function prepareSessionWorktreeCreation(params: {
           branchPrefix: cfg.repositoryBranchPrefix,
           runSetupScript: repository.runSetupScript && params.runSetupScript,
           assertCurrent,
+          markEffects: params.markEffects,
         },
       )(lifecycleTarget);
     }
@@ -557,6 +561,7 @@ export async function prepareSessionWorktreeCreation(params: {
         ),
       );
     }
+    params.markEffects?.();
     const workspace = repository.diskAuthority
       ? await params.repositoryMutations!.fork({
           ...options,
@@ -654,8 +659,12 @@ export async function prepareSessionWorktreeCreation(params: {
     };
   }
   // Empty creates have no persisted generation until the lifecycle owner commits.
+  const needsTitle = !name && !params.label && lifecycleTarget.titleModelSelection !== null;
+  if (needsTitle && lifecycleTarget.entry) {
+    params.markEffects?.();
+  }
   const title =
-    !name && !params.label && lifecycleTarget.entry && lifecycleTarget.titleModelSelection !== null
+    needsTitle && lifecycleTarget.entry
       ? await generateWorktreeSessionTitle({
           cfg,
           agentId: lifecycleTarget.agentId,
@@ -686,6 +695,7 @@ export async function prepareSessionWorktreeCreation(params: {
     runSetupScript: params.runSetupScript,
     signal,
     commitGuard,
+    markEffects: params.markEffects,
     withSource,
     waitBudget,
     withRollback: inheritedSource?.withRollback,

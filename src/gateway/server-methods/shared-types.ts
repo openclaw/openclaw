@@ -593,6 +593,7 @@ export type GatewayRequestHandlerOptions = Omit<
     resolveOnly?: true;
   }) => Promise<void>;
   sessionCreationOperation?: import("../../config/sessions/session-creation-operation.js").SessionCreationOperation;
+  markSessionCreateEffects?: () => void;
   /** Synchronously consume current chat.send authority without starting a turn. */
   withSessionTurnAuthority?: <T>(
     target: { sessionKey: string; agentId?: string; sessionId: string },

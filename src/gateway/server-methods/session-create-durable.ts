@@ -235,9 +235,9 @@ function durableSessionCreate(
 /** Even the warm cache must prove current caller and original session incarnation. */
 async function replayDurableSessionCreate(
   request: GatewayRequestHandlerOptions,
-  cached: GatewayInflightResult,
+  cached: GatewayInflightResult | undefined,
   publication: ReplayPublication,
-) {
+): Promise<GatewayInflightResult | undefined> {
   const prepared = await prepareCreation(request);
   if (prepared && "error" in prepared) {
     return { ok: false, error: prepared.error };
@@ -246,12 +246,14 @@ async function replayDurableSessionCreate(
     readGatewayRequestMutationAuthority(request).assertCurrent();
     return cached;
   }
-  return (
-    (await replayCreation(request, prepared, publication, cached)) ?? {
-      ok: false,
-      error: errorShape(ErrorCodes.UNAVAILABLE, "Session creation receipt expired; start again."),
-    }
-  );
+  const replayed = await replayCreation(request, prepared, publication, cached);
+  if (replayed || !cached?.ok) {
+    return replayed;
+  }
+  return {
+    ok: false,
+    error: errorShape(ErrorCodes.UNAVAILABLE, "Session creation receipt expired; start again."),
+  };
 }
 
 export function idempotentDurableSessionCreate(

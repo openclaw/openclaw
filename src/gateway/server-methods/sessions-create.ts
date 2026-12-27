@@ -28,7 +28,6 @@ import { projectRequesterForClient } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
-import { resolveSessionCreateCatalogSelectionError } from "../session-create-model-selection.js";
 import { createGatewaySession } from "../session-create-service.js";
 import type { PreparedGatewaySessionLifecycle } from "../session-create-service.types.js";
 import {
@@ -38,10 +37,7 @@ import {
 } from "../session-creation-provenance.js";
 import { prepareSessionDeviceFolder } from "../session-device-folder.js";
 import { prepareSessionRepositoryWorkspace } from "../session-repository-preparation.js";
-import {
-  resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
-  resolveSessionCreateAgentId,
-} from "../session-request-agent.js";
+import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { prepareSessionWorktreeCreation } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -50,20 +46,17 @@ import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
 import { scheduleCreatedDashboardSessionTitle } from "./chat-send-background.js";
 import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
-import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
 import { idempotentDurableSessionCreate } from "./session-create-durable.js";
 import {
   dispatchSessionCreateInitialTurn,
-  resolveSessionCreateInitialTurn,
   validateSessionCreateInitialMentions,
   isFreshChatSendStarted,
 } from "./session-create-initial-turn.js";
 import {
   normalizeSessionProjectGitUrl,
   resolveRequestedSessionProject,
-  resolveSessionRepositoryCreation,
   validateSessionProjectPreparation,
   validateSessionWorktreeSelection,
 } from "./session-create-project.js";
@@ -85,6 +78,7 @@ import {
   rollBackUnstartedSpawnChild,
   validateSessionCreateSpawnRequest,
 } from "./session-create-spawn.js";
+import { resolveSessionCreateTarget } from "./session-create-target.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { sessionLog } from "./sessions-shared.js";
@@ -224,52 +218,19 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       },
     };
     void operatorCapture.preparation.catch(() => {});
-    const catalogId = normalizeOptionalString(p.catalogId);
-    const catalogError = resolveSessionCreateCatalogSelectionError(p);
-    if (catalogError) {
-      respond(false, undefined, catalogError);
+    const target = resolveSessionCreateTarget(cfg, p, parentSessionKey, respond);
+    if (!target) {
       return;
     }
-    const explicitlyRequestedKey = normalizeOptionalString(p.key);
-    const explicitlyRequestedAgent = resolveSessionCreateAgentId(cfg, {
-      key: explicitlyRequestedKey,
-      agentId: p.agentId,
-      parentSessionKey,
-    });
-    if (!explicitlyRequestedAgent.ok) {
-      respond(false, undefined, explicitlyRequestedAgent.error);
-      return;
-    }
-    const catalogTarget = catalogId
-      ? resolveRegisteredCatalogCreateTarget(catalogId, explicitlyRequestedAgent.agentId, cfg)
-      : undefined;
-    if (catalogTarget && !catalogTarget.ok) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          catalogTarget.unknownCatalog ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
-          catalogTarget.message,
-        ),
-      );
-      return;
-    }
-    const initialTurn = resolveSessionCreateInitialTurn(p);
-    if (!initialTurn) {
-      respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        "sessions.create attachments require usable content",
-      );
-      return;
-    }
+    const {
+      catalogId,
+      explicitlyRequestedKey,
+      explicitlyRequestedAgent,
+      catalogTarget,
+      initialTurn,
+      repository,
+    } = target;
     const { attachments, hasInitialTurn, message } = initialTurn;
-    const repositoryCreation = resolveSessionRepositoryCreation(p, hasInitialTurn);
-    if (!repositoryCreation.ok) {
-      respond(false, undefined, repositoryCreation.error);
-      return;
-    }
-    const repository = repositoryCreation.value;
     let sessionKey = explicitlyRequestedKey;
     const initialRunId = randomUUID();
     if (p.mentions?.length) {
@@ -411,6 +372,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         branchPrefix: cfg.repositoryBranchPrefix,
         runSetupScript: !requiredProfile && clientScopes.includes(ADMIN_SCOPE),
         assertCurrent: commitGuard,
+        markEffects: options.markSessionCreateEffects,
       });
     }
     if (p.worktree === true) {
@@ -475,6 +437,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           runSetupScript: !requiredProfile && clientScopes.includes(ADMIN_SCOPE),
           signal,
           commitGuard,
+          markEffects: options.markSessionCreateEffects,
           onTitleError: (error) =>
             sessionLog.warn(`worktree title failed: ${formatErrorMessage(error)}`),
           onTitleStateChanged: () =>
@@ -541,6 +504,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
+      markEffects: options.markSessionCreateEffects,
       onLifecycleCleanupError: (error) =>
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,

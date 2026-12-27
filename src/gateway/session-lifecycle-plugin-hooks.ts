@@ -163,6 +163,7 @@ export async function emitGatewayBeforeResetPluginHook(params: {
   storePath: string;
   entry?: SessionEntry;
   reason: "new" | "reset";
+  beforeRun?: () => void;
 }): Promise<void> {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("before_reset")) {
@@ -186,6 +187,7 @@ export async function emitGatewayBeforeResetPluginHook(params: {
       storePath: params.storePath,
     }));
 
+  params.beforeRun?.();
   void hookRunner
     .runBeforeReset(
       {
