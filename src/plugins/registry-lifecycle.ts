@@ -524,7 +524,12 @@ export function capturePluginToolInvocation(
 export function capturePluginLifecycleAuthority(
   registryView: PluginRegistry,
   record?: PluginRecord,
-  options?: { scopedRuntime?: boolean; registration?: boolean; admittedRuntime?: boolean },
+  options?: {
+    scopedRuntime?: boolean;
+    registration?: boolean;
+    admittedRuntime?: boolean;
+    currentRegistry?: boolean;
+  },
 ): (() => boolean) | undefined {
   const registry = getPluginRegistryResourceOwner(registryView);
   if (record && borrowedRecords.get(registry)?.has(record)) {
@@ -548,6 +553,9 @@ export function capturePluginLifecycleAuthority(
         ((options?.admittedRuntime === true &&
           owner.registry.plugins.includes(record) &&
           owner.instance?.hasActiveCall === true) ||
+          (options?.currentRegistry === true &&
+            registryEpochs.get(owner.registry)?.epoch !== undefined &&
+            owner.registry.plugins.includes(record)) ||
           isPluginRecordActive(registry, record) ||
           (isPluginRegistryPreparing(registry) && registry.plugins.includes(record)) ||
           (registration?.registry === registry &&
@@ -556,6 +564,7 @@ export function capturePluginLifecycleAuthority(
             owner.instance?.hasActiveCall === true) ||
           (options?.scopedRuntime === true &&
             registryEpochs.get(owner.registry)?.epoch === undefined &&
+            (options.currentRegistry !== true || !activatedRegistries.has(owner.registry)) &&
             !retiredRegistries.has(owner.registry) &&
             owner.registry.plugins.includes(record)))
       );

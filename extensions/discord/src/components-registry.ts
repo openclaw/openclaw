@@ -80,13 +80,21 @@ function openPersistentRegistryStore<T extends { id: string }>(
   cached: DiscordRegistryStore<T> | undefined,
   namespace: string,
 ): DiscordRegistryStore<T> | undefined {
-  if (discordComponentRegistryState.persistentRegistryDisabled) {
+  const runtime = getOptionalDiscordRuntime() ?? undefined;
+  const state = discordComponentRegistryState;
+  const sameRuntime = state.persistentRuntime === runtime;
+  if (!sameRuntime) {
+    state.persistentRuntime = runtime;
+    state.persistentComponentStore = undefined;
+    state.persistentModalStore = undefined;
+    state.persistentRegistryDisabled = false;
+  }
+  if (state.persistentRegistryDisabled) {
     return undefined;
   }
-  if (cached) {
+  if (sameRuntime && cached) {
     return cached;
   }
-  const runtime = getOptionalDiscordRuntime();
   if (!runtime) {
     return undefined;
   }

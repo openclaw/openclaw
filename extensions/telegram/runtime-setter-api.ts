@@ -1,1 +1,1 @@
-export { setTelegramRuntime } from "./src/runtime.js";
+export { setTelegramBackgroundContext, setTelegramRuntime } from "./src/runtime.js";

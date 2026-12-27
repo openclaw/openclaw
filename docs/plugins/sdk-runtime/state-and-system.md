@@ -303,7 +303,7 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
 
     `openChannelIngressDrain(...)` processes that queue (or creates one). It handles stale-claim recovery, one claim at a time per lane, completion, retry and dead-letter, optional pre-adoption supersede, and a claim-to-adoption stall timeout. Connect it to reply generation with `turnAdoptionLifecycle` (via `bindIngressLifecycleToReplyOptions` from `plugin-sdk/channel-outbound`). Your channel plugin handles enqueueing, lane keys, non-retryable classification, and supersede authorization.
 
-    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin. Each handle is bound to the calling plugin's namespace. Hook agent turns and Gateway scope elevation need a trusted plugin; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
+    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin. Each handle is bound to the calling plugin's namespace. When OpenClaw replaces a plugin, the old copy's store openers and handles refuse new work, including work still waiting to start. Work that was already running finishes, and the replacement's later writes win. Hook agent turns and Gateway scope elevation need a trusted plugin; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
 
   </Accordion>
 </AccordionGroup>

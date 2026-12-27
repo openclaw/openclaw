@@ -363,6 +363,9 @@ class StateReadTransport {
             }
             authority.assertCurrent();
           }
+          if (readCommand.type !== "admit") {
+            authority.admitRead?.();
+          }
           return request;
         } catch (error) {
           releaseAdmission?.();

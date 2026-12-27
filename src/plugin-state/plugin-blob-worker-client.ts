@@ -20,14 +20,16 @@ import {
 } from "./plugin-blob-worker-contract.js";
 
 type Scope = Pick<SqliteWorkerStore<PluginBlobWorkerOperations>, "execute">;
+type Host = { env?: NodeJS.ProcessEnv; admit?: () => void };
 type Input<Key extends keyof PluginBlobWorkerOperations> =
-  PluginBlobWorkerOperations[Key]["input"] & { env?: NodeJS.ProcessEnv };
+  PluginBlobWorkerOperations[Key]["input"] & Host;
 
 async function execute<Key extends keyof PluginBlobWorkerOperations>(
-  env: NodeJS.ProcessEnv | undefined,
+  { env, admit }: Host,
   command: { type: Key; input: PluginBlobWorkerOperations[Key]["input"] },
   prepare?: () => SqliteWorkerInputPreparation,
 ): Promise<PluginBlobWorkerOperations[Key]["output"]> {
+  admit?.();
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const description = pluginBlobWorkerOperations[command.type];
   let dispatched = false;
@@ -40,6 +42,7 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
     return await runOpenClawStateWorkerOperation(
       context,
       async (scope: Scope) => {
+        admit?.();
         dispatched = true;
         return await (preparation
           ? preparation.handoff(() => scope.execute<Key>(command))
@@ -80,8 +83,8 @@ function captureRegistrationInput(
 }
 
 export function registerPluginBlobInWorker(params: Input<"pluginBlob.register">): Promise<void> {
-  const { env, ...input } = params;
-  return execute(env, { type: "pluginBlob.register", input }, () =>
+  const { env, admit, ...input } = params;
+  return execute({ env, admit }, { type: "pluginBlob.register", input }, () =>
     captureRegistrationInput("pluginBlob.register", input),
   );
 }
@@ -89,22 +92,22 @@ export function registerPluginBlobInWorker(params: Input<"pluginBlob.register">)
 export function registerPluginBlobIfAbsentInWorker(
   params: Input<"pluginBlob.registerIfAbsent">,
 ): Promise<PluginBlobRegistrationReceipt | undefined> {
-  const { env, ...input } = params;
-  return execute(env, { type: "pluginBlob.registerIfAbsent", input }, () =>
+  const { env, admit, ...input } = params;
+  return execute({ env, admit }, { type: "pluginBlob.registerIfAbsent", input }, () =>
     captureRegistrationInput("pluginBlob.registerIfAbsent", input),
   );
 }
 
 export function deletePluginBlobInWorker(params: Input<"pluginBlob.delete">): Promise<boolean> {
-  const { env, ...input } = params;
-  return execute(env, { type: "pluginBlob.delete", input });
+  const { env, admit, ...input } = params;
+  return execute({ env, admit }, { type: "pluginBlob.delete", input });
 }
 
 export async function deleteExpiredPluginBlobKeyInWorker<TMetadata>(
   params: Input<"pluginBlob.deleteExpiredKey">,
 ): Promise<PluginBlobEntryInfo<TMetadata> | undefined> {
-  const { env, ...input } = params;
-  const entry = await execute(env, { type: "pluginBlob.deleteExpiredKey", input });
+  const { env, admit, ...input } = params;
+  const entry = await execute({ env, admit }, { type: "pluginBlob.deleteExpiredKey", input });
   // SAFETY: The plugin namespace owns the metadata type; its kernel validates stored JSON.
   return entry as PluginBlobEntryInfo<TMetadata> | undefined;
 }
@@ -112,21 +115,23 @@ export async function deleteExpiredPluginBlobKeyInWorker<TMetadata>(
 export async function deleteExpiredPluginBlobsInWorker<TMetadata>(
   params: Input<"pluginBlob.deleteExpired">,
 ): Promise<PluginBlobEntryInfo<TMetadata>[]> {
-  const { env, ...input } = params;
-  const entries = await execute(env, { type: "pluginBlob.deleteExpired", input });
+  const { env, admit, ...input } = params;
+  const entries = await execute({ env, admit }, { type: "pluginBlob.deleteExpired", input });
   // SAFETY: The plugin namespace owns the metadata type; its kernel validates stored JSON.
   return entries as PluginBlobEntryInfo<TMetadata>[];
 }
 
 export function clearPluginBlobsInWorker(params: Input<"pluginBlob.clear">): Promise<void> {
-  const { env, ...input } = params;
-  return execute(env, { type: "pluginBlob.clear", input });
+  const { env, admit, ...input } = params;
+  return execute({ env, admit }, { type: "pluginBlob.clear", input });
 }
 
-function readPluginBlob(command: PluginBlobReadCommand, env?: NodeJS.ProcessEnv) {
+function readPluginBlob(command: PluginBlobReadCommand, { env, admit }: Host) {
+  admit?.();
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const operation = command.type === "pluginBlob.lookup" ? "lookup" : "entries";
   return executeExistingOpenClawStateRead({ path: databasePath, env }, command, {
+    admitRead: admit,
     mapError: (error, phase) =>
       wrapPluginBlobError(
         error,
@@ -148,9 +153,10 @@ export async function lookupPluginBlobInWorker<TMetadata>(params: {
   namespace: string;
   key: string;
   env?: NodeJS.ProcessEnv;
+  admit?: () => void;
 }): Promise<PluginBlobEntry<TMetadata> | undefined> {
-  const { env, ...input } = params;
-  const reply = await readPluginBlob({ type: "pluginBlob.lookup", input }, env);
+  const { env, admit, ...input } = params;
+  const reply = await readPluginBlob({ type: "pluginBlob.lookup", input }, { env, admit });
   if (reply === undefined) {
     return undefined;
   }
@@ -165,9 +171,10 @@ export async function listPluginBlobsInWorker<TMetadata>(params: {
   pluginId: string;
   namespace: string;
   env?: NodeJS.ProcessEnv;
+  admit?: () => void;
 }): Promise<PluginBlobEntryInfo<TMetadata>[]> {
-  const { env, ...input } = params;
-  const reply = await readPluginBlob({ type: "pluginBlob.entries", input }, env);
+  const { env, admit, ...input } = params;
+  const reply = await readPluginBlob({ type: "pluginBlob.entries", input }, { env, admit });
   if (reply === undefined) {
     return [];
   }

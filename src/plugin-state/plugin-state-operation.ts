@@ -182,6 +182,11 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
     }
     authority?.assertCurrent();
   };
+  const admit = () => {
+    for (const binding of allBindings) {
+      binding.admit?.();
+    }
+  };
   const select = (indices: readonly number[]) =>
     [...new Set(indices)].map((index) => {
       const binding = Number.isSafeInteger(index) ? bindings[index] : undefined;
@@ -246,6 +251,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         const result = await executePluginStateOperationInWorker(
           {
             context,
+            admit,
             assertActive,
             sessionEntryCurrent,
             ...handler,

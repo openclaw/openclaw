@@ -36,11 +36,13 @@ export function createSyncKeyedStoreForPluginId<T>(
   options: OpenKeyedStoreOptions,
   warn = true,
   warningPluginId?: string,
+  assertActive?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
+  assertActive?.();
   requireBoundedOptions(options);
   return createSyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    undefined,
+    assertActive,
     warn ? "PluginStateSyncKeyedStore" : undefined,
     warningPluginId,
   );
@@ -56,6 +58,7 @@ export function createSyncKeyedStore<T>(
   const scope = { pluginId, namespace, env };
   const writeScope = { ...scope, maxEntries, overflowPolicy };
   const warnLegacyUse = (method: string, replacement = `openKeyedStoreV2().${method}()`) => {
+    assertActive?.();
     if (legacyContract) {
       warnPluginSdkDeprecation({
         pluginId: warningPluginId,
@@ -87,7 +90,6 @@ export function createSyncKeyedStore<T>(
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     update(key, updateValue, opts) {
       warnLegacyUse("update", "openKeyedStoreV2().observe() and compareAndApply()");
-      assertActive?.();
       if (isRetainedPluginStateNamespace(namespace) && opts?.ttlMs !== undefined) {
         throw invalidInput("Retained plugin state does not accept a TTL.");
       }
@@ -108,7 +110,6 @@ export function createSyncKeyedStore<T>(
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     deleteIf(key, predicate) {
       warnLegacyUse("deleteIf", "openKeyedStoreV2().observe() and compareAndApply()");
-      assertActive?.();
       return pluginStateDeleteIf({
         ...scope,
         key: validateKey(key, "delete"),
