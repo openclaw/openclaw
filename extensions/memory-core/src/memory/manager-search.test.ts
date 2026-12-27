@@ -98,20 +98,22 @@ itWithTrigramFts("finds a note with two short words behind partial matches", asy
     ["private-b", "Private appointment"],
     ["decision", "EU and UK customs paperwork goes to Morgan."],
   ]);
-  const hits = await search("EU UK VAT", 2);
-  expect(hits).toHaveLength(2);
-  expect(hits[0]).toBe("decision");
+  for (const query of ["EU UK VAT", "EU VAT"]) {
+    const hits = await search(query, 2);
+    expect(hits).toHaveLength(2);
+    expect(hits[0]).toBe("decision");
+  }
 });
 
 itWithTrigramFts("keeps notes with only short stop words behind indexed matches", async () => {
   const search = insertTrigramNotes(createKeywordSearch("trigram").db, [
     ["fix-a", "The fix was documented in the maintenance log."],
     ["fix-b", "The fix was documented in the maintenance log."],
-    ["filler-a", "I do it. Neutral."],
-    ["filler-b", "I do it. Neutral."],
+    ["filler-a", "I do it. Ukulele."],
+    ["filler-b", "I do it. Ukulele."],
   ]);
   expect((await search("how do I fix it", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
-  expect((await search("how do I fix it EU", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
+  expect((await search("how do I fix it UK", 2)).toSorted()).toEqual(["fix-a", "fix-b"]);
 });
 
 itWithTrigramFts.each([

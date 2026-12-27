@@ -470,7 +470,10 @@ export async function searchKeyword(
     params.boostFallbackRanking === true &&
     plan.matchQuery !== null &&
     plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
-  const isStopTerm = (term: string) => isQueryStopWordToken(term.normalize("NFC").toLowerCase());
+  const isStopTerm = (term: string) => {
+    const word = term.normalize("NFC");
+    return !/^\p{Lu}{2,}$/u.test(word) && isQueryStopWordToken(word.toLowerCase());
+  };
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const matchesOneShortWord =
     params.ftsTokenizer === "trigram" &&
