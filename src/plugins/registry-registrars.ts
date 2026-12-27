@@ -703,7 +703,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
         ? { requiresToolAuthority: true }
         : {}),
-      ...(hookName === "session_end" && conversationAccessAllowed
+      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
         : {}),
       source: record.source,

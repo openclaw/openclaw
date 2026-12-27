@@ -128,10 +128,9 @@ reload mode, hook policy changes hot-reload the existing plugin runtime.
   `before_agent_reply`, `llm_input`, `llm_output`, `before_agent_finalize`,
   `agent_end`, `before_agent_run`, and `before_channel_ingress`. Bundled plugins are allowed unless this
   option is explicitly `false`.
-- `session_end` remains available as a metadata-only lifecycle hook without
-  that grant. Its bounded `ctx.endedTranscript` reader is available only when
-  the effective conversation-access policy allows it; see the
-  [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
+- `session_end`, `before_compaction`, and `before_reset` work without that grant,
+  but `session_end`'s `ctx.endedTranscript` reader and the `messages` field of the
+  other two need it; see the [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
 - `allowPromptModification: false` blocks `agent_turn_prepare`,
   `before_prompt_build`, `heartbeat_prompt_contribution`, and durable next-turn
   injections. It defaults to allowed, but does not grant conversation access.

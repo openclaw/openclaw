@@ -39,6 +39,37 @@ describe("session hook runner methods", () => {
     return context;
   }
 
+  it("projects compaction and reset messages per conversation grant", async () => {
+    const admitted = vi.fn();
+    const metadataOnly = vi.fn();
+    const { runner } = createHookRunnerWithRegistry(
+      ["before_compaction", "before_reset"].flatMap((hookName) => [
+        {
+          hookName,
+          pluginId: "reader",
+          handler: admitted,
+          conversationAccessAllowed: true as const,
+        },
+        { hookName, pluginId: "observer", handler: metadataOnly },
+      ]),
+    );
+    const messages = [{ role: "user", content: "synthetic" }];
+    await runner.runBeforeCompaction({ messageCount: 1, tokenCount: 7, messages }, {});
+    await runner.runBeforeReset({ reason: "new", messages }, {});
+    expect(admitted.mock.calls.map(([projectedEvent]) => projectedEvent)).toStrictEqual([
+      { messageCount: 1, tokenCount: 7, messages },
+      { reason: "new", messages },
+    ]);
+    expect(metadataOnly.mock.calls.map(([projectedEvent]) => projectedEvent)).toStrictEqual([
+      { messageCount: 1, tokenCount: 7 },
+      { reason: "new" },
+    ]);
+    for (const [index, [projectedEvent, context]] of admitted.mock.calls.entries()) {
+      expect(projectedEvent).not.toBe(metadataOnly.mock.calls[index]?.[0]);
+      expect(context).not.toBe(metadataOnly.mock.calls[index]?.[1]);
+    }
+  });
+
   it("scopes ended transcript access to an admitted session_end handler", async () => {
     let retained: ReturnType<typeof requireTranscript> | undefined;
     const readTail = vi.fn(async () => tail);
