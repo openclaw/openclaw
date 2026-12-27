@@ -25,10 +25,7 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
-import {
-  createContextEngine,
-  sessionParams,
-} from "../../harness/context-engine-lifecycle.test-support.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
@@ -44,8 +41,6 @@ import { transformTransportMessages } from "../../transport-message-transform.js
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
-import { installContextEngineLoopHook } from "../tool-result-context-guard.js";
-import { makeGuardableAgent } from "../tool-result-context-guard.test-support.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
@@ -1164,18 +1159,13 @@ function completedRead(
   return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
 }
 
-function retryFixture(requested: boolean | "compacted" = true) {
+function retryFixture(requested = true) {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const { input } = fixture;
   input.resolveActiveContextEnginePluginId = () => "probe-plugin";
-  if (requested === "compacted") {
-    mocks.rewriteCallIds.on = true;
-    const { settingsManager } = input.prepared.sessionRuntime.agentSession;
-    input.attempt.contextTokenBudget = settingsManager.getCompactionReserveTokens() + 3_000;
-  }
   Object.assign(input.attempt, {
-    preserveActiveTurn: requested || undefined,
+    preserveActiveTurn: requested ? true : undefined,
     replayCurrentTranscript: true,
     onContextEngineTurnCandidate: vi.fn(),
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
@@ -1232,95 +1222,53 @@ async function checkRetryHistory(requested: boolean) {
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
 
-it.each([true, false])(
-  "uses the compacted tool turn when results exceed the retry budget (key retained: %s)",
-  async (keyed) => {
-    const { input, agent, messages, assertActive } = retryFixture("compacted");
-    const user = { role: "user" as const, timestamp: 1 };
-    const content = `Compare logs\n${"service healthy\n".repeat(keyed ? 4_500 : 20)}Return a table.`;
-    const task = { ...user, content, idempotencyKey: "turn" };
-    const summary = { ...user, content: "The first log had no errors." };
-    const latest = completedRead("call_2", "One failure");
-    const first = completedRead("first", "log ".repeat(20_000));
-    const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
-    const caption = { type: "text" as const, text: "Include warnings too." };
-    const steer = { ...user, content: [caption, image], timestamp: 3 };
-    const update = { ...steer, content: [image], idempotencyKey: "update" };
-    const before = completedRead("call_2", "No errors");
-    const after = completedRead("after_1");
-    const edit = { ...steer, content: "Skip warnings." };
-    const followUp = keyed ? [...before, ...after] : [...before, update, ...after, steer, edit];
-    const repaired = completedRead("call_2", "Repaired");
-    messages.splice(0, messages.length, task, ...first, ...followUp, ...latest);
-    if (!keyed) {
-      messages.push(...repaired);
-    }
-    const prior = { ...steer, content: "Compare the logs. The first log passed. Return a table." };
-    const imported = {
-      ...steer,
-      content: "Include warnings too. [file]",
-      [Symbol.for("lossless-claw.transcriptEntryMeta")]: { entryId: "steer" },
-    };
-    const earlier = { ...steer, content: "old ".repeat(1_000) };
-    Object.assign(agent.state, {
-      tools: [{ name: "read", description: "Read a log. ".repeat(200), parameters: {} }],
-    });
-    const compacted = keyed
-      ? [earlier, { ...task, content: "See log file" }, summary, ...before, ...latest]
-      : [prior, ...before, { ...steer, content: update.content }, ...after, imported, ...latest];
-    const estimatedTokens = estimateVariableRequestTokens(compacted, "");
-    input.activeContextEngine = createContextEngine({
-      info: { id: "summary", name: "Summary", ownsCompaction: true },
-      assemble: async ({ tokenBudget = Infinity }) => ({
-        messages: tokenBudget >= estimatedTokens ? compacted : [summary],
-        estimatedTokens,
-      }),
-    });
-    await prepareEmbeddedAttemptHistory(input, assertActive);
-    const restored = agent.state.messages;
-    if (keyed) {
-      expect(restored).toEqual([task, summary, ...before, ...latest]);
-      return;
-    }
-    expect(restored.slice(0, -4)).toEqual([prior, task, ...followUp]);
-    const reads = restored.slice(-4).filter((message) => message.role === "toolResult");
-    expect(reads.map((result) => result.content)).toEqual([latest[1].content, repaired[1].content]);
-    const loop = makeGuardableAgent();
-    installContextEngineLoopHook({
-      ...sessionParams,
-      agent: loop,
-      contextEngine: input.activeContextEngine,
-      modelId: model.id,
-      getPrePromptMessageCount: () => restored.length,
-      compactedRetry: true,
-      retryAdmission: input.attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
-      deferredTurn: { prompt: task.content, availableTools: new Set(["read"]) },
-    });
-    const next = [...restored, ...completedRead("verify")];
-    assert(loop.transformContext);
-    expect(await loop.transformContext(next)).toEqual(next);
-  },
-);
-
-it("reserves space for a fitting turn when an engine replays reads without user keys", async () => {
-  const { input, agent, messages, assertActive } = retryFixture("compacted");
-  const user = { role: "user" as const, content: "Check the log.", timestamp: 1 };
-  const task = { ...user, idempotencyKey: "turn" };
-  const summary = { ...user, content: "First log checked." };
-  const read = completedRead("read", "log ".repeat(2_000));
-  const last = completedRead("verify");
-  messages.splice(0, messages.length, task, ...read, ...last);
+it("omits only old replay-safe bodies to fit a compacted retry without losing a send", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = {
+    role: "user" as const,
+    content: "Send, then check logs",
+    idempotencyKey: "turn",
+    timestamp: 1,
+  };
+  const send = createAssistantOutput(model);
+  send.stopReason = "toolUse";
+  send.content = [
+    { type: "toolCall", name: "message_send", id: "post", arguments: { text: "Report" } },
+  ];
+  const sent = makeTextToolResult("post", "message_send", "sent ".repeat(200), false, 2);
+  const [first, old] = completedRead("first", "logs ".repeat(5000));
+  const [last, recent] = completedRead("last", "latest ".repeat(100));
+  messages.push(task, send, sent, first, old, last, recent);
+  input.attempt.contextTokenBudget = 32_768;
+  input.attempt.preserveActiveTurn = {
+    contextTokenBudget: 4096,
+    toolMetas: [
+      { toolName: "message_send", toolCallId: "post", replaySafe: false },
+      { toolName: "read", toolCallId: "first", replaySafe: true },
+      { toolName: "read", toolCallId: "last", replaySafe: true },
+    ],
+  };
+  const summary = { role: "user" as const, content: "Earlier logs were clean.", timestamp: 0 };
+  const size = estimateVariableRequestTokens([summary], "");
   input.activeContextEngine = createContextEngine({
     info: { id: "summary", name: "Summary", ownsCompaction: true },
-    assemble: async ({ tokenBudget = 0 }) => {
-      const full = [user, ...read, ...last];
-      const view =
-        estimateVariableRequestTokens(full, "") <= tokenBudget ? full : [summary, ...last];
-      return { messages: view, estimatedTokens: estimateVariableRequestTokens(view, "") };
-    },
+    assemble: async ({ tokenBudget = 0 }) => ({
+      messages: tokenBudget >= size ? [summary] : [],
+      estimatedTokens: size,
+    }),
   });
   await prepareEmbeddedAttemptHistory(input, assertActive);
-  expect(agent.state.messages).toMatchObject([summary, task, ...read, ...last]);
+  expect(agent.state.messages).toMatchObject([
+    summary,
+    task,
+    send,
+    sent,
+    first,
+    { toolCallId: "first", content: [{ text: expect.stringContaining("omitted") }] },
+    last,
+    recent,
+  ]);
+  expect(old.content).toEqual([{ type: "text", text: "logs ".repeat(5000) }]);
 });
 
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {

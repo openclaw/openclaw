@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isOwnedTranscriptPayload,
@@ -19,34 +18,13 @@ export function getToolResultProjectionBaseKey(message: AgentMessage): string | 
   if (message.role !== "toolResult") {
     return undefined;
   }
-  return toolResultBaseKey(message.toolCallId, message.timestamp);
-}
-
-function toolResultBaseKey(toolCallId: string, timestamp: number) {
+  const toolCallId = message.toolCallId;
+  const timestamp = message.timestamp;
   const timestampKey = typeof timestamp === "number" ? `:${timestamp}` : "";
   if (typeof toolCallId === "string" && toolCallId.length > 0) {
     return `tool:${toolCallId}${timestampKey}`;
   }
   return typeof timestamp === "number" ? `timestamp:${timestamp}` : undefined;
-}
-
-export function matchesRecordedToolResult(
-  replay: AgentMessage | undefined,
-  recorded: Extract<AgentMessage, { role: "toolResult" }>,
-) {
-  if (replay?.role !== "toolResult" || recorded.toolName !== replay.toolName) {
-    return false;
-  }
-  const key = TOOL_RESULT_PROJECTION_KEY in replay ? replay[TOOL_RESULT_PROJECTION_KEY] : undefined;
-  if (typeof key === "string" && TOOL_RESULT_PROJECTION_KEY in recorded) {
-    return key === recorded[TOOL_RESULT_PROJECTION_KEY];
-  }
-  const base = toolResultBaseKey(recorded.toolCallId, replay.timestamp);
-  return (
-    (recorded.toolCallId === replay.toolCallId ||
-      (typeof key === "string" && (key === base || key.startsWith(`fallback:${base}:`)))) &&
-    isDeepStrictEqual(recorded.content, replay.content)
-  );
 }
 
 export function getToolResultProjectionKeys(

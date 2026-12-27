@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
@@ -19,7 +18,6 @@ import {
 } from "../../plugins/memory-state.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
-import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
 import { historyLengthBeforeUser } from "../internal-runtime-context.js";
@@ -37,7 +35,6 @@ import {
   getToolResultText,
   isToolResultMessage,
 } from "./tool-result-char-estimator.js";
-import { matchesRecordedToolResult } from "./tool-result-projection-key.js";
 import { isToolResultTextBlock } from "./tool-result-text-budget.js";
 import {
   formatOmittedCharsNotice,
@@ -220,156 +217,6 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   });
 }
 
-function transcriptEntryId(message: AgentMessage) {
-  const entry: unknown = Reflect.get(message, Symbol.for("lossless-claw.transcriptEntryMeta"));
-  return isRecord(entry) ? entry.entryId : undefined;
-}
-
-function matchesRetryInput(original: AgentMessage, imported: AgentMessage, entryId?: string) {
-  if (original.role !== "user" || imported.role !== "user") {
-    return false;
-  }
-  const key = Reflect.get(imported, "idempotencyKey");
-  if (key) {
-    return key === Reflect.get(original, "idempotencyKey");
-  }
-  const recorded = transcriptEntryId(imported);
-  if (recorded && entryId) {
-    return recorded === entryId;
-  }
-  const source = extractTextFromChatContent(original.content);
-  const text = extractTextFromChatContent(imported.content);
-  if (!source || !text) {
-    return isDeepStrictEqual(original.content, imported.content);
-  }
-  const hasImage =
-    Array.isArray(original.content) && original.content.some((part) => part.type === "image");
-  if (hasImage && recorded && text === source) {
-    return isDeepStrictEqual(original.content, imported.content);
-  }
-  return text === source || (hasImage && text.startsWith(`${source} `));
-}
-
-function callArguments(message: AgentMessage | undefined) {
-  return message?.role === "assistant"
-    ? message.content.filter((part) => part.type === "toolCall").map((call) => call.arguments)
-    : [];
-}
-
-export function resolveAssembledRetryTurn(
-  messages: AgentMessage[],
-  admission: UserTurnTranscriptAdmissionReceipt | undefined,
-  activeTurn: AgentMessage[] | undefined,
-  rebuild = true,
-) {
-  if (!admission?.idempotencyKey) {
-    return { start: messages.length };
-  }
-  const anchor = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      (Reflect.get(message, "idempotencyKey") === admission.idempotencyKey ||
-        (admission.entryId && transcriptEntryId(message) === admission.entryId)),
-  );
-  const keyed = anchor < 0 ? messages.length : anchor;
-  if (!activeTurn || (!rebuild && anchor >= 0)) {
-    return { start: keyed };
-  }
-  let end = messages.length - 1;
-  let pending = activeTurn.length - 1;
-  while (end >= 0 && pending >= 0 && matchesRetryInput(activeTurn[pending]!, messages[end]!)) {
-    end--;
-    pending--;
-  }
-  const matchesExchange = (index: number, imported: number) => {
-    const result = messages[imported];
-    return (
-      result?.role === "toolResult" &&
-      matchesRecordedToolResult(activeTurn[index], result) &&
-      isDeepStrictEqual(callArguments(activeTurn[index - 1]), callArguments(messages[imported - 1]))
-    );
-  };
-  const matchesLast = (_message: AgentMessage, index: number) => matchesExchange(index, end);
-  const tail = activeTurn.findLastIndex(matchesLast);
-  if (tail < 0 || activeTurn.findIndex(matchesLast) !== tail) {
-    return { start: keyed };
-  }
-
-  const reversed: AgentMessage[] = [];
-  let start = messages.length;
-  let retained = 0;
-  let cursor = tail + 1;
-  const restoreInputs = (from: number) => {
-    for (let i = cursor - 1; i >= from; i--) {
-      const input = activeTurn[i]!;
-      if (input.role !== "assistant" && input.role !== "toolResult") {
-        reversed.push(input);
-      }
-    }
-  };
-  for (let i = end; i >= 0 && cursor > 0; i--) {
-    const message = messages[i]!;
-    let index = cursor - 1;
-    if (message.role === "toolResult") {
-      while (index >= 0 && !matchesExchange(index, i)) {
-        index--;
-      }
-      if (index < 0) {
-        if (keyed < messages.length) {
-          return { start: keyed };
-        }
-        break;
-      }
-      const call = activeTurn[index - 1];
-      const gap = index === tail || index + 1 !== cursor;
-      if (gap && activeTurn[index + 1]?.role === "toolResult") {
-        return { start: keyed };
-      }
-      restoreInputs(index + 1);
-      const resume = index === tail && tail + 1 < activeTurn.length && call?.role === "assistant";
-      reversed.push(resume ? activeTurn[index]! : message);
-      if (messages[i - 1]?.role === "assistant") {
-        i--;
-        reversed.push(resume ? call : messages[i]!);
-      }
-    } else if (message.role === "user") {
-      if (!rebuild && transcriptEntryId(message)) {
-        break;
-      }
-      while (index >= 0) {
-        const entryId = index === 0 ? admission.entryId : undefined;
-        if (matchesRetryInput(activeTurn[index]!, message, entryId)) {
-          break;
-        }
-        index--;
-      }
-      if (index < 0) {
-        if (!rebuild) {
-          break;
-        }
-        reversed.push(message);
-        continue;
-      }
-      restoreInputs(index);
-    } else {
-      if (message.role !== "custom") {
-        reversed.push(message);
-      }
-      continue;
-    }
-    cursor = index;
-    start = i;
-    retained = reversed.length;
-  }
-  if (!rebuild) {
-    return { start };
-  }
-  reversed.length = retained;
-  restoreInputs(0);
-  const compacted = reversed.toReversed().concat(activeTurn.slice(tail + 1));
-  return { start: Math.min(start, keyed), compacted };
-}
-
 export function installContextEngineLoopHook(params: {
   agent: Pick<Agent, "transformContext">;
   contextEngine: ContextEngine;
@@ -383,7 +230,6 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
-  compactedRetry?: boolean;
   retryAdmission?: UserTurnTranscriptAdmissionReceipt;
   getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
@@ -446,8 +292,7 @@ export function installContextEngineLoopHook(params: {
     const retryStart = retryKey
       ? historyLengthBeforeUser(providerMessages, retryKey)
       : providerMessages.length;
-    const restoredCount = Math.min(initialCount ?? 0, providerMessages.length);
-    const restored = retryKey && retryStart < restoredCount;
+    const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
     const firstRestoredView = restored && lastSeenLength === null;
     const hasNewMessages = transcriptMessages.length > prePromptMessageCount;
     if (!hasNewMessages && !(projectsActiveTurn && firstRestoredView)) {
@@ -564,12 +409,7 @@ export function installContextEngineLoopHook(params: {
         : pendingMessages;
       let history = projecting ? assembled.messages.slice(0, -active.length) : assembled.messages;
       if (restored) {
-        const { start } = resolveAssembledRetryTurn(
-          history,
-          params.retryAdmission,
-          params.compactedRetry ? providerMessages.slice(retryStart, restoredCount) : undefined,
-        );
-        history = history.slice(0, start);
+        history = history.slice(0, historyLengthBeforeUser(history, retryKey));
         history = boundContextEngineAssembly(
           { ...assembled, messages: params.repairAssembledMessages?.(history) ?? history },
           resolveContextEngineTranscriptByteLimit(contextEngine),

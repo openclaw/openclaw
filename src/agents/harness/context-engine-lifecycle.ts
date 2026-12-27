@@ -1,6 +1,5 @@
 import { prependSystemPromptAdditionAfterCacheBoundary } from "@openclaw/ai/internal/shared";
 import type { OpenClawConfig } from "../../config/config.js";
-import { selectBoundedContextStart } from "../../config/sessions/session-bounded-context-selection.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { MemoryCitationsMode } from "../../config/types.memory.js";
@@ -34,15 +33,14 @@ import {
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
-import { resolveAssembledRetryTurn } from "../embedded-agent-runner/tool-result-context-guard.js";
-import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
+import {
+  historyLengthBeforeUser,
+  stripRuntimeContextCustomMessages,
+} from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { sanitizeToolUseResultPairingForModel } from "../session-transcript-repair.js";
 import {
-  collectMessageTokenPressureFact,
   createFixedRequestTokenEstimator,
-  createFreshLlmBoundaryTokenEstimator,
-  estimateVariableRequestTokens,
   type FixedRequestTokenPressure,
 } from "../sessions/context-token-pressure.js";
 import {
@@ -213,10 +211,6 @@ type HarnessContextEngineAssemblyParams = Omit<
     reserveTokens: number;
     inputTokens?: number;
     systemPrompt: string;
-    compactedRetry?: Pick<
-      Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0],
-      "estimateMessage" | "tools"
-    >;
     prompt: string;
   };
 };
@@ -252,7 +246,6 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
 function resolveAssemblyHistoryTokenBudget(
   params: HarnessContextEngineAssemblyParams,
   fixedTokenPressure?: FixedRequestTokenPressure,
-  inputTokens = params.promptBudget?.inputTokens ?? 0,
 ) {
   const explicitBudget = params.runtimeSettings?.limits.promptTokenBudget ?? params.tokenBudget;
   const tokenBudget =
@@ -264,7 +257,13 @@ function resolveAssemblyHistoryTokenBudget(
   if (!params.promptBudget) {
     return tokenBudget;
   }
-  const { contextTokens, reserveTokens, systemPrompt, prompt } = params.promptBudget;
+  const {
+    contextTokens,
+    reserveTokens,
+    inputTokens = 0,
+    systemPrompt,
+    prompt,
+  } = params.promptBudget;
   const budget = Math.max(1, Math.floor(contextTokens ?? DEFAULT_CONTEXT_TOKENS));
   const historyBudget = Math.max(
     1,
@@ -370,63 +369,28 @@ export async function prepareHarnessContextEnginePrompt(
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
   const prepared = await runWithHarnessSourceFence(params, async () => {
+    const tokenBudget = resolveAssemblyHistoryTokenBudget(
+      params,
+      initial.estimateFixedRequest({ systemPrompt: params.promptBudget.systemPrompt }),
+    );
     const pipelineMessages = repair(params.messages);
     const activeTurn = params.activeTurn && repair(params.activeTurn);
     const preassemblyMessages = pipelineMessages.concat(activeTurn ?? []);
-    const { compactedRetry, systemPrompt, prompt, contextTokens } = params.promptBudget;
-    const limit = contextTokens ?? DEFAULT_CONTEXT_TOKENS;
-    const retryEstimator = (systemPromptAddition?: string) =>
-      compactedRetry &&
-      createFreshLlmBoundaryTokenEstimator({
-        ...compactedRetry,
-        systemPrompt: prependSystemPromptAdditionAfterCacheBoundary({
-          systemPrompt,
-          systemPromptAddition,
-        }),
-        retainCompletionUsage: true,
-        safetyMargin: 1,
-      });
-    const initialEstimate = retryEstimator();
-    const original =
-      initialEstimate && activeTurn ? initialEstimate({ messages: activeTurn, prompt }) : 0;
-    const tokenBudget = resolveAssemblyHistoryTokenBudget(
-      params,
-      initial.estimateFixedRequest({ systemPrompt }),
-      compactedRetry && activeTurn && original <= limit
-        ? estimateVariableRequestTokens(activeTurn, "")
-        : undefined,
-    );
     const prepareAssembly = (assembled: AssembleResult) => {
-      const addition = assembled.systemPromptAddition;
-      const estimate = addition ? retryEstimator(addition) : initialEstimate;
-      const full =
-        addition && estimate && activeTurn ? estimate({ messages: activeTurn, prompt }) : original;
-      const { start, compacted } = resolveAssembledRetryTurn(
-        assembled.messages,
-        params.transcriptReadFence,
-        compactedRetry ? activeTurn : undefined,
-        full > limit,
-      );
-      const history = activeTurn ? assembled.messages.slice(0, start) : assembled.messages;
-      const turn = compacted ? repair(compacted) : activeTurn;
-      let cut = 0;
-      if (estimate && turn && history.length) {
-        const remaining = limit - (compacted ? estimate({ messages: turn, prompt }) : full);
-        cut = selectBoundedContextStart(history, undefined, remaining, (index) => {
-          const fact = collectMessageTokenPressureFact(
-            history[index]!,
-            true,
-            compactedRetry?.estimateMessage,
-          );
-          return { bytes: 0, tokens: Math.max(fact.tokens, fact.completionTokens ?? 0) };
-        });
-      }
-      const bounded = boundContextEngineAssembly(
-        { ...assembled, messages: repair(cut ? history.slice(cut) : history) },
+      const history = activeTurn
+        ? assembled.messages.slice(
+            0,
+            historyLengthBeforeUser(assembled.messages, params.transcriptReadFence?.idempotencyKey),
+          )
+        : assembled.messages;
+      return boundContextEngineAssembly(
+        {
+          ...assembled,
+          messages: repair(history),
+        },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
       );
-      return turn ? { ...bounded, messages: bounded.messages.concat(turn) } : bounded;
     };
     let bounded: AssembleResult;
     let handingOff = false;
@@ -459,14 +423,14 @@ export async function prepareHarnessContextEnginePrompt(
     }
     const authority = bounded.promptAuthority ?? "assembled";
     const { systemPromptAddition } = bounded;
-    const compose = (base: string) =>
-      prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt: base, systemPromptAddition });
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt, systemPromptAddition });
     if (systemPromptAddition) {
       params.registerSystemPromptTransform?.(compose);
     }
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
-      messages: bounded.messages,
+      messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
       systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
       ...(authority === "preassembly_may_overflow"
