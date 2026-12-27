@@ -603,9 +603,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : await persist();
   };
 
-  const deadline =
-    params.deadline ?? (params.openingReply ? undefined : sessionTitleModelDeadline(params.cfg));
   const run = async (markStarted: (started?: boolean) => void) => {
+    let deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
     const entry = await awaitWithinDeadline(
       () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
       deadline,
@@ -695,10 +694,33 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     }
 
     let titleSource = sourceText ?? "";
-    if (deferred) {
-      const reply = await params.openingReply;
-      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-      if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
+    const openingReply = params.openingReply;
+    if (openingReply) {
+      const remaining =
+        deadline !== undefined && params.deadline === undefined
+          ? remainingMonotonicMs(deadline)
+          : undefined;
+      if (remaining !== undefined && remaining <= 0) {
+        return false;
+      }
+      const reply = await awaitWithinDeadline(() => openingReply, params.deadline, monotonicNow);
+      if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
+        return false;
+      }
+      if (remaining !== undefined) {
+        deadline = monotonicDeadlineAfter(remaining);
+      }
+      const current = await awaitWithinDeadline(
+        () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
+        deadline,
+        monotonicNow,
+      );
+      if (
+        current === ABSOLUTE_DEADLINE_EXPIRED ||
+        !current ||
+        !isSameSessionOccurrence(entry, current) ||
+        hasExplicitSessionName(current)
+      ) {
         return false;
       }
       if (!reply && (dashboard || !sourceText)) {
