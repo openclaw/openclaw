@@ -181,10 +181,10 @@ const engineInfo =
         values["docker-data-root"],
       )
     : JSON.parse(engine(["info", "--format", "json"]));
-async function assertPrivatePodmanStore(info) {
+async function assertPrivatePodmanStore(info, graphRoot = storageRoot, runRoot = storageRunRoot) {
   assert.equal(info.host.security.rootless, true);
-  assert.equal(await fs.realpath(info.store.graphRoot), await fs.realpath(storageRoot));
-  assert.equal(await fs.realpath(info.store.runRoot), await fs.realpath(storageRunRoot));
+  assert.equal(await fs.realpath(info.store.graphRoot), await fs.realpath(graphRoot));
+  assert.equal(await fs.realpath(info.store.runRoot), await fs.realpath(runRoot));
 }
 if (backend === "podman") {
   await assertPrivatePodmanStore(engineInfo);
@@ -1140,6 +1140,62 @@ for line in sys.stdin:
     if (!inspect(id).State.Running) {
       engine(["start", id]);
     }
+    if (backend === "podman") {
+      const originalStorage = env.CONTAINERS_STORAGE_CONF;
+      const originalRuntime = env.XDG_RUNTIME_DIR;
+      const alternateRuntime = path.join(root, "alternate-runtime");
+      const alternateGraph = path.join(engineHome, "alternate-storage");
+      const alternateRun = path.join(alternateRuntime, "storage");
+      const alternateConfig = path.join(engineHome, "alternate-storage.conf");
+      await fs.mkdir(alternateRuntime, { mode: 0o700 });
+      await fs.writeFile(
+        alternateConfig,
+        `[storage]\ndriver="overlay"\nrunroot=${JSON.stringify(alternateRun)}\ngraphroot=${JSON.stringify(alternateGraph)}\nrootless_storage_path=${JSON.stringify(alternateGraph)}\n`,
+      );
+      env.CONTAINERS_STORAGE_CONF = alternateConfig;
+      env.XDG_RUNTIME_DIR = alternateRuntime;
+      env.TMPDIR = alternateRuntime;
+      let verified = false;
+      try {
+        await assertPrivatePodmanStore(
+          JSON.parse(engine(["info", "--format", "json"])),
+          alternateGraph,
+          alternateRun,
+        );
+        verified = true;
+        assert.equal(engine(["ps", "-aq"]).trim(), "");
+        await start("after", "shared-upgrade-alternate-store");
+        for (const sessionKey of [sharedKey, key(managed)]) {
+          await assert.rejects(rpc("sessions.files.list", { sessionKey }), (error) => {
+            assert.match(
+              String(error),
+              /needs recovery.*Podman account and storage configuration/u,
+            );
+            assert(String(error).includes(previous.containerName));
+            return true;
+          });
+        }
+      } finally {
+        try {
+          await stop(gateway, true);
+          if (verified) {
+            await assertPrivatePodmanStore(
+              JSON.parse(engine(["info", "--format", "json"])),
+              alternateGraph,
+              alternateRun,
+            );
+            engine(["system", "reset", "--force"]);
+          }
+        } finally {
+          env.CONTAINERS_STORAGE_CONF = originalStorage;
+          env.XDG_RUNTIME_DIR = originalRuntime;
+          env.TMPDIR = root;
+        }
+      }
+      await assertPrivatePodmanStore(JSON.parse(engine(["info", "--format", "json"])));
+      assert.equal(inspect(id).State.Running, true);
+      assert.equal(engine(["exec", id, "cat", containerPrivateFile]), privateMarker);
+    }
     await fs.writeFile(path.join(proof, "commands.jsonl"), "");
     await fs.writeFile(path.join(proof, "measure"), "");
     const { readyMs } = await start("after", "shared-upgrade-after");
@@ -1239,6 +1295,7 @@ for line in sys.stdin:
       publishedStable: values.stable,
       previousReadPrivate: true,
       replacementCannotReadPrivate: true,
+      ...(backend === "podman" && { alternateStoreRequiredRecovery: true }),
       retained: true,
       writableLayerPreserved: true,
       sharedRestoreOpened: true,
