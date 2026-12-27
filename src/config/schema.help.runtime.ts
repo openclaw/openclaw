@@ -473,6 +473,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.httpTraceparentProxies":
+    "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
   "diagnostics.otel.postgresTraceComment":
     "Prefix traced PostgreSQL store queries with a traceparent SQL comment (default: false). This exposes trace IDs in database logs and bypasses prepared statement reuse for these queries.",
   "diagnostics.otel.controlUi":

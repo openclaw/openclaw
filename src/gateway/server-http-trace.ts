@@ -15,21 +15,29 @@ import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import { readGatewayIngressTransport } from "./ingress-attribution.js";
 import { isTrustedProxyAddress } from "./net.js";
 
+function readProxyTraceparent(req: IncomingMessage) {
+  const header = req.headers.traceparent;
+  if (
+    typeof header !== "string" ||
+    header.includes(",") ||
+    readGatewayIngressTransport(req)?.kind !== "ordinary"
+  ) {
+    return undefined;
+  }
+  const config = getRuntimeConfigSnapshot();
+  const peer = req.socket.remoteAddress;
+  return isTrustedProxyAddress(peer, config?.diagnostics?.otel?.httpTraceparentProxies) &&
+    isTrustedProxyAddress(peer, config?.gateway?.trustedProxies)
+    ? parseDiagnosticTraceparent(header)
+    : undefined;
+}
+
 export async function runWithGatewayHttpTrace(
   req: IncomingMessage,
   res: ServerResponse | "upgrade",
   run: () => Promise<void>,
 ): Promise<void> {
-  const header = req.headers.traceparent;
-  const parent =
-    typeof header === "string" &&
-    readGatewayIngressTransport(req)?.kind === "ordinary" &&
-    isTrustedProxyAddress(
-      req.socket.remoteAddress,
-      getRuntimeConfigSnapshot()?.gateway?.trustedProxies,
-    )
-      ? parseDiagnosticTraceparent(header)
-      : undefined;
+  const parent = readProxyTraceparent(req);
   const trace = parent ? createChildDiagnosticTraceContext(parent) : createDiagnosticTraceContext();
   const finish = startDiagnosticGatewayHttpSpan(
     trace,
