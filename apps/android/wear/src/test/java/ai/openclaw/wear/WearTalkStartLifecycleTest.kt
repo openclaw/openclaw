@@ -191,6 +191,7 @@ class WearTalkStartLifecycleTest {
       idle()
       assertTrue(client.isCapturing.value)
       assertFalse("opening the ongoing activity must not end the call", fixture.rpcEntered.isCompleted)
+      assertNull("the running service does not need another start", shadowOf(app).peekNextStartedService())
       assertEquals("return is not new recording intent", 1, CountingTalkStartAudioRecord.starts)
       vm.stopRealtimeTalk()
       idle()
@@ -332,20 +333,43 @@ class WearTalkStartLifecycleTest {
     val channelId = WearTalkForegroundService.CHANNEL_ID
     notifications.createNotificationChannel(NotificationChannel(channelId, "Background Live", NotificationManager.IMPORTANCE_NONE))
     assertNotificationRecovery(notificationsEnabled = true) {
-      notifications.getNotificationChannel(channelId).importance = NotificationManager.IMPORTANCE_LOW
+      setLiveChannelImportance(NotificationManager.IMPORTANCE_LOW)
     }
+  }
+
+  @Test
+  fun togglingTheLiveChannelDuringOnePauseRetainsTheSameCall() {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    assertNotificationRecovery(
+      notificationsEnabled = true,
+      blockWhilePaused = {
+        assertTrue(app.backgroundTalk.canRetainTalk())
+        setLiveChannelImportance(NotificationManager.IMPORTANCE_NONE)
+      },
+    ) {
+      setLiveChannelImportance(NotificationManager.IMPORTANCE_LOW)
+    }
+  }
+
+  private fun setLiveChannelImportance(importance: Int) {
+    notifications.getNotificationChannel(WearTalkForegroundService.CHANNEL_ID).importance = importance
+    app.sendBroadcast(Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).setPackage(app.packageName))
   }
 
   private fun assertNotificationRecovery(
     notificationsEnabled: Boolean,
+    blockWhilePaused: () -> Unit = {},
     restoreAccess: () -> Unit,
   ) = withLiveTalk(backgroundTalk = true, notificationsEnabled = notificationsEnabled) { controller, _, client, fixture ->
     val blocked = deliverMicrophoneServiceStart()
+    controller.pause()
+    blockWhilePaused()
+    idle()
     assertTrue(shadowOf(blocked.get()).isStoppedBySelf)
     blocked.destroy()
     idle()
+    assertTrue(client.isCapturing.value)
     assertTrue(holdsDisplay(controller))
-    controller.pause()
     restoreAccess()
     idle()
     assertNull(shadowOf(app).peekNextStartedService())
@@ -367,8 +391,7 @@ class WearTalkStartLifecycleTest {
       app.sendBroadcast(Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).setPackage(app.packageName))
       idle()
       assertFalse("an unrelated block change keeps the service", shadowOf(service.get()).isStoppedBySelf)
-      notifications.getNotificationChannel(WearTalkForegroundService.CHANNEL_ID).importance = NotificationManager.IMPORTANCE_NONE
-      app.sendBroadcast(Intent(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED).setPackage(app.packageName))
+      setLiveChannelImportance(NotificationManager.IMPORTANCE_NONE)
       idle()
     }
 

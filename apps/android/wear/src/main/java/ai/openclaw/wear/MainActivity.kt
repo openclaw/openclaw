@@ -324,10 +324,9 @@ internal fun OpenClawWearApp(
 
   fun refreshNotifications(granted: Boolean) {
     if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-    val wasBlocked = !notificationsGranted || backgroundTalkBlocked
     notificationsGranted = granted
     backgroundTalkBlocked = !viewModel.backgroundTalkNotificationVisible()
-    if (wasBlocked && granted && !backgroundTalkBlocked) viewModel.refreshBackgroundTalk()
+    if (granted && !backgroundTalkBlocked) viewModel.refreshBackgroundTalk()
   }
 
   fun openNotificationSettings() {
