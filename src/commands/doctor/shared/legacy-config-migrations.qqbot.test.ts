@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { pickSandboxToolPolicy } from "../../../agents/sandbox-tool-policy.js";
+import type { SandboxToolPolicy } from "../../../agents/sandbox/types.js";
+import { createToolPolicyMatcher } from "../../../agents/tool-policy-match.js";
 import { getRecord } from "../../../config/legacy.shared.js";
 import { widenOfficialExternalChannelSecretSchema } from "../../../config/official-external-channel-secret-schema.js";
+import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import { validateJsonSchemaValue } from "../../../plugins/schema-validator.js";
 import { LEGACY_CONFIG_MIGRATIONS_QQBOT } from "./legacy-config-migrations.qqbot.js";
 import { maybeRepairOpenPolicyAllowFrom } from "./open-policy-allowfrom.js";
@@ -242,10 +246,10 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       ["wildcard", { tools: { allow: ["*"] } }, "full"],
       ["empty", { tools: {} }, "full"],
       ["emptyDeny", { tools: { deny: [] } }, "full"],
-      ["restricted", { tools: { deny: ["write", "exec", "read"] } }, "restricted"],
+      ["restricted", { tools: { deny: ["write", "exec", "read"] } }, "none"],
       ["none", { tools: { deny: ["*"] } }, "none"],
       ["custom", { tools: { allow: ["read"] } }, "none"],
-      ["senderSpecific", { toolsBySender: { admin: { allow: [] } } }, "none"],
+      ["sender", { toolsBySender: { admin: { allow: [] } } }, "none"],
       ["coexist", { toolPolicy: "full", tools: { deny: ["*"] } }, "none"],
     ] as const;
     const { qqbot } = migrateChannel({
@@ -254,6 +258,229 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(qqbot?.groups).toEqual(
       Object.fromEntries(groups.map(([id, , toolPolicy]) => [id, { toolPolicy }])),
     );
+  });
+
+  it.each<[string, Record<string, unknown>, string, boolean]>([
+    ["text", { tools: "synthetic-value" }, "none", true],
+    ["a number", { tools: 42 }, "none", true],
+    ["false", { tools: false }, "none", true],
+    ["a list", { tools: ["synthetic-value"] }, "none", true],
+    ["deny as text", { tools: { deny: "synthetic-value" } }, "none", true],
+    ["allow as text", { tools: { allow: "synthetic-value" } }, "none", true],
+    ["alsoAllow as text", { tools: { alsoAllow: "synthetic-value" } }, "none", true],
+    ["a usable alsoAllow", { tools: { alsoAllow: ["read"] } }, "full", false],
+    ["a misspelled key", { tools: { denny: ["exec"] } }, "none", true],
+    ["allow with alsoAllow", { tools: { allow: ["*"], alsoAllow: ["read"] } }, "none", true],
+    ["deny as null", { tools: { allow: ["*"], deny: null } }, "none", true],
+    ["a nested wildcard", { tools: { allow: [["*"]] } }, "none", true],
+    ["a wildcard beside a number", { tools: { allow: ["*", 42] } }, "none", true],
+    ["text over full", { toolPolicy: "full", tools: "synthetic-value" }, "none", true],
+    ["an empty object", { tools: {} }, "full", false],
+    ["null", { tools: null }, "full", false],
+    ["empty lists", { tools: { allow: [], deny: [] } }, "full", false],
+    [
+      "an empty object under restricted",
+      { toolPolicy: "restricted", tools: {} },
+      "restricted",
+      false,
+    ],
+  ])("migrates group tools given as %s", (_name, group, toolPolicy, blocked) => {
+    const { config, changes, qqbot } = migrateChannel({ groups: { g1: group } });
+    expect(qqbot?.groups).toEqual({ g1: { toolPolicy } });
+    const notice = changes.filter((change) => change.includes("isn't a usable tool policy"));
+    expect(notice).toHaveLength(blocked ? 1 : 0);
+    expect(changes.join("\n")).not.toContain("synthetic-value");
+    if (blocked) {
+      expect(notice[0]).toContain("channels.qqbot.groups.g1.tools");
+    }
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["the documented deny list", { tools: { deny: ["exec", "read", "write"] } }],
+    ["one denied tool", { tools: { deny: ["exec"] } }],
+    ["one allowed tool", { tools: { allow: ["read"] } }],
+    ["everything denied", { tools: { deny: ["*"] } }],
+    ["an additional tool", { tools: { alsoAllow: ["read"] } }],
+    ["an empty policy", { tools: {} }],
+    ["a wildcard", { tools: { allow: ["*"] } }],
+    ["a deny list over restricted", { toolPolicy: "restricted", tools: { deny: ["exec"] } }],
+    ["a deny list over none", { toolPolicy: "none", tools: { deny: ["exec"] } }],
+  ])("allows no blocked tool after migrating %s", (_name, group) => {
+    const pluginPolicies: Record<string, SandboxToolPolicy | undefined> = {
+      full: undefined,
+      restricted: { allow: [] },
+      none: { allow: [], deny: ["*"] },
+    };
+    const before = createToolPolicyMatcher(
+      pickSandboxToolPolicy(ToolPolicySchema.parse(group.tools)),
+    );
+    const { qqbot } = migrateChannel({ groups: { G1: group } });
+    const toolPolicy = getRecord(getRecord(qqbot?.groups)?.G1)?.toolPolicy;
+    expect(Object.keys(pluginPolicies)).toContain(toolPolicy);
+    const after = createToolPolicyMatcher(pluginPolicies[String(toolPolicy)]);
+    const tools = ["exec", "read", "write", "message", "web_search"];
+    expect(tools.filter((tool) => after(tool) && !before(tool))).toEqual([]);
+  });
+
+  it("says that every tool is off when a deny list becomes none", () => {
+    const { changes } = migrateChannel({ groups: { G1: { tools: { deny: ["exec"] } } } });
+    expect(changes).toContain(
+      'Tools are now off for messages in channels.qqbot.groups.G1, because Tencent QQBot 2.0 can\'t block single tools or senders. toolPolicy "full" allows all tools.',
+    );
+  });
+
+  it.each([
+    ["one denied tool", { tools: { deny: ["exec"] } }, true],
+    ["everything denied", { tools: { deny: ["*"] } }, true],
+    ["no limit", { tools: {} }, false],
+  ])("says that the group's automations fail after migrating %s", (_name, group, fails) => {
+    const { changes } = migrateChannel({
+      groups: { G1: group, "*": structuredClone(group) },
+    });
+    for (const groupId of ["G1", "*"]) {
+      const notices = changes.filter((change) =>
+        change.startsWith(
+          `Automations created in a group that uses channels.qqbot.groups.${groupId} fail`,
+        ),
+      );
+      expect(notices).toHaveLength(fails ? 1 : 0);
+      expect(notices.every((notice) => notice.includes("for that group only"))).toBe(true);
+    }
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, boolean, RegExp]>([
+    [
+      "adds the lowercase entry with only the tool policy",
+      { G1: { tools: { deny: ["exec"] }, requireMention: false, name: "Room" } },
+      {
+        G1: { toolPolicy: "none", requireMention: false, name: "Room" },
+        g1: { toolPolicy: "none" },
+      },
+      true,
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none to keep all tools off for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "keeps an existing lowercase policy and says that it decides",
+      { G1: { tools: { deny: ["exec"] } }, g1: { toolPolicy: "full" } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
+      false,
+      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+    ],
+    [
+      "keeps an unreadable lowercase entry",
+      { G1: { tools: { deny: ["exec"] } }, g1: "synthetic-value" },
+      { G1: { toolPolicy: "none" }, g1: "synthetic-value" },
+      false,
+      /groups\.g1 already exists and decides/,
+    ],
+    [
+      "keeps the lowercase entry's own converted limit",
+      { G1: { tools: { deny: ["exec"] } }, g1: { tools: {} } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "full" } },
+      false,
+      /groups\.g1 already exists and decides/,
+    ],
+    [
+      "fills a missing policy and keeps the lowercase entry's name",
+      { G1: { tools: { deny: ["exec"] } }, g1: { name: "Room" } },
+      { G1: { toolPolicy: "none" }, g1: { name: "Room", toolPolicy: "none" } },
+      true,
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=none/,
+    ],
+    [
+      "reads the lowercase entry after converting it",
+      { G1: { tools: { deny: ["exec"] } }, g1: { tools: { deny: ["exec"] } } },
+      { G1: { toolPolicy: "none" }, g1: { toolPolicy: "none" } },
+      true,
+      /Moved channels\.qqbot\.groups\.g1\.tools/,
+    ],
+    [
+      "doesn't loosen the default for a group without a limit",
+      { "*": { toolPolicy: "none" }, G1: { tools: {} } },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" } },
+      false,
+      /Moved channels\.qqbot\.groups\.G1\.tools/,
+    ],
+  ])("%s", (_name, groups, expected, saysOff, message) => {
+    const { config, changes, qqbot } = migrateChannel({
+      groups,
+      accounts: { ops: { groups: structuredClone(groups) } },
+    });
+    expect(qqbot?.groups).toEqual(expected);
+    expect(qqbot).toHaveProperty("accounts.ops.groups", expected);
+    expect(changes.join("\n")).toMatch(message);
+    expect(
+      changes.some((change) =>
+        change.startsWith("Tools are now off for messages in channels.qqbot.groups.G1,"),
+      ),
+    ).toBe(saysOff);
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  const denyList = () => ({ tools: { deny: ["exec", "read", "write"] } });
+  const allowAll = { tools: { allow: ["*"] } };
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, RegExp | undefined]>([
+    [
+      "a deny list",
+      { "*": denyList(), G1: allowAll, G2: denyList() },
+      {
+        "*": { toolPolicy: "none" },
+        G1: { toolPolicy: "full" },
+        g1: { toolPolicy: "full" },
+        G2: { toolPolicy: "none" },
+        g2: { toolPolicy: "none" },
+      },
+      /Added channels\.qqbot\.groups\.g1\.toolPolicy=full to keep all tools on for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "sender limits",
+      { "*": { toolsBySender: { M1: { deny: ["exec"] } } }, G1: allowAll },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" }, g1: { toolPolicy: "full" } },
+      /g1\.toolPolicy=full to keep all tools on for channels\.qqbot\.groups\.G1/,
+    ],
+    [
+      "a deny list beside an existing lowercase entry",
+      { G1: allowAll, g1: { name: "Room" }, "*": denyList() },
+      { G1: { toolPolicy: "full" }, g1: { name: "Room" }, "*": { toolPolicy: "none" } },
+      /groups\.g1 already exists and decides which tools channels\.qqbot\.groups\.G1 can use/,
+    ],
+    [
+      "no tool settings",
+      { "*": { requireMention: false }, G1: allowAll },
+      { "*": { requireMention: false }, G1: { toolPolicy: "full" } },
+      undefined,
+    ],
+    [
+      "a deny list over a default that was already off",
+      { "*": { toolPolicy: "none", ...denyList() }, G1: allowAll },
+      { "*": { toolPolicy: "none" }, G1: { toolPolicy: "full" } },
+      undefined,
+    ],
+  ])("handles an allowed group when the default has %s", (_name, groups, expected, message) => {
+    const { config, changes, qqbot } = migrateChannel({ groups });
+    expect(qqbot?.groups).toEqual(expected);
+    if (message) {
+      expect(changes.join("\n")).toMatch(message);
+    } else {
+      expect(changes.join("\n")).not.toContain("groups.g1");
+    }
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("doesn't combine a group with another account's default", () => {
+    const { qqbot } = migrateChannel({
+      groups: { G1: allowAll },
+      accounts: { ops: { groups: { "*": denyList() } } },
+    });
+    expect(qqbot?.groups).toEqual({ G1: { toolPolicy: "full" } });
+    expect(qqbot).toHaveProperty("accounts.ops.groups", { "*": { toolPolicy: "none" } });
+  });
+
+  it("leaves uppercase groups that were already converted alone", () => {
+    const { changes, qqbot } = migrateChannel({ groups: { G1: { toolPolicy: "none" } } });
+    expect(qqbot?.groups).toEqual({ G1: { toolPolicy: "none" } });
+    expect(changes.join("\n")).not.toContain("groups.g1");
   });
 
   it("removes command levels and locks only accounts with restrictive group commands", () => {

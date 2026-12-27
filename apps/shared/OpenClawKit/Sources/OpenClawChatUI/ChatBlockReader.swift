@@ -131,11 +131,11 @@ private struct ChatOpenBlockUpdates: View {
             .onChange(of: reply.flatMap(self.liveText)) { _, text in
                 if let text { self.follow(text, isComplete: false) }
             }
-            .onChange(of: reply.flatMap(self.finishedReply)?.id) { _, _ in
-                guard let message = reply.flatMap(self.finishedReply) else { return }
+            .onChange(of: reply.flatMap(self.settledReply)) { _, message in
+                guard let message else { return }
                 self.follow(
                     ChatMessageVisibleText.displayText(in: message, includeThinking: self.includesThinking),
-                    isComplete: true)
+                    isComplete: !message.isInterruptedReply)
             }
     }
 
@@ -153,10 +153,10 @@ private struct ChatOpenBlockUpdates: View {
         return text
     }
 
-    private func finishedReply(to reply: LiveReply) -> OpenClawChatMessage? {
+    private func settledReply(to reply: LiveReply) -> OpenClawChatMessage? {
         self.viewModel.messages.reversed()
             .prefix { !reply.earlierMessageIDs.contains($0.id) }
-            .first { $0.workRunID == reply.runID && $0.isCompletedReply }
+            .first { $0.workRunID == reply.runID && ($0.isCompletedReply || $0.isInterruptedReply) }
     }
 
     private func follow(_ text: String, isComplete: Bool) {
