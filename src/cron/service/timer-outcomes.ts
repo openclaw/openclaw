@@ -542,8 +542,7 @@ export function applyJobResult(
         (previousConsecutiveErrors > 0 || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
-        job.pacing === undefined &&
-        !job.trigger
+        job.pacing === undefined
           ? computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1))
           : undefined;
       const earlyRetry =
@@ -559,7 +558,9 @@ export function applyJobResult(
         ((previousConsecutiveErrors > 0 && naturalNext < nextRunAtMs) ||
           (earlyRetry && completionStatus === "succeeded"))
       ) {
-        job.state.nextRunAtMs = naturalNext;
+        job.state.nextRunAtMs = job.trigger
+          ? Math.max(naturalNext, result.endedAt + resolveCronTriggerMinIntervalMs())
+          : naturalNext;
       } else {
         job.state.nextRunAtMs = nextRunAtMs;
         job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;

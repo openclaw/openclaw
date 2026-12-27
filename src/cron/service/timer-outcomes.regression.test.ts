@@ -880,25 +880,42 @@ it("keeps a deferred startup catch-up when Run Now succeeds after a skip", () =>
 });
 
 it.each([
-  [{ kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt }, -5_000, 24],
-  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6],
-] as const)("a forced success cancels the retry for %j", (jobSchedule, endOffsetMs, hours) => {
-  const resetAt = startedAt + 45_000;
-  const { job, apply } = outcomeFixture(startedAt, { schedule: jobSchedule });
-  apply({
-    status: "error",
-    error: "429 rate limited",
-    provider: "openai",
-    rateLimitResetAt: resetAt,
-  });
-  expect(job.state.nextRunAtMs).toBe(resetAt);
+  [
+    { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: startedAt },
+    -5_000,
+    24 * 60 * 60_000,
+    false,
+  ],
+  [{ kind: "cron", expr: "0 6 * * *", tz: "UTC" }, 1_000, 6 * 60 * 60_000, false],
+  [{ kind: "every", everyMs: 60_000, anchorMs: startedAt }, -5_000, 70_000, true],
+] as const)(
+  "a forced success cancels the retry for %j",
+  (jobSchedule, endOffsetMs, nextMs, triggered) => {
+    const resetAt = startedAt + 45_000;
+    const { job, apply } = outcomeFixture(startedAt, {
+      schedule: jobSchedule,
+      trigger: triggered ? { script: "return { fire: true }" } : undefined,
+    });
+    apply({
+      status: "error",
+      error: "429 rate limited",
+      provider: "openai",
+      rateLimitResetAt: resetAt,
+    });
+    expect(job.state.nextRunAtMs).toBe(resetAt);
 
-  apply(
-    { status: "ok", delivered: true, startedAt: resetAt - 10_000, endedAt: resetAt + endOffsetMs },
-    { scheduleMode: "preserve" },
-  );
-  expect(job.state.nextRunAtMs).toBe(startedAt + hours * 60 * 60_000);
-});
+    apply(
+      {
+        status: "ok",
+        delivered: true,
+        startedAt: resetAt - 10_000,
+        endedAt: resetAt + endOffsetMs,
+      },
+      { scheduleMode: "preserve" },
+    );
+    expect(job.state.nextRunAtMs).toBe(startedAt + nextMs);
+  },
+);
 
 it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },

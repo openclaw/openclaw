@@ -256,17 +256,22 @@ it("keeps an acknowledged manual run ahead of a later timer tick", async ({ sign
   }
 });
 
-it("cancels the retry when Run Now succeeds after a skipped attempt", async () => {
+it.each(["interval", "condition"])("cancels the %s retry after Run Now recovers", async (kind) => {
   const anchorMs = Date.parse("2026-03-02T09:00:00Z");
   const retry = anchorMs + 2 * 60 * 60_000;
   const everyMs = 24 * 60 * 60_000;
   let now = anchorMs;
   const job = recurringJob("retry-after-skip", anchorMs, {
-    schedule: { kind: "every", everyMs, anchorMs },
+    schedule:
+      kind === "interval"
+        ? { kind: "every", everyMs, anchorMs }
+        : { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+    trigger: kind === "condition" ? { script: "return { fire: true }" } : undefined,
     delivery: { mode: "none" },
   });
   const state = await prepareJob(job, {
     nowMs: () => now,
+    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
     runIsolatedAgentJob: vi
       .fn()
       .mockResolvedValueOnce({
@@ -286,6 +291,9 @@ it("cancels the retry when Run Now succeeds after a skipped attempt", async () =
   now += 5_000;
   await run(state, job.id, "force");
   expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+  now = retry;
+  await onTimer(state);
+  expect(state.deps.runIsolatedAgentJob).toHaveBeenCalledTimes(3);
 });
 
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
