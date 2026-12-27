@@ -450,11 +450,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           result.text = taggedResult.visibleText.trim();
         }
       }
-      const { candidate, keepStreamed, streamedText, segmentStart } = replyBoundary.resolveReplyText({
-        assistantText,
-        resultText: result.text,
-        fallbackText: () => texts.join("\n").trim(),
-      });
+      const { candidate, keepStreamed, streamedText, segmentStart } =
+        replyBoundary.resolveReplyText({
+          assistantText,
+          resultText: result.text,
+          fallbackText: () => texts.join("\n").trim(),
+        });
       const nextText =
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
