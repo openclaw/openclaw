@@ -193,6 +193,16 @@ If Access expires while a chat is open, new images and files may stop loading. T
 
 **Nodes.** Follow the choice made in step 4.
 
+**Native apps.** The macOS and iOS apps sign in through Access in the browser and
+present that Access session on their native Gateway connections, with no service
+token. See [macOS remote](/platforms/mac/remote) and
+[iOS](/platforms/ios#cloudflare-access-sign-in). Each new device still needs one
+pairing approval. [Automatic device approval](/gateway/trusted-proxy-auth#automatic-device-approval)
+can cover an app's operator connection, but a node connection (for example, the iOS
+app's) always needs manual approval in Settings → Devices or with
+`openclaw devices approve`. After approval, the device reconnects with its Access
+identity alone. Without that identity, the Gateway refuses it.
+
 ## Verify
 
 ```bash
