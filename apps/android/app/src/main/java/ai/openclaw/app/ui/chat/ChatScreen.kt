@@ -97,6 +97,7 @@ import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
 import android.icu.text.BreakIterator
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -270,6 +271,7 @@ import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -576,6 +578,8 @@ internal fun ChatScreen(
   val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
   val resolver = context.applicationContext.contentResolver
   val scope = rememberCoroutineScope()
+  val uriHandler = LocalUriHandler.current
+  var sessionLinkJob by remember { mutableStateOf<Job?>(null) }
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
@@ -1169,16 +1173,23 @@ internal fun ChatScreen(
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     sourcePreviewConfig = sourcePreviewConfig,
     loadSourceFavicon = viewModel::loadChatSourceFavicon,
-    onOpenSessionLink = { uri ->
+    onOpenLink = { uri ->
+      sessionLinkJob?.cancel()
       val link = viewModel.parseChatSessionLink(uri)
-      if (link != null) {
-        scope.launch {
-          if (!viewModel.openChatSessionLink(link)) {
-            Toast.makeText(context, nativeString("Could not open this session."), Toast.LENGTH_SHORT).show()
+      if (link == null) {
+        uriHandler.openUri(uri)
+      } else {
+        sessionLinkJob =
+          scope.launch {
+            if (!viewModel.openChatSessionLink(link) && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+              try {
+                uriHandler.openUri(uri)
+              } catch (_: IllegalArgumentException) {
+                Log.w("OpenClawChat", "No app can open the session link")
+              }
+            }
           }
-        }
       }
-      link != null
     },
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
@@ -1944,7 +1955,7 @@ private fun ChatMessageList(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   sourcePreviewConfig: GatewaySourcePreviewConfig?,
   loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
-  onOpenSessionLink: (String) -> Boolean,
+  onOpenLink: (String) -> Unit,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -2041,13 +2052,11 @@ private fun ChatMessageList(
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
       val previousUriHandler = LocalUriHandler.current
-      val currentOpenSessionLink by rememberUpdatedState(onOpenSessionLink)
+      val currentOpenLink by rememberUpdatedState(onOpenLink)
       val messageUriHandler =
-        remember(previousUriHandler) {
+        remember {
           object : UriHandler {
-            override fun openUri(uri: String) {
-              if (!currentOpenSessionLink(uri)) previousUriHandler.openUri(uri)
-            }
+            override fun openUri(uri: String) = currentOpenLink(uri)
           }
         }
       CompositionLocalProvider(

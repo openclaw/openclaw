@@ -22,6 +22,10 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,8 +35,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -56,13 +67,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowToast
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 private const val SOURCE_CHAT = "agent:main:source"
 private const val TARGET_CHAT = "agent:main:dashboard:launch-plan"
 private const val MISSING_CHAT = "agent:main:dashboard:missing"
+private const val FAILING_CHAT = "agent:main:dashboard:failing"
+private const val SLOW_CHAT = "agent:main:dashboard:slow"
 private const val SHORT_CHAT = "agent:main:launch-12345678-90ab-cdef-1234-567890abcdef"
 private const val RESEARCH_MAIN_CHAT = "agent:research:desk"
 private const val PUBLIC_ORIGIN = "https://public.example"
@@ -90,12 +102,16 @@ class ChatSessionLinkTapTest {
   private lateinit var activity: Activity
   private lateinit var gateway: SessionLinkGateway
   private val models = ViewModelStore()
+  private val chatLifecycleOwner =
+    object : LifecycleOwner {
+      override val lifecycle = LifecycleRegistry(this)
+    }
+  private var chatVisible by mutableStateOf(true)
   private var previousRuntime: NodeRuntime? = null
   private var restoreAnimatorScale: (() -> Unit)? = null
 
   @Before
   fun setUp() {
-    ShadowToast.reset()
     app = RuntimeEnvironment.getApplication() as NodeApp
     previousRuntime = app.peekRuntime()
     val resolver = app.contentResolver
@@ -118,11 +134,14 @@ class ChatSessionLinkTapTest {
     model = MainViewModel(app, prefs, SavedStateHandle())
     models.put("chat", model)
     model.setForeground(true)
+    composeRule.runOnUiThread { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED }
     composeRule.setContent {
       activity = requireNotNull(LocalActivity.current)
-      ClawDesignTheme {
-        Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas)) {
-          ChatScreen(model, false, true, {}, {}, {}, {})
+      CompositionLocalProvider(LocalLifecycleOwner provides chatLifecycleOwner) {
+        ClawDesignTheme {
+          Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas)) {
+            if (chatVisible) ChatScreen(model, false, true, {}, {}, {}, {})
+          }
         }
       }
     }
@@ -162,58 +181,91 @@ class ChatSessionLinkTapTest {
   }
 
   @Test
-  fun ordinaryWebLinkOpensBrowser() {
-    startConnectedChat()
-    tapLink("the guide")
+  fun linksTheAppCannotShowOpenBrowserWithoutLookup() {
+    val links =
+      listOf(
+        "the guide" to "https://example.com/guide",
+        "other gateway" to "https://other.example/chat/main/~key/dashboard/launch-plan",
+        "catalog thread" to "/chat/main?catalog=codex&host=local&thread=abc",
+        "drafted reply" to "/chat/main/~key/dashboard/launch-plan?draft=Send%20it",
+        "wide dashboard" to "/chat/main/~key/dashboard/launch-plan?dashboard=expanded",
+        "older dashboard" to "/chat?session=agent%3Amain%3Adashboard%3Alaunch-plan&face=dashboard",
+        "exact message" to "/chat/main/~key/dashboard/launch-plan?message=m1&transcript=t1",
+      )
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, links) }
 
-    val launched = shadowOf(activity).nextStartedActivity
-    assertNotNull(launched)
-    assertEquals(Intent.ACTION_VIEW, launched.action)
-    assertEquals("https://example.com/guide", launched.dataString)
+    for ((label, target) in links) {
+      tapLink(label)
+      assertBrowserOpened(linkUrl(gateway.baseUrl, target))
+    }
     assertTrue(gateway.linkDescribeRequests().isEmpty())
     assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
   }
 
   @Test
-  fun missingSessionLinkStaysInCurrentChat() {
-    startConnectedChat()
-    tapLink("gone thread")
+  fun unavailableSessionLinksOpenBrowserAndKeepCurrentChat() {
+    val links =
+      listOf(
+        "gone thread" to "/chat/main/~key/dashboard/missing",
+        "ambiguous thread" to "/chat/main/dup-deadbeef",
+        "failed lookup" to "/chat/main/~key/dashboard/failing",
+      )
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, links) }
 
+    for ((label, target) in links) {
+      tapLink(label)
+      composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(activity).peekNextStartedActivity() != null
+      }
+      assertBrowserOpened(linkUrl(gateway.baseUrl, target))
+      assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+    }
+    assertEquals(1, gateway.resolveRequests.size)
+    assertEquals(1, gateway.describeRequestsFor(MISSING_CHAT).size)
+    assertEquals(1, gateway.describeRequestsFor(FAILING_CHAT).size)
+    assertTrue("sessions.create" !in gateway.methods)
+  }
+
+  @Test
+  fun repeatedTapDuringLookupOpensBrowserOnce() {
+    val target = "/chat/main/~key/dashboard/slow"
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, listOf("slow thread" to target)) }
+
+    tapSlowLink(lookup = 1)
+    tapSlowLink(lookup = 2)
+    finishSlowLookups()
+
+    assertBrowserOpened(linkUrl(gateway.baseUrl, target))
+  }
+
+  @Test
+  fun lookupFinishedAfterLeavingChatDoesNotOpenBrowser() {
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, listOf("slow thread" to "/chat/main/~key/dashboard/slow")) }
+
+    tapSlowLink(lookup = 1)
+    composeRule.runOnIdle { model.switchChatSession(TARGET_CHAT, ownerAgentId = "main") }
+    finishSlowLookups()
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(TARGET_CHAT, model.chatSessionKey.value)
+
+    composeRule.runOnIdle { model.switchChatSession(SOURCE_CHAT, ownerAgentId = "main") }
     composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
       shadowOf(Looper.getMainLooper()).idle()
-      gateway.describeRequestsFor(MISSING_CHAT).isNotEmpty() && ShadowToast.getTextOfLatestToast() != null
+      model.chatSessionKey.value == SOURCE_CHAT && !model.chatHistoryLoading.value
     }
+    composeRule.waitForIdle()
+    tapSlowLink(lookup = 2)
+    composeRule.runOnIdle { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.CREATED }
+    finishSlowLookups()
     assertNull(shadowOf(activity).nextStartedActivity)
-    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
-    assertEquals("Could not open this session.", ShadowToast.getTextOfLatestToast())
-  }
 
-  @Test
-  fun catalogLinkOpensBrowser() {
-    startConnectedChat()
-    val expected = "${gateway.baseUrl}/chat/main?catalog=codex&host=local&thread=abc"
-    tapLink("catalog thread")
-
-    val launched = shadowOf(activity).nextStartedActivity
-    assertNotNull(launched)
-    assertEquals(Intent.ACTION_VIEW, launched.action)
-    assertEquals(expected, launched.dataString)
-    assertTrue(gateway.linkDescribeRequests().isEmpty())
-    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
-  }
-
-  @Test
-  fun otherHostLinkOpensBrowser() {
-    startConnectedChat()
-    val expected = "https://other.example/chat/main/~key/dashboard/launch-plan"
-    tapLink("other gateway")
-
-    val launched = shadowOf(activity).nextStartedActivity
-    assertNotNull(launched)
-    assertEquals(Intent.ACTION_VIEW, launched.action)
-    assertEquals(expected, launched.dataString)
-    assertTrue(gateway.linkDescribeRequests().isEmpty())
-    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+    composeRule.runOnIdle { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED }
+    tapSlowLink(lookup = 3)
+    composeRule.runOnIdle { chatVisible = false }
+    composeRule.waitForIdle()
+    finishSlowLookups()
+    assertNull(shadowOf(activity).nextStartedActivity)
   }
 
   @Test
@@ -244,24 +296,6 @@ class ChatSessionLinkTapTest {
     assertEquals("launch", resolve["slugHint"]?.jsonPrimitive?.content)
     assertEquals("main", resolve["agentId"]?.jsonPrimitive?.content)
     assertEquals(1, gateway.describeRequestsFor(SHORT_CHAT).size)
-  }
-
-  @Test
-  fun ambiguousShortIdStaysInCurrentChat() {
-    startConnectedChat { baseUrl ->
-      "Open [ambiguous thread]($baseUrl/chat/main/dup-deadbeef)."
-    }
-
-    tapLink("ambiguous thread")
-
-    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
-      shadowOf(Looper.getMainLooper()).idle()
-      gateway.resolveRequests.isNotEmpty() && ShadowToast.getTextOfLatestToast() != null
-    }
-    assertNull(shadowOf(activity).nextStartedActivity)
-    assertTrue(gateway.linkDescribeRequests().isEmpty())
-    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
-    assertEquals("Could not open this session.", ShadowToast.getTextOfLatestToast())
   }
 
   @Test
@@ -360,6 +394,12 @@ class ChatSessionLinkTapTest {
       "$gatewayUrl/ui/dashboard/research/planning",
       "$gatewayUrl/ui/chat/research?catalog=",
       "$gatewayUrl/ui/chat/research?catalog=codex&host=local&thread=1",
+      "$gatewayUrl/ui/chat/research/~key/planning?draft=Send%20it",
+      "$gatewayUrl/ui/chat/research/~key/planning?dashboard=expanded",
+      "$gatewayUrl/ui/chat/research/~key/planning?session=agent%3Aresearch%3Aplanning",
+      "$gatewayUrl/ui/chat/research/~key/planning?addedLater=1",
+      "$gatewayUrl/ui/chat/research/~key/planning#token=sample",
+      "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&face=dashboard",
       "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&catalog=codex",
       "$gatewayUrl/ui/chat/research/~key",
       "$gatewayUrl/ui/chat//review",
@@ -371,14 +411,46 @@ class ChatSessionLinkTapTest {
     }
   }
 
-  private fun defaultSourceMarkdown(baseUrl: String): String =
-    """
-    Reply in [its thread]($baseUrl/chat/main/~key/dashboard/launch-plan).
-    Read [the guide](https://example.com/guide).
-    Check [gone thread]($baseUrl/chat/main/~key/dashboard/missing).
-    Open [catalog thread]($baseUrl/chat/main?catalog=codex&host=local&thread=abc).
-    Visit [other gateway](https://other.example/chat/main/~key/dashboard/launch-plan).
-    """.trimIndent()
+  private fun defaultSourceMarkdown(baseUrl: String): String = "Reply in [its thread]($baseUrl/chat/main/~key/dashboard/launch-plan)."
+
+  private fun linkMarkdown(
+    baseUrl: String,
+    links: List<Pair<String, String>>,
+  ): String = links.joinToString("\n") { (label, target) -> "- [$label](${linkUrl(baseUrl, target)})" }
+
+  private fun linkUrl(
+    baseUrl: String,
+    target: String,
+  ): String = if (target.startsWith("/")) "$baseUrl$target" else target
+
+  private fun assertBrowserOpened(url: String) {
+    val launched = shadowOf(activity).nextStartedActivity
+    assertNotNull(url, launched)
+    assertEquals(Intent.ACTION_VIEW, launched.action)
+    assertEquals(url, launched.dataString)
+    assertNull(shadowOf(activity).nextStartedActivity)
+  }
+
+  private fun tapSlowLink(lookup: Int) {
+    tapLink("slow thread")
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      gateway.describeRequestsFor(SLOW_CHAT).size == lookup
+    }
+  }
+
+  private fun finishSlowLookups() {
+    gateway.finishSlowLookups()
+    val laterLookup =
+      CoroutineScope(Dispatchers.Main).async {
+        model.openChatSessionLink(ChatSessionLink("main", ChatSessionLink.Reference.Key(MISSING_CHAT)))
+      }
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      laterLookup.isCompleted
+    }
+    composeRule.waitForIdle()
+  }
 
   private fun tapLink(label: String) {
     val node = composeRule.onNodeWithText(label, substring = true, useUnmergedTree = true).assertIsDisplayed()
@@ -421,6 +493,8 @@ private class SessionLinkGateway(
 ) : AutoCloseable {
   val describeRequests = CopyOnWriteArrayList<JsonObject>()
   val resolveRequests = CopyOnWriteArrayList<JsonObject>()
+  val methods = CopyOnWriteArrayList<String>()
+  private val slowRequests = CopyOnWriteArrayList<GatewayWireRequest>()
   private val server = GatewayWireTestServer(prepareResponse = ::response)
   val endpoint get() = server.endpoint
   val baseUrl get() = "http://127.0.0.1:${endpoint.port}"
@@ -429,12 +503,18 @@ private class SessionLinkGateway(
 
   fun linkDescribeRequests(): List<JsonObject> =
     describeRequests.filter {
-      it["key"]?.jsonPrimitive?.content in setOf(TARGET_CHAT, MISSING_CHAT, SHORT_CHAT, RESEARCH_MAIN_CHAT, "agent:main:main")
+      it["key"]?.jsonPrimitive?.content in setOf(TARGET_CHAT, "agent:main:main")
     }
+
+  fun finishSlowLookups() {
+    slowRequests.forEach { it.reply("""{"session":null}""") }
+    slowRequests.clear()
+  }
 
   private fun response(request: GatewayWireRequest): suspend () -> Unit {
     val method = request.method
     val params = request.params
+    methods += method
 
     fun respond(payload: JsonElement?) {
       if (payload != null) {
@@ -467,6 +547,14 @@ private class SessionLinkGateway(
         "sessions.describe" -> {
           describeRequests += params
           val key = params["key"]?.jsonPrimitive?.content
+          if (key == SLOW_CHAT) {
+            slowRequests += request
+            return {}
+          }
+          if (key == FAILING_CHAT) {
+            request.reject(ErrorShape("UNAVAILABLE", "Lookup failed"))
+            return {}
+          }
           val session =
             when (key) {
               TARGET_CHAT -> {

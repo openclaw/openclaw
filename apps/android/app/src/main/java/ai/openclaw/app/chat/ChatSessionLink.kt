@@ -58,12 +58,13 @@ internal fun parseChatSessionLink(
 ): ChatSessionLink? {
   val url = parseHttpSessionUrl(raw) ?: return null
   if (!isSameGatewayOrigin(url, gatewayUrl, publicOrigin)) return null
-  if ("catalog" in url.queryParameterNames) return null
   val prefix = gatewayMountPrefix(basePath)
   val encodedPath = url.encodedPath
   if (!encodedPath.startsWith(prefix)) return null
   val segments = encodedPath.removePrefix(prefix).removeSuffix("/").split('/')
   if (segments.firstOrNull() != "chat") return null
+  val nativeQuery = if (segments.size == 1) setOf("session") else emptySet()
+  if (url.fragment != null || !nativeQuery.containsAll(url.queryParameterNames)) return null
   if (segments.size == 1) {
     val session = url.queryParameter("session") ?: return null
     return parseChatSessionKeyLink(session)
