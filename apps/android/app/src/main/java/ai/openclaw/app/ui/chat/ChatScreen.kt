@@ -1851,9 +1851,14 @@ private fun ChatMessageList(
     )
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
+  val workOwner = listOf(fullMessageOwner.gatewayStableId.orEmpty(), fullMessageOwner.agentId.orEmpty(), sessionKey)
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
-    stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+    stateSaver =
+      listSaver<Set<String>, String>(
+        save = { workOwner + it },
+        restore = { if (it.take(workOwner.size) == workOwner) it.drop(workOwner.size).toSet() else emptySet() },
+      ),
   ) { mutableStateOf(emptySet()) }
   val timeline =
     remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
@@ -1877,6 +1882,7 @@ private fun ChatMessageList(
       historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
       olderPagesLoaded = historyPaging.olderPagesLoaded,
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
+      olderRestoreFailed = historyPaging.failed && !historyPaging.loading,
       onRevealReadingItem = { state ->
         val folded = history.foldedReadingItem(state)
         if (folded != null && folded !in expandedWorkKeys) {
@@ -2053,7 +2059,13 @@ private fun ChatMessageList(
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         readerScroll.navigation.pause()
-                        expandedWorkKeys = if (item.expanded) expandedWorkKeys - item.key else expandedWorkKeys + item.key
+                        val alias = chatTimelineItemVersion(item)
+                        expandedWorkKeys =
+                          when {
+                            item.expanded -> expandedWorkKeys - listOfNotNull(item.key, alias).toSet()
+                            item.identity.entryId == null && alias != null -> expandedWorkKeys + alias
+                            else -> expandedWorkKeys + item.key
+                          }
                       }
                     }
 
@@ -2719,13 +2731,12 @@ private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
 ) {
-  val tools = item.tools.map { it.activity }
-  val stableKey = "$sessionKey:${item.disclosureKey}"
+  val tools = remember(sessionKey, item.tools) { item.tools.map { it.activity } }
   if (tools.isEmpty()) return
   val reader = checkNotNull(LocalChatReaderNavigation.current)
   val expandedTools = LocalExpandedTools.current
-  val limit = expandedTools[item.disclosureKey] ?: 0
-  val expanded = limit > 0
+  val disclosure = expandedTools[item]
+  val expanded = disclosure != null
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
@@ -2739,7 +2750,7 @@ private fun ToolActivityDisclosure(
     Surface(
       onClick = {
         reader.pause()
-        if (expanded) expandedTools.remove(item.disclosureKey) else expandedTools[item.disclosureKey] = COMPLETED_TOOL_DETAIL_LIMIT
+        if (expanded) expandedTools.close(item) else expandedTools[item] = COMPLETED_TOOL_DETAIL_LIMIT
       },
       modifier =
         Modifier
@@ -2794,7 +2805,10 @@ private fun ToolActivityDisclosure(
         )
       }
     }
-    if (expanded) {
+    if (disclosure != null) {
+      val limit = disclosure.limit
+      val gap = 2.dp
+      val gapPx = with(LocalDensity.current) { gap.roundToPx() }
       val guideColor = ClawTheme.colors.border
       Column(
         modifier =
@@ -2808,7 +2822,7 @@ private fun ToolActivityDisclosure(
                 strokeWidth = 1.dp.toPx(),
               )
             }.padding(start = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(gap),
       ) {
         item.tools.take(limit).forEach { entry ->
           val tool = entry.activity
@@ -2819,7 +2833,8 @@ private fun ToolActivityDisclosure(
               tool = tool,
               live = item.liveTools[toolKey],
               saveableKey = rowKey,
-              parentStableKey = stableKey,
+              disclosure = disclosure,
+              modifier = disclosure.measure(entry.key, gapPx),
             )
           }
         }
@@ -2827,7 +2842,7 @@ private fun ToolActivityDisclosure(
           Surface(
             onClick = {
               reader.pause()
-              expandedTools[item.disclosureKey] = Int.MAX_VALUE
+              disclosure.limit = Int.MAX_VALUE
             },
             modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
             shape = RoundedCornerShape(4.dp),
@@ -2862,17 +2877,18 @@ private fun ToolActivityItem(
   tool: ChatToolActivity,
   live: ChatPendingToolCall?,
   saveableKey: Pair<String, String?>,
-  parentStableKey: String,
+  disclosure: ChatToolDisclosure,
+  modifier: Modifier,
 ) {
   val kind = completedToolKind(tool.name)
   if (kind == CompletedToolKind.Progress) {
-    ProgressToolReceipt(tool)
+    ProgressToolReceipt(tool, modifier)
     return
   }
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
   val reader = LocalChatReaderNavigation.current
-  var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
+  val expanded = saveableKey.first in disclosure.openResults
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
@@ -2891,6 +2907,7 @@ private fun ToolActivityItem(
   val expandable = resultPresentation.expandable
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   Column(
+    modifier = modifier,
     verticalArrangement = Arrangement.spacedBy(3.dp),
   ) {
     Surface(
@@ -2901,7 +2918,7 @@ private fun ToolActivityItem(
             if (expandable) {
               Modifier.clickable {
                 reader?.pause()
-                expanded = !expanded
+                disclosure.toggle(saveableKey.first)
               }
             } else {
               Modifier
@@ -3059,9 +3076,12 @@ private fun CompletedCommandOutput(tool: ChatToolActivity) {
 }
 
 @Composable
-private fun ProgressToolReceipt(tool: ChatToolActivity) {
+private fun ProgressToolReceipt(
+  tool: ChatToolActivity,
+  modifier: Modifier,
+) {
   Row(
-    modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
+    modifier = modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {

@@ -186,6 +186,7 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
 ): ChatTimeline {
+  val expandedRows = resolveExpandedWorkKeys(expandedWorkKeys)
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val sourceItems =
@@ -209,8 +210,8 @@ internal fun PreparedChatHistory.buildTimeline(
             for (index in rowIndex downTo span.start) add(rows[index])
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
-            if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+            if (span.key in expandedRows) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
+            add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, span.key in expandedRows, span.outcomes))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -447,6 +448,12 @@ private fun ChatMessage.readingVersion(): String {
 }
 
 internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = item.readingVersion { it.readingVersion() }
+
+private fun PreparedChatHistory.resolveExpandedWorkKeys(expanded: Set<String>): Set<String> {
+  if (expanded.none { it.startsWith("worked:") }) return expanded
+  val aliases = workSpans.groupBy { "worked:${it.identity.readingVersion()}" }
+  return expanded + expanded.mapNotNull { aliases[it]?.singleOrNull()?.key }
+}
 
 internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
   version: String,
