@@ -3848,6 +3848,31 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  async function runMessage(chunks: string[], messageId?: string) {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const [index, text] of chunks.entries()) {
+          if (index === 1) {
+            await params.onEvent?.(usageUpdate(10_000));
+          }
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text, messageId });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const { terminal, assistantTexts } = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    return { terminal, assistantTexts, partials: JSON.stringify(onPartialReply.mock.calls) };
+  }
+
   it.each([
     { name: "exhausted retries", notice: generationExhausted, tool: false },
     { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, tool: false },
@@ -3896,6 +3921,52 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|final|NO_REPLY|Looking/);
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument },
+    {
+      name: "a bare HTTP 403",
+      notice: "PERMISSION_DENIED (code 403): The caller does not have permission.",
+    },
+  ])("fails on $name when its own message ends in silence", async ({ notice }) => {
+    for (const chunks of [
+      ["\n<think>Looking</think><final>NO_REPLY</final>"],
+      ["\n<thi", "nk>Look", "ing</think>", "<fin", "al>NO_", "REPLY</final>"],
+      ["\n", "NO_", "REPLY"],
+    ]) {
+      const { terminal, partials } = await runMessage([`Checking.\n⚠ ${notice}`, ...chunks], "m1");
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(partials).not.toMatch(/⚠|final|NO_|Looking/);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    {
+      name: "a paragraph after an executor example",
+      chunks: [
+        "⚠ agent executor error: generating and executing: this is an example.",
+        "Try another model.",
+      ],
+      reply:
+        "⚠ agent executor error: generating and executing: this is an example.\n\nTry another model.",
+    },
+    {
+      name: "a paragraph after a capitalized warning",
+      chunks: ["⚠ WARNING", " (see the docs) Try another model."],
+      reply: "⚠ WARNING\n\n (see the docs) Try another model.",
+    },
+    {
+      name: "a sentence on the line of a quoted warning",
+      chunks: [`⚠ ${wrappedInvalidArgument} Try another model.`],
+      reply: `⚠ ${wrappedInvalidArgument} Try another model.`,
+    },
+  ])("keeps $name in the reply", async ({ chunks, reply }) => {
+    const { terminal, assistantTexts } = await runMessage(chunks);
+    expect(terminal).toEqual({ kind: "ok" });
+    expect(assistantTexts).toEqual([reply]);
   });
 
   it.each([503, 429])("leaves a wrapped HTTP %i to the shared retry", async (status) => {
