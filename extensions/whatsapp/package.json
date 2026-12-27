@@ -10,7 +10,7 @@
   "dependencies": {
     "@solidjs/web": "2.0.5",
     "audio-decode": "3.12.0",
-    "baileys": "7.0.0-rc14",
+    "baileys": "7.0.1",
     "solid-js": "2.0.5",
     "typebox": "1.4.5"
   },

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
 import {
   type ExecSecurity,
@@ -611,11 +612,15 @@ async function reviewNodeHostCommand(
                 warnNodePath,
               ),
             );
-          } catch {
+          } catch (error) {
             if (params.signal?.aborted || nodeInvocationCompleted) {
               return;
             }
-            await sendDeniedFollowup("invoke-failed");
+            await sendDeniedFollowup(
+              isRecord(error) && typeof error.deniedReason === "string"
+                ? error.deniedReason
+                : "invoke-failed",
+            );
           }
         })()
           .catch(async (error: unknown): Promise<void> => {

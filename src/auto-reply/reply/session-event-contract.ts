@@ -90,6 +90,7 @@ export type SessionEventTarget = {
   generation: string;
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
+  groupChannel?: string;
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
   toolsAllow?: ToolGrant;
   agentId?: string;
@@ -152,7 +153,7 @@ export type SessionEventOptions = {
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;
-        idempotencyKey: string;
+        idempotencyKey: `main-session-restart-recovery:${string}`;
       },
     ) => Promise<unknown>;
   };
@@ -230,6 +231,7 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
+  execCompletion?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];

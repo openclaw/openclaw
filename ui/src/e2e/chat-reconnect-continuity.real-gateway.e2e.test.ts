@@ -10,6 +10,7 @@ import {
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
 import { startScrollInferenceFixture } from "./chat-collaborator-scroll.real-gateway.test-support.ts";
 import { exactButton, requireString } from "./chat-flow.test-support.ts";
@@ -109,8 +110,10 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       await gate.promise;
     }
     const server = socket.connectToServer();
+    const observedFrames = new ControlUiWebSocketFrames();
     current = { socket, server };
     socket.onMessage((message) => {
+      observedFrames.sent(message);
       const frame: Frame = JSON.parse(message.toString());
       if (interruptModelChange && frame.method === "sessions.patch" && frame.params?.model) {
         modelPatchId = frame.id;
@@ -119,7 +122,12 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       server.send(message);
     });
     server.onMessage((message) => {
-      const frame: Frame = JSON.parse(message.toString());
+      const observed = observedFrames.received(message);
+      if (!observed?.complete) {
+        socket.send(message);
+        return;
+      }
+      const frame: Frame = JSON.parse(observed.text);
       received.push({ ...frame, connection });
       if (!frame.id || frame.id !== modelPatchId) {
         socket.send(message);
