@@ -348,7 +348,9 @@ export function withoutRejectedInput(
   return text + cleanProse(raw.slice(offset), purpose);
 }
 
-const REJECTED_PARAMETER = /\b(?:unknown|unsupported) parameter\b/iu;
+// The same named rejection may appear in prose or a serialized SDK detail.
+const REJECTED_PARAMETER =
+  /\b(?:(?:unknown|unsupported) parameter\b|invalid parameter:\s*(?:\\?["'`])?\w)/iu;
 
 // A rejection may sit under error.body.detail. Keep those diagnostic
 // paths, but do not let an unrelated trace confirm a field rejection.
@@ -372,9 +374,7 @@ function rejectedInputKind(raw: string, text: string) {
     return { kind: "field", status } as const;
   }
   const specific =
-    classifyFailoverReasonFromCode(selected?.code) === "format" ||
-    REJECTED_LABEL.test(message) ||
-    /\binvalid parameter:\s*["'`]?\w/iu.test(message);
+    classifyFailoverReasonFromCode(selected?.code) === "format" || REJECTED_LABEL.test(message);
   const generic = REQUEST_LABEL.test(message) || (status !== undefined && status >= 500);
   return { kind: !specific && generic ? "request" : "value", status } as const;
 }

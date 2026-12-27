@@ -992,6 +992,25 @@ describe("formatAssistantErrorText", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
+  it.each(["detail", "body"])("keeps a named rejection in the SDK %s terminal", (key) => {
+    const message = 'Invalid request: "ultra". Supported values are: low.';
+    for (const explanation of ["Invalid parameter: mode.", 'Invalid parameter: "mode".']) {
+      const error = new APIError(
+        503,
+        { type: "invalid_request_error", message, [key]: explanation },
+        undefined,
+        new Headers(),
+      );
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      expect(signal.details).toContain(explanation);
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    }
+  });
+
   it("keeps independent provider failures beside a JSON validation detail", () => {
     const body = { detail: `Invalid value for 'mode': "HTTP 503"`, code: "rate_limit_exceeded" };
     const signal = { message: JSON.stringify(body), status: 429 };
@@ -1023,7 +1042,7 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
-  it.each(["Unknown", "Unsupported"])(
+  it.each(["Unknown", "Unsupported", "Invalid"])(
     "does not carry an earlier %s parameter into a final outage",
     (label) => {
       const invalid = {
