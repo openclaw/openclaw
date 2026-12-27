@@ -1,6 +1,7 @@
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkAdmission } from "../../process/gateway-work-admission.js";
+import { resolveContinuationRuntimeConfig } from "./config.js";
 import type {
   DelegateDispatchParams,
   DelegateDispatchResult,
@@ -209,7 +210,16 @@ export function armDelegateDispatchHedge(
           chainState: refreshedChainState,
           ctx: activeParams.ctx,
           maxChainLength: activeParams.maxChainLength,
-          ...(activeParams.config ? { config: activeParams.config } : {}),
+          // Caps stay those of the queuing turn. The cross-session gate is read now, so
+          // turning it off also stops a delegate that was already waiting on this timer.
+          ...(activeParams.config
+            ? {
+                config: {
+                  ...activeParams.config,
+                  crossSessionTargeting: resolveContinuationRuntimeConfig().crossSessionTargeting,
+                },
+              }
+            : {}),
           loadFreshChainState: activeParams.loadFreshChainState,
           ...(activeParams.applyDelegateChainTokensFold
             ? { applyDelegateChainTokensFold: true }

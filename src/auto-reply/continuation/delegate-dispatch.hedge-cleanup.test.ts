@@ -161,7 +161,7 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-import { clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   noopTracer,
   resetContinuationTracer,
@@ -875,6 +875,54 @@ describe("hedge timer ref/handle cleanup", () => {
     expect(normalHop?.silentAnnounce).toBeUndefined();
     expect(normalHop?.wakeOnReturn).toBeUndefined();
   });
+
+  it.each([
+    { armed: "enabled", atFire: "enabled", spawned: 1 },
+    { armed: "enabled", atFire: "disabled", spawned: 0 },
+    { armed: "disabled", atFire: "enabled", spawned: 1 },
+  ] as const)(
+    "applies cross-session targeting as set at fire time: armed $armed, fires $atFire",
+    async ({ armed, atFire, spawned }) => {
+      const sessionKey = "agent:main:hedge-live-targeting";
+      const setLive = (crossSessionTargeting: "enabled" | "disabled") =>
+        setRuntimeConfigSnapshot({
+          agents: { defaults: { continuation: { enabled: true, crossSessionTargeting } } },
+        });
+      const rejections = () =>
+        loggerRecords.filter(({ message }) =>
+          message.includes("[continuation:delegate-rejected] policy.cross_session_targeting"),
+        ).length;
+      setLive(armed);
+      await enqueuePendingDelegate(sessionKey, {
+        task: "return to another session",
+        delayMs: 30_000,
+        targetSessionKey: "agent:main:someone-else",
+      });
+      await dispatchToolDelegates({
+        sessionKey,
+        chainState: { currentChainCount: 0, chainStartedAt: Date.now(), accumulatedChainTokens: 0 },
+        ctx: { sessionKey },
+        maxChainLength: 10,
+        config: continuationConfig({ crossSessionTargeting: armed }),
+      });
+      expect(hasLiveContinuationTimerRefs(sessionKey)).toBe(true);
+
+      setLive(atFire);
+      await fireHedgesAfter(30_000 + 100);
+
+      expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(spawned);
+      expect(rejections()).toBe(1 - spawned);
+      expect(enqueueSystemEventMock).toHaveBeenCalledTimes(1 - spawned);
+      expect(pendingDelegateCount(sessionKey)).toBe(0);
+
+      // Settled once: neither a later timer nor turning the gate back on starts it again.
+      setLive("enabled");
+      await fireHedgesAfter(60_000);
+      expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(spawned);
+      expect(rejections()).toBe(1 - spawned);
+      expect(hasLiveContinuationTimerRefs(sessionKey)).toBe(false);
+    },
+  );
 
   it("does not let an armed hedge claim a delegate queued after it was armed", async () => {
     const sessionKey = "agent:main:hedge-created-at-scope";
