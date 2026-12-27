@@ -659,7 +659,7 @@ describe("WebChat message tool internal source reply", () => {
               res.writeHead(404).end();
             }
           },
-          (error: Error) => res.destroy(error),
+          (error: unknown) => res.destroy(error instanceof Error ? error : undefined),
         );
       });
       const origin = await listenLoopback(server);
