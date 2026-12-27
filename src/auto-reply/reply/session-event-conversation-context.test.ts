@@ -159,6 +159,7 @@ it.for([
 );
 
 type Room = {
+  accountId?: string | null;
   groupSpace?: string | null;
   groupParentId?: string | null;
   groupChannel?: string | null;
@@ -167,18 +168,31 @@ type Room = {
 type RoomRule = {
   label: string;
   deny: (room: Room) => boolean;
+  allow?: true;
   runs: boolean;
   thread?: false;
   parentPolicy?: { deny: string[] };
   producer?: { groupSpace?: string; groupParentId: string };
+  account?: string;
+  route?: { to?: string; accountId?: string };
   eventRuns?: boolean;
 };
 
 it.for<RoomRule>([
   { label: "server deny", deny: (room: Room) => room.groupSpace === "server", runs: false },
-  { label: "server allow", deny: (room: Room) => room.groupSpace !== "server", runs: true },
+  {
+    label: "server allow",
+    deny: (room: Room) => room.groupSpace !== "server",
+    allow: true,
+    runs: true,
+  },
   { label: "parent deny", deny: (room: Room) => room.groupParentId === "parent", runs: false },
-  { label: "parent allow", deny: (room: Room) => room.groupParentId !== "parent", runs: true },
+  {
+    label: "parent allow",
+    deny: (room: Room) => room.groupParentId !== "parent",
+    allow: true,
+    runs: true,
+  },
   {
     label: "name deny",
     thread: false,
@@ -189,6 +203,7 @@ it.for<RoomRule>([
     label: "name allow",
     thread: false,
     deny: (room: Room) => room.groupChannel !== "#ops",
+    allow: true,
     runs: true,
   },
   {
@@ -211,9 +226,41 @@ it.for<RoomRule>([
     producer: { groupParentId: "forum" },
     eventRuns: false,
   },
+  {
+    label: "server deny, with the default account named only by the message,",
+    deny: (room: Room) => room.groupSpace === "server",
+    account: "default",
+    runs: false,
+  },
+  {
+    label: "server deny of another account, which sends the event's reply,",
+    deny: (room: Room) => room.groupSpace === "server" && room.accountId === "second",
+    account: "first",
+    route: { accountId: "second" },
+    runs: true,
+  },
+  {
+    label: "server allow, with another account sending the event's reply,",
+    deny: (room: Room) => room.groupSpace !== "server",
+    allow: true,
+    account: "first",
+    route: { accountId: "second" },
+    runs: true,
+    eventRuns: false,
+  },
+  {
+    label: "server deny, with the event's reply sent to another chat,",
+    deny: (room: Room) => room.groupSpace === "server",
+    route: { to: "channel:elsewhere" },
+    runs: false,
+    eventRuns: true,
+  },
 ])(
   "applies a room's $label rule to a user turn and to an exec completion",
-  ({ deny, runs, thread, parentPolicy, producer, eventRuns = runs }, { onTestFinished, signal }) =>
+  (
+    { deny, allow, runs, thread, parentPolicy, producer, account, route, eventRuns = runs },
+    { onTestFinished, signal },
+  ) =>
     runEventFixture("event-room-rules", onTestFinished, async (state) => {
       setActivePluginRegistry(
         createTestRegistry([
@@ -226,7 +273,8 @@ it.for<RoomRule>([
                 capabilities: { chatTypes: ["channel", "thread"] },
               }),
               groups: {
-                resolveToolPolicy: (room: Room) => (deny(room) ? { deny: ["read"] } : undefined),
+                resolveToolPolicy: (room: Room) =>
+                  deny(room) ? { deny: ["read"] } : allow && { allow: ["read"] },
               },
             },
           },
@@ -238,15 +286,23 @@ it.for<RoomRule>([
       });
       const sessionKey = "agent:main:discord:channel:thread";
       await fs.writeFile(path.join(state.workspaceDir, "notes.txt"), "build notes");
-      const seen: boolean[] = [];
+      const seen: string[][] = [];
       model.mockReset().mockImplementation(async (params) => {
         const { tools, close } = await openEventToolHost(params, "room rules");
-        const read = expectDefined(
-          tools.find((tool) => tool.name === "read"),
-          "read tool",
+        const run = (name: string, args: object) =>
+          expectDefined(
+            tools.find((tool) => tool.name === name),
+            `${name} tool`,
+          ).execute(name, args);
+        const written = path.join(state.workspaceDir, `written-${seen.length}.txt`);
+        const output = await run("read", { path: "notes.txt" });
+        await run("write", { path: written, content: "done" }).finally(close);
+        const ran = JSON.stringify(output).includes("build notes") ? ["read"] : [];
+        await fs.access(written).then(
+          () => ran.push("write"),
+          () => undefined,
         );
-        const output = await read.execute("read", { path: "notes.txt" }).finally(close);
-        seen.push(JSON.stringify(output).includes("build notes"));
+        seen.push(ran);
         return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
       });
       await getReplyFromConfig(
@@ -256,6 +312,7 @@ it.for<RoomRule>([
           Surface: "discord",
           OriginatingChannel: "discord",
           OriginatingTo: "channel:thread",
+          AccountId: account,
           From: "discord:channel:thread",
           ChatType: "channel",
           SessionKey: sessionKey,
@@ -279,12 +336,13 @@ it.for<RoomRule>([
         source: "exec",
         ...producer,
         contextKey: "exec:build",
-        deliveryContext: { channel: "discord", to: "channel:thread" },
+        deliveryContext: { channel: "discord", to: "channel:thread", ...route },
         expectedTarget: await captureSessionEventTargetForHost("main", sessionKey),
         abortSignal: signal,
       });
       await withinTest(receipt.settled, signal);
-      expect(seen).toEqual([runs, eventRuns]);
+      const allowed = allow ? ["read"] : ["read", "write"];
+      expect(seen).toEqual([runs, eventRuns].map((read) => (read ? allowed : ["write"])));
     }),
 );
 

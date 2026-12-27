@@ -746,23 +746,28 @@ export function enqueueSessionEventForHost(
     };
     const { resolveCurrentSessionPrimaryConversation } =
       await import("../../config/sessions/conversation-registry.js");
+    const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey)
-        ? (
-            await resolveCurrentSessionPrimaryConversation({
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: target.sessionId,
-              env,
-            })
-          )?.routeContext
-        : undefined;
-    const room = stored && {
-      groupSpace: stored.guildId ?? stored.teamId,
-      groupParentId: stored.parentPeerId,
-      groupChannel: stored.parentPeerId ? undefined : target.groupChannel,
+      resolveSessionKeyConversationScope(sessionKey) &&
+      (await resolveCurrentSessionPrimaryConversation(scope));
+    const sameChat =
+      stored &&
+      (!route?.channel ||
+        wakeRouteMatchesOrigin(
+          { ...route, threadId: undefined },
+          {
+            sessionKey,
+            messageProvider: stored.channel,
+            accountId: stored.accountId,
+            conversationId: stored.target,
+          },
+        ));
+    const facts = sameChat ? stored.routeContext : undefined;
+    const room = facts && {
+      groupSpace: facts.guildId ?? facts.teamId,
+      groupParentId: facts.parentPeerId,
+      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
