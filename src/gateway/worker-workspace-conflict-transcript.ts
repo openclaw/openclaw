@@ -172,7 +172,11 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         );
       }, "Cloud workspace history note");
     },
-    reportFailure: async (failure: string, unsaved?: UnsavedWorkerWorkspace) => {
+    reportFailure: async (
+      failure: string,
+      unsaved?: UnsavedWorkerWorkspace,
+      options?: { repeat?: boolean },
+    ) => {
       await withWorkerTranscript(
         () =>
           appendSessionTranscriptReport(target, {
@@ -183,7 +187,7 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
               const content = unsaved
                 ? formatUnsavedWorkerWorkspace(error, unsaved)
                 : `Cloud workspace recovery attempt failed: ${error}`;
-              if (latestRecovery?.content !== content) {
+              if (options?.repeat || latestRecovery?.content !== content) {
                 return {
                   customType: WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE,
                   content,

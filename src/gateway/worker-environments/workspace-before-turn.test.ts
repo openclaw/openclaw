@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import {
@@ -273,6 +274,28 @@ it("keeps a device chat on its device without starting a turn its new inputs mis
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
   await expect(fs.stat(path.join(f.remote, "incoming/file.txt"))).rejects.toMatchObject({
     code: "ENOENT",
+  });
+});
+
+it("repeats the reason under each message refused while device files cannot be saved", async () => {
+  const f = await fixture(new Error("permission denied, open 'private.txt'"), "remote-exec");
+  for (const id of ["first-refused", "second-refused"]) {
+    const claim = await f.claim(id);
+    await expect(f.execute(claim, true)).rejects.toMatchObject({
+      name: "WorkerWorkspaceReconciliationError",
+    });
+    await placements.releaseTurnIfOwned(claim);
+  }
+  const notices = SessionManager.open(sessionTarget)
+    .getEntries()
+    .filter(
+      (entry) =>
+        entry.type === "custom_message" && entry.customType === "cloud-workspace-recovery-failed",
+    );
+  expect(notices).toHaveLength(2);
+  expect(notices[1]).toMatchObject({
+    display: true,
+    content: expect.stringContaining("Fix the cause, then send a message to save them."),
   });
 });
 

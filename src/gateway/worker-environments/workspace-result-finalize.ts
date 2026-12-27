@@ -433,6 +433,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
       .reportFailure(
         workspaceError(error),
         unsaved ? { directory: currentPlacement.remoteWorkspaceDir, chat: "running" } : undefined,
+        { repeat: unsaved && params.beforeTurn === true },
       )
       .catch(() => undefined);
     if (params.beforeTurn) {
