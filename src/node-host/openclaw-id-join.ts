@@ -2,7 +2,7 @@ import {
   ed25519SignerFromSeed,
   parseNodeJoinLink,
 } from "../../packages/openclaw-id-protocol/src/index.js";
-import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
+import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { defaultRuntime } from "../runtime.js";
@@ -35,6 +35,10 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
   }
   if (process.platform === "win32") {
     throw new Error("Labs OpenClaw ID node transport currently requires Unix sockets");
+  }
+  const configMismatch = opts.service ? await findNodeServiceConfigMismatch() : undefined;
+  if (configMismatch) {
+    throw new Error(configMismatch);
   }
   const saved = await loadNodeHostConfig();
   // An explicit flag wins over the origin the owner's link carries, then the saved deployment.

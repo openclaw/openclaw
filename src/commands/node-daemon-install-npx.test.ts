@@ -109,7 +109,7 @@ it.skipIf(process.platform === "win32")(
         ok: true,
         result: "installed",
         message: expect.stringContaining(
-          `Update this node: env OPENCLAW_HOME=${quoteCliArg(home)} OPENCLAW_STATE_DIR=${quoteCliArg(state)} npx -y openclaw@latest --profile npx-test node install --force`,
+          `Update this node: env OPENCLAW_HOME=${quoteCliArg(home)} OPENCLAW_STATE_DIR=${quoteCliArg(state)} OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(home, "openclaw.json"))} npx -y openclaw@latest --profile npx-test node install --force`,
         ),
       }),
     );

@@ -35,6 +35,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
+import { findNodeServiceConfigMismatch } from "./node-cli/daemon.install-context.js";
 import { runNodeDaemonInstall } from "./node-cli/daemon.js";
 import { resolveNodePairGatewayPayload } from "./node-cli/gateway-options.js";
 import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
@@ -272,6 +273,13 @@ export function registerConnectCli(program: Command): void {
         }
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
+        }
+        const configMismatch =
+          opts.service && (target || opts.targetFile)
+            ? await findNodeServiceConfigMismatch()
+            : undefined;
+        if (configMismatch) {
+          throw new Error(configMismatch);
         }
         const resolvedTarget = await resolveConnectTarget(target, opts.targetFile);
         if (!resolvedTarget) {

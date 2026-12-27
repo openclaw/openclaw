@@ -113,7 +113,7 @@ Then restart the node. Preserve the runtime selector and its recovery backup;
 the launcher uses them to recover the previously selected runtime after an
 interrupted activation.
 
-When updating a node by hand, use the same profile, `OPENCLAW_HOME`, and `OPENCLAW_STATE_DIR` as the node.
+When updating a node by hand, use the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the node.
 Reinstalling keeps the service’s `NODE_EXTRA_CA_CERTS` path. To change it, set `NODE_EXTRA_CA_CERTS` when you reinstall.
 
 ## Auto-updater

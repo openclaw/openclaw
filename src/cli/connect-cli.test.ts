@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     async () => undefined,
   ),
   runNodeDaemonInstall: vi.fn(),
+  findNodeServiceConfigMismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   fetchWithSsrFGuard: vi.fn(),
   loadNodeHostConfig: vi.fn<() => Promise<NodeHostConfig | null>>(async () => null),
   mutateConfigFileWithRetry: vi.fn(),
@@ -39,6 +40,10 @@ vi.mock("../config/config.js", () => ({
   loadConfig: vi.fn(() => ({})),
   captureRuntimeConfigAsyncReader: () => async () => ({}),
   mutateConfigFileWithRetry: mocks.mutateConfigFileWithRetry,
+}));
+// mock-isolation: Service inspection would reach the host service manager.
+vi.mock("./node-cli/daemon.install-context.js", () => ({
+  findNodeServiceConfigMismatch: mocks.findNodeServiceConfigMismatch,
 }));
 vi.mock("./node-cli/daemon.js", () => ({
   runNodeDaemonInstall: mocks.runNodeDaemonInstall,
@@ -399,6 +404,31 @@ describe("connect cli", () => {
     ).rejects.toThrow(/--all-commands.*--commands/);
     expect(mocks.loadNodeHostConfig).not.toHaveBeenCalled();
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("keeps the missing-target guidance when connect --service has no target", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValue(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    try {
+      await expect(runConnect(["--service"])).resolves.toBeUndefined();
+      expect(failureOutput()).toContain("Connect target is required.");
+      expect(failureOutput()).not.toContain("/srv/node/openclaw.json");
+      expect(mocks.findNodeServiceConfigMismatch).not.toHaveBeenCalled();
+    } finally {
+      mocks.findNodeServiceConfigMismatch.mockResolvedValue(undefined);
+    }
+  });
+
+  it("stops before pairing when the node service reads another config file", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValueOnce(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    await runConnect([setupCode(), "--service", "--session-host"]);
+    expect(failureOutput()).toContain("/srv/node/openclaw.json");
+    expect(mocks.runNodeHost).not.toHaveBeenCalled();
+    expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 

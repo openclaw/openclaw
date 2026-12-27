@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   enroll: vi.fn(),
   run: vi.fn(),
   install: vi.fn(),
+  mismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   key: vi.fn(),
 }));
 // mock-isolation: join orchestration only; enrollment, runner, service and state owners have their own suites.
@@ -30,7 +31,10 @@ vi.mock("./openclaw-id-enrollment.js", () => ({ enrollNode: mocks.enroll }));
 // mock-isolation: never read or create a real node key from this suite.
 vi.mock("./openclaw-id-transport.js", () => ({ loadNodeTunnelKey: mocks.key }));
 // mock-isolation: never install a real OS service from this suite.
-vi.mock("../cli/node-cli/daemon.js", () => ({ runNodeDaemonInstall: mocks.install }));
+vi.mock("../cli/node-cli/daemon.js", () => ({
+  findNodeServiceConfigMismatch: mocks.mismatch,
+  runNodeDaemonInstall: mocks.install,
+}));
 // mock-isolation: keep the host's real OpenClaw config out of this suite.
 vi.mock("../config/config.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
 // mock-isolation: no real state database is opened.
@@ -113,6 +117,15 @@ test("--service connects once then installs the saved target with the selected c
   expect(mocks.install.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.run.mock.invocationCallOrder[0]!,
   );
+});
+test("--service stops before enrollment when the service reads another config file", async () => {
+  mocks.mismatch.mockResolvedValueOnce(
+    "The node service reads its config from /srv/node/openclaw.json",
+  );
+  await expect(runNodeJoin(link, { service: true })).rejects.toThrow("/srv/node/openclaw.json");
+  expect(mocks.enroll).not.toHaveBeenCalled();
+  expect(mocks.run).not.toHaveBeenCalled();
+  expect(mocks.install).not.toHaveBeenCalled();
 });
 test("failed admission preserves the saved endpoint and never installs", async () => {
   mocks.enroll.mockRejectedValueOnce(new Error("Possible claw substitution"));

@@ -1,5 +1,3 @@
-import path from "node:path";
-import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
 import {
@@ -11,7 +9,11 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
-import { normalizePathForComparison, resolveStateDir } from "../../config/paths.js";
+import {
+  normalizePathForComparison,
+  resolveConfigPath,
+  resolveStateDir,
+} from "../../config/paths.js";
 import {
   resolveNodeLaunchAgentLabel,
   resolveNodeSystemdServiceName,
@@ -20,10 +22,7 @@ import {
 } from "../../daemon/constants.js";
 import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
-import {
-  resolveNodeProgramArguments,
-  resolveOpenClawWrapperPath,
-} from "../../daemon/program-args.js";
+import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
 import {
   buildPlatformRuntimeLogHints,
   buildPlatformServiceStartHints,
@@ -74,8 +73,17 @@ import {
 } from "../daemon-cli/shared.js";
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
+import {
+  classifyNodeRunLauncher,
+  formatNodeServiceConfigMismatch,
+  formatNodeStateSelectors,
+  resolveStartupEnv,
+  resolveUnsavedNodeWrapper,
+} from "./daemon.install-context.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
+
+export { findNodeServiceConfigMismatch } from "./daemon.install-context.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
   nodeId?: string;
@@ -128,56 +136,6 @@ async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void):
   warn(
     `Systemd lingering is disabled for ${status.user}. The node service will stop when you log out. Run: sudo loginctl enable-linger ${status.user}`,
   );
-}
-
-function formatNodeStateSelectors(
-  env: Record<string, string | undefined>,
-  stateDir: string,
-): string[] {
-  return [
-    ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
-    ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
-  ];
-}
-
-function classifyNodeRunLauncher(
-  programArguments: readonly string[] | undefined,
-): { launcher: string; kind: "standalone" | "wrapper" | "unidentified" } | undefined {
-  const [launcher, command, action] = programArguments ?? [];
-  if (!launcher || command !== "node" || action !== "run" || !path.isAbsolute(launcher)) {
-    return undefined;
-  }
-  try {
-    return { launcher, kind: isStandaloneRuntimeExecutable(launcher) ? "standalone" : "wrapper" };
-  } catch {
-    return { launcher, kind: "unidentified" };
-  }
-}
-
-async function resolveUnsavedNodeWrapper(
-  existing: ReturnType<typeof classifyNodeRunLauncher>,
-  runtimeChosen: boolean,
-): Promise<{ path?: string; refusal?: string }> {
-  if (!existing || existing.kind === "standalone") {
-    return {};
-  }
-  const { launcher } = existing;
-  const choose = `Set OPENCLAW_WRAPPER to the wrapper to keep using one, or to an empty value to start OpenClaw directly (on Windows a single space, such as set "OPENCLAW_WRAPPER= " in Command Prompt), then run ${formatCliCommand("openclaw node install --force")} again.`;
-  if (existing.kind === "unidentified") {
-    return {
-      refusal: `Node service starts through ${launcher}, which could not be identified as a wrapper or an OpenClaw build. ${choose}`,
-    };
-  }
-  try {
-    return { path: await resolveOpenClawWrapperPath(launcher) };
-  } catch {
-    if (runtimeChosen) {
-      return {};
-    }
-    return {
-      refusal: `Node service starts through ${launcher}, which is no longer an executable file. ${choose}`,
-    };
-  }
 }
 
 export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
@@ -329,7 +287,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     normalizePathForComparison(serviceState) !== normalizePathForComparison(shellState)
   ) {
     const keep = [
-      ...formatNodeStateSelectors(serviceEnv, serviceState).map((value) => `${value} set`),
+      ...formatNodeStateSelectors(serviceEnv, serviceState, resolveConfigPath(serviceEnv)).map(
+        (value) => `${value} set`,
+      ),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
         .filter((key) => process.env[key] && !serviceEnv[key])
         .map((key) => `${key} unset`),
@@ -345,6 +305,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     );
     return;
   }
+  const configMismatch = existingManagedCommand
+    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand, existingServiceCommand)
+    : undefined;
+  if (configMismatch) {
+    fail(configMismatch.message, configMismatch.hints);
+    return;
+  }
+  const shellConfig = resolveConfigPath(process.env);
+  const freshShellEnv = { ...process.env, OPENCLAW_CONFIG_PATH: undefined };
+  const freshShellConfig = resolveConfigPath(resolveStartupEnv(freshShellEnv));
 
   const recordedRuntime =
     opts.runtime === undefined &&
@@ -443,17 +413,26 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const installedCaSource =
     existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";
+  const installedConfigSource =
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_CONFIG_PATH ?? "inline";
   const updateSelectors =
-    process.platform === "win32" ? [] : formatNodeStateSelectors(environment, shellState);
+    process.platform === "win32"
+      ? []
+      : formatNodeStateSelectors(environment, shellState, shellConfig, freshShellConfig);
   const updateCommand = formatCliCommand("openclaw node install --force", installEnv).replace(
     "openclaw",
     "npx -y openclaw@latest",
   );
+  const updateLine =
+    process.platform === "win32" &&
+    normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
+      ? `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH=${quotePowerShellArg(shellConfig)}; ${updateCommand} } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`
+      : [...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ");
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
+    `Update this node: ${updateLine}`,
   ].join("\n");
 
   if (!json) {
@@ -498,6 +477,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               environment.NODE_EXTRA_CA_CERTS ===
                 existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
                 ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
+              ...(installedConfigSource !== "inline" && environment.OPENCLAW_CONFIG_PATH
+                ? { OPENCLAW_CONFIG_PATH: installedConfigSource }
                 : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
