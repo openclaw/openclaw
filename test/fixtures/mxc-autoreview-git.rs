@@ -26,6 +26,46 @@ fn limited(mut pipe: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn report_init_error(error: &str) {
+    if error.trim().is_empty() {
+        println!("private-init-stderr empty");
+        return;
+    }
+    let operation = [
+        ("could not lock config file", "lock-config"),
+        ("could not write config file", "write-config"),
+        ("chmod on ", "chmod-config"),
+        ("cannot lock ref", "lock-ref"),
+        ("unable to create lock file", "lock-ref"),
+        ("unable to resolve reference", "resolve-ref"),
+        ("cannot update", "update-ref"),
+        ("couldn't write", "write-ref"),
+        ("couldn't set 'head'", "set-head"),
+        ("unable to append to", "write-reflog"),
+        ("failed to set up refs db", "create-refs"),
+        ("unable to create directory", "create-directory"),
+        ("home directory", "resolve-home"),
+        ("unable to access", "access-file"),
+    ]
+    .into_iter()
+    .find(|(text, _)| error.contains(text))
+    .map_or("unclassified", |(_, label)| label);
+    let reason = [
+        ("permission denied", "access-denied"),
+        ("access is denied", "access-denied"),
+        ("no such file or directory", "missing-path"),
+        ("invalid argument", "invalid-argument"),
+        ("filename too long", "long-path"),
+        ("file exists", "already-exists"),
+        ("device or resource busy", "resource-busy"),
+        ("operation not permitted", "not-permitted"),
+    ]
+    .into_iter()
+    .find(|(text, _)| error.contains(text))
+    .map_or("unclassified", |(_, label)| label);
+    println!("private-init-operation {operation}\nprivate-init-reason {reason}");
+}
+
 fn report(command: &mut Command, args: &[&str], case: &str, expected: &[u8]) -> io::Result<bool> {
     let mut child = command
         .args([
@@ -48,9 +88,14 @@ fn report(command: &mut Command, args: &[&str], case: &str, expected: &[u8]) -> 
         .join()
         .map_err(|_| io::Error::other("Git reader stopped"))??;
     let error = String::from_utf8_lossy(&stderr).to_ascii_lowercase();
+    let actual = if args.first() == Some(&"cat-file") {
+        out.as_slice()
+    } else {
+        out.trim_ascii()
+    };
     let kind = if out.len() > 8192 || stderr.len() > 8192 {
         "output-limit"
-    } else if status.success() && out.trim_ascii() == expected {
+    } else if status.success() && actual == expected {
         "expected"
     } else if error.contains("dubious ownership") {
         "repository-ownership"
@@ -68,6 +113,9 @@ fn report(command: &mut Command, args: &[&str], case: &str, expected: &[u8]) -> 
         "other"
     };
     println!("{case} {} {kind}", status.code().unwrap_or(-1));
+    if case == "private-init" && !status.success() {
+        report_init_error(&error);
+    }
     if kind == "repository-ownership" {
         let detail = if error.contains("may refer to a non-local directory") {
             "nonlocal-path"
@@ -96,7 +144,7 @@ fn external(path: &Path, root: &Path) -> bool {
             .is_some_and(|p| !p.starts_with(root))
 }
 
-fn hardened(git: &Path, root: &Path) -> io::Result<Command> {
+fn hardened(git: &Path, root: &Path, home: &Path) -> io::Result<Command> {
     let dirs = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute() && !p.starts_with(root))
         .filter_map(|p| p.canonicalize().ok())
@@ -112,15 +160,8 @@ fn hardened(git: &Path, root: &Path) -> io::Result<Command> {
             command.env(key, value);
         }
     }
-    if let Some(home) = env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(env::home_dir)
-        .filter(|p| external(p, root))
-    {
-        command.env("HOME", home);
-    }
     command
+        .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "NUL")
         .env("GIT_GRAFT_FILE", "NUL")
@@ -137,8 +178,9 @@ fn run() -> io::Result<()> {
     if !root.join(".git").is_dir() {
         return Err(io::Error::other("invalid fixture root"));
     }
-    let arg = env::args_os()
-        .nth(1)
+    let mut args = env::args().skip(1);
+    let arg = args
+        .next()
         .ok_or_else(|| io::Error::other("missing probe mode"))?;
     if arg == "--host-owner" {
         report_owner("host-source", &root);
@@ -150,27 +192,69 @@ fn run() -> io::Result<()> {
     if !external(&git, &root) || !external(&temp, &root) {
         return Err(io::Error::other("invalid fixture location"));
     }
+    let home = temp.join("git-review-home");
+    fs::create_dir(&home)?;
+    report_owner("guest-git-home", &home);
     report_owner("guest-source", &root);
     report_owner("guest-gitdir", &root.join(".git"));
     let head = ["symbolic-ref", "-q", "HEAD"];
-    report(
-        &mut hardened(&git, &root)?,
+    let [head_ref, commit, staged, working]: [String; 4] = args
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| io::Error::other("missing original snapshot"))?;
+    if report(
+        &mut hardened(&git, &root, &home)?,
         &head,
         "original-head",
-        b"refs/heads/main",
-    )?;
+        head_ref.as_bytes(),
+    )? {
+        let snapshot: [(&str, &[&str], String); 3] = [
+            (
+                "original-commit",
+                &["rev-parse", "--verify", "HEAD"],
+                commit,
+            ),
+            (
+                "original-index",
+                &["cat-file", "blob", ":discount.js"],
+                staged,
+            ),
+            (
+                "original-working",
+                &["hash-object", "--no-filters", "--", "discount.js"],
+                working,
+            ),
+        ];
+        for (kind, args, value) in snapshot {
+            report(
+                &mut hardened(&git, &root, &home)?,
+                args,
+                kind,
+                value.as_bytes(),
+            )?;
+        }
+    }
 
     let private = temp.join("git-owner-control");
     fs::create_dir(&private)?;
     report_owner("guest-private-source", &private);
     let git_at = |args: &[&str], case, expected: &[u8]| {
-        report(&mut hardened(&git, &private)?, args, case, expected)
+        report(&mut hardened(&git, &private, &home)?, args, case, expected)
     };
     if !git_at(
         &["init", "-q", "--template=", "-b", "main"],
         "private-init",
         b"",
     )? {
+        let gitdir = private.join(".git");
+        for name in ["config", "refs", "HEAD", "objects"] {
+            let status = match gitdir.join(name).try_exists() {
+                Ok(true) => "present",
+                Ok(false) => "absent",
+                Err(_) => "unreadable",
+            };
+            println!("private-init-{} {status}", name.to_ascii_lowercase());
+        }
         return Ok(());
     }
     report_owner("guest-private-gitdir", &private.join(".git"));
@@ -183,9 +267,9 @@ fn run() -> io::Result<()> {
     let fixed = b"return total >= 100;\n";
     fs::write(&source, fixed)?;
     git_at(
-        &["show", ":discount.js"],
+        &["cat-file", "blob", ":discount.js"],
         "private-index",
-        b"return total > 100;",
+        b"return total > 100;\n",
     )?;
     if fs::read(source)? == fixed {
         println!("private-working-copy 0 expected");

@@ -9,6 +9,7 @@ import { createConfig } from "../../src/agents/sandbox/context-custody.test-supp
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import {
+  base,
   sandboxConfig,
   seedGitWorkspace,
   setupMxcWorkspace,
@@ -33,6 +34,14 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
     }
     resources.defer(() => sandbox[Symbol.dispose]?.());
     const { git } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
+    const gitValue = async (...args: string[]) => (await git(...args)).stdout.trim();
+    const [headRef, headCommit, staged, working] = await Promise.all([
+      gitValue("symbolic-ref", "-q", "HEAD"),
+      gitValue("rev-parse", "--verify", "HEAD"),
+      git("cat-file", "blob", ":discount.js").then(({ stdout }) => stdout),
+      gitValue("hash-object", "--no-filters", "--", "discount.js"),
+    ]);
+    expect(staged).toBe(base.replace(">= 100", "> 100"));
     const prefix = path.resolve((await git("--exec-path")).stdout.trim(), "..", "..");
     const native = path.join(prefix, "bin", "git.exe");
     const version = (await promisify(execFile)(native, ["--version"])).stdout.trim();
@@ -55,7 +64,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
     });
     const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;
     const result = await commands.run({
-      argv: [helper, native],
+      argv: [helper, native, headRef, headCommit, staged, working],
       signal: AbortSignal.timeout(60_000),
       maxOutputBytes: 2_048,
     });
@@ -74,15 +83,24 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
         /^(?:current-user|administrators-(?:member|nonmember|membership-unavailable)|system|other|descriptor-(?:denied|unavailable)|token-unavailable)$/u,
       );
     }
-    if (rows.includes("original-head 0 expected")) {
-      for (const tag of ["guest-source", "guest-gitdir"]) {
-        const owner = rows.find((row) => row.startsWith(tag + " "))?.split(" ")[1];
-        expect(["current-user", "administrators-member"]).toContain(owner);
+    const originalOwned = ["guest-source", "guest-gitdir"].every((tag) =>
+      ["current-user", "administrators-member"].some((owner) => rows.includes(`${tag} ${owner}`)),
+    );
+    if (originalOwned) {
+      for (const tag of [
+        "original-head",
+        "original-commit",
+        "original-index",
+        "original-working",
+      ]) {
+        expect(rows).toContain(`${tag} 0 expected`);
       }
     } else {
       expect(rows).toContain("original-head 128 repository-ownership");
+      expect(rows.some((row) => /^original-(commit|index|working) /u.test(row))).toBe(false);
     }
     for (const expected of [
+      "guest-git-home current-user",
       "guest-private-source current-user",
       "guest-private-gitdir current-user",
       "private-init 0 expected",
