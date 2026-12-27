@@ -292,6 +292,9 @@ export function runServiceChildGroupAnchor(): void {
           }
           await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
           await rootResultDelivery;
+          // The lineage pipe is the command's too. A denied child that kept it would
+          // hold this reader, and with it this anchor, open the same way.
+          ownedLineage?.destroy();
           await closeAuthority(reason, false);
           return;
         }
