@@ -23,7 +23,11 @@ import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { configRepairMountRefusal } from "../../../config/mutate.js";
 import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
-import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
+import type {
+  ConfigFileSnapshot,
+  ConfigValidationIssue,
+  OpenClawConfig,
+} from "../../../config/types.js";
 import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
@@ -95,12 +99,14 @@ async function planConfigRepair(
     pluginContracts,
     backupDiscovery,
     reportValidationFailure,
+    onValidationFailure,
     env = process.env,
     preserveImplicitPrimary = true,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
+    onValidationFailure?: (issues: ConfigValidationIssue[]) => void;
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
   },
@@ -193,12 +199,15 @@ async function planConfigRepair(
           issue.path !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.path ||
           issue.message !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.message),
     );
-    if (reportValidationFailure && (!validated.ok || issues.length > 0)) {
-      throw createConfigValidationFailedError(
-        dedupeByKey([...(!validated.ok ? validated.issues : []), ...issues], (issue) =>
-          JSON.stringify([issue.path, issue.message]),
-        ),
+    if ((reportValidationFailure || onValidationFailure) && (!validated.ok || issues.length > 0)) {
+      const failures = dedupeByKey(
+        [...(!validated.ok ? validated.issues : []), ...issues],
+        (issue) => JSON.stringify([issue.path, issue.message]),
       );
+      if (reportValidationFailure) {
+        throw createConfigValidationFailedError(failures);
+      }
+      onValidationFailure?.(failures);
     }
     return {
       writeConfig: authoredConfig,
@@ -244,6 +253,7 @@ export async function planAutomaticConfigRepair(
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
   startupState?: { stateAppVersion?: string },
+  onValidationFailure?: (issues: ConfigValidationIssue[]) => void,
 ): Promise<AutomaticConfigRepairPlan | null> {
   const startupStateAppVersion = startupState?.stateAppVersion;
   const preserveImplicitPrimary =
@@ -253,7 +263,7 @@ export async function planAutomaticConfigRepair(
     () =>
       planConfigRepair(
         snapshot,
-        { pluginContracts: true, env, preserveImplicitPrimary },
+        { pluginContracts: true, env, preserveImplicitPrimary, onValidationFailure },
         additionalMigration,
       ),
     { agentDatabases: true },
