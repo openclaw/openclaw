@@ -178,6 +178,58 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun textBeforeAToolStaysAboveAMessageSentLater() =
+    runTest {
+      withPendingRunReplay {
+        fun assistant(text: String) {
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${owner.sessionKey}","runId":"first","stream":"assistant","data":{"itemId":"cli-assistant:first","text":${JsonPrimitive(text)}}}""",
+          )
+        }
+
+        fun visible(messages: List<ChatMessage> = controller.messages.value): List<String> {
+          val live = controller.streamingAssistant.value
+          return prepareChatHistory(withStreamingNotes(messages, live?.notes.orEmpty()), owner.sessionKey, owner.sessionKey)
+            .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
+            .items
+            .asReversed()
+            .mapNotNull {
+              when (it) {
+                is ChatTimelineItem.Message -> it.message.content.firstNotNullOfOrNull { block -> block.text }
+                is ChatTimelineItem.StreamingAssistant -> it.text
+                else -> null
+              }
+            }
+        }
+
+        assertTrue(send("first"))
+        assistant("Starting.")
+        tool("first", "edit-1")
+        assertTrue(send("followup"))
+        assistant("Starting.\n\nHalfway.")
+        val expected = listOf("first", "Starting.", "followup", "Halfway.")
+        assertEquals(expected, visible())
+
+        val call = ChatToolActivity("edit-1", "edit", null, null, false)
+        val imported =
+          ChatMessage(
+            id = "saved",
+            role = "assistant",
+            content = listOf(ChatMessageContent(text = "Starting."), ChatMessageContent(type = "toolCall", toolActivity = call)),
+            timestampMs = 1L,
+          )
+        val history = controller.messages.value.toMutableList()
+        history.add(1, imported)
+        assertEquals(expected, visible(history))
+        tool("first", "edit-2")
+        assistant("Starting.\n\nHalfway.\n\nStarting.")
+        assertEquals(expected + "Starting.", visible(history))
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun emptyChatAndAssistantSnapshotsClearPendingOutput() =
     runTest {
       withPendingRunReplay {

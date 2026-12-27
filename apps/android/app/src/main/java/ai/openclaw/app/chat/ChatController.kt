@@ -522,11 +522,18 @@ class ChatController internal constructor(
     val runId: String,
   )
 
+  internal data class StreamingNote(
+    val afterId: String?,
+    val message: ChatMessage,
+  )
+
   internal data class StreamingAssistant(
     val owner: ChatRunOwner?,
     val text: String,
     /** Retain the live reader when the send acknowledgement replaces the local run ID. */
     val readerKey: String? = owner?.runId,
+    val notes: Map<String, StreamingNote> = emptyMap(),
+    val sealedPrefix: String? = null,
   )
 
   internal data class ReplyRefresh(
@@ -7554,7 +7561,7 @@ class ChatController internal constructor(
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
         if (text != null) {
-          updateStreamingAssistantText(runId, text)
+          updateStreamingAssistantText(runId, text, cumulative = runId != null && data["itemId"].asStringOrNull() == "cli-assistant:$runId")
         }
       }
 
@@ -7566,6 +7573,7 @@ class ChatController internal constructor(
         synchronized(gatewayScopeApplyLock) {
           val owner = liveRunOwner(runId)
           val existing = turnToolCallsById[owner to toolCallId]
+          if (existing == null) sealAssistantText(owner, toolCallId)
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
           publishPendingToolCalls()
@@ -7618,7 +7626,10 @@ class ChatController internal constructor(
                 return
               }
             }
-          if (updated != null) turnToolCallsById[key] = updated
+          if (updated != null) {
+            if (existing == null) sealAssistantText(owner, toolCallId)
+            turnToolCallsById[key] = updated
+          }
           publishPendingToolCalls()
         }
       }
@@ -7747,13 +7758,42 @@ class ChatController internal constructor(
   private fun updateStreamingAssistantText(
     runId: String?,
     text: String,
+    cumulative: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val owner = liveRunOwner(runId)
-      val previous = streamingAssistantState.value
-      val key = if (previous != null && previous.owner == owner) previous.readerKey else owner?.let { localRunKey(it.runId) }
-      streamingAssistantState.value = StreamingAssistant(owner, text, key)
+      val previous = streamingAssistantState.value?.takeIf { it.owner == owner }
+      val prefix = previous?.sealedPrefix ?: if (cumulative) "" else null
+      if (!prefix.isNullOrEmpty() && prefix.startsWith(text)) return
+      streamingAssistantState.value =
+        StreamingAssistant(
+          owner = owner,
+          text = text.removePrefix(prefix.orEmpty()),
+          readerKey = previous?.readerKey ?: owner?.let { localRunKey(it.runId) },
+          notes = previous?.notes.orEmpty(),
+          sealedPrefix = prefix?.let { if (text.startsWith(it)) it else "" },
+        )
     }
+  }
+
+  private fun sealAssistantText(
+    owner: ChatRunOwner?,
+    toolCallId: String,
+  ) {
+    val live = streamingAssistantState.value ?: return
+    val prefix = live.sealedPrefix ?: return
+    if (live.owner != owner || live.text.isBlank() || toolCallId in live.notes) return
+    val note =
+      ChatMessage(
+        id = "cli:${live.readerKey}:$toolCallId",
+        role = "assistant",
+        content = listOf(ChatMessageContent(text = live.text.trim())),
+        timestampMs = System.currentTimeMillis(),
+        runId = owner?.runId,
+        phase = "commentary",
+      )
+    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note))
+    streamingAssistantState.value = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
   }
 
   private fun clearLiveRunUi(
@@ -10105,6 +10145,35 @@ private fun preserveOptimisticAudioDuration(
     val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
     part.copy(durationMs = match.durationMs)
   }
+}
+
+internal fun withStreamingNotes(
+  messages: List<ChatMessage>,
+  notes: Map<String, ChatController.StreamingNote>,
+): List<ChatMessage> {
+  if (notes.isEmpty()) return messages
+  val pending = notes.toMutableMap()
+  messages.forEachIndexed { index, message ->
+    message.content.forEach { block ->
+      val call = block.toolActivity?.toolCallId ?: return@forEach
+      val note = pending[call]?.message ?: return@forEach
+      if (message.runId != null && message.runId != note.runId) return@forEach
+      val source = if (message.content.any { !it.text.isNullOrBlank() }) message else messages.getOrNull(index - 1)
+      if (source?.role == "assistant" && (source.runId == null || source.runId == note.runId) &&
+        source.content.any { it.text?.trim() == note.content.single().text }
+      ) {
+        pending.remove(call)
+      }
+    }
+  }
+  if (pending.isEmpty()) return messages
+  val result = messages.toMutableList()
+  for ((afterId, note) in pending.values.toList().asReversed()) {
+    val anchor = messages.indexOfLast { it.id == afterId }
+    val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
+    result.add(index, note)
+  }
+  return result
 }
 
 internal fun mergeOptimisticMessages(
