@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "../../infra/backoff.js";
 import type {
   WorkerWorkspaceQuiescence,
   WorkerWorkspaceReconcileResult,
@@ -14,9 +15,19 @@ export class WorkerWorkspaceFinalFenceError extends Error {
   }
 }
 
-export async function verifyReconciledWorkspaceFinal(
+export class WorkerWorkspaceRemoteChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkerWorkspaceRemoteChangedError";
+  }
+}
+
+const FINAL_FENCE_RECAPTURE_DELAYS_MS: readonly number[] = [1_000, 3_000, 8_000];
+
+async function runReconciledWorkspaceFinalFence(
   reconciliation: WorkerWorkspaceReconcileResult,
   quiescence: WorkerWorkspaceQuiescence,
+  onLocalApply: () => void,
 ): Promise<WorkerWorkspaceApplyResult | undefined> {
   const acceptUnchanged = reconciliation.acceptUnchangedStagedResult;
   let disposition: WorkerWorkspaceFinalFenceError["reclaimDisposition"] = "retry";
@@ -30,6 +41,7 @@ export async function verifyReconciledWorkspaceFinal(
   try {
     await fence(() => quiescence.assertActive());
     await fence(() => reconciliation.verifyStable());
+    onLocalApply();
     if (acceptUnchanged) {
       await fence(acceptUnchanged);
     } else {
@@ -46,5 +58,65 @@ export async function verifyReconciledWorkspaceFinal(
   } catch (error) {
     await reconciliation.discardPreparedStagedResult().catch(() => undefined);
     throw error;
+  }
+}
+
+export async function verifyReconciledWorkspaceFinal(
+  reconciliation: WorkerWorkspaceReconcileResult,
+  quiescence: WorkerWorkspaceQuiescence,
+): Promise<WorkerWorkspaceApplyResult | undefined> {
+  return await runReconciledWorkspaceFinalFence(reconciliation, quiescence, () => {});
+}
+
+function isRemoteWorkspaceChange(error: unknown): boolean {
+  const cause =
+    error instanceof WorkerWorkspaceFinalFenceError && error.reclaimDisposition === "retry"
+      ? error.cause
+      : error;
+  return cause instanceof WorkerWorkspaceRemoteChangedError;
+}
+
+export async function reconcileWorkspaceWithFinalFence(params: {
+  quiescence: WorkerWorkspaceQuiescence;
+  reconcile: () => Promise<WorkerWorkspaceReconcileResult>;
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+}): Promise<{
+  reconciliation: WorkerWorkspaceReconcileResult;
+  applied: WorkerWorkspaceApplyResult | undefined;
+}> {
+  for (let attempt = 0; ; attempt += 1) {
+    let localApplyStarted = false;
+    try {
+      const reconciliation = await params.reconcile();
+      const applied = await runReconciledWorkspaceFinalFence(
+        reconciliation,
+        params.quiescence,
+        () => {
+          localApplyStarted = true;
+        },
+      );
+      return { reconciliation, applied };
+    } catch (error) {
+      const delayMs = FINAL_FENCE_RECAPTURE_DELAYS_MS[attempt];
+      if (
+        localApplyStarted ||
+        delayMs === undefined ||
+        params.signal?.aborted ||
+        !isRemoteWorkspaceChange(error)
+      ) {
+        throw error;
+      }
+      await sleepWithAbort(delayMs, params.signal).catch((sleepError: unknown) => {
+        params.signal?.throwIfAborted();
+        throw sleepError;
+      });
+      params.assertCurrent();
+      try {
+        await params.quiescence.assertActive();
+      } catch (quiescenceError) {
+        throw new WorkerWorkspaceFinalFenceError(quiescenceError, "retry");
+      }
+    }
   }
 }

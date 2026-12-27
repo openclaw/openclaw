@@ -28,6 +28,7 @@ import {
   createAcceptedWorkspacePublisher,
   recoverAcceptedWorkspacePublication,
 } from "./workspace-accepted-sync.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { MAX_WORKSPACE_HASH_MEMO_BYTES, type WorkspaceHashMemo } from "./workspace-hash-memo.js";
 import {
@@ -519,7 +520,9 @@ export function createWorkerWorkspaceActions(
           hashMemo,
         });
         if (observedRef !== expectedRef) {
-          throw new Error("Cloud workspace changed during final reconciliation");
+          throw new WorkerWorkspaceRemoteChangedError(
+            "Cloud workspace changed during final reconciliation",
+          );
         }
         await historyTransfer.verifyStable();
       };
