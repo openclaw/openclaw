@@ -668,6 +668,58 @@ struct RealtimeTalkRelaySessionTests {
         }
     }
 
+    @Test(arguments: [
+        (#"{"status":"ok","terminalReply":{"disposition":"visible","text":"The violet badger is ready."}}"#,
+         "The violet badger is ready."),
+        (#"{"status":"ok","terminalReply":{"disposition":"empty"}}"#, "OpenClaw finished with no text."),
+    ])
+    func `empty consult final speaks the run's reply from agent wait`(
+        waitResponse: String,
+        spoken: String) async throws
+    {
+        let requests = RealtimeRelayStartupRequestLog()
+        let events = AsyncStream<EventFrame>.makeStream()
+        defer { events.continuation.finish() }
+        let transport = RealtimeTalkRelayTransport(
+            subscribeServerEvents: { _ in events.stream },
+            request: { method, params, _ in
+                await requests.record(method: method, params: params)
+                switch method {
+                case "talk.client.toolCall":
+                    events.continuation.yield(EventFrame(
+                        type: "event",
+                        event: "chat",
+                        payload: AnyCodable(["runId": "run-1", "state": "final"])))
+                    return Data(#"{"runId":"run-1"}"#.utf8)
+                case "agent.wait":
+                    return Data(waitResponse.utf8)
+                default:
+                    return Data(#"{"ok":true}"#.utf8)
+                }
+            })
+        let session = makeTestRelaySession(transport: transport)
+        session._test_setRelaySessionId("relay-1")
+        await session._test_handleGatewayEvent(EventFrame(
+            type: "event",
+            event: "talk.event",
+            payload: AnyCodable([
+                "relaySessionId": "relay-1",
+                "type": "toolCall",
+                "callId": "call-1",
+                "name": "lookup",
+                "args": [:],
+            ]),
+            seq: nil,
+            stateversion: nil))
+        await session._test_waitForToolCalls()
+
+        let recorded = await requests.snapshot()
+        #expect(recorded.map(\.method) == ["talk.client.toolCall", "agent.wait", "talk.session.submitToolResult"])
+        #expect(recorded[1].params?["runId"]?.stringValue == "run-1")
+        let result = recorded.last?.params?["result"]?.dictionaryValue
+        #expect(result?["text"]?.stringValue == spoken)
+    }
+
     @Test(arguments: [false, true])
     func `gateway route lost during startup fails instead of reporting ready`(
         routeLostDuringCreate: Bool) async throws
