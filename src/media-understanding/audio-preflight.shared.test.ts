@@ -12,13 +12,14 @@ import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
+import { formatLocalAudioSelection, inspectLocalAudioSelection } from "./local-audio.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
 
 const transcript = "Alice and Bob, please respond.";
 async function createAccounts(dir: string) {
   const callsPath = path.join(dir, "calls.txt");
   const failPath = path.join(dir, "fail-once");
-  const command = await writeWhisperFixture(dir, callsPath, transcript, failPath);
+  const command = await writeWhisperFixture(dir, callsPath, transcript, { failOnce: failPath });
   const model = path.join(dir, "fixture-model.bin");
   await fs.writeFile(model, "fixture, not an inference model");
   const cfg: OpenClawConfig = { plugins: { enabled: false }, tools: { media: { audio: {} } } };
@@ -174,7 +175,7 @@ accountsTest("retries failed transcriptions", async ({ invoke, calls, failPath }
 
 for (const form of ["absolute", "relative"]) {
   accountsTest(
-    `preserves discovery symlink traversal for ${form} PATH`,
+    `preserves Whisper launch and backend selection for ${form} symlink/.. PATH`,
     async ({ command, invoke, calls }) => {
       const root = path.dirname(command);
       const configured = path.join(root, "configured");
@@ -183,13 +184,38 @@ for (const form of ["absolute", "relative"]) {
       await fs.mkdir(path.join(actual, "bin"), { recursive: true });
       await fs.symlink(path.join(actual, "bin"), path.join(configured, "alias"));
       const callsPath = path.join(root, "calls.txt");
-      await writeWhisperFixture(actual, callsPath, transcript);
-      await writeWhisperFixture(configured, callsPath, "DECOY TRANSCRIPT");
-      const directory = form === "absolute" ? configured : path.relative(process.cwd(), configured);
-      await withEnvAsync({ PATH: directory + "/alias/.." }, async () => {
-        expect(await Promise.all([invoke(0), invoke(1)])).toEqual([transcript, transcript]);
-        expect(await calls()).toBe(1);
+      await writeWhisperFixture(actual, callsPath, transcript, {
+        stderr: "whisper_backend_init_gpu: using CUDA0 backend",
       });
+      await writeWhisperFixture(configured, callsPath, "DECOY TRANSCRIPT", {
+        stderr: "no GPU found",
+      });
+      // CPU Sherpa wins initially but fails, allowing Whisper to report its backend.
+      await fs.writeFile(path.join(actual, "sherpa-onnx-offline"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o700,
+      });
+      for (const name of ["tokens.txt", "encoder.onnx", "decoder.onnx", "joiner.onnx"]) {
+        await fs.writeFile(path.join(actual, name), "fixture");
+      }
+      const directory = form === "absolute" ? configured : path.relative(process.cwd(), configured);
+      await withEnvAsync(
+        { PATH: directory + "/alias/..", SHERPA_ONNX_MODEL_DIR: actual },
+        async () => {
+          expect((await inspectLocalAudioSelection()).selected?.id).toBe("sherpa-onnx-offline");
+          expect(await Promise.all([invoke(0), invoke(1)])).toEqual([transcript, transcript]);
+          expect(await calls()).toBe(1);
+          const selection = await inspectLocalAudioSelection();
+          expect(selection.selected).toMatchObject({ id: "whisper-cli", observedBackend: "cuda" });
+          expect(formatLocalAudioSelection(selection)).toContain("observed=cuda");
+          expect(selection.entries.map((entry) => path.basename(entry.command!))).toEqual([
+            "whisper-cli",
+            "sherpa-onnx-offline",
+          ]);
+          expect(await invoke(1, { ChatType: "direct" })).toBe(transcript);
+          expect(await calls()).toBe(2);
+          expect((await inspectLocalAudioSelection()).selected?.observedBackend).toBe("cuda");
+        },
+      );
     },
   );
 }

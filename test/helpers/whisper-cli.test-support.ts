@@ -5,7 +5,7 @@ export async function writeWhisperFixture(
   dir: string,
   calls: string,
   text: string,
-  failOnce?: string,
+  { failOnce, stderr }: { failOnce?: string; stderr?: string } = {},
 ) {
   const command = path.join(dir, "whisper-cli");
   const program = path.join(dir, "fixture-cli.cjs");
@@ -18,6 +18,7 @@ const fail = ${JSON.stringify(failOnce ?? "")};
 fs.appendFileSync(${JSON.stringify(calls)}, "transcribed\\n");
 if (fail && fs.existsSync(fail)) { fs.unlinkSync(fail); process.exit(1); }
 if (fs.readFileSync(args.at(-1)).length < 100) process.exit(2);
+process.stderr.write(${JSON.stringify(stderr ?? "")});
 fs.writeFileSync(args[args.indexOf("-of") + 1] + ".txt", ${JSON.stringify(text)});
 `,
   );

@@ -468,12 +468,21 @@ export async function runProviderEntry(params: {
   });
 }
 
+async function resolveAutoAudioExecutable(command: string, cwd: string): Promise<string> {
+  // Interpreters may fold symlink/.. lexically. Resolve the directory as discovery
+  // walked it, but keep the executable name for command-specific behavior.
+  const discovered = path.isAbsolute(command) ? command : `${cwd}${path.sep}${command}`;
+  return process.platform !== "win32" && discovered.split("/").includes("..")
+    ? path.join(await fs.realpath(path.dirname(discovered)), path.basename(discovered))
+    : discovered;
+}
+
 async function runUnsharedCliEntry(
   params: Pick<
     Parameters<typeof runProviderEntry>[0],
     "capability" | "entry" | "cfg" | "cache" | "config" | "request" | "assertCurrent" | "execution"
-  > & { ctx: MsgContext; attachment: MediaAttachment },
-  pinnedAudio?: { bytes: Buffer; env: NodeJS.ProcessEnv; cwd: string },
+  > & { ctx: MsgContext; attachment: MediaAttachment; automaticAudio?: boolean },
+  pinnedAudio?: { executable: string; bytes: Buffer; env: NodeJS.ProcessEnv; cwd: string },
 ): Promise<MediaUnderstandingOutput | null> {
   assertMediaExecutionCurrent(params.execution);
   const { entry, capability } = params;
@@ -483,6 +492,12 @@ async function runUnsharedCliEntry(
     throw cli.error;
   }
   const { command, args } = cli.value;
+  // Backend inventory keys observations by the discovered command, not the launch path.
+  const executable =
+    pinnedAudio?.executable ??
+    (params.automaticAudio && capability === "audio"
+      ? await resolveAutoAudioExecutable(command, process.cwd())
+      : command);
   const language = params.request?.language ?? entry.language ?? params.config?.language;
   const { maxBytes, maxChars, timeoutMs, prompt } = resolveEntryRunOptions(params);
   const attachmentPath = await params.cache.getPath({
@@ -548,7 +563,7 @@ async function runUnsharedCliEntry(
     const argv = args.map((part) => applyTemplate(part, templCtx));
     params.assertCurrent?.();
     assertMediaExecutionCurrent(params.execution);
-    const { stdout, stderr } = await runExec(command, argv, {
+    const { stdout, stderr } = await runExec(executable, argv, {
       timeoutMs,
       maxBuffer: CLI_OUTPUT_MAX_BUFFER,
       signal: params.execution?.signal,
@@ -603,7 +618,6 @@ async function runUnsharedCliEntry(
 }
 
 type CliEntryParams = Parameters<typeof runUnsharedCliEntry>[0] & {
-  automaticAudio?: boolean;
   sharePreflightAudio?: boolean;
 };
 
@@ -649,13 +663,7 @@ export async function runCliEntry(
   const generation = publication?.config === params.cfg ? publication.revision : params.cfg;
   const env = { ...process.env };
   const cwd = process.cwd();
-  // Interpreters may fold symlink/.. lexically. Resolve the directory as discovery
-  // walked it, but keep the executable name for command-specific behavior.
-  const discovered = path.isAbsolute(command) ? command : `${cwd}${path.sep}${command}`;
-  const executable =
-    process.platform !== "win32" && discovered.split("/").includes("..")
-      ? path.join(await fs.realpath(path.dirname(discovered)), path.basename(discovered))
-      : discovered;
+  const executable = await resolveAutoAudioExecutable(command, cwd);
   const executableStat = await fs.stat(executable);
   const { maxBytes, maxChars, timeoutMs, prompt } = resolveEntryRunOptions(params);
   // Every account performs its own bounded, policy-checked read. The owner
@@ -698,10 +706,7 @@ export async function runCliEntry(
     media.buffer,
   );
   const transcript = await shareAudioTranscription(generation, key, () =>
-    runUnsharedCliEntry(
-      { ...params, entry: { ...params.entry, command: executable } },
-      { bytes: media.buffer, env, cwd },
-    ),
+    runUnsharedCliEntry(params, { executable, bytes: media.buffer, env, cwd }),
   );
   return transcript ? { ...transcript, attachmentIndex: params.attachment.index } : null;
 }
