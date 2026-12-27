@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { constants, createReadStream, existsSync, readFileSync } from "node:fs";
+import { constants, createReadStream, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +20,7 @@ import {
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
   getSandboxEngineOperation,
+  readSandboxEngineCommands,
   readSandboxUpgradeBuildInfo,
 } from "./sandbox-workspace-upgrade-integrity.mjs";
 
@@ -225,10 +226,13 @@ const operation = (${getSandboxEngineOperation.toString()})(args);
 let target;
 try { target = JSON.parse(fs.readFileSync('/proof/migration-target.json','utf8')); } catch {}
 const migration = Boolean(target && ['update','stop','rename','pause','unpause','export','rm'].includes(operation) && (args.includes(target.id) || args.includes(target.name)));
-const began = Date.now();
+const id = require('node:crypto').randomUUID();
+const measured = fs.existsSync('/proof/measure');
+const append = event => fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({id,...event})+'\\n');
+const startedAtMs = performance.timeOrigin + performance.now();
+if (measured) append({operation,trace:process.env.OPENCLAW_WORKSPACE_UPGRADE_TRACE,startedAtMs,migration});
 const result = spawnSync('/usr/bin/docker', args, {stdio:'inherit'});
-const finished = Date.now();
-if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,trace:process.env.OPENCLAW_WORKSPACE_UPGRADE_TRACE,startedAtMs:began,finishedAtMs:finished,ms:finished-began,code:result.status,migration})+'\\n');
+if (measured) append({finishedAtMs:performance.timeOrigin+performance.now(),code:result.status});
 let hook;
 try { hook = JSON.parse(fs.readFileSync('/proof/interrupt.json','utf8')); } catch {}
 if (result.status === 0 && hook && operation === hook.operation && args.includes(hook.id)) {
@@ -560,14 +564,7 @@ async function until(predicate, label, timeout = 120_000) {
   }
 }
 function commandRecords() {
-  const text = existsSync(path.join(proof, "commands.jsonl"))
-    ? readFileSync(path.join(proof, "commands.jsonl"), "utf8")
-    : "";
-  return text
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+  return readSandboxEngineCommands(path.join(proof, "commands.jsonl"));
 }
 function commandCounts(records) {
   const counts = {};
@@ -1092,7 +1089,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   for (let index = 0; index < 10; index++) {
     warmHealthMs.push(await health());
   }
-  const preparedCommandStart = servingRecords().length;
+  const preparedStartedAtMs = performance.timeOrigin + performance.now();
   const preparedSampler = await startHealthSampler(0);
   const preparedFilesMs = [];
   const preparedFilesIntervals = [];
@@ -1118,7 +1115,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     preparedHealthRecords.every((request) => request.status === 200),
     "Prepared Files access interrupted unrelated health requests",
   );
-  const preparedRecords = servingRecords().slice(preparedCommandStart);
+  const preparedFinishedAtMs = performance.timeOrigin + performance.now();
+  const preparedRecords = servingRecords().filter(
+    (command) =>
+      command.startedAtMs >= preparedStartedAtMs && command.startedAtMs <= preparedFinishedAtMs,
+  );
   const preparedCommands = commandCounts(preparedRecords);
   if (values["after-only"]) {
     assert.deepEqual(preparedCommands, {}, "Prepared Files access triggered Docker calls");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -95,6 +96,28 @@ export function getSandboxEngineOperation(args) {
     return operations.has(value) ? value : container ? "container" : "other";
   }
   return container ? "container" : "other";
+}
+
+export function readSandboxEngineCommands(file) {
+  if (!existsSync(file)) {
+    return [];
+  }
+  const records = new Map();
+  for (const line of readFileSync(file, "utf8").trim().split("\n").filter(Boolean)) {
+    const { id, ...event } = JSON.parse(line);
+    if (event.startedAtMs !== undefined) {
+      records.set(id, event);
+    } else if (records.has(id)) {
+      Object.assign(records.get(id), event);
+    }
+  }
+  const now = performance.timeOrigin + performance.now();
+  return Array.from(records.values(), (record) => ({
+    ...record,
+    finishedAtMs: record.finishedAtMs ?? now,
+    ms: record.finishedAtMs === undefined ? 0 : record.finishedAtMs - record.startedAtMs,
+    code: record.code ?? null,
+  }));
 }
 
 export function assertSandboxUpgradeRegistration(current, expected) {

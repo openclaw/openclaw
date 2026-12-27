@@ -16,6 +16,7 @@ import {
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
+  readSandboxEngineCommands,
   SANDBOX_IDLE_STOP_MS,
   waitForSandboxBenchmarkProcess,
   withSandboxChatEngineActivity,
@@ -82,6 +83,27 @@ it("counts container export aliases in both engine traces", () => {
   expect(getSandboxEngineOperation(["container", "ls", "-aq"])).toBe("ps");
   expect(getSandboxEngineOperation(["container", "remove", "runtime"])).toBe("rm");
   expect(getSandboxEngineOperation(["image", "inspect", "export"])).toBe("image");
+});
+
+it("counts engine invocations before completion and preserves their start order", async () => {
+  const file = path.join(createTempDir("sandbox-engine-commands-"), "commands.jsonl");
+  const startedAtMs = Date.now() - 100;
+  const write = (event: Record<string, unknown>) =>
+    fs.appendFile(file, `${JSON.stringify(event)}\n`);
+  await write({ id: "slow", operation: "inspect", startedAtMs });
+  await write({ id: "quick", operation: "ps", startedAtMs: startedAtMs + 10 });
+  await write({ id: "quick", finishedAtMs: startedAtMs + 20, code: 0 });
+  const pending = readSandboxEngineCommands(file);
+  expect(pending).toMatchObject([
+    { operation: "inspect", startedAtMs, code: null },
+    { operation: "ps", ms: 10, code: 0 },
+  ]);
+  expect(pending[0].finishedAtMs).toBeGreaterThan(startedAtMs + 20);
+  await write({ id: "slow", finishedAtMs: startedAtMs + 80, code: 1 });
+  expect(readSandboxEngineCommands(file)).toMatchObject([
+    { operation: "inspect", ms: 80, code: 1 },
+    { operation: "ps", ms: 10, code: 0 },
+  ]);
 });
 
 it("rejects a changed native registry generation for the same physical runtime", () => {
@@ -385,6 +407,7 @@ else if (operation === "ps") {
     fs.writeFileSync(${JSON.stringify(fixtureGateway)}, "created");
     console.log("fixture-gateway");
   } else if (operation === "rm") fs.rmSync(${JSON.stringify(fixtureGateway)}, { force: true });
+  else if (operation === "image" && args[1] === "inspect") console.log(JSON.stringify([{ Id: "sha256:" + "a".repeat(64) }]));
   else if (operation !== "build" && operation !== "image") process.exit(77);
 }
 else process.exit(71);

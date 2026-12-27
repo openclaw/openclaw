@@ -25,6 +25,7 @@ import {
   getSandboxEngineOperation,
   getSandboxIdleChatOverlaps,
   getSandboxIdleEligibleNames,
+  readSandboxEngineCommands,
   readSandboxUpgradeBuildInfo,
   SANDBOX_IDLE_STOP_MS,
   SANDBOX_MAX_IDLE_STOPS_PER_PASS,
@@ -254,6 +255,7 @@ for (const arm of ["before", "after"]) {
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
 const shim = `#!/usr/bin/env node
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 const args = process.argv.slice(2);
 const prefix = ${JSON.stringify(engineArgs)};
@@ -261,16 +263,13 @@ const forwarded = ${JSON.stringify(backend)} === 'docker' && args[0] === prefix[
   ? args.slice(2)
   : args;
 const operation = (${getSandboxEngineOperation.toString()})(args);
-const startedAtMs = Date.now();
+const id = randomUUID();
+const measured = fs.existsSync(${JSON.stringify(path.join(proof, "measure"))});
+const append = event => fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))}, JSON.stringify({id,...event})+'\\n');
+const startedAtMs = performance.timeOrigin + performance.now();
+if (measured) append({operation,args,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,startedAtMs});
 const result = spawnSync(${JSON.stringify(realEngine)}, [...prefix, ...forwarded], { stdio: 'inherit' });
-const finishedAtMs = Date.now();
-if (fs.existsSync(${JSON.stringify(path.join(proof, "measure"))})) {
-  const record = {
-    operation, args, trace: process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,
-    startedAtMs, finishedAtMs, ms: finishedAtMs - startedAtMs, code: result.status,
-  };
-  fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))}, JSON.stringify(record) + '\\n');
-}
+if (measured) append({finishedAtMs:performance.timeOrigin+performance.now(),code:result.status});
 if (result.error) process.stderr.write(String(result.error));
 process.exit(result.status ?? 1);
 `;
@@ -518,14 +517,7 @@ async function admitFixtureSession(sessionKey) {
     assert.equal((await rpc("projects.moveSessionOptions", { sessionKey })).available, true);
   }
 }
-const commands = () =>
-  existsSync(path.join(proof, "commands.jsonl"))
-    ? readFileSync(path.join(proof, "commands.jsonl"), "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((x) => JSON.parse(x))
-    : [];
+const commands = () => readSandboxEngineCommands(path.join(proof, "commands.jsonl"));
 const counts = (rows, duration = false) =>
   rows.reduce((result, row) => {
     result[row.operation] = (result[row.operation] ?? 0) + (duration ? row.ms : 1);
