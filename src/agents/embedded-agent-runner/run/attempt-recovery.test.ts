@@ -965,6 +965,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     "array",
     "enclosing",
     "encoded",
+    "prefixed",
     "own-error",
     "child-error",
     "own-list",
@@ -1002,6 +1003,9 @@ describe("recoverEmbeddedRunAttempt", () => {
             }
           } else if (placement === "own-list") {
             attempt = { status: 429, message, attempts: proxy.attempts };
+          } else if (placement === "prefixed") {
+            const body = { ...proxy, message: "Retry in 75 seconds." };
+            attempt.details = "Error: " + JSON.stringify(body);
           } else {
             attempt.details = placement === "encoded" ? JSON.stringify(proxy) : proxy;
           }

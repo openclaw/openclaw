@@ -5,7 +5,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
+import { extractErrorHttpStatus, readDiagnostic } from "../../shared/assistant-error-format.js";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
 import { FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
@@ -66,11 +66,11 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
     const value = pending.pop();
     if (typeof value === "string") {
       const text = value.trim();
-      // A nested proxy response may be serialized with its HTTP status.
+      // A serialized proxy response may include an HTTP status or SDK prefix.
       // Read its selected attempts just as we would for an object.
       const nested =
         text.includes('"attempts"') &&
-        safeParseJsonRecord(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
+        readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
       if (nested) {
         pending.push(nested);
       } else {

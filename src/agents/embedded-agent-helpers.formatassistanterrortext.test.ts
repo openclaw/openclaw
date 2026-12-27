@@ -727,6 +727,27 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each([
+    '{"status":429,"message":"Too many requests"}',
+    '[{"statusCode":429,"message":"Too many requests"}]',
+    '{"response":{"status":429},"message":"Too many requests"}',
+    '[{"response":{"statusCode":429},"message":"Too many requests"}]',
+  ])("distinguishes an unnamed provider status from rejected JSON: %s", (input) => {
+    const message = "Invalid value: " + input;
+    for (const [text, reason] of [
+      [message, "rate_limit"],
+      [message + ". Supported values are: low.", "format"],
+      ["Invalid value for mode: " + input, "format"],
+    ] as const) {
+      const error = new APIError(400, { message: text }, undefined, new Headers());
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "rate_limit");
+    }
+  });
+
   it("keeps transient markers inside rejected values separate from service errors", async () => {
     await fc.assert(
       fc.property(

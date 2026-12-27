@@ -180,7 +180,7 @@ function isFailureLabel(value: unknown): boolean {
 
 function isFailureFragment(
   data: Record<string, unknown>,
-  purpose: "offer" | "retry" = "offer",
+  purpose: "offer" | "value" | "request" = "offer",
 ): boolean {
   if (data.error || (data.attempts != null && typeof data.attempts !== "number")) {
     return true;
@@ -189,21 +189,22 @@ function isFailureFragment(
   if (diagnostic && (hasNonEmptyString(data.param) || hasNonEmptyString(data.code))) {
     return true;
   }
-  if (purpose === "retry") {
-    return isFailureLabel(data.type) || isFailureLabel(data.code);
+  if (isFailureLabel(data.type) || isFailureLabel(data.code)) {
+    return diagnostic || purpose !== "offer";
   }
-  if (!diagnostic) {
+  // A status inside an offered choice can be user data. Without a field or
+  // an offer, a status paired with a failure message may be the actual error.
+  if (
+    !diagnostic ||
+    purpose === "request" ||
+    (purpose === "value" && !isFailureLabel(data.message))
+  ) {
     return false;
   }
   const response = asOptionalRecord(data.response);
-  return [
-    data.type,
-    data.code,
-    data.status,
-    data.statusCode,
-    response?.status,
-    response?.statusCode,
-  ].some(isFailureLabel);
+  return [data.status, data.statusCode, response?.status, response?.statusCode].some(
+    isFailureLabel,
+  );
 }
 
 const REJECTED_LABEL =
@@ -220,14 +221,17 @@ const QUOTED_INPUT = new RegExp(
 
 function rejectedValueKind(prefix: string, suffix: string) {
   const match = REJECTED_VALUE.exec(prefix);
-  if (match) {
-    // An unquoted field captures the empty string. An unnamed value has no capture.
-    return match.groups?.fieldQuote !== undefined ? "field" : "value";
+  // An unquoted field captures the empty string. An unnamed value has no capture.
+  if (match?.groups?.fieldQuote !== undefined) {
+    return "field";
   }
-  return REJECTED_REQUEST.test(prefix) &&
+  if (
+    (match || REJECTED_REQUEST.test(prefix)) &&
     /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu.test(suffix)
-    ? "request"
-    : undefined;
+  ) {
+    return "request";
+  }
+  return match ? "value" : undefined;
 }
 
 type RejectedText = { text: string; field: boolean };
@@ -286,7 +290,7 @@ function cleanDiagnostic(
     echoed === "field" ||
     (echoed &&
       !(Array.isArray(envelope) ? envelope : [envelope]).some(
-        (item) => isRecord(item) && isFailureFragment(item, "retry"),
+        (item) => isRecord(item) && isFailureFragment(item, echoed),
       ))
   ) {
     result.field ||= echoed === "field";

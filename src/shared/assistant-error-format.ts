@@ -23,7 +23,13 @@ export {
   extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
 } from "../../packages/ai/src/utils/provider-failure.js";
-export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
+export {
+  extractLeadingHttpStatus,
+  extractErrorHttpStatus,
+  parseApiErrorInfo,
+  readDiagnostic,
+  stripRetryTiming,
+};
 
 const HTML_ERROR_PREFIX_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
