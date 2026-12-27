@@ -187,7 +187,7 @@ it("keeps other plugin migrations available after a dependency link cannot be cr
         ...options,
         workerData: {
           ...options.workerData,
-          doctorDependencyLinkFailure: true,
+          doctorDependencyLinkFailure: "broken-dependency",
           doctorCaptureWorkerUrl: String(filename),
         },
       },
