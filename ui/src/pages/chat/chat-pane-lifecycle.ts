@@ -33,7 +33,6 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import { loadChatHistory } from "./chat-history.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import { disposeChatLiveEvents } from "./chat-live-events.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   type ChatAttachmentGatewayOwner,
   ChatPaneComposerHandoff,
@@ -179,19 +178,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.stagedAttachmentGatewayOwner,
       nextOwner,
     );
-  }
-
-  private interruptComposerWaits(): void {
-    if (this.state?.chatSubmitGuards?.size && !this.suppressStagedAttachmentHandoffOnDisconnect) {
-      chatOutboxOwner(this.state).admissions.interruptComposerWaits(this.state);
-    }
-  }
-
-  protected override presentedChanged(presented: boolean): void {
-    if (!presented) {
-      this.interruptComposerWaits();
-    }
-    super.presentedChanged(presented);
   }
 
   protected syncActiveBindings() {
@@ -400,6 +386,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(document, "visibilitychange", refreshPresentedReads));
     pageState.sidebarLayout = this.restorePaneSidebarLayout(pageState.sidebarLayout);
     pageState.getWorkContext = () => this.workContext;
+    pageState.isSubmitPanePresented = () =>
+      this.state === pageState && this.presented && this.isConnected;
     pageState.isRouteSessionPending = () => this.routeResolutionPending;
     pageState.chatIsProgrammaticScroll = () => this.transcript.isProgrammaticScroll;
     pageState.chatIsMaintenanceScroll = () => this.transcript.isMaintenanceScroll;
@@ -742,7 +730,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   }
 
   override dispose() {
-    this.interruptComposerWaits();
     this.forgetMobilePresentation();
     this.retireTranscriptReads();
     this.panelActions = undefined;

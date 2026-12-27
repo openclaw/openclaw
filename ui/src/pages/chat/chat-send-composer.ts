@@ -20,7 +20,7 @@ import {
   clearChatComposerMemoryFallback,
   retainChatComposerMemoryFallback,
 } from "./chat-composer-memory-fallback.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -335,6 +335,25 @@ function restoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
     host.chatAttachments = snapshot.previousAttachments;
   }
   host.composerDraftChanged?.();
+}
+
+export function restoreWaitingChatComposer(host: ChatHost, recovery: ChatCommandComposerRecovery) {
+  const { composer } = recovery;
+  const target = recovery.owner ? recovery.owner.resolveOwner() : host;
+  if (
+    !composer ||
+    !target ||
+    chatOutboxPaneBinding(target) === null ||
+    target.isSubmitPanePresented?.() === false ||
+    target.canRestoreComposer?.() === false ||
+    !submittedCommandScopeIsVisible(target, recovery) ||
+    (!composer.previousRecall && Boolean(target.chatMessage || target.chatMentions?.length)) ||
+    !canRestoreComposer(target, composer)
+  ) {
+    return false;
+  }
+  restoreComposer(target, composer);
+  return true;
 }
 
 export function cancelChatDelivery(

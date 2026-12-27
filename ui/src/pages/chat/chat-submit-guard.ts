@@ -1,4 +1,3 @@
-import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
@@ -21,14 +20,12 @@ const submissionActionIds = new WeakMap<Event, string>();
 type PendingAdmission = {
   key: string;
   signatures: ReadonlySet<string>;
-  kind?: "payload" | "text";
-  settled?: Deferred;
   isCurrent(): boolean;
 };
 const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
 
 export type ChatSubmitGuard = {
-  earlierAdmissions?: Promise<void[]>;
+  reservation?: ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>;
   releaseAdmission(): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
 };
@@ -112,7 +109,8 @@ export async function withChatSubmitGuard<T>(
   options: {
     action?: Event;
     attachments?: readonly ChatAttachment[];
-    kind?: PendingAdmission["kind"];
+    kind?: "payload" | "text";
+    runId?: string;
     scope: StoredChatOutboxScope;
     isCurrent(): boolean;
   },
@@ -127,14 +125,6 @@ export async function withChatSubmitGuard<T>(
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
   let pending = pendingAdmissions.get(host);
-  const earlier =
-    options.kind && pending
-      ? [...pending].flatMap((claim) =>
-          claim.settled && (options.kind === "text" || claim.kind === "text") && claim.isCurrent()
-            ? [claim.settled.promise]
-            : [],
-        )
-      : [];
   if (
     guards.has(guardKey) ||
     (options.kind !== "text" &&
@@ -147,8 +137,6 @@ export async function withChatSubmitGuard<T>(
   const scopeKey = storedChatOutboxScopeKey(scope);
   const admission: PendingAdmission = {
     key,
-    kind: options.kind,
-    settled: options.kind === "payload" || earlier.length ? createDeferredCore() : undefined,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
     ),
@@ -156,23 +144,27 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  if (admission.signatures.size || admission.settled) {
+  if (admission.signatures.size) {
     pending ??= new Set();
     pending.add(admission);
     pendingAdmissions.set(host, pending);
   }
+  const reservation =
+    options.kind && options.runId
+      ? chatOutboxOwner(host).admissions.reserve(scope, options.runId, options.kind)
+      : undefined;
   const releaseAdmission = () => {
+    reservation?.release();
     if (!pending?.delete(admission)) {
       return;
     }
-    admission.settled?.resolve();
     if (!pending.size) {
       pendingAdmissions.delete(host);
     }
   };
   try {
     return await run({
-      earlierAdmissions: earlier.length ? Promise.all(earlier) : undefined,
+      reservation,
       releaseAdmission,
       canRetireAttachment: (attachment) => {
         const signature = chatAttachmentDraftSignature("", [attachment]);

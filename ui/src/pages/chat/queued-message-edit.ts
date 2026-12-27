@@ -1,6 +1,11 @@
 import { registerListener } from "../../../../src/shared/listeners.js";
 import { chatQueueOrderKey, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueItem,
+  ChatReplyTarget,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
@@ -33,6 +38,7 @@ export type QueuedMessageEdit = {
   orderKey: number;
   revision: number;
   replyToId?: string;
+  replyTarget?: ChatReplyTarget | null;
   readonly sessionKey: string;
   // An inline edit belongs to the live pane even when its source has only a legacy bucket address.
   readonly paneSessionKey: string;
@@ -140,11 +146,13 @@ export function beginQueuedMessageEdit(
   ) {
     return "unavailable";
   }
+  const draft = chatOutboxOwner(host).failedDraft(id);
   host.chatQueuedEdit = {
     ...owner,
-    attachments: item.attachments ?? [],
-    draftText: item.text,
-    mentions: item.mentions,
+    attachments: draft?.attachments ?? item.attachments ?? [],
+    draftText: draft?.draftText ?? item.text,
+    mentions: draft ? draft.mentions : item.mentions,
+    ...(draft ? { replyTarget: draft.replyTarget } : {}),
     id,
     orderKey: chatQueueOrderKey(item),
     revision: 0,

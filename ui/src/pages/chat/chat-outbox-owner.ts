@@ -1,7 +1,12 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueItem,
+  ChatReplyTarget,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import {
   chatOutboxAttentionOwners,
   notifyChatOutboxAttentionChanges,
@@ -65,7 +70,13 @@ import {
 
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
-type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
+type SubmittedDraft = {
+  draftText: string;
+  attachments: readonly ChatAttachment[];
+  mentions?: readonly HumanMention[];
+  replyTarget?: ChatReplyTarget | null;
+};
+type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host; draft?: SubmittedDraft };
 type PendingSend = {
   host: Host;
   client: Host["client"];
@@ -502,8 +513,15 @@ class ChatOutboxGatewayOwner {
     { sessionKey, agentId }: Scope,
     item: ChatQueueItem,
     retryable = false,
+    draft?: SubmittedDraft,
   ): ChatQueueItem {
     const scope = { sessionKey, agentId };
+    if (retryable && draft && outboxOwnerKey(host) !== this.ownerGatewayKey) {
+      this.volatile.set(item.id, { scope, item, owner: host, draft });
+      this.publishAttention();
+      this.publish();
+      return item;
+    }
     const state = this.state(host);
     const key = storedChatOutboxScopeKey(scope);
     const retained = [
@@ -530,7 +548,12 @@ class ChatOutboxGatewayOwner {
     if (retryable || this.volatile.has(item.id)) {
       const local = locateLocalOutboxItem(state, item.id);
       local?.queue.splice(local.index, 1);
-      this.volatile.set(item.id, { scope, item: positioned, owner: host });
+      this.volatile.set(item.id, {
+        scope,
+        item: positioned,
+        owner: host,
+        draft: draft ?? this.volatile.get(item.id)?.draft,
+      });
       this.publish(host);
       return positioned;
     }
@@ -713,11 +736,17 @@ class ChatOutboxGatewayOwner {
       return "storage-failed";
     }
     const positioned = this.keep(host, captured.scope, item);
+    const volatileSource = replaces && this.volatile.get(replaces.id);
+    const replacesFailedDraft =
+      replaces &&
+      volatileSource?.draft &&
+      volatileSource.item.sendState === "failed" &&
+      sameQueuedDeliveryVersion(volatileSource.item, replaces.expected);
     const result = admitStoredChatComposerQueueItemResult(
       host,
       captured,
       positioned,
-      replaces,
+      replacesFailedDraft ? undefined : replaces,
       () => {
         // All copies share this token. A committed or observed durable row revokes
         // rollback even when readback fails or the caller still holds an older copy.
@@ -819,6 +848,10 @@ class ChatOutboxGatewayOwner {
       }
     }
     return located?.item ?? null;
+  }
+  failedDraft(id: string): SubmittedDraft | undefined {
+    const entry = this.volatile.get(id);
+    return entry?.item.sendState === "failed" ? entry.draft : undefined;
   }
   hasVolatile(_host: Host, id: string): boolean {
     return this.volatile.has(id);

@@ -19,6 +19,7 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
@@ -48,8 +49,9 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
+import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
@@ -58,12 +60,13 @@ import {
   chatSubmitKey,
   clearSubmittedComposerState,
   type ChatComposerRetention,
+  restoreWaitingChatComposer,
   settleChatCommandComposer,
   snapshotChatAttachments,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
@@ -234,6 +237,7 @@ async function submitChat(
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
   }
+  const editsFailedDraft = inlineEdit && chatOutboxOwner(host).failedDraft(inlineEdit.id);
   const editRevision = inlineEdit?.revision;
   const editIsCurrent = () =>
     !inlineEdit ||
@@ -293,11 +297,12 @@ async function submitChat(
   }
 
   const connectionBound = Boolean(rawParsedCommand || intent || inlineEdit);
-  const message = connectionBound
-    ? userMessage
-    : [...draft.attachments.map(annotationMessageContext), userMessage]
-        .filter(Boolean)
-        .join("\n\n");
+  const message =
+    connectionBound && !editsFailedDraft
+      ? userMessage
+      : [...draft.attachments.map(annotationMessageContext), userMessage]
+          .filter(Boolean)
+          .join("\n\n");
   const deliveredAttachments = draft.attachments.filter(
     (item) =>
       !item.selectionAnnotation &&
@@ -555,7 +560,11 @@ async function submitChat(
   }
 
   const { replyTargetOverride = previousReplyTarget } = opts;
-  const replyTarget = inlineEdit || recoveryRunId ? null : replyTargetOverride;
+  const replyTarget = inlineEdit
+    ? inlineEdit.replyTarget
+    : recoveryRunId
+      ? null
+      : replyTargetOverride;
   const replyToId = inlineEdit
     ? inlineEdit.replyToId
     : replyTarget?.sourceMessageId?.trim() || undefined;
@@ -597,6 +606,8 @@ async function submitChat(
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
+    const owner = chatOutboxOwner(host);
+    const { reservation } = guard;
     if (host.chatLoading && connectionBound) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
@@ -700,100 +711,154 @@ async function submitChat(
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
     };
-    if (attachments) {
-      const payload = await prepareOutboxPayload(host, queued);
-      if (guard.earlierAdmissions) {
-        await guard.earlierAdmissions;
+    const accountIsCurrent = () => {
+      const gateway = host.outboxRecovery?.gateway;
+      return (
+        submittedOwnerIsCurrent() &&
+        (!gateway ||
+          (queued.storageScope !== undefined &&
+            outboxStorageScope({
+              settings: gateway.connection,
+              client: gateway.snapshot.client,
+              connected: gateway.snapshot.phase === "connected",
+            }) === queued.storageScope))
+      );
+    };
+    const foreground = () =>
+      submissionOwnerIsCurrent() &&
+      (!reservation ||
+        (accountIsCurrent() &&
+          chatOutboxPaneBinding(host) !== null &&
+          host.isSubmitPanePresented?.() !== false &&
+          host.canRestoreComposer?.() !== false));
+    const earlier = reservation?.earlier;
+    const clear = () => ({
+      ...(foreground()
+        ? clearComposer(
+            rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
+            Boolean(replyTarget),
+          )
+        : {}),
+      previousGoalDraftMode,
+    });
+    let recovery = earlier ? clear() : undefined;
+    const composer =
+      recovery && captureChatCommandComposerRecovery(host, admission.scope, recovery);
+    const failWaiting = (error: string) => {
+      if (reservation?.cancelled) {
+        return false;
       }
-      if (!submissionOwnerIsCurrent() || !editIsCurrent()) {
-        if (payload.status === "ready") {
+      const current = accountIsCurrent();
+      if (foreground()) {
+        recordHistory();
+        setChatError(host, error);
+      }
+      if (current && composer && restoreWaitingChatComposer(host, composer)) {
+        retireOutboxPayload(queued);
+        owner.change(host, queued.id);
+      } else {
+        owner.keep(
+          host,
+          admission.scope,
+          { ...queued, sendState: "failed", sendError: error },
+          true,
+          {
+            draftText: rawMessage,
+            attachments: attachmentsToSend,
+            mentions: draftMentions,
+            replyTarget,
+          },
+        );
+      }
+      return false;
+    };
+    const payload = attachments ? await prepareOutboxPayload(host, queued) : undefined;
+    if (earlier) {
+      await earlier;
+    }
+    if (payload || earlier) {
+      pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey, submittedAgentId);
+      let settingsFailed = false;
+      if (
+        pendingSettings &&
+        reservation?.ordered &&
+        !foreground() &&
+        accountIsCurrent() &&
+        !reservation.cancelled
+      ) {
+        settingsFailed = !(await waitForPendingChatSettings(
+          host,
+          submittedSessionKey,
+          pendingSettings,
+        ));
+        pendingSettings = undefined;
+      }
+      const canAdmit =
+        !reservation?.cancelled &&
+        accountIsCurrent() &&
+        (submissionOwnerIsCurrent() ||
+          (reservation?.ordered && host.sessionKey !== submittedSessionKey)) &&
+        editIsCurrent();
+      const hold = canAdmit ? admissionHoldReason() : undefined;
+      const error =
+        payload?.status === "failed"
+          ? outboxPayloadError(payload.reason)
+          : (hold ??
+            (settingsFailed
+              ? INTERRUPTED_SETTINGS_WAIT_ERROR
+              : goalIsBusy()
+                ? t("chat.goals.busy")
+                : null));
+      if (!canAdmit || error) {
+        if (payload?.status === "ready") {
           retireOutboxPayload(payload.update);
         }
-        return false;
-      }
-      if (payload.status === "failed") {
-        setChatError(host, outboxPayloadError(payload.reason));
-        return false;
-      }
-      queued = { ...queued, ...payload.update };
-      const hold = admissionHoldReason();
-      if (hold || goalIsBusy()) {
-        retireOutboxPayload(queued);
-        if (!hold) {
-          setChatError(host, t("chat.goals.busy"));
+        if (reservation?.cancelled) {
+          return false;
+        }
+        if (earlier) {
+          return failWaiting(error ?? t("mcpServers.sessionUnavailable"));
+        }
+        if (error && canAdmit && foreground()) {
+          setChatError(host, error);
         }
         return false;
       }
-      pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
+      if (payload?.status === "ready") {
+        queued = { ...queued, ...payload.update };
+      }
     }
-    const recovery = {
-      ...clearComposer(
-        rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
-        Boolean(replyTarget),
-      ),
-      previousGoalDraftMode,
-    };
-    if (!attachments && guard.earlierAdmissions) {
-      const composer = captureChatCommandComposerRecovery(host, admission.scope, recovery);
-      const restoreComposer = () => {
-        if (submittedOwnerIsCurrent()) {
-          settleChatCommandComposer(host, composer, false, recovery.previousAttachments);
-        }
-      };
-      const request = chatOutboxOwner(host).admissions.beginRequest(
-        host,
-        submitGuardOptions.scope,
-        sendRunId,
-        composer.composer ? restoreComposer : undefined,
-      );
-      try {
-        await guard.earlierAdmissions;
-      } finally {
-        request.release();
-      }
-      if (request.signal.aborted) {
-        return false;
-      }
-      if (!submissionOwnerIsCurrent()) {
-        if (host.sessionKey !== submittedSessionKey) {
-          restoreComposer();
-        }
-        return false;
-      }
-      const hold = admissionHoldReason();
-      if (hold) {
-        restoreComposer();
-        recordHistory();
-        setChatError(host, hold);
-        return false;
-      }
-      pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
-    }
+    recovery ??= clear();
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
-    recordHistory();
+    if (foreground()) {
+      recordHistory();
+    }
 
-    queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
+    queued = owner.stage(host, admission.scope, queued);
+    if (reservation?.cancelled) {
+      owner.change(host, queued.id);
+      retireOutboxPayload(queued);
+      return false;
+    }
     const joinsActiveRun = allowActiveRunSend && !activeRunQueueMode;
-    if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
+    if (
+      foreground() &&
+      !inlineEdit &&
+      !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)
+    ) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
-    const admissionResult = chatOutboxOwner(host).admit(
+    const admissionResult = owner.admit(
       host,
       admission,
       queued,
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    if (admittedDurably || (!attachments && guard.earlierAdmissions)) {
+    if (admittedDurably || earlier) {
       guard.releaseAdmission();
     }
-    if (
-      admittedDurably &&
-      fromComposer &&
-      !rawParsedCommand &&
-      !intent &&
-      submissionOwnerIsCurrent()
-    ) {
+    if (admittedDurably && fromComposer && !rawParsedCommand && !intent && foreground()) {
       const retained = host.chatAttachments.filter(
         (attachment) =>
           (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
@@ -803,23 +868,45 @@ async function submitChat(
         host.composerDraftChanged?.();
       }
     }
-    if (inlineEdit && admissionResult !== "unverified") {
-      retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
+    if (
+      inlineEdit &&
+      (editsFailedDraft
+        ? admittedDurably || admissionResult === "unverified"
+        : admissionResult !== "unverified")
+    ) {
+      retireEditedQueuedMessageSource(
+        host,
+        admittedDurably || admissionResult === "unverified",
+        queued.attachments,
+        inlineEdit,
+      );
     }
     if (
       !admittedDurably &&
       (admissionResult === "unverified" ||
+        earlier ||
+        !foreground() ||
         queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
         activeQueuedMessageEdit(host) ||
         pendingSettings ||
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
+      const error = formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit));
+      if (admissionResult !== "unverified" && earlier) {
+        return failWaiting(error);
+      }
       if (admissionResult !== "unverified") {
         retireOutboxPayload(queued);
-        cancelChatDelivery(host, queued, recovery);
+        if (foreground()) {
+          cancelChatDelivery(host, queued, recovery);
+        } else {
+          owner.change(host, queued.id);
+        }
       }
-      setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
+      if (foreground()) {
+        setChatError(host, error);
+      }
       return false;
     }
     if (!admittedDurably) {
@@ -830,11 +917,24 @@ async function submitChat(
         true,
       );
     }
+    opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
+    if (!foreground() || reservation?.cancelled) {
+      if (admittedDurably && reservation?.ordered && !reservation.cancelled && accountIsCurrent()) {
+        const next = captureOfflineDelivery(
+          host,
+          admission.scope,
+          queued.routingSessionKey,
+        ).resolve();
+        if (next && next !== host && next.isSubmitPanePresented?.() !== false) {
+          await scheduleStoredChatOutboxDrain(next, admission.scope, chatOutboxDrainDependencies);
+        }
+      }
+      return admittedDurably;
+    }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
     host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
-    opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
     try {
       sendResult = await withChatSubmitHandoff(
@@ -845,7 +945,7 @@ async function submitChat(
             admittedDurably &&
             Boolean(submissionAction) &&
             (!queued.offlineTarget || !host.connected),
-          isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
+          isCurrent: () => foreground() && submittedConnectionIsCurrent(),
           allowActiveRunSend,
           pendingSettings,
         },
@@ -890,6 +990,7 @@ async function submitChat(
     {
       ...submitGuardOptions,
       isCurrent: submissionIsCurrent,
+      runId: sendRunId,
       kind: connectionBound ? undefined : attachments ? "payload" : "text",
       action: submissionAction,
     },

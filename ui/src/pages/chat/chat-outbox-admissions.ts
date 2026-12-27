@@ -1,3 +1,4 @@
+import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -14,7 +15,14 @@ export class ChatOutboxAdmissions {
     scope: RequestScope;
     runId: string;
     controller: AbortController;
-    restoreComposer?: () => void;
+  }>();
+
+  private readonly reservations = new Set<{
+    scope: RequestScope;
+    runId: string;
+    ordered: boolean;
+    settled: Deferred;
+    cancelled: boolean;
   }>();
 
   private readonly pending = new Map<string, Set<string>>();
@@ -23,10 +31,51 @@ export class ChatOutboxAdmissions {
   constructor(private readonly onRequestReleased: () => void) {}
 
   get hasRequests(): boolean {
-    return this.requests.size > 0;
+    return this.requests.size > 0 || this.reservations.size > 0;
   }
 
-  beginRequest(host: Composer, scope: RequestScope, runId: string, restoreComposer?: () => void) {
+  reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
+    const earlier = [...this.reservations].filter(
+      (entry) =>
+        entry.scope.sessionKey === scope.sessionKey &&
+        entry.scope.agentId === scope.agentId &&
+        (kind === "text" || entry.ordered) &&
+        !entry.cancelled,
+    );
+    if (!earlier.length && kind === "text") {
+      return undefined;
+    }
+    for (const prior of earlier) {
+      prior.ordered = true;
+    }
+    const entry = {
+      scope,
+      runId,
+      ordered: earlier.length > 0,
+      settled: createDeferredCore(),
+      cancelled: false,
+    };
+    this.reservations.add(entry);
+    return {
+      earlier: earlier.length
+        ? Promise.all(earlier.map((prior) => prior.settled.promise))
+        : undefined,
+      get ordered() {
+        return entry.ordered;
+      },
+      get cancelled() {
+        return entry.cancelled;
+      },
+      release: () => {
+        if (this.reservations.delete(entry)) {
+          entry.settled.resolve();
+          this.onRequestReleased();
+        }
+      },
+    };
+  }
+
+  beginRequest(host: Composer, scope: RequestScope, runId: string) {
     const request = {
       host,
       client: host.client,
@@ -34,7 +83,6 @@ export class ChatOutboxAdmissions {
       scope: resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId),
       runId,
       controller: new AbortController(),
-      restoreComposer,
     };
     this.requests.add(request);
     return {
@@ -46,19 +94,22 @@ export class ChatOutboxAdmissions {
     };
   }
 
-  interruptComposerWaits(host: Composer): void {
-    for (const request of [...this.requests].toReversed()) {
-      if (request.host === host && request.restoreComposer && !request.controller.signal.aborted) {
-        request.controller.abort();
-        request.restoreComposer();
-      }
-    }
-  }
-
   cancelRequests(host: Composer, scope?: RequestScope, runId?: string): void {
     const target = scope
       ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
       : undefined;
+    if (target) {
+      for (const entry of this.reservations) {
+        if (
+          entry.scope.sessionKey === target.sessionKey &&
+          entry.scope.agentId === target.agentId &&
+          (!runId || entry.runId === runId)
+        ) {
+          entry.cancelled = true;
+          entry.settled.resolve();
+        }
+      }
+    }
     for (const request of this.requests) {
       const matches = target
         ? request.client === host.client &&
