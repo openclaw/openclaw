@@ -140,7 +140,12 @@ export async function prepareModelSelectionRuntime(params: {
       validateRuntimeSelection?: () => string | undefined;
       harness?: AgentHarness;
     }
-  | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
+  | {
+      status: "rejected";
+      reason: "invalid-runtime" | "unknown-provider";
+      message: string;
+      retryable?: true;
+    }
 > {
   const runtimeSelection = resolveModelRuntimeDirective(params);
   if (runtimeSelection.kind === "invalid") {
@@ -236,7 +241,12 @@ export async function prepareModelSelectionRuntime(params: {
       preferredRuntimeId: inheritedCliRuntime,
     });
     if (choice.kind === "unavailable") {
-      return { status: "rejected", reason: "invalid-runtime", message: choice.message };
+      return {
+        status: "rejected",
+        reason: "invalid-runtime",
+        message: choice.message,
+        ...(choice.retryable ? { retryable: true } : {}),
+      };
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;

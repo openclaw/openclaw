@@ -5,6 +5,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { SessionWorktreeLifecycleError } from "../../agents/worktrees/errors.js";
 import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../config/sessions/lifecycle.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { AgentDeletionPendingError } from "../../sessions/session-agent-work-admission.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -13,6 +14,13 @@ import { SessionModelCatalogUnavailableError } from "./session-model-catalog-wai
 import { sessionLog } from "./sessions-shared.js";
 
 export function unexpectedPatchError(key: string, error: unknown): ErrorShape {
+  if (error instanceof SqliteSessionMutationConflictError) {
+    return errorShape(
+      ErrorCodes.UNAVAILABLE,
+      "Another update changed this session first, so yours was not saved. Refresh the session and retry.",
+      { retryable: true },
+    );
+  }
   if (error instanceof AgentDeletionPendingError) {
     return errorShape(ErrorCodes.UNAVAILABLE, error.message);
   }

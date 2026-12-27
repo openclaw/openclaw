@@ -1,6 +1,7 @@
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
@@ -8,7 +9,7 @@ import {
   resolveModelRuntimeRoute,
 } from "../shared/model-runtime-route.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
-import { FailoverError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
+import { FailoverError, isTimeoutError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import type { AgentHarness } from "./harness/types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
@@ -24,6 +25,7 @@ import { resolveProviderModelMaterializationAuthMode } from "./provider-model-ro
 // Cache process-stable modules, not the catalog/auth facts read from each request's owner.
 const loadPreparedModelCatalog = createLazyPromise(() => import("./prepared-model-catalog.js"));
 const loadModelResolver = createLazyPromise(() => import("./embedded-agent-runner/model.js"));
+const loadProviderRuntime = createLazyPromise(() => import("../plugins/provider-runtime.js"));
 const loadModelSelection = createLazyPromise(() => import("./model-selection.js"));
 const loadModelRefProfile = createLazyPromise(() => import("./model-ref-profile.js"));
 const loadModelCatalogDecisions = createLazyPromise(() => import("./model-catalog-decisions.js"));
@@ -362,7 +364,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     "authProfileOverride" | "authProfileOverrideSource" | "providerOverride" | "modelProvider"
   >;
 }): Promise<
-  | { kind: "unavailable"; message: string }
+  | { kind: "unavailable"; message: string; retryable?: true }
   | {
       kind: "ready";
       runtimeId: string;
@@ -542,7 +544,39 @@ export async function preparePublishedModelRuntimeChoice(params: {
           ? { authProfileId: selectedAuth.selectedProfileId }
           : {}),
       },
-    );
+    ).catch(async (error: unknown) => {
+      const code = extractErrorCode(error);
+      if (!code || (isAbortError(error) && !isTimeoutError(error))) {
+        throw error;
+      }
+      const { readDynamicModelRefusalOwner } = await loadProviderRuntime();
+      decisions.assertCurrent();
+      const provider = readDynamicModelRefusalOwner(error);
+      const reason = provider?.classifyFailoverReason?.({
+        provider: provider.id,
+        modelId: params.model,
+        code,
+        errorMessage: "",
+      });
+      if (reason === "route_unavailable") {
+        return {
+          kind: "unavailable",
+          retryable: true,
+          message:
+            "The provider cannot serve this model right now. Try again later or choose another model.",
+        } as const;
+      }
+      if (reason === "model_not_found") {
+        return {
+          kind: "unavailable",
+          message: "The provider does not offer this model. Choose another model.",
+        } as const;
+      }
+      throw error;
+    });
+    if ("kind" in resolved) {
+      return resolved;
+    }
     if (!resolved.model) {
       return { kind: "unavailable", message: unavailable };
     }
