@@ -125,6 +125,8 @@ export type HarnessToolLoopback = Readonly<{
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
+  /** Calls started on this server so far. */
+  getToolCallCount?: () => number;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -484,6 +486,7 @@ export async function openHarnessToolLoopback(params: {
       toolNames,
       ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
+      getToolCallCount: () => facts.toolCallCount,
       close: () =>
         (closed ??= (async () => {
           try {

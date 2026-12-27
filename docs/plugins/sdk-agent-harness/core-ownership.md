@@ -30,10 +30,11 @@ A harness runs a prepared attempt. It does not pick providers, replace channel d
 
 `params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw tools to an MCP-capable native agent:
 
-| Result field      | Contains                                                                                                                        | Use it for                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `toolNames`       | Names the agent can call on that server. With [Tool Search](/tools/tool-search) on, the Tool Search controls plus direct tools. | Matching native permission titles                                             |
-| `targetToolNames` | Optional. The authorized tools that the controls reach.                                                                         | Checking tool restrictions and availability, such as whether `message` exists |
+| Result field       | Contains                                                                                                                        | Use it for                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `toolNames`        | Names the agent can call on that server. With [Tool Search](/tools/tool-search) on, the Tool Search controls plus direct tools. | Matching native permission titles                                             |
+| `targetToolNames`  | Optional. The authorized tools that the controls reach.                                                                         | Checking tool restrictions and availability, such as whether `message` exists |
+| `getToolCallCount` | Optional. Returns how many calls have started on that server so far.                                                            | Telling whether a prompt used a tool                                          |
 
 ### Prepared web search policy
 
