@@ -533,7 +533,7 @@ describe("ModelProvidersPage agent scope", () => {
   it.each([
     ["skipped", "Not checked"],
     ["format", "Model, request, or response issue"],
-    ["unknown", "Access check failed"],
+    ["unknown", "Chat access check failed"],
   ] as const)("shows the %s result after saving a key", async (status, label) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
@@ -1205,16 +1205,91 @@ describe("ModelProvidersPage agent scope", () => {
     });
     await waitForSolid(() =>
       expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
-        "Could not verify access to Studio Models.",
+        "Couldn’t verify chat access to Studio Models.",
       ),
     );
     expect(toast.querySelector("details")).toBeNull();
     expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
-      "Access check failed",
+      "Chat access check failed",
     );
     expect(row.textContent).not.toContain("Connection interrupted");
-    expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
+    expect(row.textContent).not.toContain("Couldn’t verify chat access to Studio Models.");
   });
+
+  it.each([
+    ["unknown", "Chat access check failed", true],
+    ["timeout", "Chat check timed out", true],
+    ["format", "Model, request, or response issue", true],
+    ["auth", "Authentication not verified", false],
+    ["ok", "Access verified", false],
+  ] as const)(
+    "labels %s probe results as chat access and points chat failures to the Memory embedding check",
+    async (status, label, showsEmbeddingHint) => {
+      const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+      const { context, request } = createHarness("main");
+      const originalRequest = request.getMockImplementation()!;
+      request.mockImplementation(async (method) => {
+        if (method === "models.list") {
+          return {
+            models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+            providerOutcomes: [{ provider: "openai", status: "ready" }],
+            providerPresentations: { openai: { providerName: "Studio Models" } },
+          };
+        }
+        if (method === "models.probe") {
+          return {
+            provider: "openai",
+            status,
+            ...(status === "ok" ? {} : { error: "Provider diagnostic." }),
+            results: [{ label: "Configured credential", status }],
+          };
+        }
+        return originalRequest(method);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      publishRouteData(page, createApiKeyProviderData());
+      const row = await expandProvider(page, "openai");
+      const testAccess = Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+      testAccess.click();
+      await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
+
+      expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+      expect(
+        row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent,
+      ).toBe(label);
+      expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+        status === "ok" ? "Ready" : label,
+      );
+
+      const note = row.querySelector(".model-providers__probe-note");
+      const link = note?.querySelector<HTMLAnchorElement>(
+        'a[data-app-route][href="/settings/memory"]',
+      );
+      if (showsEmbeddingHint) {
+        expect(note?.textContent).toContain("This check tests chat access only.");
+        expect(note?.textContent).toContain(
+          "To check embeddings for Main, use Test on the Embeddings row.",
+        );
+        expect(link?.textContent).toBe("Open Memory → Overview");
+      } else {
+        expect(note).toBeNull();
+        expect(link).toBeUndefined();
+      }
+
+      if (status === "ok") {
+        expect(toast.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        await waitForSolid(() =>
+          expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+            "Couldn’t verify chat access to Studio Models.",
+          ),
+        );
+      }
+    },
+  );
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {
     const { settingsAgentSelection, context, notifySelection, request } = createHarness("main");

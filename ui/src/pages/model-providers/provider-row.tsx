@@ -4,6 +4,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { resolveDefaultTokenProfileId } from "../../../../src/agents/auth-profiles/identity.js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
+import { pathForMemoryTab } from "../../app-route-paths.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../components/solid/provider-icon.tsx";
@@ -162,7 +163,15 @@ function ProviderCredentials(props: ProviderRowProps) {
   );
 }
 
-function renderProbeResult(result: ModelsProbeResult | undefined) {
+function showsEmbeddingCheckHint(status: ModelsProbeResult["status"]): boolean {
+  return status === "unknown" || status === "timeout" || status === "format";
+}
+
+function renderProbeResult(
+  result: ModelsProbeResult | undefined,
+  agentLabel: string,
+  basePath: string,
+) {
   if (!result) {
     return undefined;
   }
@@ -188,6 +197,14 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
           </div>
         )}
       </For>
+      {showsEmbeddingCheckHint(result.status) ? (
+        <small class="model-providers__probe-note">
+          {t("modelProviders.probe.embeddingHint", { agent: agentLabel })}{" "}
+          <a href={pathForMemoryTab("overview", basePath)} data-app-route="">
+            {t("modelProviders.probe.embeddingLink")}
+          </a>
+        </small>
+      ) : undefined}
     </div>
   );
 }
@@ -751,7 +768,11 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
             )}
           </Show>
           <Show when={!keyRejection()}>
-            {renderProbeResult(props.probeResults[card().id])}
+            {renderProbeResult(
+              props.probeResults[card().id],
+              props.credentialAgentLabel,
+              props.basePath,
+            )}
             {renderMutationMessage(message())}
           </Show>
           <ProviderActions {...props} />

@@ -1467,7 +1467,10 @@ const enSettings = {
       test: "Test access",
       testing: "Testing…",
       unavailable: "Update OpenClaw to test provider access.",
-      failed: "Could not verify access to {provider}.",
+      failed: "Couldn’t verify chat access to {provider}.",
+      embeddingHint:
+        "This check tests chat access only. To check embeddings for {agent}, use Test on the Embeddings row.",
+      embeddingLink: "Open Memory → Overview",
       latency: "Request round-trip: {ms} ms",
       status: {
         skipped: "Not checked",
@@ -1475,9 +1478,9 @@ const enSettings = {
         auth: "Authentication not verified",
         rate_limit: "Rate or capacity limit",
         billing: "Billing problem",
-        timeout: "Timed out",
+        timeout: "Chat check timed out",
         format: "Model, request, or response issue",
-        unknown: "Access check failed",
+        unknown: "Chat access check failed",
         no_model: "No models available",
         partial: "Access verified with warnings",
       },

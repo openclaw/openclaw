@@ -340,6 +340,14 @@
   color: var(--muted);
 }
 
+.model-providers__probe-note {
+  color: var(--muted);
+}
+
+.model-providers__probe-note a {
+  white-space: nowrap;
+}
+
 .settings-section > .settings-group:has(> .model-providers__provider-list) {
   overflow: visible;
   border: 0;
