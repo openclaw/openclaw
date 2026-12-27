@@ -198,6 +198,7 @@ export function resolveSubagentController(params: {
 export type ExecRequestSubagentSelection = {
   runs: SubagentRunRecord[];
   ownsRoot: (entry: SubagentRunRecord) => boolean;
+  isWakeOnlyRoot?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   sessionGeneration?: SubagentRequestSessionOrigin["target"];
   prepare?: () => Promise<void>;
@@ -243,22 +244,27 @@ export function captureExecRequestSubagentSelection(params: {
       entry: SubagentRunRecord;
       controller: SubagentExecRequestController;
       acceptsOwner?: (owner: ExecRequestOwner) => boolean;
+      direct: boolean;
     }
   >();
   const capture = (
     entry: SubagentRunRecord,
     controller: SubagentExecRequestController,
     acceptsOwner?: (owner: ExecRequestOwner) => boolean,
+    direct = true,
   ) => {
     const key = getSubagentRunRuntimeKey(entry);
     const existing = selected.get(key);
     if (existing) {
+      if (direct) {
+        existing.direct = true;
+      }
       if (params.acceptsRequest && acceptsOwner) {
         existing.acceptsOwner = acceptsOwner;
       }
       return false;
     }
-    selected.set(key, { entry, controller, acceptsOwner });
+    selected.set(key, { entry, controller, acceptsOwner, direct });
     return true;
   };
   const selectPublishedRoot = (entry: SubagentRunRecord) => {
@@ -295,8 +301,12 @@ export function captureExecRequestSubagentSelection(params: {
     });
     for (const runId of turnIds) {
       for (const entry of controlled) {
-        if (hasRequesterTurn(entry, runId) || matchesWake(entry, runId)) {
-          capture(entry, admittedController);
+        const directTurn = hasRequesterTurn(entry, runId);
+        if (directTurn || matchesWake(entry, runId)) {
+          const direct =
+            directTurn ||
+            (isSubagentPausedByYield(entry) && Boolean(entry.requesterSettleWake?.pauseNotice));
+          capture(entry, admittedController, undefined, direct);
         }
       }
     }
@@ -348,6 +358,10 @@ export function captureExecRequestSubagentSelection(params: {
           entry,
         }),
       );
+    },
+    isWakeOnlyRoot(entry) {
+      const captured = selected.get(getSubagentRunRuntimeKey(entry));
+      return Boolean(captured && !captured.direct && isSameSubagentRunOwner(entry, captured.entry));
     },
   };
 }

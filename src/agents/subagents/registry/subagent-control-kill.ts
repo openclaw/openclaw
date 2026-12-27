@@ -12,7 +12,10 @@ import { chatRef } from "../../../sessions/chat-ref.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import { captureSubagentCommands } from "./subagent-control-commands.js";
 import {
   holdWaitingSubagentResults,
@@ -22,6 +25,7 @@ import {
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { mutateSubagentRunForKill } from "./subagent-control-kill-runtime.js";
 import {
+  canRetireSettleWake,
   withSubagentKillScope,
   type KillTree,
   type KillSelection,
@@ -58,7 +62,7 @@ import { createSubagentRetirementBatch } from "./subagent-registry-persistence.j
 import { retireSubagentObligations, withSubagentKillOwner } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSameSubagentRunOwner, type SubagentRunIdentity } from "./subagent-run-generation.js";
 import { markSubagentsStopping, type SubagentStopMark } from "./subagent-stop-mark.js";
 
 function killSubagentRun(
@@ -516,6 +520,7 @@ export async function killAllControlledSubagentRuns(params: {
         runs: params.requestSelection.runs,
         controller: undefined,
         ownsRoot: params.requestSelection.ownsRoot,
+        isWakeOnlyRoot: params.requestSelection.isWakeOnlyRoot,
         selectPublishedRoot: params.requestSelection.selectPublishedRoot,
       }
     : params;
@@ -597,9 +602,33 @@ const MAX_LATE_STOP_PASSES = 3;
 
 async function killSelectedSubagentRuns(params: SelectedKill) {
   const runs = [...params.runs];
+  const allowsRoot = (entry: SubagentRunRecord) =>
+    !params.isWakeOnlyRoot?.(entry) || canRetireSettleWake(entry);
+  const isRootCurrent = (
+    root: SubagentRunRecord,
+    entry?: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
+  ) => {
+    if (!params.isWakeOnlyRoot?.(root)) {
+      return true;
+    }
+    if (entry && entry.runId !== root.runId) {
+      return false;
+    }
+    const live = subagentRuns.get(root.runId);
+    if (!live || !isSameSubagentRunOwner(live, root) || !canRetireSettleWake(live)) {
+      return false;
+    }
+    const latest = getLatestOwnedSubagentRun(
+      live.childSessionKey,
+      resolveSubagentChildAgentId(live),
+      params.cfg,
+      live.taskRunId ? live : undefined,
+    );
+    return isSameSubagentRunOwner(latest, live);
+  };
   const stop: StopState | undefined = params.suppressTaskDelivery
     ? {
-        mark: markSubagentsStopping(params.resultRuns ?? runs, params),
+        mark: markSubagentsStopping(params.resultRuns ?? runs, { ...params, isRootCurrent }),
         dropErrors: new Map(),
         unstoppable: new Set(),
         reset: new Set(),
@@ -607,6 +636,7 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
     : undefined;
   const isLate = (entry: SubagentRunRecord, { mark, unstoppable, reset }: StopState) =>
     !unstoppable.has(entry.runId) &&
+    allowsRoot(entry) &&
     (isUndeliveredSubagentResult(entry) ||
       (!reset.has(entry.runId) &&
         !mark.keepsRunning(entry) &&
@@ -637,6 +667,8 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
           assertCurrent: params.assertCurrent,
           includeInteractive: params.includeInteractive,
           exactRunSelection: params.exactRunSelection,
+          ownsRoot: (entry) => stop.mark.covers(entry),
+          isWakeOnlyRoot: params.isWakeOnlyRoot,
           suppressTaskDelivery: true,
           deferInertRoots: true,
           onCancelled: params.onCancelled,

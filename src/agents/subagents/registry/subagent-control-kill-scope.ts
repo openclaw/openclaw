@@ -39,6 +39,7 @@ import {
 } from "./subagent-control-session.js";
 import type { ResolvedSubagentController, KillScope } from "./subagent-control.types.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
   captureSubagentExecution,
   captureSubagentRetainedWork,
@@ -83,6 +84,7 @@ export type KillSelection = {
   assertCurrent?: () => void;
   prepareRead?: () => Promise<void> | undefined;
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
+  isWakeOnlyRoot?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
   deferInertRoots?: boolean;
@@ -119,12 +121,15 @@ function hasClaimedKill(entry: SubagentRunRecord | undefined): boolean {
   );
 }
 
-const canRetireTaskWake = (entry: SubagentRunRecord) =>
-  Boolean(entry.taskRunId) &&
-  entry.execution.status === "terminal" &&
-  hasSubagentRunEnded(entry) &&
-  entry.killReconciliation?.supersededAt === undefined &&
-  !isSubagentPausedByYield(entry);
+export function canRetireSettleWake(entry: SubagentRunRecord): boolean {
+  return (
+    entry.execution.status === "terminal" &&
+    hasSubagentRunEnded(entry) &&
+    entry.killReconciliation?.supersededAt === undefined &&
+    !isSubagentPausedByYield(entry) &&
+    resolveSubagentKillTargetState(entry) !== undefined
+  );
+}
 
 export async function withSubagentKillScope<T>(
   params: KillSelection,
@@ -220,13 +225,15 @@ export async function withSubagentKillScope<T>(
       }
       const childOwner = resolveSubagentChildAgentId(snapshot);
       const exact = params.exactRunSelection || authority.status === "legacy-unverified";
-      const wakeTask =
-        ownsRoot && snapshot.requesterSettleWake && canRetireTaskWake(snapshot)
-          ? snapshot
-          : undefined;
+      const wakeOnly = !parent && Boolean(params.isWakeOnlyRoot?.(snapshot));
+      if (wakeOnly && !canRetireSettleWake(snapshot)) {
+        continue;
+      }
+      const bypassLatest = exact && !wakeOnly;
+      const wakeTask = wakeOnly && snapshot.taskRunId ? snapshot : undefined;
       const latest = () =>
         getLatestOwnedSubagentRun(snapshot.childSessionKey, childOwner, params.cfg, wakeTask);
-      const entry = exact ? subagentRuns.get(snapshot.runId) : latest();
+      const entry = bypassLatest ? subagentRuns.get(snapshot.runId) : latest();
       const selectedForChild = selected.get(snapshot.childSessionKey) ?? new Set();
       const selectedOwner = exact || wakeTask ? `${childOwner}\0${snapshot.runId}` : childOwner;
       if (
@@ -238,13 +245,17 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-        (!wakeTask || canRetireTaskWake(candidate)) &&
+        (!wakeOnly || canRetireSettleWake(candidate)) &&
         (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
           !ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry: candidate }));
-      if (!ownerCurrent(entry)) {
+      const isCurrentOwner = (candidate: SubagentRunRecord) =>
+        wakeTask
+          ? isSameSubagentRunOwner(latest(), candidate)
+          : isCurrentSubagentRun(candidate, params.cfg);
+      if (!ownerCurrent(entry) || (!bypassLatest && !isCurrentOwner(entry))) {
         continue;
       }
       selectedForChild.add(selectedOwner);
@@ -255,8 +266,11 @@ export async function withSubagentKillScope<T>(
       const retirement = subagentRuns.captureRetirement(
         entry,
         (candidate) =>
-          (!wakeTask || canRetireTaskWake(candidate)) &&
-          isSameSubagentRunOwner(exact ? subagentRuns.get(candidate.runId) : latest(), candidate),
+          (!wakeOnly || canRetireSettleWake(candidate)) &&
+          isSameSubagentRunOwner(
+            bypassLatest ? subagentRuns.get(candidate.runId) : latest(),
+            candidate,
+          ),
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
@@ -270,7 +284,7 @@ export async function withSubagentKillScope<T>(
           isSameSubagentRunOwner(candidate, entry) &&
           ownsRun() &&
           ownerCurrent(current) &&
-          (exact || isSameSubagentRunOwner(latest(), current))
+          (bypassLatest || isCurrentOwner(current))
         );
       };
       const canTraverse = () => {
@@ -280,7 +294,7 @@ export async function withSubagentKillScope<T>(
         }
         const replacement = latest();
         return (
-          exact ||
+          bypassLatest ||
           isSameSubagentRunOwner(replacement, current) ||
           (retirement.observation.state === "retired" &&
             (!replacement || compareSubagentRunGeneration(replacement, current) < 0))

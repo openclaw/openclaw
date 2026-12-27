@@ -48,15 +48,30 @@ export function markSubagentsStopping(
     exactRunSelection?: boolean;
     includeInteractive?: "root" | "all";
     ownsRoot?: (entry: SubagentRunRecord) => boolean;
+    isRootCurrent?: (
+      root: SubagentRunRecord,
+      entry?: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
+    ) => boolean;
   },
 ): SubagentStopMark {
   const taskId = (entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">) =>
     entry.taskRunId ?? entry.runId;
   const ownsRoot = (entry: SubagentRunRecord) => options.ownsRoot?.(entry) !== false;
-  const tasks = new Map([...roots].filter(ownsRoot).map((entry) => [taskId(entry), entry]));
+  const rootCurrent = (
+    root: SubagentRunRecord,
+    entry?: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
+  ) => options.isRootCurrent?.(root, entry) !== false;
+  const tasks = new Map(
+    [...roots]
+      .filter((entry) => ownsRoot(entry) && rootCurrent(entry, entry))
+      .map((entry) => [taskId(entry), entry]),
+  );
   const lifted = createDeferredCore();
   let accepted = false;
-  const isRoot: SubagentStopMark["isRoot"] = (entry) => tasks.has(taskId(entry));
+  const isRoot: SubagentStopMark["isRoot"] = (entry) => {
+    const root = tasks.get(taskId(entry));
+    return root !== undefined && rootCurrent(root, entry);
+  };
   const keepsRunning: SubagentStopMark["keepsRunning"] = (entry) =>
     options.includeInteractive !== "all" && isDashboardSessionKey(entry.childSessionKey);
   const parentOf = (entry: TreeMember) => {
@@ -120,7 +135,7 @@ export function markSubagentsStopping(
           getSubagentRunsForChildSession(root.childSessionKey, root.childAgentId),
           (entry) => taskId(entry) === task,
         );
-        if (!ownsRoot(root) && !(current && ownsRoot(current))) {
+        if (!rootCurrent(root) || (!ownsRoot(root) && !(current && ownsRoot(current)))) {
           tasks.delete(task);
         }
       }

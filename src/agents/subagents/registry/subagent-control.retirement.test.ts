@@ -450,15 +450,26 @@ it("does not create a missing child database while binding cancellation", async 
   }
 });
 
-it.each<{ reuse: string; taskRunId?: string; retired: string[] }>([
+it.each<{ reuse: string; taskRunId?: string; retired: string[]; incomplete?: "a" | "b" }>([
   { reuse: "different task", taskRunId: "first", retired: ["a", "b"] },
   { reuse: "same task retry", taskRunId: "next", retired: [] },
   { reuse: "legacy run", taskRunId: undefined, retired: [] },
-  { reuse: "missing end time", taskRunId: "first", retired: ["b"] },
+  {
+    reuse: "missing end time on displaced sibling",
+    taskRunId: "first",
+    retired: ["b"],
+    incomplete: "a",
+  },
+  {
+    reuse: "missing end time on latest sibling",
+    taskRunId: "first",
+    retired: ["a"],
+    incomplete: "b",
+  },
   { reuse: "superseded", taskRunId: "first", retired: [] },
 ])(
   "stops only the current wake batch after child session reuse ($reuse)",
-  async ({ reuse, taskRunId, retired }) => {
+  async ({ reuse, taskRunId, retired, incomplete }) => {
     const batchRunIds = ["a", "b"];
     const now = Date.now();
     const child = (runId: string, session = runId) =>
@@ -474,7 +485,7 @@ it.each<{ reuse: string; taskRunId?: string; retired: string[] }>([
       await writeSession(runId);
       const row = child(runId);
       row.taskRunId = runId === "a" ? taskRunId : "sibling";
-      const endedAt = runId === "a" && reuse === "missing end time" ? undefined : now;
+      const endedAt = runId === incomplete ? undefined : now;
       row.execution = { status: "terminal", endedAt, outcome: { status: "ok" } };
       row.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
       if (runId === "a" && reuse === "superseded") {
@@ -484,6 +495,7 @@ it.each<{ reuse: string; taskRunId?: string; retired: string[] }>([
     }
     await replaceRun({ ...child("newer", "a"), taskRunId: "next", generation: 2 });
     const before = savedRun("newer");
+    const beforeBatch = new Map(batchRunIds.map((id) => [id, savedRun(id)]));
     await abortControlledSubagents({
       cfg: getRuntimeConfig(),
       sessionKey: controllerSessionKey,
@@ -493,10 +505,107 @@ it.each<{ reuse: string; taskRunId?: string; retired: string[] }>([
     const saved = loadSubagentRegistryFromSqlite();
     for (const id of batchRunIds) {
       const row = saved.get(id);
-      expect(row?.suppressCompletionDelivery === true, id).toBe(retired.includes(id));
-      expect(row?.requesterSettleWake === undefined, id).toBe(retired.includes(id));
+      if (retired.includes(id)) {
+        expect(row?.suppressCompletionDelivery, id).toBe(true);
+        expect(row?.requesterSettleWake, id).toBeUndefined();
+      } else {
+        expect(row, id).toEqual(beforeBatch.get(id));
+      }
     }
     expect(saved.get("newer")).toEqual(before);
+  },
+);
+
+it.each<
+  | "loses end time"
+  | "becomes superseded"
+  | "replaced by same-task retry"
+  | "replaced by same-task retry (legacy-unverified)"
+>([
+  "loses end time",
+  "becomes superseded",
+  "replaced by same-task retry",
+  "replaced by same-task retry (legacy-unverified)",
+])(
+  "does not cascade late Stop kills after a wake-only sibling %s during beforeKill",
+  async (mutation) => {
+    const batchRunIds = ["a", "b"];
+    const now = Date.now();
+    const isRetry = mutation.startsWith("replaced by same-task retry");
+    const legacyB = mutation.includes("legacy-unverified");
+    const child = (runId: string, session = runId) =>
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: childKey(session),
+        childSessionIdentity: runId === "b" && legacyB ? undefined : identity(session),
+        childAgentId: "main",
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+      });
+    for (const runId of batchRunIds) {
+      await writeSession(runId);
+      const row = child(runId);
+      row.taskRunId = runId === "a" ? "first" : "sibling";
+      row.execution = { status: "terminal", endedAt: now, outcome: { status: "ok" } };
+      row.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      await replaceRun(row);
+    }
+    await writeSession("c");
+    const grandChild = createSubagentRunRecord({
+      runId: "c",
+      taskRunId: "grandchild",
+      requesterSessionKey: childKey("b"),
+      controllerSessionKey: childKey("b"),
+      requesterAgentId: "main",
+      requesterTurnRunId: "b",
+      childSessionKey: childKey("c"),
+      childSessionIdentity: identity("c"),
+      childAgentId: "main",
+      expectsCompletionMessage: true,
+    });
+    await replaceRun(grandChild);
+    await replaceRun({ ...child("newer", "a"), taskRunId: "next", generation: 2 });
+    const beforeNewer = savedRun("newer");
+    const beforeChild = savedRun("c");
+    let expectedB: ReturnType<typeof savedRun>;
+    let expectedRetry: ReturnType<typeof savedRun>;
+    await abortControlledSubagents({
+      cfg: getRuntimeConfig(),
+      sessionKey: controllerSessionKey,
+      agentId: "main",
+      requesterTurnRunId: buildAnnounceIdempotencyKey("requester-settle:main:agent:main:main:a,b"),
+      stopParentAfterCapture: true,
+      beforeKill: async () => {
+        const liveB = savedRun("b");
+        if (mutation === "loses end time") {
+          await replaceRun({
+            ...liveB!,
+            execution: { status: "terminal", endedAt: undefined, outcome: { status: "ok" } },
+          });
+        } else if (mutation === "becomes superseded") {
+          await replaceRun({
+            ...liveB!,
+            endedReason: SUBAGENT_ENDED_REASON_KILLED,
+            suppressCompletionDelivery: true,
+            killReconciliation: { killedAt: now, supersededAt: now },
+          });
+        } else {
+          await replaceRun({ ...child("retry", "b"), taskRunId: "sibling", generation: 2 });
+          expectedRetry = savedRun("retry");
+        }
+        expectedB = savedRun("b");
+        return true;
+      },
+    });
+    const saved = loadSubagentRegistryFromSqlite();
+    expect(saved.get("a")?.suppressCompletionDelivery).toBe(true);
+    expect(saved.get("a")?.requesterSettleWake).toBeUndefined();
+    expect(saved.get("b")).toEqual(expectedB);
+    expect(saved.get("c")).toEqual(beforeChild);
+    expect(saved.get("newer")).toEqual(beforeNewer);
+    if (isRetry) {
+      expect(saved.get("retry")).toEqual(expectedRetry);
+    }
   },
 );
 

@@ -93,6 +93,8 @@ export async function abortControlledSubagents(params: {
   const requestSelection = {
     runs: selected.runs,
     ownsRoot: (entry: (typeof selected.runs)[number]) => selected.ownsRoot(entry),
+    isWakeOnlyRoot: (entry: (typeof selected.runs)[number]) =>
+      selected.isWakeOnlyRoot?.(entry) === true,
     selectPublishedRoot:
       preparation || selected.selectPublishedRoot
         ? (entry: (typeof selected.runs)[number]) => selected.selectPublishedRoot?.(entry) === true
