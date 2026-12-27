@@ -301,8 +301,15 @@ export type SessionControllerOperation = ReplyOperation & {
 };
 
 export type LiveSessionControllerOperation = SessionControllerOperation & {
-  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+  readonly [sessionControllerOperationState]: {
+    readonly sourceReplyProgress: ProgressPost[];
+    readonly settlingAfterClear: boolean;
+  };
 };
+
+export function isSettlingAfterClear(operation: Partial<LiveSessionControllerOperation>): boolean {
+  return operation[sessionControllerOperationState]?.settlingAfterClear === true;
+}
 
 export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
   return operation?.[sessionControllerOperationState]?.sourceReplyProgress;

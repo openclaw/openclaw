@@ -400,6 +400,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const operation: LiveSessionControllerOperation = {
     [sessionControllerOperationState]: {
+      get settlingAfterClear() {
+        return executionCustody.completed && ownerCompletionBarrier !== undefined && !ownerSettled;
+      },
       get sourceReplyProgress() {
         return sourceReply.progress;
       },
