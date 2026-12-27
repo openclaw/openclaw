@@ -458,6 +458,19 @@ export type SessionMutationKind =
   | "read-marker"
   | "background-result";
 
+export type MutationCancellation = {
+  runId: string;
+  requester?: SessionControllerSourceAdapter["requester"];
+  initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  isAbortFrozen?: () => boolean;
+};
+
+export type CancellableMutation = Pick<Mutation, "targets" | "phase"> &
+  MutationCancellation & {
+    cancel: AbortController;
+    settled: Deferred;
+  };
+
 export type Mutation = {
   diagnostic?: LifecycleDiagnosticOperation;
   entries: SessionControllerEntry[];
@@ -466,6 +479,7 @@ export type Mutation = {
   phase: "queued" | "active" | "released";
   operations: Set<ReplyOperation>;
   ready: Deferred;
+  cancellation?: CancellableMutation;
 };
 export type OwnerContext = {
   sourceInput?: SessionControllerInput;

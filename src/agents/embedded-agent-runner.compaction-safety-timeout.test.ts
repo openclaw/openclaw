@@ -4,6 +4,7 @@ import type { CompactResult, ContextEngine } from "../context-engine/types.js";
 import {
   compactContextEngineWithSafetyTimeout as compactEngine,
   compactWithSafetyTimeout,
+  compactionDeadlineAt,
   resolveCompactionTimeoutMs,
 } from "./embedded-agent-runner/compaction-safety-timeout.js";
 
@@ -56,6 +57,39 @@ it.each([true, false, undefined])("keeps progress opt-in (capability=%s)", async
   if (!reporting) {
     expect(signal?.reason).toEqual(new Error("Compaction timed out"));
   }
+});
+
+it("keeps a ten-window ceiling beyond the maximum single timer delay", async () => {
+  const windowMs = resolveCompactionTimeoutMs({
+    agents: { defaults: { compaction: { timeoutSeconds: 216000 } } },
+  });
+  const deadlineAt = compactionDeadlineAt(windowMs);
+  const { scheduleAbsoluteDeadline } = await import("../utils/absolute-deadline.js");
+  const expired = vi.fn();
+  const cancel = scheduleAbsoluteDeadline(deadlineAt, expired, undefined, { unref: true });
+  const compact = vi.fn<CompactFn>(() => new Promise(() => {}));
+  const pending = compactEngine(
+    {
+      compact,
+      info: { id: "long", name: "Long", ownsCompaction: true, acceptedHostParams: ["onProgress"] },
+    },
+    baseParams,
+    windowMs,
+    undefined,
+    deadlineAt,
+  );
+  const assertion = expect(pending).rejects.toThrow("Compaction timed out");
+  const request = compact.mock.calls[0]?.[0];
+  for (let i = 0; i < 10; ++i) {
+    await vi.advanceTimersByTimeAsync(windowMs - 1);
+    request?.onProgress?.();
+  }
+  expect(request?.abortSignal?.aborted).toBe(false);
+  expect(expired).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(10);
+  await assertion;
+  expect(expired).toHaveBeenCalledOnce();
+  cancel();
 });
 
 it("bounds reporting plugins at the existing overall ceiling", async () => {

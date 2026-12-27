@@ -243,6 +243,12 @@ export function prepareChatSessionAbort(
   const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
+    mutations: candidates.mutations.filter(
+      (mutation) =>
+        (params.requiredSessionId === undefined ||
+          mutation.targets.some((target) => target.incarnation === params.requiredSessionId)) &&
+        canRequesterAbortChatRun(mutation, requester),
+    ),
     inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
     operations: candidateOperations.filter((operation) => !refusedOperations.has(operation)),
     effects: canRunLifecycleCleanup
@@ -257,6 +263,7 @@ export function prepareChatSessionAbort(
   const stopCapture = captureSessionControllerStop({
     pendingCaptures: canRunLifecycleCleanup ? [controllerStop] : [],
     inputs: [...targetByInput.keys(), ...(controllerStop?.inputs ?? [])],
+    mutations: controllerStop.mutations,
     operations: controllerStop?.operations,
     effects: controllerStop.effects,
   });
@@ -312,6 +319,7 @@ export function prepareChatSessionAbort(
 
   const selectedRunIds = [
     ...new Set([
+      ...stopCapture.mutations.map((mutation) => mutation.runId),
       ...capturedTargets.map(({ runId }) => runId),
       ...[...controllerRuns.values()].map(({ runId }) => runId),
       ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
@@ -452,6 +460,10 @@ export function prepareChatSessionAbort(
       reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
       hookContext: params.hookContext,
       onCancelled,
+      onMutationCancelled: (mutation) => {
+        recordRun(mutation.runId);
+        terminalWrites.push(mutation.settled.promise);
+      },
       onEffectCancelled: (effect) => {
         recordRun(effect.run.runId);
         const persistence = persistSessionAbort(effect.run);
@@ -484,6 +496,7 @@ export function prepareChatSessionAbort(
     return result;
   };
   const hasOtherWork =
+    stopCapture.mutations.some((mutation) => mutation.runId !== selectedRunId) ||
     matchedActiveRunIds.some((runId) => runId !== selectedRunId) ||
     queuedPlan.matchedRunIds.some((runId) => runId !== selectedRunId) ||
     stopCapture.effects.some((effect) => effect.run?.runId !== selectedRunId) ||

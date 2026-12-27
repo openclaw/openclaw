@@ -1,7 +1,10 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
-import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
+import {
+  resolveCompactionTimeoutMs,
+  runCompactionStage,
+} from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { compactEmbeddedAgentSession } from "../../agents/embedded-agent.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -27,6 +30,7 @@ type GatewaySessionCompactionParams = {
   cfg: OpenClawConfig;
   entry: SessionEntry;
   abortSignal?: AbortSignal;
+  compactionDeadlineAt?: number;
   runId?: string;
   sessionId: string;
   sessionKey: string;
@@ -150,7 +154,14 @@ export async function runGatewaySessionCompaction(
     sessionKey: params.sessionStoreKey,
     storePath: params.storePath,
   };
-  const resolvedModel = await resolveGatewaySessionModelForRun(params);
+  const stages = {
+    config: params.cfg,
+    abortSignal: params.abortSignal,
+    compactionDeadlineAt: params.compactionDeadlineAt,
+  };
+  const resolvedModel = await runCompactionStage(stages, () =>
+    resolveGatewaySessionModelForRun(params),
+  );
   if (!resolvedModel) {
     return { ok: false, compacted: false, reason: NO_MODEL_CONFIGURED_MESSAGE };
   }
@@ -179,11 +190,14 @@ export async function runGatewaySessionCompaction(
   });
   const primaryConversation = host?.preparedSession
     ? host.preparedSession.primaryConversation
-    : await resolveCurrentSessionPrimaryConversation(transcriptTarget);
+    : await runCompactionStage(stages, () =>
+        resolveCurrentSessionPrimaryConversation(transcriptTarget),
+      );
   params.abortSignal?.throwIfAborted();
   return await compactEmbeddedAgentSession(
     {
       abortSignal: params.abortSignal,
+      compactionDeadlineAt: params.compactionDeadlineAt,
       contextEngineAgentId: params.agentId,
       runId: params.runId,
       sessionId: params.sessionId,

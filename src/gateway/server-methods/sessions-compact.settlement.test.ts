@@ -1,28 +1,41 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import {
+  captureChannelSessionStop,
+  abortSessionRunTargetWithOutcome,
+} from "../../auto-reply/reply/abort-operation.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import * as transcript from "../../config/sessions/session-accessor.transcript.js";
+import * as sourceAuthority from "../../config/sessions/session-source-authority.js";
 import {
   beginSessionEffect,
+  runSessionMutation,
+  isSessionMutationActive,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
+import * as stateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { makeClient } from "../server-broadcast.test-helpers.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import * as settlementOwner from "./session-run-settlement.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
+import * as runner from "./sessions-compaction-runner.js";
 import { sessionRewindHandlers } from "./sessions-rewind.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -61,6 +74,7 @@ function mutate(
   key: string,
   context: GatewayRequestContext,
   admitted = false,
+  full = false,
 ) {
   const respond = vi.fn();
   const method = `sessions.${action}`;
@@ -68,9 +82,9 @@ function mutate(
     req: { type: "req", id: action, method },
     params:
       action === "compact"
-        ? { key, maxLines: 2 }
+        ? { key, maxLines: full ? undefined : 2 }
         : { sessionKey: key, entryId: "unused-while-busy" },
-    client: null,
+    client: full ? makeClient("starter", "operator", ["operator.write"]).client : null,
     isWebchatConnect: () => false,
     respond,
     context,
@@ -80,6 +94,232 @@ function mutate(
   );
   return { respond, pending };
 }
+
+async function abort(
+  context: GatewayRequestContext,
+  sessionKey: string,
+  runId?: string,
+  caller = "starter",
+) {
+  const respond = vi.fn();
+  await handleChatAbortRequest(
+    bindInProcessRequestMutationAuthority(
+      {
+        req: { type: "req", id: "stop", method: "chat.abort" },
+        params: { sessionKey, runId },
+        client: makeClient(caller, "operator", [
+          caller === "admin" ? "operator.admin" : "operator.write",
+        ]).client,
+        isWebchatConnect: () => false,
+        respond,
+        context,
+      },
+      undefined,
+      undefined,
+    ),
+  );
+  return respond.mock.calls[0];
+}
+
+it.each(["queued", "prepare"] as const)(
+  "stops %s compaction without stopping the preceding mutation",
+  (phase) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { scope, context, target } = await prepareTranscript(state, "cancel-compact");
+      const release = createDeferredCore();
+      const holding =
+        phase === "queued"
+          ? runSessionMutation({ target, kind: "read-marker", run: () => release.promise })
+          : undefined;
+      const prepare = vi
+        .spyOn(runner, "prepareGatewaySessionCompaction")
+        .mockImplementation(() => new Promise(() => {}));
+      const capture = () => captureSessionControllerStop({ targets: [target] }).mutations;
+      try {
+        for (const route of ["session", "exact", "channel"]) {
+          const { respond, pending } = mutate("compact", scope.sessionKey, context, true, true);
+          const mutation = await vi.waitFor(() => {
+            const current = capture()[0];
+            if (!current || (phase === "prepare" && !prepare.mock.calls.length)) {
+              throw new Error("Waiting for compaction");
+            }
+            return current;
+          });
+          const { runId } = mutation;
+          expect(mutation.phase).toBe(holding ? "queued" : "active");
+          if (route === "channel") {
+            const selected = captureChannelSessionStop({
+              ...scope,
+              key: scope.sessionKey,
+              resolveGatewayContext: context.resolveGatewayContext,
+            });
+            const recordAbortTarget = vi.fn(async () => {});
+            const result = await abortSessionRunTargetWithOutcome({
+              recordAbortTarget,
+              messageIdentity: { id: "stop" },
+              capture: selected,
+              commandTarget: selected,
+              hookContext: { sessionKey: scope.sessionKey },
+              retirements: [],
+            }).completed;
+            expect(result.aborted).toBe(true);
+            expect(recordAbortTarget).not.toHaveBeenCalled();
+            await result.settled;
+          } else {
+            const exact = route === "exact" ? runId : undefined;
+            const denied = await abort(context, scope.sessionKey, exact, "invited");
+            if (exact) {
+              expect(denied?.[2]).toMatchObject({ message: "unauthorized" });
+            } else {
+              expect(denied?.[1]).toEqual({ ok: true, aborted: false, runIds: [] });
+            }
+            expect(mutation.cancel.signal.aborted).toBe(false);
+            expect((await abort(context, scope.sessionKey, exact))?.[1]).toEqual({
+              ok: true,
+              aborted: true,
+              runIds: [runId],
+            });
+          }
+          expect(capture()).toHaveLength(0);
+          await pending;
+          expectRpcResult(respond, {
+            ok: true,
+            key: scope.sessionKey,
+            compacted: false,
+            reason: "Stopped before compaction finished.",
+          });
+          expect(isSessionMutationActive(scope.storePath, [scope.sessionKey])).toBe(
+            Boolean(holding),
+          );
+          prepare.mockClear();
+        }
+        expect((await abort(context, scope.sessionKey))?.[1]).toMatchObject({
+          aborted: false,
+          runIds: [],
+        });
+      } finally {
+        release.resolve();
+        await holding;
+      }
+      await runSessionMutation({ target, run: async () => {} });
+    }),
+);
+
+it("freezes Stop at durable trim commit, before source cleanup returns", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { scope, context, target } = await prepareTranscript(state, "committed-trim");
+    const before = await loadTranscriptEvents(scope);
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const release = sourceAuthority.releaseSessionSourceAuthorities;
+    vi.spyOn(sourceAuthority, "releaseSessionSourceAuthorities").mockImplementation(
+      async (...args) => {
+        await release(...args);
+        if (captureSessionControllerStop({ targets: [target] }).mutations.length) {
+          entered.resolve();
+          await resume.promise;
+        }
+      },
+    );
+    const { pending, respond } = mutate("compact", scope.sessionKey, context, true);
+    try {
+      await awaitGateBeforeSettlement(
+        entered.promise,
+        Promise.resolve(pending),
+        "Trim skipped release",
+      );
+      expect(await loadTranscriptEvents(scope)).not.toEqual(before);
+      expect(respond).not.toHaveBeenCalled();
+      expect((await abort(context, scope.sessionKey, undefined, "admin"))?.[1]).toEqual({
+        ok: true,
+        aborted: false,
+        runIds: [],
+      });
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
+  }));
+
+it("fences a trim that resumes after Stop acknowledged cancellation", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { scope, context } = await prepareTranscript(state, "late-trim");
+    const before = await loadTranscriptEvents(scope);
+    const entered = createDeferredCore<() => void>();
+    vi.spyOn(transcript, "trimSessionTranscriptForManualCompact").mockImplementation(
+      (_scope, { authority }) => {
+        if (!authority) {
+          throw new Error("Missing trim guard");
+        }
+        entered.resolve(authority.assertHostCurrent);
+        return new Promise(() => {});
+      },
+    );
+    const { pending, respond } = mutate("compact", scope.sessionKey, context, true);
+    const guard = await awaitGateBeforeSettlement(
+      entered.promise,
+      Promise.resolve(pending),
+      "Trim never started",
+    );
+    guard();
+    expect((await abort(context, scope.sessionKey, undefined, "admin"))?.[1]).toMatchObject({
+      aborted: true,
+      runIds: [expect.any(String)],
+    });
+    expect(guard).toThrow();
+    await pending;
+    expectRpcResult(
+      respond,
+      expect.objectContaining({ compacted: false, reason: "Stopped before compaction finished." }),
+    );
+    expect(await loadTranscriptEvents(scope)).toEqual(before);
+  }));
+
+it.each(["prepare", "record"] as const)("bounds a stalled %s inside the lifecycle lock", (phase) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { scope, context, target } = await prepareTranscript(state, "timeout-compact");
+    const entered = createDeferredCore();
+    const hang = () => {
+      entered.resolve();
+      return new Promise<never>(() => {});
+    };
+    if (phase === "prepare") {
+      vi.spyOn(runner, "prepareGatewaySessionCompaction").mockImplementation(hang);
+    } else {
+      vi.spyOn(stateEvents, "recordSessionCompacted").mockImplementation(hang);
+    }
+    const cfg = context.getRuntimeConfig();
+    context.getRuntimeConfig = () => ({
+      ...cfg,
+      agents: { ...cfg.agents, defaults: { compaction: { timeoutSeconds: 1 } } },
+    });
+    const { pending, respond } = mutate(
+      "compact",
+      scope.sessionKey,
+      context,
+      true,
+      phase === "prepare",
+    );
+    await awaitGateBeforeSettlement(
+      entered.promise,
+      Promise.resolve(pending),
+      "Stage never entered",
+    );
+    if (phase === "record") {
+      const mutation = captureSessionControllerStop({ targets: [target] }).mutations[0];
+      expect(mutation?.isAbortFrozen?.()).toBe(true);
+      expect((await abort(context, scope.sessionKey, mutation?.runId, "admin"))?.[1]).toEqual({
+        ok: true,
+        aborted: false,
+        runIds: [],
+      });
+    }
+    await pending;
+    expectRpcError(respond, { code: "UNAVAILABLE", message: "Compaction timed out" });
+    await runSessionMutation({ target, run: async () => {} });
+  }),
+);
 
 function observeSettlement(fakeTime = false) {
   const entered = createDeferredCore();

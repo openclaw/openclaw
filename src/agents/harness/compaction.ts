@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   assertProviderAuthAuthority,
@@ -15,6 +16,7 @@ import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import type { CompactEmbeddedAgentSessionParams } from "../embedded-agent-runner/compact.types.js";
+import { runCompactionStage } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { resolveModelAsync } from "../embedded-agent-runner/model.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
 import {
@@ -390,8 +392,10 @@ export async function maybeCompactAgentHarnessSession(
   params: CompactEmbeddedAgentSessionParams,
   options: InternalAgentHarnessCompactionOptions,
 ): Promise<EmbeddedAgentCompactResult | undefined> {
-  return await withPluginRuntimeGenerationScope(options.preparedModelRuntime, () =>
-    maybeCompactAgentHarnessSessionInGeneration(params, options),
+  return await runCompactionStage(params, (abortSignal) =>
+    withPluginRuntimeGenerationScope(options.preparedModelRuntime, () =>
+      maybeCompactAgentHarnessSessionInGeneration({ ...params, abortSignal }, options),
+    ),
   );
 }
 
@@ -653,18 +657,23 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     }
     assertSourceCurrent();
     assertProviderAuthAuthority(dispatchParams.runtimeModel);
-    if (options.nativeCompactionRequest) {
-      if (nativeCompaction) {
-        options.onNativeCompactionCapabilityUsed?.();
-        return await nativeCompaction({
-          ...dispatchParams,
-          nativeCompactionRequest: options.nativeCompactionRequest,
-        });
+    const dispatch = async () => {
+      if (options.nativeCompactionRequest) {
+        if (nativeCompaction) {
+          options.onNativeCompactionCapabilityUsed?.();
+          return await nativeCompaction({
+            ...dispatchParams,
+            nativeCompactionRequest: options.nativeCompactionRequest,
+          });
+        }
+        if (!harness.compact) {
+          return undefined;
+        }
       }
-      if (!harness.compact) {
-        return undefined;
-      }
-    }
-    return await harness.compact?.(dispatchParams);
+      return await harness.compact?.(dispatchParams);
+    };
+    return params.compactionDeadlineAt === undefined
+      ? dispatch()
+      : racePromiseWithAbortSignal(dispatch, dispatchParams.abortSignal, (signal) => signal.reason);
   });
 }

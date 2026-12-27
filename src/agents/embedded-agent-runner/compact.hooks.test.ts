@@ -34,6 +34,7 @@ import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
+import { createAgentRunDirectAbortError } from "../run-termination.js";
 import { createSessionMaintenanceOwner } from "../session-maintenance/coordinator.js";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
 import {
@@ -2323,6 +2324,29 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     }
   });
 
+  it("admits the next turn before a stopped Gateway engine settles", async () => {
+    const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
+    const controller = new AbortController();
+    const engine = mockPendingContextEngineCompaction();
+    const completion = compactQueued({
+      trigger: "manual",
+      abortSignal: controller.signal,
+      compactionDeadlineAt: Date.now() + 60_000,
+    });
+    try {
+      await engine.started.promise;
+      controller.abort(createAgentRunDirectAbortError("user-stop"));
+      await expect(completion).resolves.toMatchObject({ ok: true, compacted: false });
+      expect(engine.signal?.aborted).toBe(true);
+      const next = withSessionTurn(defaultSessionTarget(), async () => "admitted");
+      await expect(next).resolves.toBe("admitted");
+      expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false);
+    } finally {
+      engine.release.resolve();
+      await completion;
+    }
+  });
+
   it("sweeps past faulty probes to cancel live compaction", async () => {
     const faultyAbort = vi.fn();
     const faultyHandle = {
@@ -2535,6 +2559,50 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
         if (dir) {
           await compactionFixture.cleanupDirectory(dir);
         }
+      }
+    },
+  );
+
+  it.each(["stop", "before_compaction", "after_compaction"] as const)(
+    "releases a manual turn with an unresponsive hook: %s",
+    async (scenario) => {
+      const entered = createDeferred();
+      const hang = createDeferred();
+      const controller = new AbortController();
+      const after = scenario === "after_compaction";
+      hookRunner.hasHooks.mockImplementation(
+        (name?: string) => name === (after ? "after_compaction" : "before_compaction"),
+      );
+      const hook = after ? hookRunner.runAfterCompaction : hookRunner.runBeforeCompaction;
+      hook.mockImplementationOnce(async () => {
+        entered.resolve();
+        await hang.promise;
+      });
+      const pending = compactQueued({
+        trigger: "manual",
+        abortSignal: controller.signal,
+        compactionDeadlineAt: Date.now() + 10_000,
+        config: { agents: { defaults: { compaction: { timeoutSeconds: 1 } } } },
+      });
+      try {
+        await entered.promise;
+        if (scenario === "stop") {
+          controller.abort(createAgentRunDirectAbortError("user-stop"));
+          await expect(pending).resolves.toMatchObject({
+            ok: true,
+            compacted: false,
+            reason: "Stopped before compaction finished.",
+          });
+        } else if (after) {
+          await expect(pending).resolves.toMatchObject(compacted);
+        } else {
+          await expect(pending).rejects.toThrow("Compaction timed out");
+        }
+        expect(contextEngineCompactMock).toHaveBeenCalledTimes(after ? 1 : 0);
+        await vi.waitFor(() => expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false));
+        await expect(compactQueued({ trigger: "manual" })).resolves.toMatchObject(compacted);
+      } finally {
+        hang.resolve();
       }
     },
   );

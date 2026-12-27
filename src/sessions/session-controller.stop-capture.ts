@@ -2,7 +2,11 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { ReplyOperation, SessionWorkRun } from "./session-controller.contracts.js";
+import type {
+  CancellableMutation,
+  ReplyOperation,
+  SessionWorkRun,
+} from "./session-controller.contracts.js";
 import {
   captureSessionControllerEffects,
   type CapturedSessionControllerEffect,
@@ -14,7 +18,11 @@ import {
 } from "./session-controller.mailbox.js";
 import { findSessionControllerEntries, sessionControllers } from "./session-controller.state.js";
 import { rpcSourcesByRunId } from "./session-controller.storage.js";
-import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
+import {
+  sessionTargetOwnersMatch,
+  captureSessionTarget,
+  type SessionTarget,
+} from "./session-controller.target.js";
 
 export type SessionControllerStopRunEffect = CapturedSessionControllerEffect & {
   run: SessionWorkRun & { sessionId: string };
@@ -24,6 +32,7 @@ export type SessionControllerStopEffect =
   | (CapturedSessionControllerEffect & { run: undefined });
 
 export type SessionControllerStopCapture = Readonly<{
+  mutations: readonly CancellableMutation[];
   inputs: readonly SessionControllerInput[];
   queuedInputs: readonly SessionControllerInput[];
   activeInputs: readonly SessionControllerInput[];
@@ -89,6 +98,7 @@ export function inputMatchesStopIncarnation(
 }
 
 export function captureSessionControllerStop(params: {
+  mutations?: Iterable<CancellableMutation>;
   inputs?: Iterable<SessionControllerInput>;
   operations?: Iterable<ReplyOperation | undefined>;
   effects?: Iterable<CapturedSessionControllerEffect>;
@@ -102,6 +112,7 @@ export function captureSessionControllerStop(params: {
   const matchesGateway = Object.hasOwn(params, "resolveGatewayContext")
     ? captureGatewayScopeMatcher(params.resolveGatewayContext)
     : () => true;
+  const mutations = new Set([...(params.mutations ?? [])].filter(matchesGateway));
   const inputs = new Set(
     [...(params.inputs ?? [])].filter(
       (input) => matchesGateway(input) && input !== params.ownInput,
@@ -144,6 +155,22 @@ export function captureSessionControllerStop(params: {
         (target.incarnation === undefined || owner.active.hasOwnedSessionId(target.incarnation))
       ) {
         operations.add(owner.active);
+      }
+      for (const { cancellation } of owner.lifecycle?.mutations ?? []) {
+        if (
+          cancellation &&
+          matchesGateway(cancellation) &&
+          (cancellation.phase === "queued"
+            ? params.includeQueued !== false
+            : params.includeActive !== false) &&
+          cancellation.targets.some(
+            (bound) =>
+              sessionTargetOwnersMatch(bound, target) &&
+              (target.incarnation === undefined || target.incarnation === bound.incarnation),
+          )
+        ) {
+          mutations.add(cancellation);
+        }
       }
       for (const input of owner.mailbox?.entries ?? []) {
         if (
@@ -193,6 +220,7 @@ export function captureSessionControllerStop(params: {
   const activeInputs = [...selectedInputs, ...sourceByOperation.values()];
   const bareOperations = [...operations].filter((operation) => !sourceByOperation.has(operation));
   const raw = [
+    ...[...mutations].map((mutation) => mutation.settled.promise),
     ...[...inputs].map(captureSessionControllerSourceSettlement),
     ...[...operations].map((operation) => operation.ownerSettlement),
     ...[...effects.values()].map((captured) => captured.released),
@@ -206,6 +234,7 @@ export function captureSessionControllerStop(params: {
     !input.custody.cancellationRetired &&
     !input.retirementRequested;
   return Object.freeze({
+    mutations: Object.freeze([...mutations]),
     inputs: Object.freeze([...inputs]),
     queuedInputs: Object.freeze(queuedInputs),
     activeInputs: Object.freeze(activeInputs),
@@ -274,16 +303,29 @@ export function captureSessionControllerStopCandidates(
     const resources = new Map<
       string | undefined,
       {
+        mutations: CancellableMutation[];
         inputs: SessionControllerInput[];
         operations: ReplyOperation[];
         effects: SessionControllerStopEffect[];
       }
     >();
     const group = (agentId: string | undefined) => {
-      const captured = resources.get(agentId) ?? { inputs: [], operations: [], effects: [] };
+      const captured = resources.get(agentId) ?? {
+        mutations: [],
+        inputs: [],
+        operations: [],
+        effects: [],
+      };
       resources.set(agentId, captured);
       return captured;
     };
+    for (const { cancellation } of entry.lifecycle?.mutations ?? []) {
+      if (cancellation && matchesGateway(cancellation)) {
+        group(cancellation.targets[0]?.agentId ?? entry.target?.agentId).mutations.push(
+          cancellation,
+        );
+      }
+    }
     for (const input of entry.mailbox?.entries ?? []) {
       if (input.phase !== "consumed" && matchesGateway(input)) {
         group(

@@ -32,6 +32,7 @@ import {
   getSessionControllerEntryForOperation,
 } from "../../sessions/session-controller.state.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
+import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
 import { resolveUserPath } from "../../utils.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { isRecoverableNativeHarnessBindingFailure } from "../harness/compaction-recovery.js";
@@ -70,6 +71,7 @@ import {
   prepareCompactionHarnessAuth,
   resolveCompactionRuntimeSelection,
 } from "./compaction-runtime-preparation.js";
+import { runCompactionStage } from "./compaction-safety-timeout.js";
 import type { acceptCompactionSuccessor } from "./compaction-successor.js";
 import { resolveContextEngineCapabilities } from "./context-engine-capabilities.js";
 import { log } from "./logger.js";
@@ -141,10 +143,12 @@ export async function compactQueuedEmbeddedAgentSession(
       normalizeOptionalString(params.sessionTarget?.sessionKey);
     const runtimeTarget =
       host.preparedSession?.sessionTarget ??
-      (await resolveAgentRunSessionTarget({
-        ...params,
-        missingSessionKey: "resolve-existing",
-      }));
+      (await runCompactionStage(params, () =>
+        resolveAgentRunSessionTarget({
+          ...params,
+          missingSessionKey: "resolve-existing",
+        }),
+      ));
     const controllerStorePath = params.sessionTarget?.storePath ?? runtimeTarget.storePath;
     if (
       params.trigger === "manual" &&
@@ -173,6 +177,7 @@ export async function compactQueuedEmbeddedAgentSession(
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
           host.onTranscriptCommitted = () => {
+            options.onTranscriptCommitted?.();
             if (!sourceOperation) {
               operation?.freezeAbort();
             }
@@ -183,21 +188,33 @@ export async function compactQueuedEmbeddedAgentSession(
             host.onTranscriptCommitted?.();
             onCommitted?.(accepted);
           };
+          const turn = {
+            ...params,
+            abortSignal: params.abortSignal
+              ? AbortSignal.any([operationSignal, params.abortSignal])
+              : operationSignal,
+          };
           const releaseForeground =
             params.trigger === "manual"
-              ? await beginForegroundSessionMaintenance(runtimeTarget.sessionKey)
+              ? await runCompactionStage(
+                  turn,
+                  (signal) => beginForegroundSessionMaintenance(runtimeTarget.sessionKey, signal),
+                  (release) => release(),
+                )
               : undefined;
           if (releaseForeground) {
             onSettled(releaseForeground);
           }
           const entry =
             host.preparedSession?.entry ??
-            (await readSessionEntryReadOnlyInWorker(
-              { ...runtimeTarget, readConsistency: "latest" },
-              () => {
-                operationSignal.throwIfAborted();
-                assertQueuedCompactionPreparationActive(params, host);
-              },
+            (await runCompactionStage(turn, () =>
+              readSessionEntryReadOnlyInWorker(
+                { ...runtimeTarget, readConsistency: "latest" },
+                () => {
+                  operationSignal.throwIfAborted();
+                  assertQueuedCompactionPreparationActive(params, host);
+                },
+              ),
             ));
           operationSignal.throwIfAborted();
           assertQueuedCompactionPreparationActive(params, host);
@@ -207,10 +224,7 @@ export async function compactQueuedEmbeddedAgentSession(
             activeWriterRunId: entry?.activeWriterRunId,
           };
           const resolvedParams = {
-            ...params,
-            abortSignal: params.abortSignal
-              ? AbortSignal.any([operationSignal, params.abortSignal])
-              : operationSignal,
+            ...turn,
             sessionEntry: entry ? projectExecutionSessionEntry(entry) : undefined,
             agentHarnessId: resolveSessionPinnedHarnessId(entry) ?? params.agentHarnessId,
             modelSelectionLocked: entry?.modelSelectionLocked ?? params.modelSelectionLocked,
@@ -235,13 +249,15 @@ export async function compactQueuedEmbeddedAgentSession(
               abortSignal: attachManualCompactionRun(resolvedParams, operation, onSettled),
             };
           }
-          return await withQueuedCompactionCancellationResult(activeParams, () =>
+          const run = () =>
             compactEmbeddedAgentSessionImpl(
               activeParams,
               expectedEntry,
               host,
               contextEngineSessionKey,
-            ),
+            );
+          return await withQueuedCompactionCancellationResult(activeParams, () =>
+            activeParams.compactionDeadlineAt === undefined ? run() : runOutsideAsyncWorkScope(run),
           );
         },
       ),
@@ -271,13 +287,18 @@ async function compactEmbeddedAgentSessionImpl(
     const resolvedWorkspaceDir = resolveUserPath(inputParams.workspaceDir);
     using placement =
       inputParams.sandbox === undefined
-        ? await prepareSessionPlacementSandbox({
-            agentId: runtimeTarget.agentId,
-            config: inputParams.config,
-            sessionId: runtimeTarget.sessionId,
-            sessionKey: runtimeTarget.sessionKey,
-            workspaceDir: resolvedWorkspaceDir,
-          })
+        ? await runCompactionStage(
+            inputParams,
+            () =>
+              prepareSessionPlacementSandbox({
+                agentId: runtimeTarget.agentId,
+                config: inputParams.config,
+                sessionId: runtimeTarget.sessionId,
+                sessionKey: runtimeTarget.sessionKey,
+                workspaceDir: resolvedWorkspaceDir,
+              }),
+            (late) => late?.[Symbol.dispose](),
+          )
         : null;
     const assertActive = composeSessionSourceAssertion(
       [sourceHost.assertActive],
@@ -322,35 +343,42 @@ async function compactEmbeddedAgentSessionImpl(
       return nativeCliResult;
     }
     assertQueuedCompactionPreparationActive(inputParams, host);
-    const lease = await runOutsidePluginRuntimeGenerationScope(() =>
-      acquireAgentRunPreparedModelRuntime(
-        {
-          config: inputParams.config ?? {},
-          agentId: agentIds.sessionAgentId,
-          agentDir: initialAgentDir,
-          workspaceDir: resolvedWorkspaceDir,
-          ...(inputParams.allowGatewaySubagentBinding ? { allowGatewaySubagentBinding: true } : {}),
-        },
-        {
-          abortSignal: inputParams.abortSignal,
-          deriveRuntimePluginSelections: ({ config, metadataSnapshot }) => {
-            const selected = resolveCompactionRuntimeSelection({
-              ...requestedSelection,
-              config,
-              manifestPlugins: metadataSnapshot,
-              allowPluginNormalization: false,
-            });
-            return [
-              {
-                provider: selected.provider,
-                modelId: selected.modelId,
-                runtime: selected.selectedHarnessRuntime,
-                agentId: agentIds.sessionAgentId,
+    const lease = await runCompactionStage(
+      inputParams,
+      (signal) =>
+        runOutsidePluginRuntimeGenerationScope(() =>
+          acquireAgentRunPreparedModelRuntime(
+            {
+              config: inputParams.config ?? {},
+              agentId: agentIds.sessionAgentId,
+              agentDir: initialAgentDir,
+              workspaceDir: resolvedWorkspaceDir,
+              ...(inputParams.allowGatewaySubagentBinding
+                ? { allowGatewaySubagentBinding: true }
+                : {}),
+            },
+            {
+              abortSignal: signal,
+              deriveRuntimePluginSelections: ({ config, metadataSnapshot }) => {
+                const selected = resolveCompactionRuntimeSelection({
+                  ...requestedSelection,
+                  config,
+                  manifestPlugins: metadataSnapshot,
+                  allowPluginNormalization: false,
+                });
+                return [
+                  {
+                    provider: selected.provider,
+                    modelId: selected.modelId,
+                    runtime: selected.selectedHarnessRuntime,
+                    agentId: agentIds.sessionAgentId,
+                  },
+                ];
               },
-            ];
-          },
-        },
-      ),
+            },
+          ),
+        ),
+      (late) => late[Symbol.asyncDispose](),
     );
     owner.adoptLease(lease);
     const admittedParams = {
@@ -363,12 +391,17 @@ async function compactEmbeddedAgentSessionImpl(
     assertQueuedCompactionPreparationActive(inputParams, host);
     const runPreparedCompaction = async (): Promise<EmbeddedAgentCompactResult> => {
       owner.captureContext();
-      await ensureContextEnginesInitialized();
+      await runCompactionStage(inputParams, () => ensureContextEnginesInitialized());
       const contextEngine = await owner.resolveEngine(() =>
-        resolveContextEngine(admittedParams.config, {
-          agentDir: admittedParams.agentDir,
-          workspaceDir: resolvedWorkspaceDir,
-        }),
+        runCompactionStage(
+          admittedParams,
+          () =>
+            resolveContextEngine(admittedParams.config, {
+              agentDir: admittedParams.agentDir,
+              workspaceDir: resolvedWorkspaceDir,
+            }),
+          (late) => late.dispose?.(),
+        ),
       );
       assertQueuedCompactionPreparationActive(admittedParams, host);
       const params = admittedParams;
@@ -400,47 +433,53 @@ async function compactEmbeddedAgentSessionImpl(
       const lockedNativeHarness = Boolean(
         lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw",
       );
-      await ensureSelectedAgentHarnessPlugin({
-        config: params.config,
-        provider: ceProvider,
-        modelId: ceModelId,
-        agentId: runtimePolicyAgentId,
-        sessionKey: runtimePolicySessionKey,
-        agentHarnessId: boundHarnessRuntime,
-        agentHarnessRuntimeOverride: selectedHarnessRuntime,
-        workspaceDir: resolvedWorkspaceDir,
-        pluginRegistry: requireActivePluginRegistry(),
-      });
+      await runCompactionStage(inputParams, () =>
+        ensureSelectedAgentHarnessPlugin({
+          config: params.config,
+          provider: ceProvider,
+          modelId: ceModelId,
+          agentId: runtimePolicyAgentId,
+          sessionKey: runtimePolicySessionKey,
+          agentHarnessId: boundHarnessRuntime,
+          agentHarnessRuntimeOverride: selectedHarnessRuntime,
+          workspaceDir: resolvedWorkspaceDir,
+          pluginRegistry: requireActivePluginRegistry(),
+        }),
+      );
       assertQueuedCompactionPreparationActive(params, host);
-      const { resolution: modelResolution } = await resolveTieredModel({
-        abortSignal: params.abortSignal,
-        provider: ceRuntimeProvider,
-        modelId: ceModelId,
-        agentDir,
-        config: params.config,
-        workspaceDir: resolvedWorkspaceDir,
-        ...initialModelAuth,
-        preparedModelRuntime,
-      });
+      const { resolution: modelResolution } = await runCompactionStage(inputParams, (signal) =>
+        resolveTieredModel({
+          abortSignal: signal,
+          provider: ceRuntimeProvider,
+          modelId: ceModelId,
+          agentDir,
+          config: params.config,
+          workspaceDir: resolvedWorkspaceDir,
+          ...initialModelAuth,
+          preparedModelRuntime,
+        }),
+      );
       assertQueuedCompactionPreparationActive(params, host);
       const { model: ceRuntimeModel, authStorage, modelRegistry } = modelResolution;
       const preparedAuth =
         contextEngine.info.ownsCompaction || selectedNativeHarnessCompaction
-          ? await prepareCompactionHarnessAuth({
-              ...params,
-              provider: ceProvider,
-              metadataProvider: ceRuntimeProvider,
-              modelId: ceModelId,
-              model: ceRuntimeModel,
-              reusableRuntimeAuthPlan,
-              agentDir,
-              workspaceDir: resolvedWorkspaceDir,
-              authProfileId: resolvedCompactionTarget.authProfileId,
-              runtimePolicyAgentId,
-              runtimePolicySessionKey,
-              agentHarnessRuntimeOverride: selectedHarnessRuntime,
-              convergenceErrorPrefix: "Prepared queued compaction",
-            })
+          ? await runCompactionStage(inputParams, () =>
+              prepareCompactionHarnessAuth({
+                ...params,
+                provider: ceProvider,
+                metadataProvider: ceRuntimeProvider,
+                modelId: ceModelId,
+                model: ceRuntimeModel,
+                reusableRuntimeAuthPlan,
+                agentDir,
+                workspaceDir: resolvedWorkspaceDir,
+                authProfileId: resolvedCompactionTarget.authProfileId,
+                runtimePolicyAgentId,
+                runtimePolicySessionKey,
+                agentHarnessRuntimeOverride: selectedHarnessRuntime,
+                convergenceErrorPrefix: "Prepared queued compaction",
+              }),
+            )
           : undefined;
       assertQueuedCompactionPreparationActive(params, host);
       if (preparedAuth?.ok === false) {
@@ -452,39 +491,41 @@ async function compactEmbeddedAgentSessionImpl(
         selectedNativeHarnessCompaction && preparedHarnessRuntime !== "openclaw";
       const runtimeAuthPlan = preparedAuth?.runtimeAuthPreparation.plan ?? reusableRuntimeAuthPlan;
       const effectiveRuntimeModel = runtimeAuthPlan
-        ? await materializePreparedRuntimeModel<ProviderRuntimeModel>({
-            plan: runtimeAuthPlan,
-            provider: ceProvider,
-            modelId: ceModelId,
-            config: params.config,
-            workspaceDir: resolvedWorkspaceDir,
-            metadataSnapshot: preparedModelRuntime.metadataSnapshot,
-            model: ceRuntimeModel,
-            forceResolve:
-              preparedAuth?.providerUsesProfileScopedModelMetadata &&
-              Boolean(runtimeAuthPlan.selectedAuthMode),
-            resolveModel: async ({ config, authProfileId, authProfileMode }) => {
-              const resolved = await resolveModelAsync(
-                ceRuntimeProvider,
-                ceModelId,
-                agentDir,
-                config,
-                {
-                  abortSignal: params.abortSignal,
-                  authStorage,
-                  modelRegistry,
-                  preparedModelRuntime,
-                  skipAgentDiscovery: true,
-                  allowBundledStaticCatalogFallback: true,
-                  workspaceDir: resolvedWorkspaceDir,
-                  authProfileId,
-                  authProfileMode,
-                },
-              );
-              assertQueuedCompactionPreparationActive(params, host);
-              return resolved;
-            },
-          })
+        ? await runCompactionStage(inputParams, (signal) =>
+            materializePreparedRuntimeModel<ProviderRuntimeModel>({
+              plan: runtimeAuthPlan,
+              provider: ceProvider,
+              modelId: ceModelId,
+              config: params.config,
+              workspaceDir: resolvedWorkspaceDir,
+              metadataSnapshot: preparedModelRuntime.metadataSnapshot,
+              model: ceRuntimeModel,
+              forceResolve:
+                preparedAuth?.providerUsesProfileScopedModelMetadata &&
+                Boolean(runtimeAuthPlan.selectedAuthMode),
+              resolveModel: async ({ config, authProfileId, authProfileMode }) => {
+                const resolved = await resolveModelAsync(
+                  ceRuntimeProvider,
+                  ceModelId,
+                  agentDir,
+                  config,
+                  {
+                    abortSignal: signal,
+                    authStorage,
+                    modelRegistry,
+                    preparedModelRuntime,
+                    skipAgentDiscovery: true,
+                    allowBundledStaticCatalogFallback: true,
+                    workspaceDir: resolvedWorkspaceDir,
+                    authProfileId,
+                    authProfileMode,
+                  },
+                );
+                assertQueuedCompactionPreparationActive(params, host);
+                return resolved;
+              },
+            }),
+          )
         : ceRuntimeModel;
       assertQueuedCompactionPreparationActive(params, host);
       const preparedParams: QueuedCompactionParams = {

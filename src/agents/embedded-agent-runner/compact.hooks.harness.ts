@@ -723,7 +723,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       "./compaction-safety-timeout.js",
     );
     return {
-      compactWithSafetyTimeout: actual.compactWithSafetyTimeout,
+      ...actual,
       resolveCompactionTimeoutMs: vi.fn(() => 30_000),
       compactContextEngineWithSafetyTimeout: vi.fn(actual.compactContextEngineWithSafetyTimeout),
     };
@@ -751,6 +751,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   vi.doMock("../agent-scope.js", async () => {
     const { listAgentIds } = await import("../agent-scope-config.js");
     return {
+      ...(await vi.importActual<typeof import("../agent-scope.js")>("../agent-scope.js")),
       listAgentEntries: vi.fn(() => []),
       listAgentEntriesWithSource: vi.fn(() => []),
       listAgentIds,

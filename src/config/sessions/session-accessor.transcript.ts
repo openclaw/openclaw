@@ -72,6 +72,7 @@ export async function preflightSessionTranscriptForManualCompact(
 }
 
 type ManualCompactAuthority = {
+  onCommitted?: () => void;
   source: SessionSourceAssertion;
   assertHostCurrent: () => void;
   expectedLifecycleRevision: string | undefined;
@@ -162,7 +163,14 @@ export async function trimSessionTranscriptForManualCompact(
                     }
                   },
                 },
-                { beforeCommit: () => source?.assertCurrent() },
+                {
+                  beforeCommit: () => source?.assertCurrent(),
+                  committed: ({ value }) => {
+                    if (value.compacted) {
+                      authority?.onCommitted?.();
+                    }
+                  },
+                },
               ),
             );
           },
@@ -318,6 +326,7 @@ export async function trimSessionTranscriptForManualCompact(
           { maxLines: params.maxLines, nowMs: params.nowMs, entries: read.entries },
           {
             assertCurrent: assertOwnerCurrent,
+            onCommitted: authority.onCommitted,
             source,
             databaseIdentity: expectedIdentity?.key.slice("file:".length),
           },

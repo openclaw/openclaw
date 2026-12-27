@@ -50,6 +50,7 @@ export type SessionManagerIncognitoDatabase = {
     operation: (scope: Pick<SqliteWorkerStore<SessionMetadataOperations>, "execute">) => Promise<T>,
     controls?: {
       beforeFreshMessageCommit?: () => void;
+      onCommitted?: () => void;
       initialWriter?: InitialSessionTranscriptWriter;
     },
   ): Promise<T>;

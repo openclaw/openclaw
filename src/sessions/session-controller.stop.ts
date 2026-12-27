@@ -11,6 +11,7 @@ import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import {
+  type CancellableMutation,
   type ReplyOperation,
   type CapturedSessionControllerEffect,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
@@ -45,6 +46,7 @@ export {
 };
 
 export type SessionControllerStopResult = {
+  mutationCancelled?: true;
   queuedCancelled: number;
   activeCancelled: number;
   abortedInputs: SessionControllerInput[];
@@ -167,6 +169,7 @@ type SessionStopRequestBase = {
   afterParent?: (result: SessionControllerStopResult) => void;
   continueChildStop?: () => boolean;
   onCancelled?: (target: SessionControllerInput | ReplyOperation) => void;
+  onMutationCancelled?: (mutation: CancellableMutation) => void;
   onEffectCancelled?: (effect: SessionControllerStopRunEffect) => void;
   onError?: (
     target: SessionControllerInput | ReplyOperation | CapturedSessionControllerEffect,
@@ -219,6 +222,7 @@ function applySessionControllerStop(
     | "cancelOperation"
     | "afterQueued"
     | "onCancelled"
+    | "onMutationCancelled"
     | "onEffectCancelled"
     | "onError"
   > & {
@@ -305,6 +309,9 @@ function applySessionControllerStop(
   };
   const cancelSource = (input: SessionControllerInput, queued: boolean) => {
     assertCurrent();
+    if (input.mutation?.cancellation?.isAbortFrozen?.()) {
+      return;
+    }
     const operation = input.claim?.operation;
     const hadResult = Boolean(operation?.result);
     const wasRetiring = input.retirementRequested;
@@ -370,6 +377,24 @@ function applySessionControllerStop(
       }
     }
   };
+  for (const mutation of capture.mutations) {
+    if (
+      mutation.phase === "released" ||
+      mutation.cancel.signal.aborted ||
+      (params.phase === "active" && mutation.phase === "queued") ||
+      (params.phase === "queued" && mutation.phase === "active")
+    ) {
+      continue;
+    }
+    assertCurrent();
+    if (mutation.isAbortFrozen?.()) {
+      result.finalizing++;
+      continue;
+    }
+    mutation.cancel.abort(reason);
+    result.mutationCancelled = true;
+    params.onMutationCancelled?.(mutation);
+  }
   if (params.phase !== "active") {
     const pendingInputs = params.pendingInputs ?? capture.queuedInputs;
     const mailboxes = new Map(
@@ -489,7 +514,8 @@ function resolveStopOutcome(
 ): SessionStopOutcome {
   const externalActiveCancelled = external === "aborted" ? 1 : 0;
   return Object.freeze({
-    aborted: result.activeCancelled + externalActiveCancelled > 0,
+    aborted:
+      result.mutationCancelled === true || result.activeCancelled + externalActiveCancelled > 0,
     alreadyFinalizing: result.finalizing > 0 || external === "finalizing",
     ...(result.localModelMayStillBeFinishing
       ? { localModelMayStillBeFinishing: true as const }
@@ -576,6 +602,11 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
       await externalStop;
       const outcome = resolveStopOutcome(applied, externalStatus, { stopped: 0, failed: 0 });
       if (
+        (!applied.mutationCancelled ||
+          externalStatus === "aborted" ||
+          applied.abortedInputs.some((input) => !input.mutation?.cancellation) ||
+          applied.abortedOperations.length > 0 ||
+          applied.abortedEffects.length > 0) &&
         (!outcome.alreadyFinalizing || outcome.activeCancelled > 0) &&
         request.recordAbortTarget
       ) {
@@ -674,11 +705,13 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
 async function drainSessionControllerOwnersForTest(): Promise<void> {
   const candidates = captureSessionControllerStopCandidates();
   const capture = captureSessionControllerStop({
+    mutations: candidates.flatMap((candidate) => candidate.capture.mutations),
     inputs: candidates.flatMap((candidate) => candidate.capture.inputs),
     operations: candidates.flatMap((candidate) => candidate.capture.operations),
     effects: candidates.flatMap((candidate) => candidate.capture.effects),
   });
   if (
+    capture.mutations.length === 0 &&
     capture.inputs.length === 0 &&
     capture.operations.length === 0 &&
     capture.effects.length === 0

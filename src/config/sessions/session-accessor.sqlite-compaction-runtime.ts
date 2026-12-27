@@ -41,6 +41,7 @@ export async function persistCompactionBoundaryWithSessionEntryAsync(
     "initialWriterRunId"
   >,
   assertActive?: () => void,
+  onCommitted?: () => void,
 ): Promise<CommittedCompactionBoundary> {
   assertActive?.();
   const captured = withOwnedSessionTranscriptWriterFence({
@@ -139,7 +140,7 @@ export async function persistCompactionBoundaryWithSessionEntryAsync(
         }
         return receipt.committed;
       },
-      { initialWriter },
+      { initialWriter, onCommitted },
     );
   };
   if (memory) {

@@ -456,6 +456,28 @@ it("resolves after the boundary and accounting commit for incognito sessions", a
     sql.restore();
   }
 });
+it("notifies the compaction owner only for a durable boundary", async () => {
+  const scope = sessionScope("boundary-receipt");
+  const { keptId } = await seedCompaction(scope);
+  const receipts: string[] = [];
+  const write = (id: string) =>
+    persistCompactionBoundaryWithSessionEntryAsync(
+      scope,
+      {
+        prepared: preparedBoundary(scope, keptId, id),
+        transcriptByteCompactionLatch: byteLatch(scope),
+      },
+      undefined,
+      () => {
+        receipts.push(id);
+      },
+    );
+  await expect(write(keptId)).rejects.toThrow();
+  expect(receipts).toEqual([]);
+  await write("new-boundary");
+  expect(receipts).toEqual(["new-boundary"]);
+});
+
 it("rolls back accounting when the prepared boundary identity already exists", async () => {
   const scope = sessionScope("compaction-boundary-rollback", "session", false);
   const expected = {

@@ -5,7 +5,13 @@ import {
   errorShape,
   validateSessionsCompactParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  compactionDeadlineAt,
+  resolveCompactionTimeoutMs,
+  runCompactionStage,
+} from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
+import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import {
   resolveSessionWorkStartError,
   isSessionWorkStartInvalidatedError,
@@ -28,6 +34,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
@@ -75,6 +82,9 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
     const requestedAgentId = requestedAgent.agentId;
     const compatibilityDefaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
     let capturedOperator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+    const stoppedReason = "Stopped before compaction finished.";
+    let stoppedKey = key;
+    let committed = false;
     const assertRequestCurrent = () => requestAuthority.assertCurrent();
     try {
       const target = await resolveGatewaySessionStoreTargetInWorker({
@@ -93,7 +103,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         });
       }
       const sourceSignal = capturedOperator?.authority.signal;
-      const abortSignal =
+      const requestSignal =
         signal && sourceSignal ? AbortSignal.any([signal, sourceSignal]) : (signal ?? sourceSignal);
       assertRequestCurrent();
       const compactPrimaryKey = target.canonicalKey;
@@ -176,10 +186,30 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         canonicalKey: target.canonicalKey,
         sessionId,
         agentId: requestedAgentId,
-        signal: abortSignal,
+        signal: requestSignal,
         liveRuns: "preempt",
       });
+      stoppedKey = target.canonicalKey;
+      const operationId = randomUUID();
+      const requester = {
+        connectionId: normalizeOptionalString(client?.connId),
+        deviceId: normalizeOptionalString(client?.connect?.device?.id),
+      };
+      const ceiling = new AbortController();
+      const timeoutMs = resolveCompactionTimeoutMs(cfg);
+      let deadlineAt: number;
+      let cancelDeadline: (() => void) | undefined;
+      const freezeAbort = () => {
+        committed = true;
+      };
       await runSessionMutation({
+        cancellable: {
+          runId: operationId,
+          requester,
+          initiatingPersonalOperator: capturedOperator?.authority,
+          resolveGatewayContext: context.resolveGatewayContext,
+          isAbortFrozen: () => committed,
+        },
         diagnosticLabel: "compact",
         target: captureSessionTarget({
           storeScope: storePath,
@@ -197,20 +227,34 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           shouldPreempt: () => admissionError === undefined && compactionNoopReason === undefined,
         },
         assertCurrent: assertRequestCurrent,
-        signal: abortSignal,
-        prepare: async () => {
+        signal: requestSignal ? AbortSignal.any([requestSignal, ceiling.signal]) : ceiling.signal,
+        finalize: async () => {
+          cancelDeadline?.();
+        },
+        prepare: async ({ signal: mutationSignal }) => {
+          deadlineAt = compactionDeadlineAt(timeoutMs);
+          cancelDeadline = scheduleAbsoluteDeadline(
+            deadlineAt,
+            () => ceiling.abort(new Error("Compaction timed out")),
+            undefined,
+            { unref: true },
+          );
           assertRequestCurrent();
           if (maxLines === undefined) {
-            const prepared = await prepareGatewaySessionCompaction({
-              cfg,
-              entry,
-              abortSignal,
-              agentId: target.agentId,
-              sessionId,
-              sessionKey: target.canonicalKey,
-              sessionStoreKey: compactPrimaryKey,
-              storePath,
-            });
+            const prepared = await runCompactionStage(
+              { config: cfg, compactionDeadlineAt: deadlineAt, abortSignal: mutationSignal },
+              (abortSignal) =>
+                prepareGatewaySessionCompaction({
+                  cfg,
+                  entry,
+                  abortSignal,
+                  agentId: target.agentId,
+                  sessionId,
+                  sessionKey: target.canonicalKey,
+                  sessionStoreKey: compactPrimaryKey,
+                  storePath,
+                }),
+            );
             preparedEntry = prepared.entry;
             if (
               !preparedEntry ||
@@ -240,7 +284,26 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             );
           }
         },
-        run: async () => {
+        run: async (abortSignal) => {
+          const stages = { config: cfg, compactionDeadlineAt: deadlineAt, abortSignal };
+          const assertActive = () => {
+            assertRequestCurrent();
+            abortSignal?.throwIfAborted();
+          };
+          const guard = (stage?: AbortSignal) => () => {
+            stage?.throwIfAborted();
+            assertActive();
+          };
+          const record = (id: string) =>
+            runCompactionStage(stages, async (stage) => {
+              await recordSessionCompacted({
+                sessionKey: target.canonicalKey,
+                operationId,
+                sessionId: id,
+                agentId: target.agentId ?? requestedAgentId,
+                assertCurrent: guard(stage),
+              });
+            });
           assertRequestCurrent();
           if (
             !admissionError &&
@@ -272,7 +335,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             respondNotCompacted({ ok: false, reason: compactionNoopReason });
             return;
           }
-          const operationId = randomUUID();
           const emitCompacted = (compacted: boolean) =>
             emitSessionsChanged(context, {
               sessionKey: target.canonicalKey,
@@ -281,26 +343,25 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               compacted,
             });
           if (maxLines !== undefined) {
-            const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
-              maxLines,
-              authority: {
-                source:
-                  options.sessionMutationAuthorization?.assertCurrent ??
-                  requestAuthority.assertCurrent,
-                assertHostCurrent: () => {
-                  signal?.throwIfAborted();
+            const trimResult = await runCompactionStage(stages, (stage, reset) =>
+              trimSessionTranscriptForManualCompact(transcriptScope, {
+                maxLines,
+                authority: {
+                  source:
+                    options.sessionMutationAuthorization?.assertCurrent ??
+                    requestAuthority.assertCurrent,
+                  assertHostCurrent: guard(stage),
+                  onCommitted: () => {
+                    freezeAbort();
+                    reset();
+                  },
+                  expectedLifecycleRevision: lifecycleRevision,
+                  expectedSource: target.capturedReadSource,
                 },
-                expectedLifecycleRevision: lifecycleRevision,
-                expectedSource: target.capturedReadSource,
-              },
-            });
+              }),
+            );
             if (trimResult.compacted) {
-              await recordSessionCompacted({
-                sessionKey: target.canonicalKey,
-                operationId,
-                sessionId,
-                agentId: target.agentId ?? requestedAgentId,
-              });
+              await record(sessionId);
             }
             respond(
               true,
@@ -344,10 +405,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           let persisted = false;
           let boundaryTokensAfter: number | undefined;
           let expectedEntry: InternalSessionEntry = latestEntry;
-          const assertActive = () => {
-            assertRequestCurrent();
-            abortSignal?.throwIfAborted();
-          };
           try {
             result = await runGatewaySessionCompaction(
               {
@@ -355,6 +412,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 entry: latestEntry,
                 abortSignal,
                 runId: operationId,
+                compactionDeadlineAt: deadlineAt,
                 agentId: target.agentId,
                 sessionId,
                 sessionKey: target.canonicalKey,
@@ -367,7 +425,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 withCompactionPersistenceAsync:
                   preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
                     ? async (prepared) => {
-                        const committed = await persistCompactionBoundaryWithSessionEntryAsync(
+                        const receipt = await persistCompactionBoundaryWithSessionEntryAsync(
                           prepared.scope,
                           {
                             prepared,
@@ -375,46 +433,56 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                             transcriptByteCompactionLatch: null,
                           },
                           assertActive,
+                          freezeAbort,
                         );
-                        expectedEntry = committed.entry;
+                        expectedEntry = receipt.entry;
                         persisted = true;
                         boundaryTokensAfter = prepared.event.tokensAfter;
-                        return committed;
+                        return receipt;
                       }
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
-                requester: {
-                  connectionId: normalizeOptionalString(client?.connId),
-                  deviceId: normalizeOptionalString(client?.connect?.device?.id),
-                },
+                requester,
+                onTranscriptCommitted: freezeAbort,
                 onCommitted: (accepted) => {
                   expectedEntry = accepted.entry;
                 },
               },
             );
+            if (!result.compacted) {
+              ceiling.signal.throwIfAborted();
+            }
+            if (result.ok && result.compacted) {
+              committed = true;
+            }
             if (
               result.ok &&
               result.compacted &&
               (!persisted || boundaryTokensAfter !== result.result?.tokensAfter)
             ) {
-              const persistedEntry = await applySessionEntryOperation(
-                transcriptScope,
-                {
-                  kind: "compaction-accounting",
-                  expected: {
-                    sessionId: expectedEntry.sessionId,
-                    lifecycleRevision: expectedEntry.lifecycleRevision,
-                    activeWriterRunId: expectedEntry.activeWriterRunId,
+              const persistedEntry = await runCompactionStage(stages, (stage) =>
+                applySessionEntryOperation(
+                  transcriptScope,
+                  {
+                    kind: "compaction-accounting",
+                    expected: {
+                      sessionId: expectedEntry.sessionId,
+                      lifecycleRevision: expectedEntry.lifecycleRevision,
+                      activeWriterRunId: expectedEntry.activeWriterRunId,
+                    },
+                    accounting: {
+                      compactionKind: result.compactionKind,
+                      amount: persisted ? 0 : undefined,
+                      tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
+                      transcriptByteCompactionLatch:
+                        result.compactionKind === "native-harness" ? undefined : null,
+                    },
                   },
-                  accounting: {
-                    compactionKind: result.compactionKind,
-                    amount: persisted ? 0 : undefined,
-                    tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
-                    transcriptByteCompactionLatch:
-                      result.compactionKind === "native-harness" ? undefined : null,
+                  {
+                    skipMaintenance: true,
+                    assertCommitAllowed: guard(stage),
                   },
-                },
-                { skipMaintenance: true, assertCommitAllowed: assertActive },
+                ),
               );
               persisted =
                 persistedEntry !== null &&
@@ -422,27 +490,27 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 persistedEntry.lifecycleRevision === expectedEntry.lifecycleRevision &&
                 persistedEntry.activeWriterRunId === expectedEntry.activeWriterRunId;
             }
+
+            if (result.ok && result.compacted) {
+              if (!persisted) {
+                const reason = `Session ${key} changed before compaction completed. Retry.`;
+                emitCompactionEnd(false, reason);
+                respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
+                  details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
+                });
+                return;
+              }
+              await record(expectedEntry.sessionId);
+            }
           } catch (err) {
-            emitCompactionEnd(false, formatErrorMessage(err));
+            emitCompactionEnd(
+              false,
+              !committed && isAgentRunDirectAbortReason(err)
+                ? stoppedReason
+                : formatErrorMessage(err),
+            );
             throw err;
           }
-          if (result.ok && result.compacted) {
-            if (!persisted) {
-              const reason = `Session ${key} changed before compaction completed. Retry.`;
-              emitCompactionEnd(false, reason);
-              respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
-                details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
-              });
-              return;
-            }
-            await recordSessionCompacted({
-              sessionKey: target.canonicalKey,
-              operationId,
-              sessionId: expectedEntry.sessionId,
-              agentId: target.agentId ?? requestedAgentId,
-            });
-          }
-
           emitCompactionEnd(result.ok && result.compacted, result.reason);
           respond(
             true,
@@ -461,6 +529,14 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         },
       });
     } catch (err) {
+      if (!committed && isAgentRunDirectAbortReason(err)) {
+        respond(
+          true,
+          { ok: true, key: stoppedKey, compacted: false, reason: stoppedReason },
+          undefined,
+        );
+        return;
+      }
       if (err instanceof SessionMutationPreemptTimeoutError) {
         respondError(
           respond,

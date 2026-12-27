@@ -380,6 +380,59 @@ it.each([
   },
 );
 
+it("preserves a committed successor when secondary native dispatch never returns", async () => {
+  const registry = await import("../harness/registry.js");
+  const harness = await import("../harness/compaction.js");
+  const actual = await vi.importActual<typeof harness>("../harness/compaction.js");
+  const started = createDeferred<AbortSignal | undefined>();
+  const selection = await import("../harness/selection.js");
+  const fixture = {
+    id: "codex",
+    label: "Native fixture",
+    authBootstrap: "harness" as const,
+    nativeModelPolicySupport: "exact" as const,
+    conversationToolPolicySupport: "exact" as const,
+    supports: () => ({ supported: true as const }),
+    runAttempt: vi.fn(),
+  };
+  registry.registerAgentHarness(fixture, {
+    ownerPluginId: "codex",
+    nativeCompaction: async (params) => {
+      started.resolve(params.abortSignal);
+      return new Promise<never>(() => {});
+    },
+  });
+  onTestFinished(() => registry.clearAgentHarnesses());
+  const pluginRegistry = (await import("../../plugins/runtime.js")).requireActivePluginRegistry();
+  const acquire = acquireAgentRunPreparedModelRuntimeMock.getMockImplementation()!;
+  acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (input) => {
+    const lease = await acquire(input);
+    return { ...lease, snapshot: { ...lease.snapshot, pluginRegistry } };
+  });
+  const registered = registry.getRegisteredAgentHarness("codex")!.harness;
+  vi.mocked(selection.selectAgentHarness).mockReturnValue(registered);
+  vi.mocked(selection.selectAgentHarnessForPreparedModelProviders).mockReturnValue(registered);
+  vi.mocked(harness.maybeCompactAgentHarnessSession).mockImplementationOnce(
+    actual.maybeCompactAgentHarnessSession,
+  );
+  const pending = compact({
+    ...compactParams(),
+    trigger: "manual",
+    compactionDeadlineAt: Date.now() + 30_000,
+    config: { agents: { defaults: { compaction: { timeoutSeconds: 3 } } } },
+  });
+  const signal = await awaitGateBeforeSettlement(
+    started.promise,
+    pending,
+    "Secondary dispatch skipped",
+  );
+  expect(loadSessionEntry(target())).toMatchObject(successor);
+  await expect(pending).resolves.toMatchObject(success);
+  expect(signal?.aborted).toBe(true);
+  expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledOnce();
+  expect(loadSessionEntry(target())).toMatchObject(successor);
+});
+
 it.each([false, true])(
   "commits the successor before observers, with caller abort=%s",
   async (abortAfterCommit) => {

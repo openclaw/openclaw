@@ -55,6 +55,7 @@ export function createSessionManagerMemoryDatabase(
         }
         const outcome = await storage.mutate(command, authority, {
           committed(receipt) {
+            controls?.onCommitted?.();
             const value = receipt.value;
             const initial =
               value &&

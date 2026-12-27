@@ -1,4 +1,5 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
@@ -167,6 +168,50 @@ function compactSession(
 }
 
 describe("harness compaction cancellation", () => {
+  it.each(["primary", "after_context_engine"] as const)(
+    "fences an unresponsive %s native dispatch",
+    async (position) => {
+      const started = createDeferredCore<CompactParams>();
+      const controller = new AbortController();
+      const reason = new Error("stop before commit");
+      registerCompactor(async (params: CompactParams) => {
+        started.resolve(params);
+        return new Promise<never>(() => {});
+      }, "native");
+      const pending = compactSession(
+        {
+          agentHarnessId: "codex",
+          trigger: "manual",
+          abortSignal: controller.signal,
+          config: {
+            agents: {
+              defaults: { compaction: { timeoutSeconds: position === "primary" ? 30 : 2 } },
+            },
+          },
+          compactionDeadlineAt: Date.now() + 60_000,
+        },
+        {},
+        position === "primary" ? {} : { nativeCompactionRequest: position },
+      );
+      const dispatch = await awaitGateBeforeSettlement(
+        started.promise,
+        pending,
+        "Native compaction did not dispatch",
+      );
+      const host = dispatch.hostCapabilities;
+      assert(host);
+      host.assertActive();
+      if (position === "primary") {
+        controller.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+      } else {
+        await expect(pending).rejects.toThrow("Compaction timed out");
+      }
+      expect(dispatch.abortSignal?.aborted).toBe(true);
+      expect(() => host.assertActive()).toThrow();
+    },
+  );
+
   it("keeps exact grants internal when calling an array-only compactor", async () => {
     const compact = registerCompactor(undefined, "exact");
     await compactSession({

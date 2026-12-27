@@ -201,7 +201,10 @@ export function createSessionMaintenanceOwner(params: {
   };
 }
 
-export async function beginForegroundSessionMaintenance(sessionKey?: string): Promise<() => void> {
+export async function beginForegroundSessionMaintenance(
+  sessionKey?: string,
+  signal?: AbortSignal,
+): Promise<() => void> {
   const key = sessionKey?.trim();
   if (!key) {
     return () => {};
@@ -228,8 +231,17 @@ export async function beginForegroundSessionMaintenance(sessionKey?: string): Pr
   for (const owner of optional) {
     owner.controller.abort(createAbortError("Session maintenance yielded to a foreground turn"));
   }
-  await Promise.all(existing.map((owner) => owner.done));
-  return release;
+  try {
+    await racePromiseWithAbortSignal(
+      Promise.all(existing.map((owner) => owner.done)),
+      signal,
+      (aborted) => aborted.reason,
+    );
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 export async function waitForSessionMaintenance(sessionKey?: string): Promise<void> {

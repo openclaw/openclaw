@@ -39,6 +39,7 @@ import type {
 import { runPostCompactionSideEffects } from "./compaction-hooks.js";
 import {
   compactContextEngineWithSafetyTimeout,
+  runCompactionStage,
   resolveCompactionTimeoutMs,
 } from "./compaction-safety-timeout.js";
 import {
@@ -108,15 +109,17 @@ export async function runPrimaryNativeCompactionInLanes<T>(
 ): Promise<T> {
   return await enqueueCompactionInLanes(params, async () => {
     host.assertActive?.();
-    const entry = await withSessionEntryReadOnlyInWorker(
-      { ...params.sessionTarget, readConsistency: "latest" },
-      () => host.assertActive?.(),
-      async (read) => {
-        if (!read.ok) {
-          throw read.error;
-        }
-        return requireCompactionWriterEntry(read.value, expectedEntry);
-      },
+    const entry = await runCompactionStage(params, () =>
+      withSessionEntryReadOnlyInWorker(
+        { ...params.sessionTarget, readConsistency: "latest" },
+        () => host.assertActive?.(),
+        async (read) => {
+          if (!read.ok) {
+            throw read.error;
+          }
+          return requireCompactionWriterEntry(read.value, expectedEntry);
+        },
+      ),
     );
     host.assertActive?.();
     return run(entry);
@@ -237,7 +240,15 @@ export async function executeQueuedContextEngineCompaction(input: {
       if (engineOwnsCompaction || contextEngine.info.id !== "legacy") {
         const { restoreSessionColdTranscript } =
           await import("../../config/sessions/session-cold-storage.js");
-        await restoreSessionColdTranscript(runtimeTarget, assertCallerActive);
+        await runCompactionStage(params, (signal) =>
+          restoreSessionColdTranscript(
+            runtimeTarget,
+            composeSessionSourceAssertion([assertCallerActive], (assertSource) => {
+              signal?.throwIfAborted();
+              assertSource();
+            }),
+          ),
+        );
       }
       assertCallerActive();
       const hookRunner = engineOwnsCompaction ? getGlobalHookRunner() : null;
@@ -257,8 +268,15 @@ export async function executeQueuedContextEngineCompaction(input: {
       };
       const runHook = async (name: string, run: () => Promise<void>) => {
         try {
-          await run();
+          await runCompactionStage(params, run);
         } catch (err) {
+          if (
+            name === "before_compaction" &&
+            (params.abortSignal?.aborted ||
+              (err instanceof Error && err.message === "Compaction timed out"))
+          ) {
+            throw err;
+          }
           log.warn(`${name} hook failed`, { errorMessage: formatErrorMessage(err) });
         }
       };
@@ -338,6 +356,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           },
           resolveCompactionTimeoutMs(params.config),
           params.abortSignal,
+          params.compactionDeadlineAt,
         );
       } catch (compactErr) {
         log.warn(
@@ -390,22 +409,30 @@ export async function executeQueuedContextEngineCompaction(input: {
                   sessionTarget: runtimeTarget,
                   entry: host.preparedSession.entry,
                 }
-              : await acceptCompactionSuccessor({
-                  config: params.config,
-                  currentSessionFile: params.sessionFile,
-                  currentTarget: runtimeTarget,
-                  expectedEntry,
-                  assertActive: assertCallerActive,
-                  result,
-                  onCommitted: (accepted) => {
-                    expected = {
-                      sessionId: accepted.entry.sessionId,
-                      lifecycleRevision: accepted.entry.lifecycleRevision,
-                      activeWriterRunId: accepted.entry.activeWriterRunId,
-                    };
-                    host.onCommitted?.(accepted);
-                  },
-                });
+              : await runCompactionStage(params, (signal) =>
+                  acceptCompactionSuccessor({
+                    config: params.config,
+                    currentSessionFile: params.sessionFile,
+                    currentTarget: runtimeTarget,
+                    expectedEntry,
+                    assertActive: composeSessionSourceAssertion(
+                      [assertCallerActive],
+                      (assertSource) => {
+                        signal?.throwIfAborted();
+                        assertSource();
+                      },
+                    ),
+                    result,
+                    onCommitted: (accepted) => {
+                      expected = {
+                        sessionId: accepted.entry.sessionId,
+                        lifecycleRevision: accepted.entry.lifecycleRevision,
+                        activeWriterRunId: accepted.entry.activeWriterRunId,
+                      };
+                      host.onCommitted?.(accepted);
+                    },
+                  }),
+                );
           tokensAfter = result.result?.tokensAfter;
           if (!committedCompaction) {
             declarePromptHistoryRewrite({ ...runtimeTarget, reason: "compaction" });
@@ -432,44 +459,57 @@ export async function executeQueuedContextEngineCompaction(input: {
             params.abortSignal,
           );
           if (contextEngine.info.id !== "legacy") {
-            await assertPluginWriterActive(postCompactionSessionTarget, expected);
+            await runCompactionStage(params, () =>
+              assertPluginWriterActive(postCompactionSessionTarget, expected),
+            );
           }
-          const maintenance = runContextEngineMaintenance({
-            contextEngine,
-            sessionId: postCompactionSessionId,
-            sessionKey: contextEngineSessionKey ?? params.sessionKey,
-            sessionTarget: projectQueuedCompactionSessionTarget({
-              ...params,
-              sessionFile: postCompactionSessionFile,
+          const maintain = (abortSignal?: AbortSignal) =>
+            runContextEngineMaintenance({
+              contextEngine,
               sessionId: postCompactionSessionId,
-              sessionTarget: postCompactionSessionTarget,
-            }),
-            sessionFile: postCompactionSessionFile,
-            reason: "compaction",
-            withSessionManagerRewriteLock: async (operation) =>
-              await withOwnedSessionTranscriptWrites(rewriteContext, async () => {
-                rewriteContext.assertCommitAllowed();
-                return await operation();
+              sessionKey: contextEngineSessionKey ?? params.sessionKey,
+              sessionTarget: projectQueuedCompactionSessionTarget({
+                ...params,
+                sessionFile: postCompactionSessionFile,
+                sessionId: postCompactionSessionId,
+                sessionTarget: postCompactionSessionTarget,
               }),
-            runtimeContext,
-            runtimeSettings: contextEngineRuntimeSettings,
-            config: params.config,
-            contextEngineAgentId: params.contextEngineAgentId,
-            assertActive: rewriteContext.assertCommitAllowed,
-            abortSignal: params.abortSignal,
-          });
-          await maintenance;
+              sessionFile: postCompactionSessionFile,
+              reason: "compaction",
+              withSessionManagerRewriteLock: async (operation) =>
+                await withOwnedSessionTranscriptWrites(rewriteContext, async () => {
+                  rewriteContext.assertCommitAllowed();
+                  return await operation();
+                }),
+              runtimeContext,
+              runtimeSettings: contextEngineRuntimeSettings,
+              config: params.config,
+              contextEngineAgentId: params.contextEngineAgentId,
+              assertActive: rewriteContext.assertCommitAllowed,
+              abortSignal,
+            });
+          await runCompactionStage(params, maintain);
         }
         if (engineOwnsCompaction && result.ok && result.compacted && canContinue()) {
-          await runPostCompactionSideEffects({
-            config: params.config,
-            sessionKey: params.sessionKey,
-            sessionId: postCompactionSessionId,
-            agentId: sessionAgentId,
-            memoryAudience: preparedParams.memoryAudience,
-            sandboxed: preparedParams.memorySandboxed,
-            sessionFile: postCompactionSessionFile,
-            assertActive: assertCallerActive,
+          await runCompactionStage(params, (signal) =>
+            runPostCompactionSideEffects({
+              config: params.config,
+              sessionKey: params.sessionKey,
+              sessionId: postCompactionSessionId,
+              agentId: sessionAgentId,
+              memoryAudience: preparedParams.memoryAudience,
+              sandboxed: preparedParams.memorySandboxed,
+              sessionFile: postCompactionSessionFile,
+              assertActive: () => {
+                signal?.throwIfAborted();
+                assertCallerActive();
+              },
+            }),
+          ).catch((error: unknown) => {
+            if (!(error instanceof Error && error.message === "Compaction timed out")) {
+              throw error;
+            }
+            log.warn("Post-compaction side effects timed out");
           });
         }
         if (result.ok && canContinue() && hookRunner?.hasHooks("after_compaction")) {

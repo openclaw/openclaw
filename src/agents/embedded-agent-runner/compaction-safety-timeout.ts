@@ -4,7 +4,7 @@ import { compactionWatchdogs } from "../../context-engine/compaction-watchdog.js
 import type { CompactResult, ContextEngine } from "../../context-engine/types.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
-import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { runOutsideAsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 
 const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
 const COMPACTION_CEILING_WINDOWS = 10;
@@ -19,6 +19,42 @@ export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
 
 export function compactionDeadlineAt(timeoutMs: number): number {
   return Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+}
+
+export async function runCompactionStage<T>(
+  params: { config?: OpenClawConfig; compactionDeadlineAt?: number; abortSignal?: AbortSignal },
+  work: (signal: AbortSignal | undefined, reset: () => void) => Promise<T>,
+  releaseLate?: (value: T) => void | Promise<void>,
+): Promise<T> {
+  if (params.compactionDeadlineAt === undefined) {
+    return await work(params.abortSignal, () => {});
+  }
+  const remaining = params.compactionDeadlineAt - Date.now();
+  params.abortSignal?.throwIfAborted();
+  if (remaining <= 0) {
+    throw new Error("Compaction timed out");
+  }
+  let pending: Promise<T> | undefined;
+  try {
+    return await runAbortableTimeout(
+      async (timeout, reset) => {
+        const signal =
+          timeout && params.abortSignal
+            ? AbortSignal.any([params.abortSignal, timeout])
+            : (timeout ?? params.abortSignal);
+        pending = runOutsideAsyncWorkScope(() => work(signal, reset));
+        return await racePromiseWithAbortSignal(pending, signal, (aborted) => aborted.reason);
+      },
+      Math.min(resolveCompactionTimeoutMs(params.config), remaining),
+      "Compaction",
+      remaining,
+    );
+  } catch (error) {
+    if (releaseLate && pending) {
+      void pending.then(releaseLate).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 export async function compactWithSafetyTimeout<T>(
@@ -81,8 +117,8 @@ export function compactContextEngineWithSafetyTimeout(
   params: ContextEngineCompactParams,
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   abortSignal?: AbortSignal,
+  deadlineAt = compactionDeadlineAt(timeoutMs),
 ): Promise<CompactResult> {
-  const deadlineAt = compactionDeadlineAt(timeoutMs);
   return compactWithSafetyTimeout(
     (compactionAbortSignal, resetTimeout) => {
       if (!compactionAbortSignal) {

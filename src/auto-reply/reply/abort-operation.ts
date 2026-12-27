@@ -201,6 +201,7 @@ function captureChannelStopResources(
     idleMcpRetirements: idleMcpRetirement ? [idleMcpRetirement] : [],
     commands,
     requestRunIds: new Set([
+      ...controller.mutations.map((mutation) => mutation.runId),
       ...commands.flatMap((command) => command.requestRunIds),
       ...operations.flatMap((operation) => getAttachedBackend(operation)?.runId ?? []),
       ...controller.effects.flatMap((effect) => effect.run?.runId ?? []),
@@ -214,6 +215,7 @@ function combineChannelStopCaptures(
 ): ChannelStopCapture {
   return {
     controller: captureSessionControllerStop({
+      mutations: captures.flatMap((capture) => capture.controller.mutations),
       inputs: captures.flatMap((capture) => [...capture.controller.inputs]),
       operations: captures.flatMap((capture) => [...capture.controller.operations]),
       effects: captures.flatMap((capture) => [...capture.controller.effects]),
@@ -306,6 +308,9 @@ export function abortSessionRunTargetWithOutcome(params: {
           retirement.retire(() => params.assertCurrent?.()),
         );
       }
+    },
+    onMutationCancelled: (mutation) => {
+      params.retirements.push(mutation.settled.promise);
     },
     onCancelled: (target) => {
       const selected = params.commandTarget.controller;

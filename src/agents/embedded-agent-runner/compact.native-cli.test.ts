@@ -95,6 +95,27 @@ afterEach(() => {
   }
 });
 
+it("ends a native CLI wait when Stop arrives before the CLI settles", async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers<CliRunParams>();
+  runCliAgentMock.mockImplementationOnce((params) => {
+    started.resolve(params);
+    return new Promise<never>(() => {});
+  });
+  const pending = compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams({
+      abortSignal: controller.signal,
+      compactionDeadlineAt: Date.now() + 60_000,
+    }),
+  });
+  const call = await started.promise;
+  const stop = new Error("stop native compaction");
+  controller.abort(stop);
+  await expect(pending).rejects.toBe(stop);
+  expect(call.abortSignal?.reason).toBe(stop);
+});
+
 it("resumes the bound backend session with the backend-owned command", async () => {
   const result = await compactNativeCliSession({
     runtime: "claude-cli",

@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
 import { isCompactionSummaryRequest } from "../../test/helpers/compaction-summary-request.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { captureSessionControllerStopCandidates } from "../sessions/session-controller.stop.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
 type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
@@ -86,27 +87,52 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
       await until(() => held.length === 1, "compaction summary request held");
       expect(await row(fixture, signal, key)).toMatchObject({ hasActiveRun: true });
 
-      const carolChat = await fixture.invited.request<{ aborted: boolean }>(
+      const carolChat = await fixture.invited.request<{ aborted: boolean; runIds: string[] }>(
         "chat.abort",
         { agentId: "main", sessionKey: key },
         { signal },
       );
-      expect(carolChat.aborted).toBe(false);
+      expect(carolChat).toMatchObject({ aborted: false, runIds: [] });
       const carolSession = await fixture.invited
         .request<{ status: string }>("sessions.abort", { agentId: "main", key }, { signal })
         .catch((error: unknown) => ({ status: String(error) }));
       expect(carolSession.status).not.toBe("aborted");
       expect(held.at(0)?.closed).toBe(false);
 
-      const stop = await fixture.sender.request<{ status: string }>(
+      const stop = await fixture.sender.request<{ status: string; abortedRunId: string }>(
         "sessions.abort",
         { agentId: "main", key, userInitiated: true },
         { signal },
       );
       expect(stop.status).toBe("aborted");
+      expect(stop.abortedRunId).toEqual(expect.stringMatching(/.+/));
       await expect(compaction).resolves.toMatchObject({ ok: true, compacted: false });
       expect((await compaction).reason).toMatch(/^Stopped/);
       await until(() => held.at(0)?.closed === true, "provider stream closed");
+      for (const exact of [true, false]) {
+        const index = held.length;
+        const next = fixture.sender.request<CompactResult>("sessions.compact", { key }, { signal });
+        await until(() => held.length > index, "next summary request held");
+        const [operation] = captureSessionControllerStopCandidates().flatMap(
+          ({ aliases, capture }) => (aliases.has(key) ? capture.mutations : []),
+        );
+        if (!operation) {
+          throw new Error("Missing active compaction");
+        }
+        const stopped = await fixture.sender.request(
+          "chat.abort",
+          { sessionKey: key, ...(exact ? { runId: operation.runId } : {}) },
+          { signal },
+        );
+        expect(stopped).toEqual({ ok: true, aborted: true, runIds: [operation.runId] });
+        expect(operation.phase).toBe("released");
+        await expect(next).resolves.toMatchObject({
+          ok: true,
+          compacted: false,
+          reason: "Stopped before compaction finished.",
+        });
+        await until(() => held[index]?.closed === true, "provider stream closed");
+      }
       expect(await history(fixture, signal, key)).toBe(before);
       await vi.waitFor(async () =>
         expect((await row(fixture, signal, key))?.hasActiveRun).not.toBe(true),

@@ -59,7 +59,7 @@ import type {
 } from "./compact.types.js";
 import { resolveEmbeddedCompactionTarget } from "./compaction-runtime-context.js";
 import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
-import { resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
+import { runCompactionStage, resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
 import {
   hydratePersistedCompactionSkillsSnapshot,
   type PreparedCompactEmbeddedAgentSessionParams,
@@ -126,17 +126,19 @@ export async function compactNativeCliSession(params: {
       })
     ) {
       try {
-        forwardedAuthProfileId = await resolveCliExecutionAuthProfileId({
-          cliExecutionProvider: runtime,
-          authProfileProvider: params.compactParams.provider ?? DEFAULT_PROVIDER,
-          config,
-          agentDir,
-          selected: {
-            authProfileId: params.compactParams.authProfileId,
-            authProfileIdSource: params.compactParams.authProfileIdSource,
-          },
-          sessionBinding: cliSessionBinding,
-        });
+        forwardedAuthProfileId = await runCompactionStage(params.compactParams, () =>
+          resolveCliExecutionAuthProfileId({
+            cliExecutionProvider: runtime,
+            authProfileProvider: params.compactParams.provider ?? DEFAULT_PROVIDER,
+            config,
+            agentDir,
+            selected: {
+              authProfileId: params.compactParams.authProfileId,
+              authProfileIdSource: params.compactParams.authProfileIdSource,
+            },
+            sessionBinding: cliSessionBinding,
+          }),
+        );
       } catch (err) {
         if (err instanceof CliExecutionAuthProfileError) {
           const recovery = buildProviderAuthRecoveryHint({
@@ -155,11 +157,13 @@ export async function compactNativeCliSession(params: {
     }
   }
   if (claudeBinding && (claudeBinding.forkNextResume || explicitClaudePin)) {
-    const authEpoch = await resolveCliAuthEpoch({
-      provider: runtime,
-      agentDir,
-      authProfileId: forwardedAuthProfileId,
-    });
+    const authEpoch = await runCompactionStage(params.compactParams, () =>
+      resolveCliAuthEpoch({
+        provider: runtime,
+        agentDir,
+        authProfileId: forwardedAuthProfileId,
+      }),
+    );
     if (
       resolveCliSessionAuthMismatch({
         binding: claudeBinding,
@@ -183,13 +187,14 @@ export async function compactNativeCliSession(params: {
   );
   let compactedMeta: EmbeddedAgentMeta | undefined;
   try {
-    const runControlOperation = async (entry?: InternalSessionEntry) => {
+    const dispatch = async (entry: InternalSessionEntry | undefined, abortSignal?: AbortSignal) => {
       const target = params.compactParams.sessionTarget;
       const forkOnResume = cliSessionBinding?.forkNextResume === true;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
         params.compactParams,
         sessionAgentId,
       );
+      abortSignal?.throwIfAborted();
       const result = await runCliAgent({
         replyOperation: params.replyOperation,
         preparedRunAdmission,
@@ -218,7 +223,7 @@ export async function compactNativeCliSession(params: {
               storePath: target.storePath,
               expectedSession: entry,
               expectedCliSessionId: cliSessionId,
-              abortSignal: params.compactParams.abortSignal,
+              abortSignal,
             })
           : {}),
         ...(cliSessionBinding ? { cliSessionBinding } : {}),
@@ -243,8 +248,9 @@ export async function compactNativeCliSession(params: {
         disableCliLiveSession: true,
         cleanupCliLiveSessionOnRunEnd: true,
         allowEmptyAssistantReplyAsSilent: true,
-        abortSignal: params.compactParams.abortSignal,
+        abortSignal,
       });
+      abortSignal?.throwIfAborted();
       compactedMeta = result.meta.agentMeta;
       if (compactedMeta?.compactionCount === 0) {
         return;
@@ -257,16 +263,21 @@ export async function compactNativeCliSession(params: {
           sessionKey: target.sessionKey,
           expectedSession: entry,
           binding: compactedMeta.cliSessionBinding,
-          assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
+          assertCommitAllowed: () => abortSignal?.throwIfAborted(),
         });
       }
     };
+    const runControlOperation = (entry?: InternalSessionEntry) =>
+      runCompactionStage(params.compactParams, (signal) => dispatch(entry, signal));
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)
       : runControlOperation());
   } catch (err) {
     const signal = params.compactParams.abortSignal;
-    if (signal?.aborted && (isAbortError(err) || err === signal.reason)) {
+    if (
+      (signal?.aborted && (isAbortError(err) || err === signal.reason)) ||
+      (err instanceof Error && err.message === "Compaction timed out")
+    ) {
       throw err;
     }
     return buildCompactionFailureResult(

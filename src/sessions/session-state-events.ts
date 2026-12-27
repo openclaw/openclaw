@@ -213,6 +213,7 @@ async function clearSessionState(
 }
 
 export function recordSessionCompacted(params: {
+  assertCurrent?: () => void;
   sessionKey?: string;
   operationId: string;
   sessionId?: string;
@@ -222,16 +223,19 @@ export function recordSessionCompacted(params: {
   if (!params.sessionKey) {
     return undefined;
   }
-  return recordSessionStateEventAsync({
-    sessionKey: params.sessionKey,
-    sessionId: params.sessionId,
-    agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
-    kind: "compacted",
-    actorType: "system",
-    runId: params.runId,
-    dedupeKey: `compacted:${params.operationId}`,
-    summary: "session compacted",
-  }).then(() => {});
+  return recordSessionStateEventAsync(
+    {
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      agentId: params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey),
+      kind: "compacted",
+      actorType: "system",
+      runId: params.runId,
+      dedupeKey: `compacted:${params.operationId}`,
+      summary: "session compacted",
+    },
+    { assertCurrent: params.assertCurrent },
+  ).then(() => {});
 }
 
 type AsyncSessionStateEventOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {

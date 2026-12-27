@@ -25,6 +25,7 @@ export function trimSessionTranscriptInWorker(
     databaseIdentity?: string;
     assertCurrent: () => void;
     source?: PreparedSessionSourceAuthority;
+    onCommitted?: () => void;
   },
 ): Promise<SessionTranscriptManualTrimResult> {
   const database = { ...toDatabaseOptions(scope), path: scope.path };
@@ -72,6 +73,11 @@ export function trimSessionTranscriptInWorker(
           },
         }),
       ),
+    onAgentCommitReceipt: ({ result }) => {
+      if (result.compacted) {
+        authority.onCommitted?.();
+      }
+    },
     onCommitted: createSessionIdentityResultPublisher(scope),
   });
 }

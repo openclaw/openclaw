@@ -325,6 +325,42 @@ export async function handleChatAbortRequestWithLifecycle(
     return false;
   };
 
+  if (storePath && !discardPendingInput && !capturedSources.length && !reservedCandidate) {
+    const mutation = captureSessionControllerStop({
+      targets: [
+        captureSessionTarget({
+          storeScope: storePath,
+          sessionKey: canonicalAbortSessionKey,
+          aliases: [rawSessionKey],
+          agentId: abortAgentId,
+          incarnation: requiredSessionId ?? abortSessionEntry?.sessionId,
+        }),
+      ],
+      resolveGatewayContext,
+    }).mutations.find((candidate) => candidate.runId === runId);
+    if (mutation) {
+      if (!authorizeRunTarget(mutation)) {
+        return;
+      }
+      let aborted = false;
+      await stopSession({
+        source: "client-run",
+        capture: captureSessionControllerStop({ mutations: [mutation] }),
+        assertCurrent,
+        hookContext: stopHookContext,
+        reason: createChatAbortSignalReason("rpc", params.userInitiated ? "user-stop" : "rpc"),
+        onMutationCancelled: () => {
+          aborted = true;
+          lifecycle.onExactRunAborted?.(runId);
+        },
+      }).completed;
+      if (aborted) {
+        await waitForChatAbortAcknowledgment(mutation.settled.promise);
+      }
+      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
+      return;
+    }
+  }
   const targetMatches = capturedSources.flatMap(([, entry]) =>
     chatOwners.has(entry.input.mailbox.owner) ? [entry] : [],
   );

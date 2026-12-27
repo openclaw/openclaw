@@ -24,6 +24,7 @@ import type {
   ReplyOperation,
   Effect,
   Mutation,
+  MutationCancellation,
   OwnerContext,
   SessionEffectInterrupt,
   SessionEffectRef,
@@ -132,12 +133,14 @@ export async function runSessionMutation<T>(
     requiredSessionId?: string;
     diagnosticLabel?: SessionLifecycleDiagnosticLabel;
     diagnosticSubphaseDurationsMs?: Readonly<SessionLifecycleDiagnosticWaitDurations>;
+    cancellable?: MutationCancellation & { resolveGatewayContext?: GatewayContextResolver };
     prepare?: (owner: {
+      signal?: AbortSignal;
       closeWorkAdmissions: (reason: Error) => void;
       operations: readonly ReplyOperation[];
     }) => Promise<void>;
     finalize?: () => Promise<void>;
-    run: () => Promise<T>;
+    run: (signal?: AbortSignal) => Promise<T>;
     signal?: AbortSignal;
     assertCurrent?: () => void;
   } & SessionMutationPolicy &
@@ -145,19 +148,26 @@ export async function runSessionMutation<T>(
 ): Promise<T> {
   const current = ownerContext.getStore();
   const inheritedSignal = current?.claim?.abortController.signal ?? current?.operation?.abortSignal;
-  const signal =
+  const cancellation = params.kind === "compaction" ? params.cancellable : undefined;
+  const cancel = cancellation ? new AbortController() : undefined;
+  const inherited =
     params.signal && inheritedSignal
       ? AbortSignal.any([params.signal, inheritedSignal])
       : (params.signal ?? inheritedSignal);
+  const signal =
+    cancel && inherited
+      ? AbortSignal.any([inherited, cancel.signal])
+      : (cancel?.signal ?? inherited);
+  const activeSignal = cancel ? signal : params.signal;
   signal?.throwIfAborted();
   const assertCurrent = () => {
-    params.signal?.throwIfAborted();
+    activeSignal?.throwIfAborted();
     params.assertCurrent?.();
   };
   assertCurrent();
   const run = () => {
     assertCurrent();
-    return params.run();
+    return cancel ? params.run(signal) : params.run();
   };
   const targets =
     "targets" in params
@@ -194,6 +204,7 @@ export async function runSessionMutation<T>(
   if (borrowed) {
     try {
       await params.prepare?.({
+        signal: activeSignal,
         closeWorkAdmissions,
         operations: [...borrowed.operations].filter(matchesOperation),
       });
@@ -229,6 +240,18 @@ export async function runSessionMutation<T>(
     operations: new Set(),
     ready: createDeferredCore(),
   };
+  if (cancellation && cancel) {
+    mutation.cancellation = {
+      ...cancellation,
+      cancel,
+      settled: createDeferredCore(),
+      targets,
+      get phase() {
+        return mutation.phase;
+      },
+    };
+    bindGatewayContextResolver(mutation.cancellation, cancellation.resolveGatewayContext);
+  }
   for (const entry of entries) {
     lifecycle(entry).mutations.push(mutation);
   }
@@ -245,6 +268,7 @@ export async function runSessionMutation<T>(
       }
       notify(entry);
     }
+    mutation.cancellation?.settled.resolve();
     diagnostic?.finish(finishedAt);
   };
   const withdraw = () => {
@@ -304,7 +328,11 @@ export async function runSessionMutation<T>(
           : [],
       );
       diagnostic?.mark("prepare");
-      await params.prepare?.({ operations: competitors, closeWorkAdmissions });
+      await params.prepare?.({
+        operations: competitors,
+        closeWorkAdmissions,
+        signal: activeSignal,
+      });
       assertCurrent();
       diagnostic?.mark("run-admission");
       stopCompetitionWait = diagnostic?.wait(
@@ -318,7 +346,7 @@ export async function runSessionMutation<T>(
         competitors,
         requiredSessionId: params.requiredSessionId,
         targets,
-        signal: params.signal,
+        signal: activeSignal,
         assertCurrent,
       });
       const effects = new Set(
@@ -374,17 +402,17 @@ export async function runSessionMutation<T>(
           effectsSettled,
           targets,
           requiredSessionId: params.requiredSessionId,
-          signal: params.signal,
+          signal: activeSignal,
           run: runObserved,
         });
       }
-      await waitUnlessAborted(effectsSettled, params.signal);
+      await waitUnlessAborted(effectsSettled, activeSignal);
       if (waitForCompetitors) {
         return await runAfterRetiringSessionSources(
           targets,
           params.requiredSessionId,
           runObserved,
-          params.signal,
+          activeSignal,
         );
       }
       return await runObserved();

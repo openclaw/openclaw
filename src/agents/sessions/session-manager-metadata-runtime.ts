@@ -36,6 +36,7 @@ export async function withSessionMetadataWorker<T>(
   operation: (scope: Pick<SqliteWorkerStore<SessionMetadataOperations>, "execute">) => Promise<T>,
   controls?: {
     beforeFreshMessageCommit?: () => void;
+    onCommitted?: () => void;
     initialWriter?: InitialSessionTranscriptWriter;
     beforeIdentityPublication?: (publication: SessionManagerAuthorityPublication) => void;
   },
@@ -58,7 +59,7 @@ export async function withSessionMetadataWorker<T>(
     storePath: database.path,
     databaseIdentity: () => database.fileIdentity?.physicalIdentity,
     initialWriter: controls?.initialWriter,
-    beforeIdentityPublication: controls?.beforeIdentityPublication,
+    beforeIdentityPublication: controls?.beforeIdentityPublication ?? controls?.onCommitted,
   });
   const worker = await openOpenClawAgentSqliteWorkerStore<SessionMetadataWorkerOperations>(
     options,
