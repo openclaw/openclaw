@@ -1768,6 +1768,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/OpenClawChatDictationControl.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6141dea69ca38164","source":"Not listening"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/OpenClawChatDictationControl.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.75510cc1e9953ee8","source":"Starting dictation…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Outbox.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6dfdbd1fcea7e4a6","source":"Choose an agent first."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Outbox.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4325b142f2a5eb0e","source":"Couldn’t apply this chat’s settings."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Outbox.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a97062b797bfb0be","source":"Couldn’t delete the message. Try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Outbox.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a8b689afa2b86afd","source":"Couldn’t edit the message. Try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Outbox.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6d656fd325ba5c3c","source":"Couldn’t send the message. Try again."},
