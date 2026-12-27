@@ -26,6 +26,21 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["ts", "cjs-direct", 'const axios = require("axios");axios({url,timeout:5000})', true],
+    ["ts", "cjs-factory", 'const http = require("axios");http.create({timeout:5000})', true],
+    ["ts", "cjs-data", 'const axios = require("example");axios({timeout:5000})', false],
+    [
+      "ts",
+      "cjs-nested",
+      'function send(require){const http=require("axios");http.create({timeout:5000})}',
+      false,
+    ],
+    [
+      "ts",
+      "cjs-shadow",
+      'const http = require("axios");function report(http){http.create({timeout:5000})}',
+      false,
+    ],
     [
       "ts",
       "serialize-import",

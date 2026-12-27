@@ -839,6 +839,19 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
   }
   const imports = new Map<string, { binding: ts.Node; module: string; method?: string }>();
+  for (const [name, value] of constants) {
+    const init = unwrapExpression(value);
+    if (
+      ts.isCallExpression(init) &&
+      ts.isIdentifier(init.expression) &&
+      init.expression.text === "require" &&
+      init.arguments.length === 1 &&
+      ts.isStringLiteral(init.arguments[0]!) &&
+      !checker.getSymbolAtLocation(init.expression)?.declarations?.length
+    ) {
+      imports.set(name, { binding: value.parent, module: init.arguments[0].text });
+    }
+  }
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
       continue;
