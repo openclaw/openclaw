@@ -1176,6 +1176,7 @@ describe("server-channels auto restart", () => {
       if (handoffStates.length === 1) {
         ctx.setStatus({
           accountId: ctx.accountId,
+          reconnectAttempts: 12,
           terminalDisconnect: true,
           lifecycle: "blocked",
           lastError: "relink required",
@@ -1196,6 +1197,7 @@ describe("server-channels auto restart", () => {
     expect(startAccount).toHaveBeenCalledTimes(1);
     expect(readAccount(manager)).toMatchObject({
       terminalDisconnect: true,
+      reconnectAttempts: 12,
       running: false,
       lifecycle: "blocked",
       lastError: "relink required",
@@ -1218,6 +1220,7 @@ describe("server-channels auto restart", () => {
       "starting",
     ]);
     expect(handoffStates[1]?.terminalDisconnect).toBeUndefined();
+    expect(handoffStates[1]?.reconnectAttempts).toBe(0);
     expect(handoffStates[2]?.terminalDisconnect).toBeUndefined();
     expect(handoffSignals[0]?.aborted).toBe(true);
     expect(handoffSignals[1]?.aborted).toBe(true);
@@ -1235,6 +1238,29 @@ describe("server-channels auto restart", () => {
     });
     expect(readAccount(manager)?.terminalDisconnect).toBeUndefined();
     expect(healthOf(readAccount(manager)).reason).not.toBe("terminal-disconnect");
+  });
+
+  it("does not mistake a supervisor restart for a terminal channel retry", async () => {
+    const attemptsAtStart: number[] = [];
+    const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+      attemptsAtStart.push(ctx.getStatus().reconnectAttempts ?? 0);
+      if (attemptsAtStart.length === 1) {
+        throw new Error("initial disconnect");
+      }
+      ctx.setStatus({ accountId: ctx.accountId, terminalDisconnect: true });
+    });
+    const manager = setupChannel({ startAccount });
+
+    await manager.startChannels();
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(attemptsAtStart).toEqual([0, 1]);
+    expect(readAccount(manager)).toMatchObject({
+      running: false,
+      terminalDisconnect: true,
+      restartPending: false,
+      reconnectAttempts: 0,
+    });
   });
 
   it("does not restart when a timed-out recovery stop settles as terminal before a start request", async () => {
