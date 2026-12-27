@@ -7,7 +7,7 @@ import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { AttachedChatWorkContext } from "../chat/work-context.js";
-import type { MediaFactInput } from "../media/media-facts.js";
+import type { MediaFactInput, ORIGINAL_AUDIO_FACT } from "../media/media-facts.js";
 import type { SubagentCompletion } from "../shared/subagent-completion.js";
 import type { InputProvenance } from "./input-provenance.js";
 
@@ -70,7 +70,8 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   humanAddressed?: true;
   suggestedBy?: { id: string; name?: string };
   media?:
-    | readonly (PersistedUserTurnMediaInput & Pick<MediaFactInput, "audioSelectionComplete">)[]
+    | readonly (PersistedUserTurnMediaInput &
+        Pick<MediaFactInput, "audioSelectionComplete" | typeof ORIGINAL_AUDIO_FACT>)[]
     | null;
   mediaImageLayout?: {
     slots: readonly {

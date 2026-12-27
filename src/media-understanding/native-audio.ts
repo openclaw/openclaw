@@ -9,7 +9,12 @@ import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logWarn } from "../logger.js";
 import { transcodeAudioBufferForModel } from "../media/audio-transcode.js";
-import { normalizeMediaFacts, resolveMediaFactKind, type MediaFact } from "../media/media-facts.js";
+import {
+  ORIGINAL_AUDIO_FACT,
+  normalizeMediaFacts,
+  resolveMediaFactKind,
+  type MediaFact,
+} from "../media/media-facts.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { resolveScopeDecision } from "./resolve.js";
 import {
@@ -105,6 +110,7 @@ export async function attachNativeAudio(params: {
       const { workspaceDir: _workspaceDir, staged: _staged, ...rest } = fact;
       attached.set(index, {
         ...rest,
+        [ORIGINAL_AUDIO_FACT]: fact,
         path: saved.path,
         url: `media://inbound/${saved.id}`,
         contentType: clip.contentType,

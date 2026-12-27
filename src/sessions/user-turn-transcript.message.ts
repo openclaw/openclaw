@@ -8,6 +8,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
+  ORIGINAL_AUDIO_FACT,
   isMediaKind,
   readPersistedMediaFacts,
   type MediaFact,
@@ -252,7 +253,9 @@ export function projectRecordedModelPrompt(
 }
 
 export function buildPersistedUserTurnMessage(params: UserTurnInput): PersistedUserTurnMessage {
-  const normalizedMedia = (params.media ?? []).map(normalizeStructuredMediaEntryForTranscript);
+  const normalizedMedia = (params.media ?? []).map((media) =>
+    normalizeStructuredMediaEntryForTranscript(media[ORIGINAL_AUDIO_FACT] ?? media),
+  );
   const text = params.text ?? "";
   const openClawMeta = buildPersistedUserTurnMetadata(params, normalizedMedia);
   const message: PersistedUserTurnMessage = {

@@ -3,6 +3,12 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
+import {
+  normalizeMediaFacts,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../media/media-facts.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { attachNativeAudio } from "./native-audio.js";
@@ -107,6 +113,26 @@ describe("attachNativeAudio", () => {
   it.each(["telegram", "webchat"])("limits %s recordings to their turn", async (provider) => {
     const media = await run("all", undefined, undefined, undefined, provider);
     expect(media.map((fact) => fact.audioTurnOnly)).toEqual([true, true]);
+  });
+
+  it("saves the Telegram original and overlays only the prepared turn", async () => {
+    const { overlayTurnRecordings } = await import("../agents/audio-upload-fallback.js");
+    const media = normalizeMediaFacts(await run("all"));
+    const turn = { media, idempotencyKey: "telegram-voice" };
+    const saved = buildPersistedUserTurnMessage(turn);
+    const original = readPersistedMediaFacts(saved)?.[0];
+    expect(original).toMatchObject({
+      path: expect.stringContaining("own.ogg"),
+      contentType: "audio/ogg",
+      transcribed: true,
+    });
+    expect(original?.nativeAudio).toBeUndefined();
+    const [active] = overlayTurnRecordings([saved], turn);
+    expect(readRuntimePromptMediaFacts(active!)?.[0]).toMatchObject({
+      contentType: "audio/mpeg",
+      nativeAudio: true,
+    });
+    expect(readPersistedMediaFacts(saved)?.[0]).toEqual(original);
   });
 
   it("attaches none of the recordings when they exceed the limit together", async () => {
