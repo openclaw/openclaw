@@ -260,6 +260,29 @@ it("settles discovery receipts without refetching unchanged warm catalogs", asyn
   expect(metadataCalls(request, "models.list")).toHaveLength(4);
 });
 
+it("withdraws only the moved agent's picker and rejects stale replies", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const result = { models: [{ id: "saved", name: "Saved", provider: "example" }] };
+  const wire = createDeferred<ModelCatalogResult>();
+  const request = current().request.mockResolvedValue(result);
+  const moved = { agentId: "writer" };
+  const kept = { agentId: "reader" };
+  await Promise.all([loadModelCatalog(client, moved), loadModelCatalog(client, kept)]);
+  request.mockReturnValueOnce(wire.promise);
+  const loading = loadModelCatalog(client, { ...moved, includeDetails: true }).catch(() => null);
+  emit("chat.metadata.changed", {
+    ...moved,
+    modelSelectionChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+  wire.resolve(result);
+  expect(await loading).toBeNull();
+  expect(peekModelCatalog(client, moved, { allowStale: true })).toBeUndefined();
+  expect(peekModelCatalog(client, kept)).toEqual(result);
+});
+
 it("keeps a pending agent catalog read when another agent publishes changes", async () => {
   const { gateway, current, client, emit } = connectedGateway();
   const wire = createDeferred<ModelCatalogResult>();

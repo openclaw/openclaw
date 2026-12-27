@@ -16,7 +16,7 @@ export type ModelCatalogReadScope = Pick<
 type ModelCatalogInvalidationScope = ModelCatalogReadScope & {
   sessionsOnly?: boolean;
   pendingOnly?: boolean;
-  catalogChanged?: boolean;
+  catalogChanged?: boolean | "retire";
   sessionModelRevision?: string;
 };
 type ModelCatalogCacheUpdate = {
@@ -33,15 +33,15 @@ export function modelCatalogEventInvalidation(
 ): ModelCatalogInvalidation | undefined {
   if (event.event === "chat.metadata.changed") {
     const payload = asNullableRecord(event.payload);
-    if (payload?.modelSelectionChanged === true) {
-      return "clear";
-    }
     if (
       scope?.agentId !== undefined &&
       typeof payload?.agentId === "string" &&
       scope.agentId.trim() !== payload.agentId.trim()
     ) {
       return undefined;
+    }
+    if (payload?.modelSelectionChanged === true) {
+      return "clear";
     }
     return payload?.modelCatalogChanged === false
       ? payload.modelCatalogStatusChanged === true
@@ -364,12 +364,20 @@ export function invalidateModelCatalogCache(
       readScope.agentId,
     );
   };
+  const retire = scope?.catalogChanged === "retire";
+  if (retire) {
+    cache.requiresSnapshot = true;
+  }
   if (scope?.catalogChanged || scope?.pendingOnly) {
     for (const requests of cache.requests.values()) {
       for (const request of requests) {
         if (matchesScope(request.scope)) {
           if (scope.catalogChanged) {
             request.retired = true;
+            if (retire) {
+              request.controller.abort();
+              request.reject(request.controller.signal.reason);
+            }
           } else {
             request.statusChanged = true;
           }
@@ -387,7 +395,11 @@ export function invalidateModelCatalogCache(
     ) {
       unchanged.add(key);
     } else if (matchesScope(entry.scope)) {
-      markModelCatalogInvalid(entry);
+      if (retire) {
+        cache.entries.delete(key);
+      } else {
+        markModelCatalogInvalid(entry);
+      }
     }
   }
   const matches = (readScope: ModelsListParams | undefined) =>

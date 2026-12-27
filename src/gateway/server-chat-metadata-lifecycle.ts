@@ -210,7 +210,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
       const unregisterRolePolicy = onOperatorRolePolicyChanged((change) => {
         if (change.kind === "config" && change.context === next && context === next) {
           const config = next.getCommittedRuntimeConfig?.() ?? params.getConfig();
-          runtime.publishModelListConfig(config);
+          const retired = runtime.publishModelListConfig(config);
           const unchanged = modelSelectionPoliciesMatch(
             selectionConfig,
             config,
@@ -222,6 +222,15 @@ export async function createGatewayChatMetadataLifecycle(params: {
               modelSelectionChanged: true,
               commandsChanged: false,
             });
+          } else {
+            for (const agentId of retired) {
+              broadcastChatMetadataChanged(next, {
+                agentId,
+                modelSelectionChanged: true,
+                modelCatalogChanged: true,
+                commandsChanged: false,
+              });
+            }
           }
           refreshForSubordinateChange();
         }

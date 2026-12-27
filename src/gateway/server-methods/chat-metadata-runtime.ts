@@ -98,7 +98,7 @@ export function createGatewayChatMetadataRuntime(params: {
   };
 }): {
   invalidate: () => void;
-  publishModelListConfig: (config: OpenClawConfig) => void;
+  publishModelListConfig: (config: OpenClawConfig) => Set<string>;
   fail: (error: unknown) => void;
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
@@ -412,7 +412,7 @@ export function createGatewayChatMetadataRuntime(params: {
     {
       result: ModelsListResult;
       source: Parameters<typeof retainPublishedModelsList>[1];
-      publishConfig: (config: OpenClawConfig) => void;
+      publishConfig: (config: OpenClawConfig) => boolean;
       readAuthStore: (config: OpenClawConfig) => AuthProfileStore | undefined;
     }
   >();
@@ -719,12 +719,16 @@ export function createGatewayChatMetadataRuntime(params: {
     fail,
     invalidate,
     publishModelListConfig(config) {
-      const publications = new Set(
-        [...publishedModelLists.values()].map((list) => list.publishConfig),
+      const retired = new Set<string>();
+      const publications = new Map(
+        [...publishedModelLists.values()].map((list) => [list.publishConfig, list.source.agentId]),
       );
-      for (const publish of publications) {
-        publish(config);
+      for (const [publish, id] of publications) {
+        if (publish(config)) {
+          retired.add(id);
+        }
       }
+      return retired;
     },
     read: (readParams) => trackWork(read(readParams)),
     readModelsList: (request, options) => trackWork(readModelsList(request, options)),

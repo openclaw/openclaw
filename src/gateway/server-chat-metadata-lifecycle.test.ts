@@ -92,6 +92,7 @@ beforeEach(() => {
     refresh: mocks.refresh,
     stop: mocks.stop,
   });
+  mocks.publishModelListConfig.mockReturnValue(new Set());
   mocks.refresh.mockResolvedValue(undefined);
   mocks.registerAuthListener.mockReturnValue(mocks.unregisterAuthListener);
   mocks.registerModelListener.mockReturnValue(mocks.unregisterModelListener);

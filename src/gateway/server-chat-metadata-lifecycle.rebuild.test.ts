@@ -5,7 +5,7 @@ import {
   resetPreparedModelRuntimeHarness,
 } from "../agents/prepared-model-runtime.test-harness.js";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
+import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as agentScope from "../agents/agent-scope-config.js";
 import * as authProfiles from "../agents/auth-profiles.js";
@@ -95,6 +95,8 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
       { agentId, params: { view: "configured" }, includeManualSelection: false },
       { retainedOnly },
     );
+  const expectWithdrawn = (id: string) =>
+    expect(read(id, true)).rejects.toBeInstanceOf(PreparedModelRuntimePublicationSupersededError);
   const selected = expect.objectContaining({ provider: "openai", id: "gpt-5.4" });
   for (const agentId of mocks.configuredAgentIds) {
     expect((await read(agentId))?.models).toContainEqual(selected);
@@ -105,9 +107,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
   try {
     active = { ...active, agents: { ...active.agents, entries: { main, pinned } } };
     publishOperatorRoleConfigChange(context);
-    await expect(read("second", true)).rejects.toBeInstanceOf(
-      PreparedModelRuntimePublicationSupersededError,
-    );
+    await expectWithdrawn("second");
     active = {
       ...active,
       agents: {
@@ -116,9 +116,14 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
       },
     };
     publishOperatorRoleConfigChange(context);
-    await expect(read("main", true)).rejects.toBeInstanceOf(
-      PreparedModelRuntimePublicationSupersededError,
-    );
+    const retired = vi
+      .mocked(context.broadcast)
+      .mock.calls.filter(([event]) => event === "chat.metadata.changed")
+      .map(([, payload]) => asNullableRecord(payload))
+      .filter((change) => change?.modelSelectionChanged)
+      .map((change) => change?.agentId);
+    expect.soft(retired).toEqual(["second", "main"]);
+    await expectWithdrawn("main");
     const expectKept = async () => {
       publishOperatorRoleConfigChange(context);
       expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
@@ -144,9 +149,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
       const changed = { workspace: pinned.workspace.normalize("NFD") };
       active = { ...active, agents: { ...active.agents, entries: { main: {}, pinned: changed } } };
       publishOperatorRoleConfigChange(context);
-      await expect(read("pinned", true)).rejects.toBeInstanceOf(
-        PreparedModelRuntimePublicationSupersededError,
-      );
+      await expectWithdrawn("pinned");
     }
   } finally {
     discovery.resolve({ entries: [model], routeVariants: [] });

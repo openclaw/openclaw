@@ -40,6 +40,7 @@ import {
 } from "./runtime-snapshots.js";
 import { createSnapshotStore as createStore, testing } from "./runtime-snapshots.test-support.js";
 import { acquireAuthProfileReadDatabase } from "./sqlite-read-pool.js";
+import * as sqlite from "./sqlite.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import type { AuthProfileStore } from "./types.js";
 
@@ -485,14 +486,21 @@ describe("runtime auth profile snapshots", () => {
         "child",
       );
       const inheritedDir = path.join(root, "custom-inherited-dir");
-      const read = prepareSnapshotReader(localDir, () => inheritedDir, { ...process.env });
+      const inherited = vi.fn(() => inheritedDir);
+      const resolveOwner = vi.spyOn(sqlite, "resolveAuthProfileDatabaseOwnerId");
+      const read = prepareSnapshotReader(localDir, inherited, { ...process.env });
+      expect.soft(resolveOwner).toHaveBeenCalledExactlyOnceWith(localDir);
+      expect.soft(inherited).toHaveBeenCalledOnce();
       const credential = (id: string) => read()?.profiles[id];
       const profileId = "openai:default";
       setSnapshot(
         withProfile(createStore("legacy"), "anthropic:default", "anthropic", "legacy"),
         inheritedDir,
       );
+      resolveOwner.mockClear();
       expect(credential(profileId)).toMatchObject({ access: "legacy" });
+      expect(resolveOwner).not.toHaveBeenCalled();
+      expect(inherited).toHaveBeenCalledOnce();
       setSnapshot(createStore("local"), localDir);
       const rollback = expectDefined(
         getOwnedSnapshot(resolveAuthProfileDatabasePath(localDir)),
