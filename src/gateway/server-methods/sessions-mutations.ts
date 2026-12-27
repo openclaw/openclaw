@@ -699,7 +699,6 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     }
 
     const reason = params.reason === "new" ? "new" : "reset";
-    const idleReset = readInProcessIdleSessionReset(params);
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
     const captured = await prepareGatewayOperatorRunAuthority({
       client,
@@ -731,8 +730,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
         expectedSessionId: params.expectedSessionId,
-        onBusy: idleReset?.onBusy,
-        onCommitted: idleReset?.onCommitted,
+        whenIdle: readInProcessIdleSessionReset(params),
       });
       if (!result.ok) {
         respond(false, undefined, result.error);

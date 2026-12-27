@@ -30,6 +30,7 @@ import {
   resetSessionEntryLifecycle,
 } from "../config/sessions.js";
 import { rebindCliSessionReseedReceiptsForReset } from "../config/sessions/cli-session-binding.js";
+import { isSameSessionConversation } from "../config/sessions/lifecycle.js";
 import { applySessionPermissionSelection } from "../config/sessions/permission-selection.js";
 import { preserveResetSessionPresentation } from "../config/sessions/reset-preserved-presentation.js";
 import { resolveResetPreservedSelection } from "../config/sessions/reset-preserved-selection.js";
@@ -334,10 +335,10 @@ async function performPreparedGatewaySessionReset({
         shouldPreempt: () => {
           if (
             !resetPreparationError &&
-            params.onBusy &&
+            params.whenIdle &&
             captureSessionControllerSettlement({ target: mutationTarget })
           ) {
-            params.onBusy();
+            params.whenIdle.onBusy();
             resetPreparationError = errorShape(
               ErrorCodes.UNAVAILABLE,
               `Session ${params.key} is still active; try again in a moment.`,
@@ -377,6 +378,18 @@ async function performPreparedGatewaySessionReset({
           sessionId: normalizeOptionalString(currentEntry?.sessionId),
         });
         assertReadAuthorized();
+        if (
+          params.whenIdle &&
+          currentEntry &&
+          !isSameSessionConversation(params.whenIdle.conversation, currentEntry)
+        ) {
+          params.whenIdle.onSuperseded();
+          resetPreparationError = errorShape(
+            ErrorCodes.UNAVAILABLE,
+            `Session ${params.key} was already reset.`,
+          );
+          return;
+        }
         resetPreparationError =
           resolveResetCreationError(currentEntry) ??
           resolveResetEntryAccessError(currentEntry, resetTarget.target.canonicalKey) ??
@@ -948,6 +961,7 @@ async function performPreparedGatewaySessionReset({
               });
               committedAcpResetState = { sessionKey: target.canonicalKey, meta };
             }
+            params.whenIdle?.onCommitted(mutation.nextEntry);
             params.onCommitted?.({
               key: target.canonicalKey,
               sessionId: mutation.nextEntry.sessionId,

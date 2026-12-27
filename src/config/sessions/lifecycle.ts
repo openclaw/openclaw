@@ -106,3 +106,10 @@ export function resolveTerminalMainSessionTranscriptRegistryCheck(
   }
   return { sessionId, registryTimestampMs };
 }
+
+export type SessionConversation = Pick<SessionEntry, "lifecycleRevision">;
+
+/** False once a chat was reset. Compaction can replace the transcript of the same conversation. */
+export function isSameSessionConversation(a: SessionConversation, b: SessionConversation): boolean {
+  return a.lifecycleRevision === b.lifecycleRevision;
+}

@@ -3,6 +3,10 @@ import { GatewayClientRequestError } from "../../../packages/gateway-client/src/
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { captureSessionEventTargetForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import {
+  isSameSessionConversation,
+  type SessionConversation,
+} from "../../config/sessions/lifecycle.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { bindInProcessIdleSessionReset } from "../../gateway/in-process-idle-reset.js";
@@ -67,7 +71,7 @@ export async function scheduleSelfReset(params: {
   ) {
     throw new ToolInputError("Self-reset requires the active requesting turn");
   }
-  const readSessionId = () =>
+  const readEntry = () =>
     withSessionEntryReadOnlyInWorker(
       target,
       () => {},
@@ -78,10 +82,11 @@ export async function scheduleSelfReset(params: {
         if (!read.value || !owner.scope) {
           throw new ToolInputError("The chat selected for self-reset is unavailable.");
         }
-        return read.value.sessionId;
+        const { sessionId, lifecycleRevision } = read.value;
+        return { sessionId, lifecycleRevision };
       },
     );
-  await readSessionId();
+  const conversation = await readEntry();
   const gateway = getInProcessGatewayToolContext();
   const origin = message
     ? await captureSessionEventTargetForHost(agentId, key, { retainRequesterOwner: true })
@@ -102,11 +107,12 @@ export async function scheduleSelfReset(params: {
         reportDeferredSessionVisibilityFailure({
           operation,
           refusal,
-          target: { ...target, sessionId: await readSessionId() },
+          target: { ...target, sessionId: (await readEntry()).sessionId },
           gateway,
           assertCurrent: () => {},
         });
-      let outcome: "busy" | "committed" | undefined;
+      let outcome: "busy" | "superseded" | "committed" | undefined;
+      let fresh = conversation as SessionConversation;
       do {
         let working = captureSessionControllerSettlement({ target: chat });
         while (working) {
@@ -123,10 +129,15 @@ export async function scheduleSelfReset(params: {
             params: bindInProcessIdleSessionReset(
               { key, ...params.agentScope, reason: "reset" },
               {
+                conversation,
+                onSuperseded: () => {
+                  outcome = "superseded";
+                },
                 onBusy: () => {
                   outcome = "busy";
                 },
-                onCommitted: () => {
+                onCommitted: (committed) => {
+                  fresh = committed;
                   outcome = "committed";
                 },
               },
@@ -154,6 +165,10 @@ export async function scheduleSelfReset(params: {
       if (!message || !origin) {
         return;
       }
+      if (outcome === "superseded") {
+        await reportFailure("reset-message");
+        return;
+      }
       try {
         const receipt = await enqueueForReplacedSession(
           origin,
@@ -163,6 +178,11 @@ export async function scheduleSelfReset(params: {
             sessionKey: key,
             source: "tool_handoff",
             sourceRunId: params.runId,
+            onAdopted: async () => {
+              if (!isSameSessionConversation(fresh, await readEntry())) {
+                throw new Error("The session was reset again before the follow-up started");
+              }
+            },
             contextKey: `self-reset:${randomUUID()}`,
             ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
           },

@@ -331,7 +331,9 @@ describe("sessions tool self-reset", () => {
   }
 
   function commitReset(request: Parameters<AgentToolGatewayRequestCaller>[0]) {
-    readInProcessIdleSessionReset(request.params as object)?.onCommitted();
+    readInProcessIdleSessionReset(request.params as object)?.onCommitted({
+      lifecycleRevision: "fresh",
+    });
     return {} as never;
   }
 
@@ -421,7 +423,12 @@ describe("sessions tool self-reset", () => {
       "You reset this session and left this for the fresh one:\n\nShip the docs",
       expect.objectContaining({ agentId: "main", sessionKey, source: "tool_handoff" }),
     );
-    const target = followUp.mock.calls[0]![1].expectedTarget!;
+    const { expectedTarget, onAdopted } = followUp.mock.calls[0]![1];
+    const target = expectedTarget!;
+    await session.update({ sessionId, lifecycleRevision: "fresh", updatedAt: 3 });
+    await expect(onAdopted?.()).resolves.toBeUndefined();
+    await session.update({ sessionId, lifecycleRevision: "reset-again", updatedAt: 4 });
+    await expect(onAdopted?.()).rejects.toThrow(/reset again/);
     expect(target).toMatchObject({ toolsAllow: ["read", "sessions"], settings });
     expect(readSessionEventTargetPermissionCeiling(target)).toBe("guarded");
   });
@@ -555,6 +562,16 @@ describe("sessions tool self-reset", () => {
       {},
       0,
       expect.stringContaining("couldn’t confirm the scheduled reset"),
+    ],
+    [
+      "already reset by someone else",
+      (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
+        readInProcessIdleSessionReset(request.params as object)?.onSuperseded();
+        throw new Error(failed);
+      },
+      {},
+      0,
+      expect.stringContaining("couldn’t start the follow-up message"),
     ],
     [
       "skipped by its owner",

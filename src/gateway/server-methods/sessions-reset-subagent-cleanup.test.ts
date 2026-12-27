@@ -230,7 +230,12 @@ test("an idle-only reset leaves a busy chat alone", async () => {
     identities: [key, originalSessionId],
     assertAllowed: () => {},
   });
-  const idle = { onBusy: vi.fn(), onCommitted: vi.fn() };
+  const idle = {
+    conversation: { lifecycleRevision: "original" },
+    onBusy: vi.fn(),
+    onSuperseded: vi.fn(),
+    onCommitted: vi.fn(),
+  };
   const reset = () => request("sessions.reset", bindInProcessIdleSessionReset({ key }, idle));
   try {
     await expect(reset()).rejects.toThrow("still active");
@@ -243,8 +248,15 @@ test("an idle-only reset leaves a busy chat alone", async () => {
   expect(readSession()?.lifecycleRevision).toBe("original");
   await reset();
   expect(idle.onBusy).toHaveBeenCalledOnce();
-  expect(idle.onCommitted).toHaveBeenCalledOnce();
-  expect(readSession()?.lifecycleRevision).not.toBe("original");
+  const fresh = readSession()?.lifecycleRevision;
+  expect(fresh).not.toBe("original");
+  expect(idle.onCommitted).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ lifecycleRevision: fresh }),
+  );
+  expect(idle.onSuperseded).not.toHaveBeenCalled();
+  await expect(reset()).rejects.toThrow("already reset");
+  expect(idle.onSuperseded).toHaveBeenCalledOnce();
+  expect(readSession()?.lifecycleRevision).toBe(fresh);
 });
 
 async function reopen() {

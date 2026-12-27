@@ -1,8 +1,12 @@
+import type { SessionConversation } from "../config/sessions/lifecycle.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
+/** Resets one conversation once its chat has no running or waiting work. */
 export type IdleSessionReset = Readonly<{
+  conversation: SessionConversation;
   onBusy: () => void;
-  onCommitted: () => void;
+  onSuperseded: () => void;
+  onCommitted: (conversation: SessionConversation) => void;
 }>;
 
 const resets = resolveGlobalSingleton<WeakMap<object, IdleSessionReset>>(

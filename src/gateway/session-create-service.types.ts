@@ -22,6 +22,7 @@ import type {
   AgentRuntimeSessionSpawnContext,
   AgentRuntimeSpawnModelAutoSelection,
 } from "./agent-runtime-session-spawn-context.js";
+import type { IdleSessionReset } from "./in-process-idle-reset.js";
 import type {
   ModelAccountConnectAction,
   UserModelAccountSelection,
@@ -224,8 +225,8 @@ export type CreateGatewaySessionParams = {
 };
 
 export type GatewaySessionResetParams = {
-  /** Refuse the reset, instead of interrupting, while the chat has running or waiting work. */
-  onBusy?: () => void;
+  /** Refuse instead of interrupting work or resetting a later conversation. */
+  whenIdle?: IdleSessionReset;
   creationOperation?: SessionCreationOperation;
   key: string;
   agentId?: string;
