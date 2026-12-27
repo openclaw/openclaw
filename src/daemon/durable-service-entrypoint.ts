@@ -8,7 +8,7 @@ import type { PackageUpdateTransaction } from "../infra/package-update-swap-cont
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { VERSION } from "../version.js";
 import type { PlannedCliEntrypoint } from "./program-args.js";
-import { readGatewayServiceCommand } from "./service-command.js";
+import { readGatewayServiceCommandLocation } from "./service-command.js";
 
 const realpathOrResolve = (target: string) => fs.realpath(target).catch(() => path.resolve(target));
 
@@ -186,12 +186,14 @@ async function installUnderPackageLock(
     (await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0;
   const exists = reusable || (await pathExists(replacement.packageRoot));
   if (exists && replacement.service === "node") {
-    const gateway = await readGatewayServiceCommand(params.env, {
-      requireEffective: !reusable,
-      allowMissingDefinition: true,
-    });
-    const { gatewayServiceCommandMatchesRoot } = await import("./service-layout.js");
-    if (await gatewayServiceCommandMatchesRoot(replacement.packageRoot, gateway)) {
+    const gateway = await readGatewayServiceCommandLocation(params.env);
+    const { gatewayServiceCommandUsesTree, resolveServiceEntrypoint } =
+      await import("./service-layout.js");
+    if (
+      gateway &&
+      resolveServiceEntrypoint(gateway) &&
+      (await gatewayServiceCommandUsesTree(replacement.packageRoot, gateway))
+    ) {
       const hint =
         "The node and Gateway share this copy of OpenClaw. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand";
       if (!reusable) {

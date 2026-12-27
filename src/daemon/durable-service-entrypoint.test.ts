@@ -12,7 +12,7 @@ import {
   resolveDurableServiceCli,
 } from "./durable-service-entrypoint.js";
 import { resolveGatewayProgramArguments, resolveNodeProgramArguments } from "./program-args.js";
-import * as serviceCommand from "./service-command.js";
+import { readGatewayServiceCommandLocation } from "./service-command.js";
 import { withGatewayServiceInstallationRecovery } from "./service-update-authority.js";
 
 const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoisted(() => ({
@@ -35,6 +35,10 @@ const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoi
   packageLock: { onAttempt: () => {} },
 }));
 
+vi.mock("./service-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./service-command.js")>()),
+  readGatewayServiceCommandLocation: vi.fn(async () => null),
+}));
 // mock-isolation: record the npm install steps instead of running npm on the test host.
 vi.mock("../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: the fixture copy has no packed dist inventory to verify.
@@ -67,7 +71,6 @@ vi.mock("../infra/file-lock.js", async (importOriginal) => {
 describe("resolveDurableServiceCli", () => {
   let root: string;
   beforeEach(() => {
-    vi.spyOn(serviceCommand, "readGatewayServiceCommand").mockResolvedValue(null);
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "durable-cli-")));
   });
   afterEach(() => {
@@ -226,7 +229,7 @@ describe("resolveDurableServiceCli", () => {
   it("leaves the Gateway's copy unchanged when a node install needs another version", async () => {
     const liveVersion = liveCopy();
     const gateway = await plan("1.0.0", "gateway");
-    vi.mocked(serviceCommand.readGatewayServiceCommand).mockResolvedValue({
+    vi.mocked(readGatewayServiceCommandLocation).mockResolvedValueOnce({
       programArguments: [process.execPath, gateway!.entrypoint, "gateway"],
     });
 

@@ -8,7 +8,7 @@ import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { stageLaunchAgent } from "../daemon/launchd-install.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "../daemon/launchd-plist.js";
-import * as serviceCommand from "../daemon/service-command.js";
+import { readGatewayServiceCommandLocation } from "../daemon/service-command.js";
 import type { GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../daemon/systemd-unit.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -17,6 +17,10 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 const { serviceInstall, writeJson } = vi.hoisted(() => ({
   serviceInstall: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
   writeJson: vi.fn<(response: { message?: string }) => void>(),
+}));
+vi.mock("../daemon/service-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service-command.js")>()),
+  readGatewayServiceCommandLocation: vi.fn(async () => null),
 }));
 vi.mock("../daemon/node-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/node-service.js")>()),
@@ -46,7 +50,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalArgv = [...process.argv];
 afterEach(() => {
-  vi.restoreAllMocks();
   process.argv = originalArgv;
 });
 
@@ -83,7 +86,6 @@ it.skipIf(process.platform === "win32")(
     process.argv = [nodePath, path.join(sourceRoot, "dist", "index.js")];
     const durableRoot = path.join(state, "npm", "lib", "node_modules", "openclaw");
     await fs.cp(sourceRoot, durableRoot, { recursive: true });
-    const gateway = vi.spyOn(serviceCommand, "readGatewayServiceCommand").mockResolvedValue(null);
     const install = () =>
       runNodeDaemonInstall({
         host: "127.0.0.1",
@@ -108,7 +110,7 @@ it.skipIf(process.platform === "win32")(
         ),
       }),
     );
-    gateway.mockResolvedValue({
+    vi.mocked(readGatewayServiceCommandLocation).mockResolvedValueOnce({
       programArguments: [nodePath, path.join(durableRoot, "dist", "index.js"), "gateway"],
     });
     await withEnvAsync(env, install);
