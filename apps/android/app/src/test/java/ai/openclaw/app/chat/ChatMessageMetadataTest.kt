@@ -3,12 +3,14 @@ package ai.openclaw.app.chat
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.chatMessageMetadata
+import ai.openclaw.app.ui.chat.chatMessageTimestampMs
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +22,19 @@ import java.util.UUID
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ChatMessageMetadataTest {
+  @Test
+  fun onlyAssistantCommentaryWithoutDetailsLosesTheTime() {
+    val note = ChatMessage(id = "note", role = "assistant", phase = "commentary", content = emptyList(), timestampMs = 1234L)
+
+    fun time(message: ChatMessage) = chatMessageTimestampMs(message, chatMessageMetadata(message))
+    assertNull(time(note))
+    assertEquals(1234L, time(note.copy(model = "provider/example")))
+    assertEquals(1234L, time(note.copy(phase = "final_answer")))
+    assertEquals(1234L, time(note.copy(phase = null)))
+    assertEquals(1234L, time(note.copy(role = "user")))
+    assertNull(time(note.copy(model = "example", timestampMs = null)))
+  }
+
   @Test
   fun historyFactsStayWithTheirCallAcrossTurnsReloadAndDiskRecreation() =
     runTest {
