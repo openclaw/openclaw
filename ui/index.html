@@ -116,6 +116,7 @@
               performance.navigation?.type,
             ].filter((type) => type !== undefined);
             freshNavigation =
+              !new URLSearchParams(location.search).has("openclaw_mount_recovery") &&
               signals.length > 0 &&
               signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
           } catch (e) {}
