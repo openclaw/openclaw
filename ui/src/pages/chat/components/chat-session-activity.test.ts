@@ -399,13 +399,12 @@ describe("session activity", () => {
 
   describe("replies sent to a requesting session", () => {
     const requesterKey = "agent:main:dashboard:release-review";
+    const replyRecipient = { agentId: "main", sessionKey: requesterKey };
     function peerExchange(
       input: {
-        repliesToSource?: true;
-        replyRunId?: string;
+        replyRecipient?: { agentId: string; sessionKey: string };
         final?: boolean;
         text?: string;
-        steer?: Record<string, unknown>;
       } = {},
     ) {
       return [
@@ -425,29 +424,14 @@ describe("session activity", () => {
             id: "request",
             seq: 1,
             idempotencyKey: "peer-run:user",
-            ...(input.repliesToSource ? { repliesToSource: true } : {}),
           },
         },
         {
           role: "assistant",
           content: [{ type: "thinking", thinking: "Reading the draft." }],
           timestamp: 1100,
-          __openclaw: { id: "thinking", seq: 2, runId: input.replyRunId ?? "peer-run" },
+          __openclaw: { id: "thinking", seq: 2, runId: "peer-run" },
         },
-        ...(input.steer
-          ? [
-              {
-                content: "Tell me too.",
-                timestamp: 1150,
-                ...input.steer,
-                __openclaw: {
-                  id: "steer",
-                  idempotencyKey: "steer:user",
-                  steerTargetRunId: "peer-run",
-                },
-              },
-            ]
-          : []),
         {
           role: "assistant",
           api: "cli",
@@ -458,8 +442,9 @@ describe("session activity", () => {
           __openclaw: {
             id: "reply",
             seq: 3,
-            runId: input.replyRunId ?? "peer-run",
-            idempotencyKey: `cli-assistant:${input.replyRunId ?? "peer-run"}`,
+            runId: "peer-run",
+            idempotencyKey: "cli-assistant:peer-run",
+            ...(input.replyRecipient ? { replyRecipient: input.replyRecipient } : {}),
           },
         },
       ];
@@ -477,16 +462,6 @@ describe("session activity", () => {
       }
       return group;
     };
-
-    const steerFrom = (steererKey: string) => ({
-      role: "assistant",
-      senderSession: { sessionKey: steererKey, agentId: "main" },
-      provenance: {
-        kind: "inter_session",
-        sourceSessionKey: steererKey,
-        sourceTool: "sessions_send",
-      },
-    });
 
     const drawMessage = (group: ReturnType<typeof groupWith>) => {
       view.render(group, {
@@ -509,12 +484,11 @@ describe("session activity", () => {
     it.each([
       ["an unmarked final reply", {}],
       ["an explicit final answer", { final: true }],
-      ["a reply after the same session steers", { steer: steerFrom(requesterKey) }],
       ["a long reply", { text: "Release notes look complete. ".repeat(90) + "END reply" }],
     ] satisfies [string, Parameters<typeof peerExchange>[0]][])(
       "shows %s like the message it answers",
       (_case, input) => {
-        const projection = chain(peerExchange({ repliesToSource: true, ...input }));
+        const projection = chain(peerExchange({ replyRecipient, ...input }));
         const received = drawMessage(groupWith(projection, "Check the release notes draft."));
         expect(container.textContent).toContain("From Release review");
         const sent = drawMessage(groupWith(projection, "END reply"));
@@ -537,11 +511,15 @@ describe("session activity", () => {
           id: "request",
           seq: 1,
           idempotencyKey: `${sourcePreviewFixture.runId}:user`,
-          repliesToSource: true,
         },
       };
       const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
-      const projection = chain([request, ...history.slice(1)]);
+      const reply = history.at(-1)!;
+      const projection = chain([
+        request,
+        ...history.slice(1, -1),
+        { ...reply, __openclaw: { ...reply["__openclaw"], replyRecipient } },
+      ]);
       const root = mountTranscriptItems(container, projection.transcriptItems, {
         showReasoning: false,
         agentId: "main",
@@ -563,7 +541,7 @@ describe("session activity", () => {
       ["with hidden tools after a model change", false, true],
       ["with visible tools", true, false],
     ])("keeps one sign-in with the reply %s", (_case, showToolCalls, modelChanged) => {
-      const [request, , reply] = peerExchange({ repliesToSource: true });
+      const [request, , reply] = peerExchange({ replyRecipient });
       const history = [
         request,
         ...(modelChanged
@@ -616,22 +594,18 @@ describe("session activity", () => {
       root.unmount();
     });
 
-    it.each([
-      ["without a recorded reply route", {}],
-      ["after a person steers the same run", { repliesToSource: true, steer: { role: "user" } }],
-      [
-        "after a different session steers the same run",
-        { repliesToSource: true, steer: steerFrom("agent:main:dashboard:other") },
-      ],
-      ["for another run", { repliesToSource: true, replyRunId: "active-run" }],
-    ] satisfies [string, Parameters<typeof peerExchange>[0]][])(
-      "keeps an ordinary reply %s",
-      (_case, input) => {
-        drawMessage(groupWith(chain(peerExchange(input)), "END reply"));
-        expect(container.querySelector(".chat-group--inter-session")).toBeNull();
-        expect(container.textContent).not.toContain("Reply to");
-        expect(container.textContent).toContain("END reply");
-      },
-    );
+    it("names the requesting session when its message is on an older page", () => {
+      drawMessage(groupWith(chain(peerExchange({ replyRecipient }).slice(1)), "END reply"));
+      const attribution = container.querySelector(".chat-reply-attribution");
+      expect(attribution?.textContent).toContain("Reply to");
+      expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
+    });
+
+    it("keeps a reply without a recorded recipient ordinary", () => {
+      drawMessage(groupWith(chain(peerExchange()), "END reply"));
+      expect(container.querySelector(".chat-group--inter-session")).toBeNull();
+      expect(container.textContent).not.toContain("Reply to");
+      expect(container.textContent).toContain("END reply");
+    });
   });
 });

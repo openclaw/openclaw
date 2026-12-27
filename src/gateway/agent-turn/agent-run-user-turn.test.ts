@@ -292,9 +292,12 @@ it.each([
 
     expect(mocks.persistedMessages).toHaveLength(1);
     if (repliesToSource) {
-      expect(mocks.persistedMessages[0]).toHaveProperty("__openclaw.repliesToSource", true);
+      expect(mocks.persistedMessages[0]).toHaveProperty("__openclaw.replyRecipient", {
+        agentId: sourceAgentId,
+        sessionKey: sourceSessionKey,
+      });
     } else {
-      expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.repliesToSource");
+      expect(mocks.persistedMessages[0]).not.toHaveProperty("__openclaw.replyRecipient");
     }
   },
 );

@@ -271,13 +271,15 @@ describe("persistUserTurnTranscript", () => {
           sourceSessionKey: "agent:main:dashboard:release-review",
           sourceTool: "sessions_send",
         },
-        repliesToSource: true,
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:release-review" },
       },
       beforeMessageWrite: ({ message }) => ({ ...message, __openclaw: {} }),
     });
     await recorder.persistApproved();
     await expect(readMessage()).resolves.toMatchObject({
-      __openclaw: { repliesToSource: true },
+      __openclaw: {
+        replyRecipient: { agentId: "main", sessionKey: "agent:main:dashboard:release-review" },
+      },
     });
   });
 

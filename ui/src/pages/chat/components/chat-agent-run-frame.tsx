@@ -365,31 +365,31 @@ function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFram
 function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
   const state = createMemo(() => prepareFrame(props.frame, props.options));
   const replyOptions = createMemo(() => props.options.renderGroupOptions(props.reply));
-  const work = createMemo<AgentRunFrameRenderItem | undefined>(() => {
-    const parts = props.frame.parts.slice(0, -1);
-    const visible = parts.some(
+  const work = createMemo<AgentRunFrameRenderItem>(() => {
+    const { outcome } = props.frame;
+    return {
+      ...props.frame,
+      parts: props.frame.parts.slice(0, -1),
+      outcome: outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
+    };
+  });
+  const showsWork = createMemo(() =>
+    work().parts.some(
       (part) =>
         part.kind !== "activity-run" ||
-        collectRenderableActivityGroup(part.groups, {
-          showToolCalls: replyOptions().showToolCalls,
-          showReasoning: false,
-        }),
-    );
-    const { outcome } = props.frame;
-    return visible
-      ? {
-          ...props.frame,
-          parts,
-          outcome:
-            outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
-        }
-      : undefined;
-  });
+        Boolean(
+          collectRenderableActivityGroup(part.groups, {
+            showToolCalls: replyOptions().showToolCalls,
+            showReasoning: false,
+          }),
+        ),
+    ),
+  );
   const frameOutcome = <FrameOutcome frame={props.frame} options={props.options} state={state()} />;
   return (
     <>
-      <Show when={work()}>
-        {(frame) => <RunFrame frame={frame()} options={props.options} continues />}
+      <Show when={showsWork()}>
+        <RunFrame frame={work()} options={props.options} continues />
       </Show>
       <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
     </>

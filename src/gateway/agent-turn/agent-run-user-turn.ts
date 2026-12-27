@@ -361,11 +361,16 @@ export async function prepareAgentRunUserTurn(params: {
         sessionId: params.admittedSessionId,
         agentId: params.activeSessionAgentId,
       });
-      const repliesToSource =
-        peerDelivery !== undefined && sessionSendReplyBelongsToPeer(peerDelivery.delivery);
+      const replyRecipient =
+        peerDelivery && sessionSendReplyBelongsToPeer(peerDelivery.delivery)
+          ? {
+              agentId: peerDelivery.delivery.source.agentId,
+              sessionKey: peerDelivery.delivery.source.sessionKey,
+            }
+          : undefined;
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
-        ...(repliesToSource ? { repliesToSource: true as const } : {}),
+        ...(replyRecipient ? { replyRecipient } : {}),
         ...(params.privateCompletion ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)

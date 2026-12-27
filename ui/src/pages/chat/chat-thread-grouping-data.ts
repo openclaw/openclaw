@@ -7,7 +7,11 @@ import {
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
-import { normalizeMessage, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+  readMessageSenderSession,
+} from "../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import {
   senderIdentityKey,
@@ -193,7 +197,6 @@ export function groupPreparedChatMessages(
   const untypedSenders: SenderIdentity[] = [];
   const runPrompts = new Map<string, MessageGroup["messages"][number] | null>();
   const promptCounts = new Map<string, number>();
-  const sourceReplyRuns = new Map<string, MessageGroup["senderSession"]>();
   const stateBefore = new Map<string, ReplyState>();
   let state: ReplyState = {};
   for (const item of context) {
@@ -208,21 +211,6 @@ export function groupPreparedChatMessages(
     }
     for (const source of item.messages) {
       stateBefore.set(source.key, { ...state });
-      const requester = item.senderSession;
-      const steerTarget = persistedSteerTargetRunId(source.message);
-      if (steerTarget) {
-        if (sourceReplyRuns.get(steerTarget)?.sessionKey !== requester?.sessionKey) {
-          sourceReplyRuns.set(steerTarget, null);
-        }
-      } else if (
-        requester?.sessionKey &&
-        asRecord(asRecord(source.message)?.["__openclaw"])?.repliesToSource === true
-      ) {
-        const runId = readChatThreadMessageIdentity(source.message)?.runId;
-        if (runId) {
-          sourceReplyRuns.set(runId, sourceReplyRuns.has(runId) ? null : requester);
-        }
-      }
     }
     if (item.role === "user") {
       for (const source of item.messages) {
@@ -311,7 +299,9 @@ export function groupPreparedChatMessages(
         }
         continue;
       }
-      const recipient = item.runId && sourceReplyRuns.get(item.runId);
+      const recipient = readMessageSenderSession(
+        asRecord(asRecord(item.messages.at(-1)?.message)?.["__openclaw"])?.replyRecipient,
+      );
       if (
         recipient &&
         !item.isStreaming &&
