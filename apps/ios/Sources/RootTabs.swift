@@ -207,7 +207,7 @@ struct RootTabs: View {
             sessionKey: self.appModel.chatSessionKey,
             routingContract: self.appModel.chatSessionRoutingContract,
             isConnected: self.appModel.isOperatorGatewayConnected,
-            isSceneActive: self.scenePhase == .active,
+            isSceneActive: self.appModel.isSceneActive,
             isRecording: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment,
             isAttachmentOwnerPinned: self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true,
             newChatRequestID: self.appModel.newChatRequestID,
