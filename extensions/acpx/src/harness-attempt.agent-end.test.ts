@@ -3797,6 +3797,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       };
     }),
     {
+      name: "before a code quoted in a wrapped HTTP 400",
+      chunks: [
+        "\n⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example:",
+        " RESOURCE_EXHAUSTED (code 429): quota",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Example",
+    },
+    {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
         "\n⚠ " + wrappedInvalidArgument.replace(/contains an invalid argument\.$/, ""),
@@ -3935,6 +3943,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       ["\n<think>Looking</think><final>NO_REPLY</final>"],
       ["\n<thi", "nk>Look", "ing</think>", "<fin", "al>NO_", "REPLY</final>"],
       ["\n", "NO_", "REPLY"],
+      ["\n<think>⚠ Looking</think><final>NO_REPLY</final>"],
+      ["\n<think>Looking\n", "⚠ Hm</think>", "<final>NO_REPLY</final>"],
     ]) {
       const { terminal, partials } = await runMessage([`Checking.\n⚠ ${notice}`, ...chunks], "m1");
       expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
@@ -4235,9 +4245,22 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
   });
 
-  it.each(["steer", "tool", "host tool"] as const)(
-    "does not call a failed turn replay-safe after a %s",
-    async (action) => {
+  it.each([
+    { action: "steer", safe: false },
+    { action: "steer", rejection: "ACP_TURN_NOT_ACTIVE", safe: true },
+    { action: "steer", rejection: "ACP_STEERING_UNSUPPORTED", safe: true },
+    { action: "steer", rejection: "ACP_TURN_FAILED", safe: false },
+    { action: "tool", safe: false },
+    { action: "host tool", safe: false },
+    { action: "accept", safe: false },
+    { action: "decline", safe: true },
+    { action: "cancel", safe: true },
+  ])(
+    "reports whether a failed turn can be replayed: $action $rejection -> $safe",
+    async ({ action, rejection, safe }) => {
+      streamMock.createElicitationHandler
+        .mockReset()
+        .mockReturnValue(vi.fn().mockResolvedValue({ action }));
       let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
       await captureActiveRun((registered) => {
         handle = registered;
@@ -4246,6 +4269,9 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
         steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
           request.assertActive?.();
+          if (rejection) {
+            throw Object.assign(new Error("steer failed"), { code: rejection });
+          }
         }),
       });
       vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
@@ -4256,7 +4282,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
           await params.onPromptStarted?.({ authoritative: true });
           if (action === "steer") {
-            await handle?.messageInjectionV2?.queueMessageAsync?.(
+            const steered = handle?.messageInjectionV2?.queueMessageAsync?.(
               "Also check the tests",
               {},
               {
@@ -4266,6 +4292,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
               },
               "source-bound",
             );
+            await (rejection ? expect(steered).rejects.toThrow("steer failed") : steered);
+          } else if (["accept", "decline", "cancel"].includes(action)) {
+            const { turn } = params as unknown as {
+              turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+            };
+            await turn.onElicitation?.({}, { requestId: 1, signal: new AbortController().signal });
           } else if (action === "tool") {
             await params.onOutputEvent?.({
               type: "tool_call",
@@ -4286,7 +4318,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       const result = await runToolsTurn(withTools(), runtime);
       expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
       const { replaySafe, hadPotentialSideEffects } = result.replayMetadata;
-      expect(replaySafe && !hadPotentialSideEffects).toBe(false);
+      expect(replaySafe && !hadPotentialSideEffects).toBe(safe);
       if (action === "steer") {
         expect(runtime.steerTurn).toHaveBeenCalledTimes(1);
       }
