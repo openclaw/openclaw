@@ -67,9 +67,7 @@ export function resolveCliExecutionTarget(context: {
       placement: { nodeId, ...(entry.execCwd?.trim() ? { cwd: entry.execCwd.trim() } : {}) },
     };
   }
-  return context.execute
-    ? { kind: "plugin", execute: context.execute }
-    : { kind: "process" };
+  return context.execute ? { kind: "plugin", execute: context.execute } : { kind: "process" };
 }
 
 export function retainCliPluginExecutionConsumer(
