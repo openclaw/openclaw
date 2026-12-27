@@ -133,6 +133,37 @@ describe("flattenMarkdownToPlainText", () => {
       "# keep > literal See x.",
     ],
     [
+      "an indented list marker with more than four spaces of padding",
+      "Example:\n\n    -     --flag\n\nSee `x`.",
+      "Example: - --flag See x.",
+    ],
+    ["a tab-indented marker without inline code", "Example:\n\n\t2) --flag", "Example: 2) --flag"],
+    [
+      "indented code relative to a quote and a list item",
+      ">     +     keep\n\n- Item\n      -     --flag\n\nSee `x`.",
+      "+ keep Item - --flag See x.",
+    ],
+    [
+      "a list after a blank line and code indented relative to its parent",
+      "- Item\n\n    -     child\n\n- Item\n\n      -     literal\n\nSee `x`.",
+      "Item child Item - literal See x.",
+    ],
+    [
+      "a noninitial ordinal inside a paragraph and an ordered sublist after a blank",
+      "- Item\n    2) literal\n\n    2) child",
+      "Item 2) literal child",
+    ],
+    [
+      "an empty list item separated from an indented marker by a whitespace-only line",
+      "-\n  \n    -     --flag\n2) next",
+      "- --flag next",
+    ],
+    [
+      "a single-dash heading followed by an indented marker",
+      "Heading\n-\n\n    -     --flag",
+      "Heading - --flag",
+    ],
+    [
       "indented punctuation on continuation lines",
       "Use `one\n    - [a](x)\n    > [b](y)\n    ## [c](z)`.",
       "Use one - [a](x) > [b](y) ## [c](z).",
@@ -295,6 +326,26 @@ describe("flattenMarkdownToPlainText", () => {
       "Use one A | B --- | --- [docs](u).",
     ],
     [
+      "a literal backslash before the closing backtick after a table example",
+      "Use `one\nA | B\n--- | ---\n[docs](u) C:\\`",
+      "Use one A | B --- | --- [docs](u) C:\\",
+    ],
+    [
+      "a table cell with a backtick inside a link destination",
+      "Use `one\nA | B\n--- | ---\n[docs](u`v) | yes",
+      "Use `one A B docs yes",
+    ],
+    [
+      "a closing run between two shorter markers on the same line",
+      "Use ``one\nA | B\n--- | ---\na ` b [docs](u)``. Then `x`.",
+      "Use one A | B --- | --- a ` b [docs](u). Then x.",
+    ],
+    [
+      "backticks in a table link destination before a separate code example",
+      "A | B\n--- | ---\nStart | `one\n[other](`v`) | okay\nUse `one\nX | Y\n--- | ---\n[docs](u)`.",
+      "A B Start `one other okay Use one X | Y --- | --- [docs](u).",
+    ],
+    [
       "a prose pipe before multiline code containing a table",
       "Use A | B and `one\nC | D\n--- | ---\n[docs](u)`.",
       "Use A | B and one C | D --- | --- [docs](u).",
@@ -358,6 +409,11 @@ describe("flattenMarkdownToPlainText", () => {
       "an unmatched prose backtick before a table with a complete code cell",
       "Use `one\nA | B\n--- | ---\n`ok` | [docs](u)",
       "Use `one A B ok docs",
+    ],
+    [
+      "an escaped backtick in prose after a complete table row",
+      "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nSee \\`here.",
+      "A B Start ` docs X Y See \\`here.",
     ],
     [
       "an unmatched table marker before a backtick in a later link destination",
@@ -504,6 +560,11 @@ describe("flattenMarkdownToPlainText", () => {
 
 describe("stripInlineLinks", () => {
   it.each([
+    [
+      "Use ``one\r\nA | B\r\n--- | ---\r\n![pic](p) C:\\``. ![real](r)",
+      "Use ``one\r\nA | B\r\n--- | ---\r\n![pic](p) C:\\``. real",
+      "Use ``one\r\nA | B\r\n--- | ---\r\n![pic](p) C:\\``. ",
+    ],
     [
       "A | B\n--- | ---\nUse `a | b`.\nX | Y and `z\nC | D\n--- | ---\n![pic](p)`. ![real](r)",
       "A | B\n--- | ---\nUse `a | b`.\nX | Y and `z\nC | D\n--- | ---\n![pic](p)`. real",

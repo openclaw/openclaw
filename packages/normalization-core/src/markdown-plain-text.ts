@@ -35,7 +35,7 @@ const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
 const INLINE_CODE_OR_NUL = new RegExp("\\0|(?<!`)" + INLINE_CODE.source, "g");
 const CODE_SPAN_OR_RUN = new RegExp(INLINE_CODE.source + "|`+", "y");
 
-type CodeRun = { index: number; close: number | undefined };
+type InlineRange = { start: number; end: number; kind: "code" | "destination" };
 type TableRow = { raw: string[]; cells: string[] };
 type TableSection = "header" | "body";
 
@@ -72,9 +72,14 @@ function isTableDelimiter(row: TableRow | undefined) {
 
 function scanMultilineCode(
   lines: string[],
-  accept: (first: number, column: number, last: number, closeColumn: number) => boolean,
+  resumeColumn: (
+    first: number,
+    column: number,
+    last: number,
+    closeColumn: number,
+  ) => number | undefined,
 ) {
-  let parents: Container[] | undefined;
+  let previous: BlockContext | undefined;
   let start = 0;
   const scanBlock = (end: number) => {
     if (end - start < 2) {
@@ -93,21 +98,25 @@ function scanMultilineCode(
       return index;
     };
     scanInline(block, {
-      acceptSpan(open, close) {
+      resumeAt(open, close) {
         const first = lineAt(open);
         const column = open - offset;
         const last = lineAt(close);
-        return first === last || accept(first, column, last, close - offset);
+        if (first === last) {
+          return undefined;
+        }
+        const resume = resumeColumn(first, column, last, close - offset);
+        return resume === undefined ? undefined : offset + resume;
       },
     });
   };
   for (const [index, line] of lines.entries()) {
-    const { startsBlock, separate, containers } = readBlockLine(line, parents);
-    if (startsBlock || separate) {
+    const current = readBlockLine(line, previous);
+    if (current.startsBlock || current.separate) {
       scanBlock(index);
-      start = separate ? index + 1 : index;
-      parents = separate ? undefined : containers;
+      start = current.separate ? index + 1 : index;
     }
+    previous = current;
   }
   scanBlock(lines.length);
 }
@@ -162,22 +171,26 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
   if (rows.some(isTableDelimiter) && lines.some((line) => line.includes("`"))) {
     scanMultilineCode(lines, (first, column, last, closeColumn) => {
       admitBefore(first);
+      const line = lines[last] ?? "";
+      const ranges: InlineRange[] = [];
+      scanInline(line, { ranges });
+      const enclosing = ranges.find(({ start, end }) => start <= closeColumn && closeColumn < end);
+      const closing = rows[last];
+      const inRow = closing && closing.raw.length > 1;
+      if (
+        enclosing &&
+        (enclosing.kind === "destination" || (inRow && enclosing.start < closeColumn))
+      ) {
+        return enclosing.end;
+      }
       const opening = next === first ? nextRow()?.row : undefined;
       if (opening && column >= (opening.raw[0]?.length ?? 0)) {
-        return false;
+        return closeColumn;
       }
-      const line = lines[last] ?? "";
-      const markers: CodeRun[] = [];
-      scanInline(line, { runs: markers });
-      const marker = markers.find((candidate) => candidate.index === closeColumn);
-      if (!marker) {
-        return true;
-      }
-      const attached = closeColumn > 0 && !/[\s|]/.test(line.charAt(closeColumn - 1));
+      const attached = /[^\s|\\]\\*$/.test(line.slice(0, closeColumn));
       if (!attached) {
-        const closing = rows[last];
-        if (closing && closing.raw.length > 1 && marker.close !== undefined) {
-          return false;
+        if (inRow && enclosing) {
+          return closeColumn;
         }
         if (
           opening &&
@@ -190,12 +203,12 @@ function collectTableRows(lines: string[]): Map<number, TableRow> {
                 (row && row.cells.length > 1 && !row.raw[0]?.trim() && !row.raw.at(-1)?.trim()),
             )
         ) {
-          return false;
+          return closeColumn;
         }
       }
       columns = 0;
       next = last + 1;
-      return true;
+      return undefined;
     });
   }
   admitBefore(lines.length);
@@ -231,9 +244,11 @@ export function flattenMarkdownToPlainText(text: string): string {
         },
       ),
   });
-  let flattened = withoutCode
-    .replace(/^ {0,3}>[>\t ]*/gm, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
-    .replace(/^[\t ]{0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/gm, "");
+  let flattened = /[\r\n]/.test(withoutFences)
+    ? withoutCode.replace(/^ {0,3}(?:#{1,6}(?:[ \t]+|$)|-[ \t]*$)/gm, "")
+    : withoutCode
+        .replace(/^ {0,3}>[>\t ]*/, (prefix) => expandTabs(prefix).replace(QUOTE_PREFIX, ""))
+        .replace(/^ {0,3}(?:#{1,6}|[-+*]|\d+[.)])\s+/, "");
   for (const marker of ["*", "_", "~"] as const) {
     flattened = stripEmphasis(flattened, marker);
   }
@@ -379,11 +394,18 @@ function findDestinationEnd(
 type LinkOptions = { images?: "label" | "omit"; transformText?: (text: string) => string };
 
 type Container = "quote" | number;
+type BlockContext = {
+  containers: Container[];
+  separate: boolean;
+  emptyItem?: boolean;
+  indented?: boolean;
+};
 const CONTAINER = /( *)(?:(> ?)|(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|(?=[\r\n]|$)))/y;
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const BLOCK_DIVIDER = /^ {0,3}(?:=+|-+|([-*_])(?:[ \t]*\1){2,})$/;
 
-function readBlockLine(line: string, parents: Container[] | undefined) {
+function readBlockLine(line: string, previous: BlockContext | undefined) {
+  const parents = previous?.containers;
   const expanded = line.replace(/^[> \t]+/, (prefix) => expandTabs(prefix));
   const containers: Container[] = [];
   let offset = 0;
@@ -402,40 +424,63 @@ function readBlockLine(line: string, parents: Container[] | undefined) {
       break;
     }
     const [, indent = "", quote, ordinal] = marker;
+    if (indent.length >= 4) {
+      break;
+    }
     if (quote) {
-      if (indent.length >= 4) {
-        break;
-      }
       startsBlock ||= parent !== "quote";
       containers.push("quote");
       quoteStart = offset;
     } else {
+      const rest = expanded.slice(CONTAINER.lastIndex);
+      const emptyItem = !rest.trim();
       if (
         !startsBlock &&
+        !previous?.separate &&
+        !previous?.indented &&
         typeof parent !== "number" &&
-        (indent.length >= 4 ||
-          Number(ordinal ?? 1) !== 1 ||
-          !expanded.slice(CONTAINER.lastIndex).trim())
+        (Number(ordinal ?? 1) !== 1 || emptyItem)
       ) {
         break;
       }
       startsBlock = true;
       const width = expandTabs(marker[0], offset - quoteStart).length;
-      if (width - marker[0].trimEnd().length > 4) {
-        const content = "    " + expanded.slice(CONTAINER.lastIndex);
-        return { content, containers, startsBlock, separate: true };
+      const markerWidth = marker[0].trimEnd().length;
+      if (emptyItem || width - markerWidth > 4) {
+        containers.push(markerWidth + 1);
+        return {
+          content: emptyItem ? rest : "    " + rest,
+          containers,
+          startsBlock,
+          separate: true,
+          emptyItem,
+        };
       }
       containers.push(width);
-      if (indent.length >= 4) {
-        break;
-      }
     }
     offset = CONTAINER.lastIndex;
   }
   const content = offset === 0 ? line : expanded.slice(offset);
   const body = content.trimEnd();
   const separate = !body || HEADING.test(body) || BLOCK_DIVIDER.test(body);
-  return { content, containers, startsBlock, separate };
+  if (!body && !startsBlock && parents) {
+    const depth = previous?.emptyItem ? parents.length - 1 : parents.length;
+    containers.length = Math.min(containers.length, depth);
+    for (const parent of parents.slice(containers.length, depth)) {
+      if (parent === "quote") {
+        break;
+      }
+      containers.push(parent);
+    }
+  }
+  startsBlock ||= Boolean(previous?.separate);
+  return {
+    content,
+    containers: !startsBlock && !separate && parents ? parents : containers,
+    indented: (startsBlock || previous?.indented) && expanded.startsWith("    ", offset),
+    startsBlock,
+    separate,
+  };
 }
 
 export function stripInlineLinks(text: string, options: LinkOptions = {}): string {
@@ -447,39 +492,31 @@ function flattenCells(cells: string[]): string {
 }
 
 function stripLinks(text: string, options: LinkOptions & { flatten?: boolean }): string {
-  if (!text.includes("`") || !/[\r\n]/.test(text)) {
-    const stripped = stripLinksInBlock(text, options);
-    if (!options.flatten || !stripped.includes("|") || !/[\r\n]/.test(stripped)) {
-      return stripped;
-    }
-    const lines = stripped.split(/\r\n?|\n/);
-    for (const [index, row] of collectTableRows(lines)) {
-      lines[index] = flattenCells(row.cells);
-    }
-    return lines.join("\n");
+  if ((!options.flatten && !text.includes("`")) || !/[\r\n]/.test(text)) {
+    return stripLinksInBlock(text, options);
   }
 
   const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
   const tableRows = text.includes("|") ? collectTableRows(lines) : undefined;
   let output = "";
   let block = "";
-  let parents: Container[] | undefined;
+  let previous: BlockContext | undefined;
   for (const [index, line] of lines.entries()) {
     const table = tableRows?.get(index);
-    const { content, containers, startsBlock, separate } = readBlockLine(line, parents);
-    if (block && (table || separate || startsBlock)) {
+    const current = readBlockLine(line, previous);
+    if (block && (table || current.separate || current.startsBlock)) {
       output += stripLinksInBlock(block, options);
       block = "";
     }
-    parents = table || separate ? undefined : startsBlock ? containers : parents;
+    previous = table ? undefined : current;
     if (table) {
       const cells = options.flatten ? table.cells : table.raw;
       const parts = cells.map((part) => stripLinksInBlock(part, options));
       output += options.flatten ? flattenCells(parts) + "\n" : parts.join("|");
-    } else if (separate) {
-      output += stripLinksInBlock(options.flatten ? content : line, options);
+    } else if (current.separate) {
+      output += stripLinksInBlock(options.flatten ? current.content : line, options);
     } else {
-      block += options.flatten ? content : line;
+      block += options.flatten ? current.content : line;
     }
   }
   return output + (block ? stripLinksInBlock(block, options) : "");
@@ -530,8 +567,8 @@ function scanInline(
   options: LinkOptions & {
     pipes?: number[];
     recoverDetached?: TableSection;
-    runs?: CodeRun[];
-    acceptSpan?: (open: number, close: number) => boolean;
+    ranges?: InlineRange[];
+    resumeAt?: (open: number, close: number) => number | undefined;
   },
 ): Map<number, number> {
   const { pipes, recoverDetached } = options;
@@ -548,11 +585,14 @@ function scanInline(
       if (span) {
         const [match, run] = span;
         const close = run ? index + match.length - run.length : undefined;
-        if (close !== undefined && options.acceptSpan?.(index, close) === false) {
-          index = close - 1;
-          continue;
+        if (close !== undefined) {
+          const resume = options.resumeAt?.(index, close);
+          if (resume !== undefined) {
+            index = resume - 1;
+            continue;
+          }
+          options.ranges?.push({ start: index, end: index + match.length, kind: "code" });
         }
-        options.runs?.push({ index, close });
         const detached = recoverDetached && run && crossesTableCells(text, span, recoverDetached);
         index += (detached ? run : match).length - 1;
       }
@@ -569,6 +609,7 @@ function scanInline(
       if (end === undefined) {
         continue;
       }
+      options.ranges?.push({ start: index + 1, end, kind: "destination" });
       if (pipes) {
         while ((pipes.at(-1) ?? -1) > opener) {
           pipes.pop();

@@ -156,6 +156,18 @@ describe("projectSessionDisplayMessage", () => {
     );
   });
 
+  test("keeps first-line indentation until Markdown is flattened", () => {
+    const options = { flattenMarkdown: true };
+    const content = "    -     --flag\n\nSee `x`.";
+    for (const message of [user(content), assistant(textBlock(content))]) {
+      expect(projectSessionDisplayMessage(message, options)?.text).toBe("- --flag See x.");
+      expect(projectSessionDisplayMessage(message)?.text).toBe(content.trim());
+    }
+    expect(projectSessionDisplayMessage(user("  [Slack team] - [docs](u)"), options)?.text).toBe(
+      "docs",
+    );
+  });
+
   test("flattens links and fences before bounding a preview", () => {
     const longUrl = `https://example.com/${"x".repeat(SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS)}`;
     const content = `[report](${longUrl})\n~~~~\n${longUrl}\n~~~~\ndeploy.`;

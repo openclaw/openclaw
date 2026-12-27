@@ -75,16 +75,17 @@ export function projectSessionDisplayMessage(
       takeAssistantManagedMediaUrlsForDisplay(projectedEntry, role).urls,
     );
   }
-  text = text?.trim();
   if (!text) {
     return null;
   }
   if (role === "user") {
-    text = stripEnvelope(text).trim();
+    const trimmed = text.trimStart();
+    const unwrapped = stripEnvelope(trimmed);
+    if (unwrapped !== trimmed) {
+      text = unwrapped;
+    }
   }
-  if (options.flattenMarkdown) {
-    text = flattenMarkdownToPlainText(text);
-  }
+  text = options.flattenMarkdown ? flattenMarkdownToPlainText(text) : text.trim();
   if (!text) {
     return null;
   }
