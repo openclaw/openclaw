@@ -776,7 +776,8 @@ async function stagePreparedPendingInput(
           return options.prepareMessageAfterIdempotencyCheck!(message);
         };
         const reuse = !owed || recovery !== undefined;
-        const rawContent = message.content;
+        // A hook can change only metadata or edit the message in place.
+        const rawMessage = owed && !reuse ? structuredClone(message) : undefined;
         const prepared =
           existing && reuse
             ? parseSessionPendingInputMessage(existing.message_json)
@@ -789,7 +790,7 @@ async function stagePreparedPendingInput(
           return undefined;
         }
         const approved =
-          owed && !reuse && prepared.content !== rawContent
+          rawMessage && !isDeepStrictEqual(prepared, rawMessage)
             ? { ...prepared, execWritePrepared: true }
             : prepared;
         const messageJson =

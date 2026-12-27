@@ -475,8 +475,10 @@ export async function continueSessionQueuedInputs(
           requester,
           admit: admitRequester,
           options:
-            // Owed results start as strings. Blocks came from a write hook, even before the marker.
-            Array.isArray(message.content) || asOptionalRecord(message)?.execWritePrepared === true
+            // Older rows lack a marker, but raw exec strings never have blocks or an exclusion.
+            Array.isArray(message.content) ||
+            message.excludeFromContext === true ||
+            asOptionalRecord(message)?.execWritePrepared === true
               ? { recoverQueuedInput: row }
               : undefined,
         });

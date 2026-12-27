@@ -7,7 +7,11 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
-import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
+import {
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  findErrorProperty,
+  isFailoverError,
+} from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
@@ -216,15 +220,30 @@ export function enqueueSessionEventForHost(
   let abandoned = false;
   let checkInteraction: (() => Promise<void>) | undefined;
   let senderPolicyChanged = false;
+  let operation: ReplyOperation | undefined;
+  const terminalFailover = () =>
+    operation?.result?.kind === "failed"
+      ? findErrorProperty(operation.result.cause, (candidate) =>
+          isFailoverError(candidate) ? candidate : undefined,
+        )
+      : undefined;
+  const canRetryResult = () => {
+    // Only the final refusal reaches the operation. Never give it a second CLI slot wait.
+    const error = options.execResultStored ? terminalFailover() : undefined;
+    return (
+      !resultRead &&
+      error?.code !== CLI_LIVE_SESSION_LIMIT_ERROR_CODE &&
+      !error?.attempts?.some((attempt) => attempt.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE)
+    );
+  };
   const admissionPolicy = {
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
     canReadmit: (attempt: number) =>
-      !staysOwed && !resultRead && input.configPolicy.canReadmit(attempt),
+      !staysOwed && canRetryResult() && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
-  let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
   let staysOwed = false;
@@ -234,7 +253,7 @@ export function enqueueSessionEventForHost(
       ?.reason;
     staysOwed ||=
       options.execResultStored === true &&
-      !resultRead &&
+      canRetryResult() &&
       !recorder?.isPendingInputConsumed?.() &&
       ((admissionPolicy.changed && !signal.aborted) || isQueueClearedWithoutStop(reason));
     if (staysOwed) {
@@ -470,7 +489,7 @@ export function enqueueSessionEventForHost(
   const inputFailurePolicy = (sourceSignal?: AbortSignal, error?: unknown) =>
     options.source === "exec" &&
     options.execResultStored &&
-    !resultRead &&
+    canRetryResult() &&
     !signal.aborted &&
     !sourceSignal?.aborted &&
     !operation?.abortSignal.aborted &&
@@ -575,12 +594,9 @@ export function enqueueSessionEventForHost(
         status === "failed" &&
         (errorReason === "auth" || errorReason === "auth_permanent") &&
         terminalOutcome.stopReason !== "auth-revoked" &&
-        readmission.failure === undefined &&
-        operation?.result?.kind === "failed"
+        readmission.failure === undefined
       ) {
-        const failover = findErrorProperty(operation.result.cause, (candidate) =>
-          isFailoverError(candidate) ? candidate : undefined,
-        );
+        const failover = terminalFailover();
         if (failover) {
           automationResult = {
             ...automationResult,

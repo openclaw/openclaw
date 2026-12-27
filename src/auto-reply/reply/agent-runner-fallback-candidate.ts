@@ -140,7 +140,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.runAbortSignal?.throwIfAborted();
         turn.replyOperation?.abortSignal.throwIfAborted();
         eventExecution?.assertCurrent?.();
-        onResultRead();
+        // Transport preparation can precede spawn. Input submission signals native work.
+        if (source !== "transport") {
+          onResultRead();
+        }
       }
     : beforeNotice;
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;

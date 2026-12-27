@@ -589,11 +589,18 @@ export async function executeCliProcess(params: {
           : params.stdin
             ? prepareCredentialUse
             : undefined;
-        const managedRun = await withChildProcessOperation("agent.cli", () =>
+        let inputCommit: Promise<void> | undefined;
+        const launch = withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
             prepareTargetSpawn: prepareCredentialUse,
             prepareInput,
             onInputSubmitted: () => {
+              const target = context.executionTarget;
+              if (target.kind === "process" && target.commitSubmittedInput) {
+                inputCommit = target.commitSubmittedInput();
+                target.commitSubmittedInput = undefined;
+                void inputCommit.catch(abortManagedRun);
+              }
               onLaunch?.();
               params.events.signalModelCallStarted();
               params.onPromptSubmitted?.();
@@ -620,6 +627,15 @@ export async function executeCliProcess(params: {
             onStderr: consumeStderr,
           }),
         );
+        let managedRun: Awaited<typeof launch>;
+        try {
+          managedRun = await launch;
+        } finally {
+          // Launch can still reject after submission. Commit before settling either outcome.
+          if (inputCommit) {
+            await inputCommit;
+          }
+        }
         managedRunPid = managedRun.pid;
         stopForParserRefusal = () => {
           processCancelled = true;

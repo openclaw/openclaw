@@ -1,16 +1,22 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { assert, describe, expect, it as test, vi } from "vitest";
 import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-context.js";
+import { runtimeManagedRun } from "../../agents/bash-tools.exec-runtime.test-support.js";
 import { admitModelTurn } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { testing as cliBackends } from "../../agents/cli-backends.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { CLI_LIVE_SESSION_LIMIT_ERROR_CODE } from "../../agents/failover/error.js";
 import { createCausedAbortError } from "../../agents/run-termination.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
-import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { getGlobalHookRunner, resetGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
 import { markGatewayRestartDraining } from "../../process/gateway-work-admission.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import {
   captureCurrentSessionRunInterruptTarget,
@@ -64,6 +70,79 @@ const it = test.extend<{ exec: ExecFixture }>({
 });
 
 describe("before the saved result is read", () => {
+  it.for([
+    { input: "arg", submitted: false },
+    { input: "stdin", submitted: false },
+    { input: "arg", submitted: true },
+  ] as const)(
+    "retries a failed $input CLI only before submission (submitted: $submitted)",
+    async ({ input, submitted }, { exec, onTestFinished }) => {
+      cliBackends.setDepsForTest({
+        resolveRuntimeCliBackends: () => [
+          {
+            id: "wake-cli",
+            pluginId: "test",
+            nativeToolMode: "selectable",
+            toolAvailabilityEnforcement: "execution-args",
+            resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+            config: { command: process.execPath, output: "text", input, sessionMode: "none" },
+          },
+        ],
+      });
+      onTestFinished(cliBackends.resetDepsForTest);
+      const { agents } = exec.config;
+      await configureEventState(exec.state, {
+        agents: { ...agents, defaults: { ...agents?.defaults, model: "wake-cli/test" } },
+      });
+      const pending: string[][] = [];
+      const submissions: string[] = [];
+      using spawn = vi.spyOn(getProcessSupervisor(), "spawn").mockImplementation(async (child) => {
+        assert(child.mode === "child" && child.prepareInput && child.onInputSubmitted);
+        await child.prepareInput();
+        pending.push((await exec.items()).map((item) => item.state));
+        if (!submitted && pending.length === 1) {
+          throw new Error("spawn EAGAIN");
+        }
+        submissions.push(child.input || child.resolveArgs?.().join(" ") || "");
+        child.onInputSubmitted();
+        if (submitted) {
+          throw new Error("CLI exited");
+        }
+        return runtimeManagedRun(child, "Result received.");
+      });
+      await exec.wake(await exec.save());
+      expect(spawn).toHaveBeenCalledTimes(submitted ? 1 : 2);
+      expect(pending).toEqual(submitted ? [["queued"]] : [["queued"], ["queued"]]);
+      expect(submissions).toEqual([expect.stringContaining(result)]);
+      expect(await userContents(exec)).toEqual([result]);
+      expect(await exec.items()).toEqual([]);
+    },
+  );
+
+  it.for(["direct", "fallback"] as const)(
+    "does not start a new turn after the CLI slot wait ends (%s)",
+    async (kind, { exec }) => {
+      model.mockImplementationOnce(async () => {
+        const operation = getSessionControllerOperation(scope.sessionKey);
+        assert.isDefined(operation);
+        const attempt = {
+          provider: "claude-cli",
+          model: "sonnet",
+          reason: "overloaded" as const,
+          code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+        };
+        // The in-turn wait has already finished. Only its terminal cause reaches settlement.
+        const refusal =
+          kind === "direct" ? attempt : { reason: "overloaded" as const, attempts: [attempt] };
+        operation.fail("run_failed", new FailoverError("full", refusal));
+        throw new Error("CLI slot wait ended");
+      });
+      await exec.wake(await exec.save());
+      expect(model).toHaveBeenCalledOnce();
+      expect(await exec.items()).toMatchObject([{ state: "cancelled", endCause: "failed" }]);
+    },
+  );
+
   it.for(["preflight", "sign-in"] as const)(
     "warns once per kind of %s failure",
     async (kind, { exec, onTestFinished }) => {
@@ -354,6 +433,29 @@ const failDuringRestart = () =>
   });
 
 describe("restart recovery", () => {
+  it("keeps an approved context exclusion after restart without the write hook", async ({
+    exec,
+    signal,
+  }) => {
+    const fixture = await recovery(exec);
+    installHook({
+      hookName: "before_message_write",
+      pluginId: "exclude",
+      source: "test",
+      handler: ({ message }: PluginHookBeforeMessageWriteEvent) => ({
+        message: { ...message, excludeFromContext: true },
+      }),
+    });
+    failDuringRestart();
+    await exec.wake(await exec.save("exec:0", result, fixture.source));
+    resetGlobalHookRunner();
+    expect(await restart(fixture, signal)).toBe(1);
+    expect((await exec.events()).map(readTranscriptEventMessage)).toContainEqual(
+      expect.objectContaining({ role: "user", content: result, excludeFromContext: true }),
+    );
+    expect(await exec.items()).toEqual([]);
+  });
+
   it.for([
     { name: "approved string", content: `hook:${result}` },
     { name: "approved text blocks", content: blocks(`hook:${result}`) },
@@ -441,7 +543,7 @@ describe("restart recovery", () => {
     );
   });
 
-  it("recovers v2026.12.21 raw, approved and failed exec rows across two consecutive restarts", async ({
+  it("recovers pre-upgrade SQLite exec rows without write markers across two restarts", async ({
     exec,
     signal,
   }) => {
@@ -456,6 +558,10 @@ describe("restart recovery", () => {
     const approved = blocks("hook:APPROVED_RESULT");
     setStoredContent(exec, "exec:approved", approved, false);
     const db = exec.database();
+    // Pre-upgrade rows had no write marker, even for approved blocks.
+    db.prepare(
+      `UPDATE session_pending_inputs SET message_json = json_remove(message_json, '$.execWritePrepared', '$.excludeFromContext') WHERE session_id = ?`,
+    ).run(sessionId);
     db.prepare(
       `UPDATE session_pending_inputs SET state = 'cancelled', end_cause = 'failed' WHERE idempotency_key = 'exec:failed'`,
     ).run();
