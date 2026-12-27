@@ -1594,9 +1594,11 @@ extension OpenClawChatViewModel {
                                 inputRunIDs: inputRunIDs)
                             let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                             try Task.checkCancellation()
+                            self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
-                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                                consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                             return (payload, incoming)
                         })
                     if result.cancelled { return }
@@ -1607,9 +1609,11 @@ extension OpenClawChatViewModel {
                         inputRunIDs: inputRunIDs)
                     let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
                     try Task.checkCancellation()
+                    self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
-                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
+                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                        consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                 }
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
@@ -1621,6 +1625,12 @@ extension OpenClawChatViewModel {
                         + "error=\(error.localizedDescription)")
             }
         }
+    }
+
+    private func noteGatewayHeldInputs(_ payload: OpenClawChatHistoryPayload, asked: [String]) {
+        let held = payload.heldInputRunIDs.intersection(asked)
+        self.gatewayHeldInputRunIDs.subtract(asked)
+        self.gatewayHeldInputRunIDs.formUnion(held)
     }
 
     func canRefreshInvalidatedHistory(_ request: HistoryRequest) -> Bool {
