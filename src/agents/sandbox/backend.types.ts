@@ -58,6 +58,7 @@ export type RegisteredSandboxBackend = {
   manager?: SandboxBackendManager;
   resolveWorkdir?: SandboxBackendWorkdirResolver;
   capabilities?: {
+    runtimeLifetime?: "command";
     readOnlyResourceMounts?: boolean;
   };
 } & (

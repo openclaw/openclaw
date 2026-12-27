@@ -34,6 +34,7 @@ export function registerMxcPlugin(api: OpenClawPluginApi): void {
 
   const unregister = registerSandboxBackend("mxc", {
     factory: createMxcSandboxBackendFactory(config),
+    capabilities: { runtimeLifetime: "command" },
     manager: mxcSandboxBackendManager,
   });
 

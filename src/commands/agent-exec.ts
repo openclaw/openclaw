@@ -102,6 +102,7 @@ export async function agentExecCommand(
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
+  let sandboxCleanupError: unknown;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -285,7 +286,20 @@ export async function agentExecCommand(
         return invoke();
       }
       const { withAgentExecSandboxBackend } = await import("./agent-exec-sandbox-backend.js");
-      return withAgentExecSandboxBackend({ config: runConfig, workspaceDir: cwd, backend }, invoke);
+      return withAgentExecSandboxBackend(
+        {
+          config: runConfig,
+          workspaceDir: cwd,
+          backend,
+          temporaryState: Boolean(temporaryStateDir),
+          signal: abortSignal,
+          onCleanupError: (error) => {
+            sandboxCleanupError = error;
+            recordAgentCleanupFailure();
+          },
+        },
+        invoke,
+      );
     };
     const runWithPluginInstallRoots = () =>
       pluginInstallContext && pluginInstallRoots
@@ -360,11 +374,12 @@ export async function agentExecCommand(
   }
 
   let cleanupError: unknown =
-    runtimeCleanup.outcome === "uncertain"
+    sandboxCleanupError ??
+    (runtimeCleanup.outcome === "uncertain"
       ? new Error(
           "Agent runtime cleanup did not settle; state ownership retained until this process exits",
         )
-      : undefined;
+      : undefined);
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
@@ -418,7 +433,8 @@ export async function agentExecCommand(
   if (cleanupError) {
     recordAgentCleanupFailure();
     const cleanupFailure = new Error(
-      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
+      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
+        (sandboxCleanupError && temporaryStateDir ? ` Retained state: ${temporaryStateDir}` : ""),
     );
     if (commandResult.envelope.ok) {
       commandResult = resultForEnvelope({
