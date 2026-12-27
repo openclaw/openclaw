@@ -3,10 +3,7 @@ import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 
 const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "SingletonSocket"]);
 const VOLATILE_DIRECTORY_RULES = [
-  [
-    ["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures", "tmp/pg"],
-    undefined,
-  ],
+  [["sandbox/skills-workspaces", "cache/control-ui-assets", "tmp/plugin-captures"], undefined],
   [
     ["sessions", "cron/runs", "logs"],
     [".jsonl", ".log"],
@@ -69,13 +66,6 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
       continue;
     }
     const stateDirPosix = normalizePosix(stateDir);
-    // Win32 realpath preserves an existing TMP/PG spelling on the state volume.
-    if (path.win32.isAbsolute(stateDir) && path.win32.parse(stateDir).root.length > 1) {
-      const relative = path.win32.relative(stateDir, absolutePath);
-      if (/^tmp\\pg(?:\\|$)/iu.test(relative)) {
-        return true;
-      }
-    }
 
     if (
       isUnder(filePosix, stateDirPosix) &&

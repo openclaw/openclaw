@@ -44,7 +44,10 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
     const [abandonedInstalls, ...candidates] = await Promise.all([
       findAbandonedInstalls(),
       hasRetainedManagedNpmInstallCandidates(),
-      hasPluginNativeCaptureCleanupCandidates(stateDir),
+      hasPluginNativeCaptureCleanupCandidates(stateDir).catch((error: unknown) => {
+        params.log.warn(`failed to inspect retired plugin captures: ${String(error)}`);
+        return false;
+      }),
     ]);
     assertCurrent();
     if (abandonedInstalls.length === 0 && !candidates.some(Boolean)) {

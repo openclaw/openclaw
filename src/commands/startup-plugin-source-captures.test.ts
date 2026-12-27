@@ -87,6 +87,32 @@ beforeEach(async () => {
 
 afterEach(restoreMocksAndEnvs);
 
+it("admits the owned compact root when the ordinary capture directory is redirected", async () => {
+  const roots = placement.managedPluginCaptureRoots;
+  vi.spyOn(placement, "managedPluginCaptureRoots").mockImplementation((state) =>
+    roots(state, "win32"),
+  );
+  const compact = placement.createPluginGenerationParent(stateDir);
+  const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
+  const separate = temp.make("startup-capture-redirected-");
+  await fs.rmdir(ordinary);
+  await fs.symlink(separate, ordinary, "junction");
+  await fs.writeFile(path.join(separate, "kept"), "independent state");
+  const { withDoctorSqliteMaintenanceLock } = await vi.importActual<
+    typeof import("./doctor-sqlite-maintenance-lock.js")
+  >("./doctor-sqlite-maintenance-lock.js");
+  mocks.maintenance.mockImplementation(withDoctorSqliteMaintenanceLock);
+  await cleanupStartupPluginSourceCaptures();
+  expect(mocks.warning).toHaveBeenCalledWith(
+    expect.stringContaining("symbolic-link path component"),
+  );
+  expect(mocks.prune).toHaveBeenCalledWith(stateDir, expect.any(Function), expect.anything(), {
+    startup: true,
+    stateRoots: [compact],
+  });
+  expect(await fs.readFile(path.join(separate, "kept"), "utf8")).toBe("independent state");
+});
+
 it("covers the readable generation root when ordinary capture discovery is denied", async () => {
   const roots = placement.managedPluginCaptureRoots;
   vi.spyOn(placement, "managedPluginCaptureRoots").mockImplementation((state) =>

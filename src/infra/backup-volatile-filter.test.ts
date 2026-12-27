@@ -19,8 +19,6 @@ it.each([
   [`${stateDir}/cache/control-ui-assets/generation/assets/app.js`, true],
   [`${stateDir}/tmp/plugin-captures/instance/captures/source.js`, true],
   [`${stateDir}/tmp/plugin-captures-saved/source.js`, false],
-  [`${stateDir}/tmp/pg/instance/captures/source.js`, true],
-  [`${stateDir}/tmp/pg-saved/source.js`, false],
   [`${stateDir}/sessions/s-abc/meta.json`, false],
   [`${stateDir}/browser/openclaw/user-data/Preferences`, false],
   [`${stateDir}/browser/openclaw/user-data/nested/SingletonSocket`, false],
@@ -42,9 +40,6 @@ it("normalizes parent traversal before matching volatile directories", () => {
 
 it("normalizes Windows-style separators before anchor checks", () => {
   const winStateDir = "C:\\openclaw\\state";
-  expectVolatile("TMP\\Pg\\capture", true, winStateDir);
-  expectVolatile("TMP\\PG-saved\\capture", false, winStateDir);
-  expectVolatile("TMP/PG/capture", false, "/state");
   expectVolatile("sessions\\s-abc\\transcript.jsonl", true, winStateDir);
   expectVolatile("sessions\\..\\config.jsonl", false, winStateDir);
 });

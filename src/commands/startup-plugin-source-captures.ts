@@ -45,7 +45,11 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
       return;
     }
     const [
-      { withDoctorSqliteMaintenanceLock, DoctorSqliteMaintenanceLockUnavailableError },
+      {
+        assertDoctorSqliteMaintenancePathsNotAliased,
+        withDoctorSqliteMaintenanceLock,
+        DoctorSqliteMaintenanceLockUnavailableError,
+      },
       { pruneUnreferencedPluginNativeCaptures },
       { isGatewayLifecycleContentionError },
     ] = await Promise.all([
@@ -53,15 +57,32 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
       import("../plugins/plugin-source-capture-report.js"),
       import("../infra/gateway-lock.js"),
     ]);
+    // A redirected legacy root can coexist with an owned compact generation.
+    // Select each independently, then revalidate the selection under the lock.
+    const ownedDirectories = directories.filter((directory) => {
+      try {
+        assertDoctorSqliteMaintenancePathsNotAliased(
+          "plugin source cleanup",
+          [directory],
+          [stateDir],
+        );
+        return true;
+      } catch (error) {
+        process.emitWarning(
+          `Plugin source capture startup cleanup deferred for ${directory}: ${String(error)}`,
+        );
+        return false;
+      }
+    });
     const result = await withDoctorSqliteMaintenanceLock({
       env,
       operation: "plugin source cleanup",
-      protectedPaths: directories,
+      protectedPaths: ownedDirectories,
       run: (authority) =>
         pruneUnreferencedPluginNativeCaptures(stateDir, () => authority.assertCurrent(), env, {
           startup: true,
           // Prune only state roots covered by this invocation's maintenance lock.
-          stateRoots: directories,
+          stateRoots: ownedDirectories,
         }),
     }).catch((error: unknown) => {
       if (

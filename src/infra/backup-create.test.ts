@@ -618,6 +618,7 @@ describe("createBackupArchive", () => {
             [
               ["regenerable", "state", "generated"],
               ["include", "state", "generated/protected"],
+              ["include", "state", "tmp/pg/vendor-state"],
               ["regenerable", "state", "state/openclaw.sqlite"],
               ["regenerable", "agent", "openclaw-agent.sqlite"],
               ["regenerable", "agent", "codex-home/tmp/arg0"],
@@ -630,6 +631,8 @@ describe("createBackupArchive", () => {
         await fs.writeFile(path.join(root, "unsafe.sqlite"), "not sqlite\n", "utf8");
         await fs.writeFile(path.join(root, "protected", "keep.txt"), "keep\n", "utf8");
       }
+      await state.writeText("tmp/pg/vendor-state/payload.txt", "durable plugin state");
+      await state.writeText(`tmp/pg/${"1".repeat(25)}/captures/generated.js`, "disposable capture");
       for (const dirname of ["tmp/arg0-data", ".tmp-data"]) {
         await fs.writeFile(
           path.join(agentDir, "codex-home", dirname, "keep.txt"),
@@ -663,6 +666,7 @@ describe("createBackupArchive", () => {
       for (const suffix of [
         "/state/state/openclaw.sqlite",
         "/state/generated/protected/keep.txt",
+        "/state/tmp/pg/vendor-state/payload.txt",
         "/external-agent/openclaw-agent.sqlite",
         "/external-agent/codex-home/tmp/arg0/protected/keep.txt",
         "/external-agent/codex-home/tmp/arg0-data/keep.txt",
@@ -671,6 +675,7 @@ describe("createBackupArchive", () => {
         expectArchivePath(entries, suffix, true);
       }
       expectArchivePath(entries, "/unsafe.sqlite", false);
+      expectArchivePath(entries, "/captures/generated.js", false);
       expectArchivePath(entries, "/unsafe-link", false);
       expect(result.skipped).toContainEqual(
         expect.objectContaining({ sourcePath: excludedAgentRoot, reason: "regenerable" }),
