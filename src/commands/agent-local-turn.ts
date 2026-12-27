@@ -206,12 +206,12 @@ export async function runLocalAgentCliTurn(
           return snapshot ? projectAgentJobObservation(snapshot) : undefined;
         },
       });
+      if (outcome === "completed" && !follower.stoppedEarly && spawned) {
+        const { waitForGatewayRootWorkIdle } = await import("../process/gateway-work-admission.js");
+        await waitForGatewayRootWorkIdle({ signal: stop });
+      }
     } finally {
       await waitScope.drain();
-    }
-    if (outcome === "completed" && !follower.stoppedEarly && spawned) {
-      const { waitForGatewayRootWorkIdle } = await import("../process/gateway-work-admission.js");
-      await waitForGatewayRootWorkIdle({ signal: stop });
     }
     await stopRunWork();
     if (followed || (opts.json && stopped.length > 0)) {
