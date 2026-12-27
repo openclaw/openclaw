@@ -1135,6 +1135,22 @@ it.each([
   expect(starts.slice(2)).toEqual(["join", "send", "leave"]);
 });
 
+it("orders backend observer release behind registration", async () => {
+  const { dispatcher } = createDispatchTestHarness();
+  const client = createOperatorWsClient();
+  const observer = (id: string) =>
+    dispatcher.dispatch(requestFrame(id, `sessions.messages.${id}`, { key }), client);
+  const gate = createEnteredGate();
+  handle.mockReset().mockImplementationOnce(gate.hold);
+  const join = observer("subscribe");
+  await gate.waitForEntry(join, "subscription did not start");
+  const leave = observer("unsubscribe");
+  await dispatcher.dispatch(requestFrame("ping", "health"), client);
+  gate.release();
+  await Promise.all([join, leave]);
+  expect(handle.mock.calls.map(([o]) => o.req.id)).toEqual(["subscribe", "ping", "unsubscribe"]);
+});
+
 it.each([
   ["subscribe", "unsubscribe", bareGlobal, qualifiedObserver, "panel"],
   ["unsubscribe", "subscribe", qualifiedObserver, bareGlobal, "panel"],

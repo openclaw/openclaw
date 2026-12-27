@@ -215,6 +215,7 @@ export class GatewayClient {
   private connectionStoredToken?: DeviceAuthTokenObservation & { generation: number };
   private transportValidated = false;
   private suppressedTransientPreHelloCleanCloses = 0;
+  private orderedObservers = false;
 
   constructor(opts: GatewayClientOptions) {
     this.deps = resolveHostDeps(opts.hostDeps);
@@ -522,6 +523,9 @@ export class GatewayClient {
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
       onHello: (hello) => {
+        this.orderedObservers =
+          hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER) ===
+          true;
         this.opts.onHelloOk?.(hello);
       },
       onConnectFailure: (error, context) => {
@@ -548,6 +552,7 @@ export class GatewayClient {
       },
       resolveClose: (context) => this.resolveClose(context),
       onClose: (context, decision) => {
+        this.orderedObservers = false;
         clearInterval(this.tickTimer ?? undefined);
         this.tickTimer = null;
         if (decision.notify) {
@@ -599,6 +604,10 @@ export class GatewayClient {
 
   get connected(): boolean {
     return !this.stopped && this.protocol.connected;
+  }
+
+  get orderedSessionMessages() {
+    return this.connected && this.orderedObservers;
   }
 
   getConnectionMetadata(): GatewayClientConnectionMetadata {
