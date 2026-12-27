@@ -445,6 +445,8 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
+            retryingExecResult:
+              item.attemptId !== undefined || item.options?.recoverQueuedInput !== undefined,
             suppressErrorDelivery: item.messageAttempted,
             suppressErrorNotice: item.noticeShown,
             contextKey: owed.id,

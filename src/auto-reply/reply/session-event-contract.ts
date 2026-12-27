@@ -139,6 +139,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
+  retryingExecResult?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;
@@ -262,6 +263,7 @@ export type SessionEventExecution = {
   onStarted: (runId: string) => void;
   onNativeWorkStarted?: () => void;
   resultUnread?: () => boolean;
+  readonly reportResultFailure?: boolean;
   suppressErrorNotice?: true;
   onTerminalEvent?: (event: Omit<AgentEventPayload, "seq" | "ts">) => void;
   onTerminal: (

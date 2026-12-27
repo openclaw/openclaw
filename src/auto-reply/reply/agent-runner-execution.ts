@@ -655,7 +655,7 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
-          ...(params.followupRun.run.internalEventExecution?.resultUnread
+          ...(params.followupRun.run.internalEventExecution?.reportResultFailure
             ? { terminalReplyExpectation: "required" as const }
             : {}),
           replyOperation: params.replyOperation,

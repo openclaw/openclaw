@@ -188,7 +188,7 @@ export async function handleAgentExecutionError(params: {
         ? payload.text
         : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
       inputProvenance: run.inputProvenance,
-      replyExpectation: run.internalEventExecution?.resultUnread
+      replyExpectation: run.internalEventExecution?.reportResultFailure
         ? "required"
         : currentExpectation(),
       isGenericRunnerFailure,

@@ -981,6 +981,10 @@ export function enqueueSessionEventForHost(
             : {}),
           onStarted,
           resultUnread,
+          get reportResultFailure() {
+            // Recovery errors stay visible; ordinary exec turns keep their usual policy.
+            return options.retryingExecResult === true || resultUnread?.() === true;
+          },
           suppressErrorNotice: options.suppressErrorNotice,
           onNativeWorkStarted: () => {
             nativeWorkStarted = true;
