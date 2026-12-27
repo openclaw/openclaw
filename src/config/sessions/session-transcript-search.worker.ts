@@ -448,14 +448,15 @@ function* readSessionTranscriptSearch(
         "session_transcript_fts.role",
         "session_transcript_fts.timestamp",
       ])
-      .$if(useFts || postgres || recent, (builder) => {
-        const sorted = builder.orderBy(order).orderBy(fullText.identity(textIndex));
-        return shared
-          ? sorted
-              .orderBy((eb) => eb("window.session_id", "=", eb.ref("mapped.session_id")), "desc")
-              .orderBy("window.session_id")
-          : sorted;
-      });
+      .$if(useFts || postgres || recent, (builder) =>
+        builder.orderBy(order).orderBy(fullText.identity(textIndex)),
+      )
+      .$if(shared, (builder) =>
+        builder
+          .orderBy("mapped.id")
+          .orderBy((eb) => eb("window.session_id", "=", eb.ref("mapped.session_id")), "desc")
+          .orderBy("window.session_id"),
+      );
     const nativeSnippet = (markers?: { start: string; end: string; omission?: string }) =>
       fullText.snippet(
         textIndex,

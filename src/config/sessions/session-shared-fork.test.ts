@@ -58,7 +58,8 @@ async function fixture(format: "v1" | "v2" = "v2", textRepeats = 800) {
         content: [
           {
             type: "text",
-            text: `unique marker ${i} ` + "synthetic large event ".repeat(textRepeats),
+            text:
+              `unique marker ${i} 项目评审会议排期 ` + "synthetic large event ".repeat(textRepeats),
           },
         ],
         ...(i % 2 ? { stopReason: "stop" } : {}),
@@ -183,6 +184,19 @@ it("prepares a bounded same-store V2 fork without inherited event bodies and pub
     ),
   );
   expect(page.hits).toEqual(grouped.hits.slice(0, 3));
+  const substring = await withoutHostSql(() =>
+    searchSessionTranscripts(
+      { ...parent, sessionId: undefined, query: "会议", limit: 3 },
+      undefined,
+      async (keys) => keys.map(() => true),
+    ),
+  );
+  expect(substring.hits.map((hit) => [hit.sessionId, hit.otherForks])).toEqual(
+    Array.from({ length: 3 }, () => [
+      parent.sessionId,
+      [{ sessionKey: child.sessionKey, sessionId: child.sessionId }],
+    ]),
+  );
   expect(await loadSessionTranscriptEvents(parent)).toEqual(events);
   expect((await loadSessionTranscriptEvents(child)).slice(1)).toEqual(events.slice(1));
   expect(loadSessionEntry(child)).toMatchObject({ sessionId: child.sessionId });
