@@ -558,7 +558,6 @@ export class CodexSandboxExecSession {
 
   private async listAdmittedDirectoryEntries(
     filePath: string,
-    fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
     expectedPolicyPath: string,
   ): Promise<DirectoryEntry[]> {
     const readDirectory = this.execServer.fsBridge.readDirectory?.bind(this.execServer.fsBridge);
@@ -679,7 +678,6 @@ export class CodexSandboxExecSession {
         readPolicy.expectedPolicyPath !== undefined
           ? await this.listAdmittedDirectoryEntries(
               params.sourcePath,
-              params.fsSandboxPolicy,
               readPolicy.expectedPolicyPath,
             )
           : await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
