@@ -33,7 +33,7 @@ import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
-import { resolveMemorySearchConfig } from "../../agents/memory-search.js";
+import { resolveMemorySearchEmbeddingSelection } from "../../agents/memory-search.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -64,6 +64,7 @@ import {
 import { type SecretRefResolveCache, resolveSecretRefString } from "../../secrets/resolve.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
+import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
 import {
@@ -670,35 +671,125 @@ export async function buildProbeTargets(params: {
   return { targets, results };
 }
 
-async function createEmbeddingCheck(params: {
+type MemoryEmbeddingSelection = ReturnType<typeof resolveMemorySearchEmbeddingSelection>;
+
+function isMemoryEmbeddingModel(
+  cfg: OpenClawConfig,
+  selection: MemoryEmbeddingSelection,
+  model: { provider: string; model: string },
+): boolean {
+  const configured = selection.model?.trim();
+  if (
+    !configured ||
+    normalizeProviderId(selection.provider) !== model.provider ||
+    !resolveMergedModelProviderEntry(cfg, model.provider)
+  ) {
+    return false;
+  }
+  const slash = configured.indexOf("/");
+  return (
+    configured === model.model ||
+    (slash > 0 &&
+      normalizeProviderId(configured.slice(0, slash)) === model.provider &&
+      configured.slice(slash + 1) === model.model)
+  );
+}
+
+async function resolveEmbeddingProbeConfig(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  target: AuthProbeTarget;
+}): Promise<OpenClawConfig | undefined> {
+  const { cfg, target } = params;
+  if (!target.profileId || target.boundValue || target.useRuntimeAuth) {
+    return createProbeConfig(cfg, target);
+  }
+  const entry = resolveMergedModelProviderEntry(cfg, target.provider);
+  if (!entry) {
+    return undefined;
+  }
+  const store = await ensureAuthProfileStoreAsync(params.agentDir, {
+    externalCli: externalCliDiscoveryScoped({
+      config: cfg,
+      allowKeychainPrompt: false,
+      providerIds: [target.provider],
+      profileIds: [target.profileId],
+    }),
+  });
+  const binding = await resolveProviderEntryApiKeyBinding({
+    cfg: {
+      ...cfg,
+      models: {
+        ...cfg.models,
+        providers: {
+          ...cfg.models?.providers,
+          [entry.providerKey]: { ...entry.providerConfig, apiKey: target.profileId },
+        },
+      },
+    },
+    provider: target.provider,
+    store,
+    agentDir: params.agentDir,
+  });
+  if (binding.kind !== "profile-resolved" || !binding.auth.apiKey) {
+    return undefined;
+  }
+  return createProbeConfig(cfg, {
+    ...target,
+    mode: binding.auth.mode,
+    boundValue: binding.auth.apiKey,
+  });
+}
+
+async function runEmbeddingCheck(params: {
   config: OpenClawConfig;
   agentDir: string;
   model: { provider: string; model: string };
-  outputDimensionality?: number;
+  selection: MemoryEmbeddingSelection;
   timeoutMs: number;
   abortSignal?: AbortSignal;
+  onRequestComplete: (durationMs: number) => void;
 }): Promise<number[][]> {
-  const { createEmbeddingProvider } =
-    await import("../../plugin-sdk/memory-core-bundled-runtime.js");
-  const created = await createEmbeddingProvider({
-    config: params.config,
-    agentDir: params.agentDir,
-    provider: params.model.provider,
-    model: params.model.model,
-    fallback: "none",
-    outputDimensionality: params.outputDimensionality,
-  });
-  if (!created.provider) {
-    throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
-  }
-  const timeout = AbortSignal.timeout(params.timeoutMs);
+  const timeout = new AbortController();
+  const signal = params.abortSignal
+    ? AbortSignal.any([params.abortSignal, timeout.signal])
+    : timeout.signal;
+  const cancelDeadline = scheduleAbsoluteDeadline(
+    performance.now() + params.timeoutMs,
+    () => timeout.abort(new DOMException("The embeddings check timed out.", "TimeoutError")),
+    () => performance.now(),
+  );
   try {
-    return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
-      inputType: "query",
-      signal: params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout,
+    const { createEmbeddingProvider } =
+      await import("../../plugin-sdk/memory-core-bundled-runtime.js");
+    const created = await createEmbeddingProvider({
+      config: params.config,
+      agentDir: params.agentDir,
+      provider: params.model.provider,
+      model: params.model.model,
+      fallback: "none",
+      inputType: params.selection.inputType,
+      queryInputType: params.selection.queryInputType,
+      documentInputType: params.selection.documentInputType,
+      outputDimensionality: params.selection.outputDimensionality,
     });
+    if (!created.provider) {
+      throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
+    }
+    try {
+      signal.throwIfAborted();
+      const startedAt = performance.now();
+      const embeddings = await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+        inputType: "query",
+        signal,
+      });
+      params.onRequestComplete(performance.now() - startedAt);
+      return embeddings;
+    } finally {
+      await Promise.resolve(created.provider.close?.()).catch(() => {});
+    }
   } finally {
-    await Promise.resolve(created.provider.close?.()).catch(() => {});
+    cancelDeadline();
   }
 }
 
@@ -767,13 +858,7 @@ export async function runAuthProbes(
         await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
       }
 
-      const memorySearch = resolveMemorySearchConfig(cfg, agentId);
-      const chatModels = buildProbeCandidateMap(params.modelCandidates);
-      const isEmbeddingModel = (model: { provider: string; model: string }) =>
-        Boolean(memorySearch?.model) &&
-        normalizeProviderId(memorySearch?.provider ?? "") === model.provider &&
-        memorySearch?.model === model.model &&
-        chatModels.get(model.provider) !== model.model;
+      const memoryEmbedding = resolveMemorySearchEmbeddingSelection(cfg, agentId);
 
       await fs.mkdir(workspaceDir, { recursive: true });
 
@@ -848,21 +933,38 @@ export async function runAuthProbes(
                   throw new Error("Could not prepare isolated auth check profile");
                 }
               }
-              if (isEmbeddingModel(model)) {
-                const checkStartedAt = monotonicNow();
+              if (isMemoryEmbeddingModel(cfg, memoryEmbedding, model)) {
+                const embeddingAgentDir = isolatedAgentDir ?? agentDir;
+                const embeddingConfig = await resolveEmbeddingProbeConfig({
+                  cfg,
+                  agentDir: embeddingAgentDir,
+                  target,
+                });
+                if (!embeddingConfig) {
+                  return buildProbeResult(target, {
+                    status: "unknown",
+                    reasonCode: "ineligible_profile",
+                    error: "This saved credential could not be used for an embeddings check.",
+                  });
+                }
                 const embedding = await work.run(() =>
-                  createEmbeddingCheck({
-                    config: probeConfig,
-                    agentDir: isolatedAgentDir ?? agentDir,
+                  runEmbeddingCheck({
+                    config: embeddingConfig,
+                    agentDir: embeddingAgentDir,
                     model,
-                    outputDimensionality: memorySearch?.outputDimensionality,
+                    selection: memoryEmbedding,
                     timeoutMs,
                     abortSignal: probeAbortSignal,
+                    onRequestComplete: (durationMs) => {
+                      latencyMs = Math.round(durationMs);
+                    },
                   }),
                 );
-                latencyMs = Math.round(monotonicNow() - checkStartedAt);
                 if (!embedding[0]?.length) {
-                  return buildResult("format", "The provider returned no embedding.");
+                  return buildResult(
+                    "format",
+                    "The provider returned no embedding. Check that the Memory Search model is an embedding model, then retry.",
+                  );
                 }
               } else {
                 const { runIsolatedCompletion } =

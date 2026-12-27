@@ -9,6 +9,8 @@ import { IsolatedCompletionError } from "../../agents/isolated-completion-error.
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
+import { runtimeMemorySecretOwnerId } from "../../secrets/runtime-memory-secret-owner.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 type ProbeModule = typeof import("./list.probe.js");
@@ -106,11 +108,16 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-it("checks the memory embedding model with an embeddings request instead of chat", async () => {
+it("checks the memory embedding model with an embeddings request bound to the selected credential", async () => {
   const requests: string[] = [];
   const server = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization ?? "no-auth"}`);
     req.resume();
+    if (req.headers.authorization !== "Bearer synthetic-embedding-key") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "invalid api key" } }));
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
   });
@@ -118,42 +125,81 @@ it("checks the memory embedding model with an embeddings request instead of chat
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address !== "string");
-  try {
-    const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          embedding: {
-            baseUrl: `http://127.0.0.1:${address.port}/v1`,
-            api: "openai-completions",
-            apiKey: "synthetic-embedding-key",
-            models: [modelDefinition("bge-m3")],
-          },
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "embedding:saved": { type: "api_key", provider: "embedding", key: "stale-embedding-key" },
+    },
+  });
+  const embeddingCall = "POST /v1/embeddings";
+  const cfg = (memoryModel: string): OpenClawConfig => ({
+    models: {
+      providers: {
+        embedding: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          api: "openai-completions",
+          apiKey: "synthetic-embedding-key",
+          models: [modelDefinition("bge-m3")],
         },
       },
-      memory: { search: { provider: "embedding", model: "bge-m3" } },
-    };
-    const check = async (modelCandidates: string[]) =>
-      (
-        await probe.runAuthProbes({
-          ...probeInput(cfg, { provider: "embedding", includeDirectKeys: true }),
-          providers: ["embedding"],
-          modelCandidates,
-        })
-      ).results;
-
-    expect(await check(["openai/gpt-5.5"])).toMatchObject([
-      { model: "embedding/bge-m3", status: "ok" },
+    },
+    memory: { search: { provider: "embedding", model: memoryModel } },
+  });
+  const check = async (
+    probeConfig: OpenClawConfig,
+    options: Partial<ProbeParams["options"]>,
+    modelCandidates = ["openai/gpt-5.5"],
+  ) =>
+    (
+      await probe.runAuthProbes({
+        ...probeInput(probeConfig, { provider: "embedding", ...options }),
+        providers: ["embedding"],
+        modelCandidates,
+      })
+    ).results;
+  try {
+    const expected = [
+      { profileId: "embedding:saved", model: "embedding/bge-m3", status: "auth" },
+      { source: "models.json", model: "embedding/bge-m3", status: "ok" },
+    ];
+    expect(await check(cfg("bge-m3"), { includeDirectKeys: true })).toMatchObject(expected);
+    expect(
+      await check(cfg("embedding/bge-m3"), { includeDirectKeys: true }, ["embedding/bge-m3"]),
+    ).toMatchObject(expected);
+    expect(requests.toSorted()).toEqual([
+      `${embeddingCall} Bearer stale-embedding-key`,
+      `${embeddingCall} Bearer stale-embedding-key`,
+      `${embeddingCall} Bearer synthetic-embedding-key`,
+      `${embeddingCall} Bearer synthetic-embedding-key`,
     ]);
-    expect(requests).toEqual(["POST /v1/embeddings"]);
     expect(mocks.runner).not.toHaveBeenCalled();
-
-    expect(await check(["embedding/bge-m3"])).toMatchObject([
-      { model: "embedding/bge-m3", status: "ok" },
-    ]);
-    expect(requests).toHaveLength(1);
-    expect(mocks.runner).toHaveBeenCalledOnce();
   } finally {
     server.close();
+  }
+});
+
+it("keeps chat checks working while the agent's Memory secret is unavailable", async () => {
+  setActiveDegradedSecretOwners([
+    {
+      ownerKind: "capability",
+      ownerId: runtimeMemorySecretOwnerId("main"),
+      state: "unavailable",
+      paths: ["memory.search.remote.apiKey"],
+      refKeys: ["env:default:MISSING_MEMORY_KEY"],
+      reason: "secret reference was not found",
+    },
+  ]);
+  try {
+    const report = await probe.runAuthProbes(
+      probeInput(
+        { memory: { search: { provider: "embedding", model: "bge-m3" } } },
+        { profileIds: ["openai:profile"] },
+      ),
+    );
+    expect(report.results).toMatchObject([{ model: "openai/gpt-5.5", status: "ok" }]);
+    expect(mocks.runner).toHaveBeenCalledOnce();
+  } finally {
+    setActiveDegradedSecretOwners([]);
   }
 });
 

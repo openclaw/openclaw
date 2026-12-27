@@ -188,6 +188,27 @@ export function resolveMemorySearchIndexConfig(cfg: OpenClawConfig, agentId: str
   };
 }
 
+export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agentId: string) {
+  const defaults = cfg.memory?.search;
+  const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
+  const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
+  const providerDefaults = isSameMemorySearchProvider(provider, defaults?.provider)
+    ? defaults
+    : undefined;
+  return {
+    provider,
+    model: overrides?.model ?? providerDefaults?.model,
+    inputType: overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined,
+    queryInputType:
+      overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined,
+    documentInputType:
+      overrides?.documentInputType?.trim() ||
+      providerDefaults?.documentInputType?.trim() ||
+      undefined,
+    outputDimensionality: overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality,
+  };
+}
+
 function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   const indexConfig = resolveMemorySearchIndexConfig(cfg, agentId);
   if (!indexConfig) {
@@ -195,7 +216,8 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
   }
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const provider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
+  const selection = resolveMemorySearchEmbeddingSelection(cfg, agentId);
+  const provider = selection.provider;
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
   const sameProvider = isSameMemorySearchProvider(provider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
@@ -232,17 +254,8 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
         },
       }
     : undefined;
-  const inputType =
-    overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
-  const queryInputType =
-    overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined;
-  const documentInputType =
-    overrides?.documentInputType?.trim() ||
-    providerDefaults?.documentInputType?.trim() ||
-    undefined;
-  const outputDimensionality =
-    overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
-  const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
+  const { inputType, queryInputType, documentInputType, outputDimensionality } = selection;
+  const model = selection.model ?? primaryAdapter?.defaultModel ?? "";
   const configuredMultimodal = indexConfig.multimodal;
   const configuredMediaActive = isMemoryMultimodalEnabled(configuredMultimodal);
   const supportedMedia =
