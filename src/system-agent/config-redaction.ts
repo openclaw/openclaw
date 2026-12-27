@@ -36,6 +36,7 @@ import {
 } from "../config/types.secrets.js";
 import { ChannelsSchema } from "../config/zod-schema.channels-config.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { normalizePluginId } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
@@ -125,31 +126,27 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
   };
   return baseConfigRedactionMetadata;
 }
+
+type RedactionSchemaFacts = Omit<SystemAgentConfigRedactionMetadata, "isSecretTargetPath">;
+
 const metadataConfigRedaction = new WeakMap<
   PluginMetadataSnapshot,
-  WeakMap<object, SystemAgentConfigRedactionMetadata>
+  {
+    byConfig: WeakMap<object, SystemAgentConfigRedactionMetadata>;
+    bySelection: LruCache<RedactionSchemaFacts>;
+  }
 >();
 
-function resolveMetadataConfigRedaction(
+function buildRedactionSchemaFacts(
   snapshot: PluginMetadataSnapshot,
-  config?: OpenClawConfig,
-): SystemAgentConfigRedactionMetadata {
-  const byConfig =
-    metadataConfigRedaction.get(snapshot) ??
-    new WeakMap<object, SystemAgentConfigRedactionMetadata>();
-  const cached = byConfig.get(config ?? snapshot);
-  if (cached) {
-    return cached;
-  }
+  selection: ReadonlySet<string> | undefined,
+): RedactionSchemaFacts {
   const plugins = collectPluginSchemaMetadataCore(snapshot.manifestRegistry);
-  const channels = collectChannelSchemaMetadataCore(
-    snapshot.manifestRegistry,
-    config ? resolveChannelSchemaSelection(snapshot.manifestRegistry, config) : undefined,
-  );
+  const channels = collectChannelSchemaMetadataCore(snapshot.manifestRegistry, selection);
   const schema = buildConfigSchemaCore({ plugins, channels });
   const uiHints = schema.uiHints;
   const resolveManifestPluginId = createPluginManifestIdNormalizer(snapshot.manifestRegistry);
-  const metadata = {
+  return {
     schema,
     uiHints,
     sensitiveHintPaths: collectUiHintPaths(
@@ -168,10 +165,6 @@ function resolveMetadataConfigRedaction(
         })),
       ),
     ],
-    isSecretTargetPath: createConfigSecretTargetPathMatcher({
-      config,
-      manifestRegistry: snapshot.manifestRegistry,
-    }),
     resolvePluginId: (id: string) => resolveManifestPluginId(normalizePluginId(id)),
     pluginIds: new Set(
       plugins
@@ -185,8 +178,36 @@ function resolveMetadataConfigRedaction(
         .map((channel) => channel.id),
     ]),
   };
-  byConfig.set(config ?? snapshot, metadata);
-  metadataConfigRedaction.set(snapshot, byConfig);
+}
+
+function resolveMetadataConfigRedaction(
+  snapshot: PluginMetadataSnapshot,
+  config?: OpenClawConfig,
+): SystemAgentConfigRedactionMetadata {
+  let cache = metadataConfigRedaction.get(snapshot);
+  if (!cache) {
+    cache = { byConfig: new WeakMap(), bySelection: new LruCache(2) };
+    metadataConfigRedaction.set(snapshot, cache);
+  }
+  const cached = cache.byConfig.get(config ?? snapshot);
+  if (cached) {
+    return cached;
+  }
+  const selection = config && resolveChannelSchemaSelection(snapshot.manifestRegistry, config);
+  const key = JSON.stringify([...(selection ?? [])]);
+  let facts = cache.bySelection.get(key);
+  if (!facts) {
+    facts = buildRedactionSchemaFacts(snapshot, selection);
+    cache.bySelection.set(key, facts);
+  }
+  const metadata = {
+    ...facts,
+    isSecretTargetPath: createConfigSecretTargetPathMatcher({
+      config,
+      manifestRegistry: snapshot.manifestRegistry,
+    }),
+  };
+  cache.byConfig.set(config ?? snapshot, metadata);
   return metadata;
 }
 

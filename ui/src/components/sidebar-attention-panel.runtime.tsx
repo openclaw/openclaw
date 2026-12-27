@@ -9,7 +9,6 @@ import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
@@ -22,6 +21,10 @@ import {
   sharedSessionsRevision,
 } from "../lib/reactive/shared-application-projections.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../lib/sessions/route-navigation.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";
@@ -42,6 +45,7 @@ import {
 } from "./sidebar-attention-focus.ts";
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
+import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
 import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
@@ -117,48 +121,66 @@ export async function openSidebarAttentionItem(
     }
     return;
   }
-  const hello = context.gateway.snapshot.hello;
   try {
+    if (item.action.kind === "gatewayHealth") {
+      const { hello, client } = context.gateway.snapshot;
+      const currentAlert = () => {
+        const snapshot = context.gateway.snapshot;
+        if (
+          !isCurrent() ||
+          snapshot.hello !== hello ||
+          snapshot.client !== client ||
+          !canOpenGatewayHealthChat(snapshot)
+        ) {
+          return undefined;
+        }
+        const alert = context.sidebarAttention.entries.find(
+          (entry) =>
+            entry.type === "attention" &&
+            entry.kind === item.kind &&
+            entry.signature === item.signature,
+        );
+        return alert?.type === "attention" && alert.action.kind === "gatewayHealth"
+          ? { label: alert.label, facts: alert.action.facts }
+          : undefined;
+      };
+      if (!currentAlert()) {
+        return;
+      }
+      const agentId = resolveSessionNavigationAgentId(context);
+      const created = await context.sessions.createResult(
+        { agentId },
+        { reconciliation: "background" },
+      );
+      const alert = currentAlert();
+      if (!created || !alert) {
+        return;
+      }
+      const draft = t(
+        item.action.repair
+          ? "attention.gatewayHealth.repairQuestion"
+          : "attention.gatewayHealth.investigateQuestion",
+        { alert: alert.label, facts: alert.facts.join("\n") },
+      );
+      const { options } = sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey: created.key,
+        agentId,
+        exactKey: true,
+        focusComposer: true,
+        draft,
+      });
+      (onNavigate ?? context.navigate)("chat", options);
+      return;
+    }
     const { custodianAlertStore } = await retryControlUiImport(
       () => import("../pages/custodian/custodian-alert-store.ts"),
     );
     if (!isCurrent()) {
       return;
     }
-    if (item.action.kind === "gatewayHealth") {
-      const current = () =>
-        context.gateway.snapshot.hello === hello &&
-        isGatewayAvailable(context.gateway.snapshot) &&
-        canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin") &&
-        context.sidebarAttention.entries.some(
-          (entry) =>
-            entry.type === "attention" &&
-            entry.kind === item.kind &&
-            entry.signature === item.signature,
-        );
-      if (!current()) {
-        return;
-      }
-      const { facts, repair } = item.action;
-      custodianAlertStore.present(
-        {
-          id: JSON.stringify([item.kind, item.signature, repair]),
-          title:
-            t(repair ? "attention.gatewayHealth.repair" : "attention.gatewayHealth.investigate") +
-            `: ${item.label}`,
-          facts,
-          question: t(
-            repair
-              ? "attention.gatewayHealth.repairQuestion"
-              : "attention.gatewayHealth.investigateQuestion",
-            { facts: facts.join("\n") },
-          ),
-        },
-        { isCurrent: current, admit: current },
-      );
-    } else {
-      custodianAlertStore.present(item.action.alert);
-    }
+    custodianAlertStore.present(item.action.alert);
     if (isCustodianPanelAvailable(context.gateway)) {
       window.dispatchEvent(
         new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }),

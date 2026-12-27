@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { normalizeCommandBody } from "../commands-registry-normalize.js";
 import { shouldSkipMessageByAbortCutoff } from "./abort-cutoff.js";
 import { getAbortMemory, isAbortRequestText } from "./abort-primitives.js";
 
@@ -52,6 +53,24 @@ export function registerAbortDetectionCases(
     expect(isAbortRequestText("do not do that")).toBe(false);
     expect(isAbortRequestText("please do not do that")).toBe(false);
     expect(isAbortRequestText("/abort")).toBe(false);
+    const multilineCases: Array<[string, Parameters<typeof isAbortRequestText>[1]]> = [
+      ["/stop\nplease stop", undefined],
+      ["/stop:\nplease stop", undefined],
+      ["/stop !!!\nplease stop", undefined],
+      ["/stop!!!\nplease stop", undefined],
+      ["/stop please\nstop", undefined],
+      ["/stop@openclaw_bot\nplease stop", { botUsername: "openclaw_bot" }],
+      ["/stop@openclaw_bot:\nplease stop", { botUsername: "openclaw_bot" }],
+      ["/stop\nplease stop", { preserveArguments: true }],
+      ["/stop   \n!!!", { preserveArguments: true }],
+    ];
+    for (const [text, options] of multilineCases) {
+      const canonical = /^\/stop\s*[.!?！？…,，。;；:：'"’”`)\]}]*$/u.test(
+        normalizeCommandBody(text, options).toLowerCase(),
+      );
+      expect(isAbortRequestText(text, options), JSON.stringify({ text, options })).toBe(canonical);
+    }
+    expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
     expect(performance.now() - started).toBeLessThan(500);
   });
 
@@ -90,6 +109,22 @@ export function registerAbortDetectionCases(
         messageSid: "201",
       }),
     ).toBe(false);
+  });
+
+  it.each([
+    { name: "newer than an oversized saved ID", sid: "201", at: 2001, stale: false },
+    { name: "older than the stop", sid: "199", at: 1999, stale: true },
+    { name: "higher ID in the same second", cutoff: "200", sid: "201", at: 2000, stale: false },
+    { name: "lower ID in the same second", cutoff: "200", sid: "199", at: 2000, stale: true },
+  ])("compares numeric message IDs and times: $name", ({ cutoff, sid, at, stale }) => {
+    expect(
+      shouldSkipMessageByAbortCutoff({
+        cutoffMessageSid: cutoff ?? "9456712345678901234",
+        cutoffTimestamp: 2000,
+        messageSid: sid,
+        timestamp: at,
+      }),
+    ).toBe(stale);
   });
 
   it("falls back to timestamp cutoff when message IDs are unavailable", () => {

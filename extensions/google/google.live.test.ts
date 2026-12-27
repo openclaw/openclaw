@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   completeSimple,
@@ -22,7 +23,6 @@ import {
   makeTextToolResult,
   makeUserMessage,
 } from "../test-support/message-fixtures.test-support.js";
-import { RED_H264_VIDEO_BASE64 as GOOGLE_LIVE_RED_VIDEO_BASE64 } from "../test-support/native-video-fixture.test-support.js";
 import plugin from "./index.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
@@ -261,6 +261,10 @@ describeLive("google plugin live", () => {
     if (!streamFn) {
       throw new Error("registered Google provider did not create its native chat transport");
     }
+    const video = await readFile(
+      new URL("../../test/fixtures/media/red-h264.mp4", import.meta.url),
+      "base64",
+    );
     const context: ProviderContext = {
       messages: [
         {
@@ -273,7 +277,7 @@ describeLive("google plugin live", () => {
             {
               type: "video",
               mimeType: "video/mp4",
-              data: GOOGLE_LIVE_RED_VIDEO_BASE64,
+              data: video,
             },
           ],
           timestamp: Date.now(),

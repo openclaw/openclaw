@@ -72,6 +72,8 @@ export function createSidebarSnapshot(host: {
         "pointerdown",
         (event) => {
           if (host.sidebarSnapshot && event.isPrimary) {
+            interactions.delete(" ");
+            interactions.delete("Enter");
             interactions.add(event.pointerId);
           }
         },

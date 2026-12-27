@@ -43,7 +43,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { WizardCancelledError } from "../wizard/prompts.js";
+import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { activateSetupInference } from "./setup-inference-activate.js";
 import {
   fixture,
@@ -137,7 +137,10 @@ describe("setup inference credential provider lifetime", () => {
     });
   });
 
-  it("lets a declined provider setup reach the wizard as a cancel", async () => {
+  it.each([
+    ["a cancel", () => new WizardCancelledError()],
+    ["back navigation", () => new WizardNavigationError("back")],
+  ])("lets a declined provider setup reach the wizard as %s", async (_case, declined) => {
     await withOpenClawTestState({ label: "setup-provider-declined" }, async (state) => {
       const id = "declined-setup";
       const pluginDir = state.path(id);
@@ -201,14 +204,14 @@ describe("setup inference credential provider lifetime", () => {
             isRemoteProviderAuth: true,
             prompter: createWizardPrompter({
               confirm: async () => {
-                throw new WizardCancelledError();
+                throw declined();
               },
             }),
           },
         },
         true,
       );
-      await expect(work).rejects.toBeInstanceOf(WizardCancelledError);
+      await expect(work).rejects.toBeInstanceOf(declined().constructor);
     });
   });
 

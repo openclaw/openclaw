@@ -28,7 +28,12 @@ const status: OpenClawIdStatusResult = {
   remoteAccessSetup: "local",
   accountSignIn: "popup",
   owner: true,
-  link: { linked: true, clawId: "test-claw", hostname: "test.claw.example" },
+  link: {
+    linked: true,
+    clawId: "test-claw",
+    hostname: "test.claw.example",
+    rootPub: "ed25519:root",
+  },
   services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
 };
 const superseded = { state: "failed", code: "binding_superseded", message: "superseded" } as const;
@@ -464,4 +469,40 @@ it("shows each recovery use with a literal time and dismisses only that use acro
   await waitForFast(() => expect(reloaded.request).toHaveBeenCalledWith("openclawId.people", {}));
   await Promise.resolve();
   expect(store!.entries).toEqual([]);
+});
+
+it("routes v2 member and node reviews to Access without persisting codes or reading legacy People", async () => {
+  const now = Date.now();
+  const request = vi.fn(async (method: string) => {
+    if (method === "openclawId.status") {
+      return { ...tunnelOwner, link: { linked: true, clawId: "v2" } };
+    }
+    if (method === "openclawId.enrollment.pending") {
+      return { pending: null };
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected read");
+    }
+    return {
+      role: "owner",
+      clawId: "v2",
+      revision: 1,
+      digest: "head",
+      invites: ["member", "node"].map((kind) => ({
+        kind,
+        inviteId: kind,
+        label: kind,
+        expiresAtMs: now + 60000,
+        pending: { requestedAtMs: now, code: "private-code" },
+      })),
+    };
+  });
+  const attention = await readSidebarOpenClawIdAttention(client(request));
+  expect(attention?.items(now).map((item) => item.action)).toMatchObject([
+    { routeId: "access", search: "?request=member%3Amember" },
+    { routeId: "access", search: "?request=node%3Anode" },
+  ]);
+  expect(JSON.stringify(attention?.items(now))).not.toContain("private-code");
+  expect(attention?.items(now + 60000)).toEqual([]);
+  expect(request.mock.calls.flat()).not.toContain("openclawId.people");
 });

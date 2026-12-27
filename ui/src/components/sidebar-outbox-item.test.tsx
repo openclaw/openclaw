@@ -56,6 +56,7 @@ it.each([
     basePath: "/team",
     navigate,
     sidebarAttention: {
+      reefReviews: undefined,
       hasFailedAutomation: false,
       isAutomationResultRead: () => true,
       markAutomationResultRead: vi.fn(),

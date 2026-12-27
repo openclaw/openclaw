@@ -10,6 +10,8 @@ import {
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import { realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
+import type { GlobalInstallManager } from "./update-global-env.js";
+import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
 import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
 
 export function readPackageForwardingLauncher(root: string) {
@@ -19,12 +21,12 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-// The npm or Bun global package that forwards to the serving managed release.
+// The npm, Bun or pnpm global package that forwards to the serving managed release.
 export async function resolveServingPackageFrontend(
   root: string,
   timeoutMs: number,
   runCommand: CommandRunner,
-): Promise<{ manager: "npm" | "bun"; frontend: string } | undefined> {
+): Promise<{ manager: GlobalInstallManager; frontend: string } | undefined> {
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
   if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
     return undefined;
@@ -38,7 +40,21 @@ export async function resolveServingPackageFrontend(
     }
   }
   const bunFrontend = path.join(resolveBunGlobalInstallOwner().globalRoot, "openclaw");
-  return (await readPackageForwardingLauncher(bunFrontend)) === launcher
-    ? { manager: "bun", frontend: bunFrontend }
-    : undefined;
+  if ((await readPackageForwardingLauncher(bunFrontend)) === launcher) {
+    return { manager: "bun", frontend: bunFrontend };
+  }
+  const pnpm = { manager: "pnpm", command: "pnpm" } as const;
+  const globalRoot = await resolveGlobalRoot(pnpm, runCommand, timeoutMs);
+  if (!globalRoot || !path.isAbsolute(globalRoot)) {
+    return undefined;
+  }
+  for (const frontend of [
+    ...(await listActivePnpmIsolatedGlobalPackages({ globalRoot })).map((p) => p.packageRoot),
+    path.join(globalRoot, "openclaw"),
+  ]) {
+    if ((await readPackageForwardingLauncher(frontend)) === launcher) {
+      return { manager: "pnpm", frontend };
+    }
+  }
+  return undefined;
 }

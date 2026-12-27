@@ -11,6 +11,9 @@ import {
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 
+const OWNER_APPROVAL_MS = 30 * 60_000;
+const ENROLLMENT_MS = 5 * 60_000;
+
 type Binding = Pick<ClientRecoveryRequest, "clawId" | "generation" | "rootPin" | "bindingDigest">;
 type Grant = Pick<ClientRecoveryRequest, "accountId" | "role" | "grantId" | "scopeDigest">;
 export type RecoveryAuthority = {
@@ -65,14 +68,24 @@ function approved(state: RecoveryAuthority) {
   };
 }
 
-export type EnrollmentSelection = Pick<ClientRecoveryRequest, "peerKey" | "method">;
+export type EnrollmentSelection = Pick<ClientRecoveryRequest, "peerKey" | "method"> & {
+  askOwner?: true;
+};
+
+export function isEnrollmentApprover(request: ClientRecoveryRequest, memberAccountId?: string) {
+  if (request.method !== "approval") {
+    return false;
+  }
+  const owner = request.role === "owner" || request.operationId.startsWith("owner:");
+  return owner ? memberAccountId === undefined : memberAccountId === request.accountId;
+}
 export function prepareClientRecovery(
   state: RecoveryAuthority,
   keys: BrowserDeviceKeys,
-  { peerKey, method }: EnrollmentSelection,
+  { peerKey, method, askOwner }: EnrollmentSelection,
 ) {
   const subject = approved(state);
-  if (!subject) {
+  if (!subject || (askOwner && (method !== "approval" || subject.role !== "member"))) {
     return null;
   }
   const request: ClientRecoveryRequest = {
@@ -80,9 +93,9 @@ export function prepareClientRecovery(
     keys: { ...keys },
     peerKey,
     method,
-    operationId: crypto.randomUUID(),
+    operationId: askOwner ? `owner:${crypto.randomUUID()}` : crypto.randomUUID(),
     challenge: bytesToBase64url(randomBytes(32)),
-    expiresAtMs: Date.now() + 120_000,
+    expiresAtMs: Date.now() + (askOwner ? OWNER_APPROVAL_MS : ENROLLMENT_MS),
   };
   assertClientRecoveryRequest(request);
   return request;
@@ -95,9 +108,20 @@ function currentRequest({ authority, pending }: RecoveryAttempt) {
   if (!subject || !pending || pending.expiresAtMs <= Date.now()) {
     return null;
   }
-  const { keys, peerKey, method, operationId, challenge, expiresAtMs } = pending;
+  const {
+    keys,
+    peerKey,
+    method,
+    operationId,
+    challenge,
+    expiresAtMs,
+    predecessorRevision,
+    predecessorDigest,
+  } = pending;
   return isDeepStrictEqual(pending, {
     ...subject,
+    predecessorRevision,
+    predecessorDigest,
     keys,
     peerKey,
     method,
@@ -115,7 +139,12 @@ export async function completeClientRecovery(
   consumeAndEnroll: (
     decide: (current: RecoveryAttempt) => ClientRecoveryRequest | null,
   ) => Promise<boolean>,
-  approval?: { request: ClientRecoveryRequest; assertCurrent: () => void },
+  approval?: {
+    request: ClientRecoveryRequest;
+    assertCurrent: () => void;
+    approvedBy?: string;
+    memberAccountId?: string;
+  },
 ): Promise<boolean> {
   const pending = currentRequest(attempt);
   if (!pending) {
@@ -125,7 +154,7 @@ export async function completeClientRecovery(
   if (request.method === "approval") {
     if (
       !approval ||
-      request.role !== "owner" ||
+      (request.role === "member" && approval.memberAccountId !== request.accountId) ||
       !isDeepStrictEqual(approval.request, request) ||
       !(await verifyDeviceEnrollment(request, proof, nativeMlDsa87))
     ) {

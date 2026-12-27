@@ -228,7 +228,7 @@ describe("device pairing dialog", () => {
     expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__help")?.href).toBe(href);
   });
 
-  it("offers the apps beside the scan step", () => {
+  it("offers the apps without scan instructions when only a pairing code is available", () => {
     const selection = mountSolid(() => (
       <Pairing lifecycle={{ phase: "selection", access: "full" }} />
     ));
@@ -243,9 +243,7 @@ describe("device pairing dialog", () => {
       <Pairing lifecycle={lifecycle} nowMs={10_000} onGetApps={onGetApps} />
     ));
     const getApps = waiting.getByRole("button", { name: "Get the apps" });
-    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe(
-      "Official OpenClaw mobile apps connect automatically after scanning. Get the apps",
-    );
+    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe("Get the apps");
     getApps.click();
     expect(onGetApps).toHaveBeenCalledTimes(1);
   });

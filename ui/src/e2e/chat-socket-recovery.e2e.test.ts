@@ -23,7 +23,6 @@ suite.define(() => {
         sessionKey,
         historyMessages: [{ role: "assistant", content: "Ready to check the schedule." }],
         deferredMethods: ["chat.send"],
-        heldRequests: [{ method: "health", match: { probe: false } }],
       });
       const sockets = () =>
         page.evaluate(() =>
@@ -33,9 +32,14 @@ suite.define(() => {
         );
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
+      for (const method of ["artifacts.list", "sessions.processes.list", "cron.list"]) {
+        await gateway.waitForRequest(method);
+      }
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
       await pauseVirtualClock(page);
       await page.clock.runFor(150);
+      await gateway.setMethodDelay("health.ping", "forever");
+      const answeredPings = (await gateway.getRequests("health.ping")).length;
       await exactButton(page, "Send message").click();
       const first = requireRecord((await gateway.waitForRequest("chat.send")).params);
       const runId = requireString(first.idempotencyKey, "submission key");
@@ -49,7 +53,7 @@ suite.define(() => {
         await page.clock.runFor(sentAt + elapsedMs - now);
       };
       await advanceTo(20_503);
-      expect(await gateway.getRequests("health", { probe: false })).toHaveLength(2);
+      expect(await gateway.getRequests("health.ping")).toHaveLength(answeredPings + 2);
       await gateway.emitGatewayEvent("tick", {});
       await advanceTo(21_000);
       expect(await sockets()).toEqual(["open"]);

@@ -29,6 +29,10 @@ const GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-4-argon","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/src/auto-reply/thinking.ts","revision":"28093c2ab78246e82ffa5c3c2423e07d158fc16b"}]},"extends":"openclaw/base","appliesTo":{"providers":["google"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"google-gemini-4-high","sources":[{"uri":"https://ai.google.dev/gemini-api/docs/thinking#thinking-levels","revision":"2026-12-19"}]},"extends":"openclaw/base","appliesTo":{"providers":["google","google-vertex","google-gemini-cli"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const ANTHROPIC_OPUS_55_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-5-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/packages/llm-core/src/model-contracts/anthropic.ts#L30-L54","revision":"821e5c206fb7775ce25ff4e34dc3c7e8a435958e"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -55,6 +59,10 @@ const AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE = JSON.parse(
 
 const ANTHROPIC_HAIKU_55_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-haiku-5-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/a574cb6e8212e438c2c5fec811b51ec8f57e8b10/packages/llm-core/src/model-contracts/anthropic.ts#L56-L71","revision":"a574cb6e8212e438c2c5fec811b51ec8f57e8b10"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5-6","sources":[{"uri":"https://platform.claude.com/docs/en/build-with-claude/effort","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE = JSON.parse(
@@ -107,6 +115,14 @@ const KIMI_K3_256K_MODEL_PROFILE = JSON.parse(
 
 const KIMI_K3_1_PRO_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-1-pro","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/kimi-coding/openclaw.plugin.json#L112-L156","revision":"c70c6fa3f85232e7ae13fd5721a46e8bb1e85487"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const KIMI_K3_2_FLASH_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k3-2-flash","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const KIMI_K2_8_PREVIEW_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"kimi-k2-8-preview","sources":[{"uri":"https://www.kimi.com/code/docs/en/kimi-code/models.html","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["kimi","kimi-code","kimi-coding"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const KIMI_CODING_MODEL_PROFILE = JSON.parse(
@@ -297,6 +313,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [GOOGLE_GEMINI_3_7_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.7-flash" }],
   [GOOGLE_GEMINI_3_8_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.8-flash" }],
   [GOOGLE_GEMINI_4_ARGON_MODEL_PROFILE, { canonicalModelId: "gemini-4-argon" }],
+  [GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE, { canonicalModelId: "gemini-4-hydrogen" }],
+  [GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE, { canonicalModelId: "gemini-helium" }],
   [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
   [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
   [XAI_GROK_43_MODEL_PROFILE, { canonicalModelId: "grok-4.3" }],
@@ -306,6 +324,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
+  [ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-6" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
   [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
   [ANTHROPIC_MYTHOS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-mythos-5" }],
@@ -322,7 +341,8 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [KIMI_K3_256K_MODEL_PROFILE, { canonicalModelId: "k3-256k" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro" }],
   [KIMI_K3_1_PRO_MODEL_PROFILE, { canonicalModelId: "k3.1-pro-highspeed" }],
-  [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
+  [KIMI_K3_2_FLASH_MODEL_PROFILE, { canonicalModelId: "k3.2-flash" }],
+  [KIMI_K2_8_PREVIEW_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding" }],
   [KIMI_CODING_MODEL_PROFILE, { canonicalModelId: "kimi-for-coding-highspeed" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.6" }],
   [OLLAMA_CLOUD_THINKING_MODEL_PROFILE, { canonicalModelId: "kimi-k2.7-code" }],

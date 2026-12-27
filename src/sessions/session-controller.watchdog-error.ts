@@ -51,6 +51,15 @@ export function describeWatchdogStop(
   );
 }
 
+export const SESSION_STALL_ERROR = "the agent made no progress, so OpenClaw stopped it";
+
+export const readSessionStallFields = (reason: unknown) =>
+  reason instanceof SessionWatchdogError &&
+  reason.staleReason === "no_activity" &&
+  reason.assessment?.state !== "closed"
+    ? { error: SESSION_STALL_ERROR }
+    : {};
+
 export function readSessionWatchdogFailure(error: unknown) {
   for (const candidate of collectNestedErrorCandidates(error)) {
     if (candidate instanceof SessionWatchdogError) {

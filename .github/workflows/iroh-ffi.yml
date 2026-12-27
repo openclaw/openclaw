@@ -103,6 +103,8 @@ jobs:
       - name: Setup Android toolchain
         if: matrix.platform == 'android'
         uses: ./.github/actions/setup-android-toolchain
+        with:
+          gradle-java-version: "21"
 
       - name: Build Android ABIs and check 16 KiB alignment
         if: matrix.platform == 'android'

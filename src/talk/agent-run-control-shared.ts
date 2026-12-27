@@ -85,12 +85,16 @@ function normalizeRealtimeVoiceAgentControlMode(
   return isStringOption(normalized, REALTIME_VOICE_AGENT_CONTROL_MODES) ? normalized : undefined;
 }
 
-const CANCEL_CONTROL_PATTERNS = [
+const CANCEL_REQUEST_PATTERNS = [
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?(?:cancel|cancle|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?(?:never mind|nevermind|forget it|kill it|end that)(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?stop(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right|actually)[,\s]+)?(?:can|could|would)\s+(?:we|you)\s+(?:just\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
+] as const;
+
+const CANCEL_CONTROL_PATTERNS = [
+  ...CANCEL_REQUEST_PATTERNS,
   /\b(?:cancel|cancle|stop|abort)\s+(?:that|this|it|the\s+(?:check|run|task|work))\b/,
 ] as const;
 
@@ -161,6 +165,11 @@ export function resolveRealtimeVoiceAgentControlIntent(params: {
     mode: "status",
     shouldAutoControl: false,
   };
+}
+
+export function isRealtimeVoiceAgentCancelRequest(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  return CANCEL_REQUEST_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
 export function classifyRealtimeVoiceAgentControlText(text: string): RealtimeVoiceAgentControlMode {

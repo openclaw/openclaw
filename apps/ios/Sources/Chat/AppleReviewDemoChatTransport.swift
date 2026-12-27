@@ -468,7 +468,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         else {
             return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
         }
-        let groupID = "swarm:\(parentKey):research"
+        let groupID = "research"
         return OpenClawChatChildSessionsResult(rows: [
             self.swarmChild("polling", "National polling", status: "done", groupID: groupID, parentKey: parentKey),
             self.swarmChild("work", "Work and labor", status: "running", groupID: groupID, parentKey: parentKey),
@@ -672,8 +672,8 @@ actor LocalFixtureChatStore {
         if let sent = try ToolActivityFixtures.sentMessageHistory() {
             historyWireMessages = sent
         }
-        if ProcessInfo.processInfo.arguments.contains("--openclaw-single-command-fixture") {
-            historyWireMessages = try ToolActivityFixtures.singleCommand()
+        if let commands = try ToolActivityFixtures.commandHistory(sessionKey: normalizedSessionKey) {
+            historyWireMessages = commands
         }
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia

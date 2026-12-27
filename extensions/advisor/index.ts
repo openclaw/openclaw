@@ -41,6 +41,7 @@ type Session = {
   beforeReview?: { since: number; toolCalls: number };
   deadline?: ReturnType<PluginServiceSchedulerV1["schedule"]>;
   lastCorrection?: string;
+  contextGeneration?: number;
   pending: Set<string>;
 };
 
@@ -91,6 +92,7 @@ export default definePluginEntry({
       return;
     }
     const sessions = new Map<string, Session>();
+    const contextBlocked = new Set<string>();
     let scheduler: PluginServiceSchedulerV1 | undefined;
     let reviewInFlight = false;
 
@@ -99,6 +101,7 @@ export default definePluginEntry({
         return;
       }
       const startedAt = Date.now();
+      const contextGeneration = session.contextGeneration;
       const signal = AbortSignal.any([
         cancel,
         scheduler.signal,
@@ -127,6 +130,15 @@ export default definePluginEntry({
           api.logger.info(
             `advisor: review cancelled for session ${sessionKey}: reason=${cancel.reason.message} runningMs=${Date.now() - startedAt}`,
           );
+        } else if (
+          error instanceof Error &&
+          error.name === "SessionForkContextLimitError" &&
+          !signal.aborted
+        ) {
+          if (session.contextGeneration === contextGeneration) {
+            contextBlocked.add(sessionKey);
+          }
+          api.logger.warn(`advisor: review skipped for session ${sessionKey}: context_limit`);
         } else {
           const skipped =
             error instanceof Error
@@ -147,8 +159,10 @@ export default definePluginEntry({
             api.logger.warn(`advisor: review skipped for session ${sessionKey}: ${skipped}`);
             return;
           }
-          const reason =
-            error instanceof Error && error.name === "TimeoutError" ? "timeout" : "fork_failed";
+          const timedOut =
+            (error instanceof Error && error.name === "TimeoutError") ||
+            (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
+          const reason = timedOut ? "timeout" : "fork_failed";
           api.logger.warn(`advisor: review failed for session ${sessionKey}: ${reason}`);
         }
         return;
@@ -183,7 +197,13 @@ export default definePluginEntry({
     }
 
     function scheduleDeadline(sessionKey: string, session: Session) {
-      if (everyMs > 0 && session.active && scheduler && !scheduler.signal.aborted) {
+      if (
+        everyMs > 0 &&
+        session.active &&
+        scheduler &&
+        !scheduler.signal.aborted &&
+        !contextBlocked.has(sessionKey)
+      ) {
         session.deadline = scheduler.schedule({
           id: `deadline:${sessionKey}`,
           atMs: session.since + everyMs,
@@ -194,7 +214,13 @@ export default definePluginEntry({
 
     function maybeReview(sessionKey: string) {
       const session = sessions.get(sessionKey);
-      if (!session?.active || session.review || session.pending.size > 0 || !scheduler) {
+      if (
+        !session?.active ||
+        session.review ||
+        session.pending.size > 0 ||
+        !scheduler ||
+        contextBlocked.has(sessionKey)
+      ) {
         return;
       }
       const due =
@@ -242,16 +268,39 @@ export default definePluginEntry({
       }
     }
 
+    function onHistoryChanged(sessionKey: string) {
+      const session = sessions.get(sessionKey);
+      if (session) {
+        session.contextGeneration = (session.contextGeneration ?? 0) + 1;
+      }
+      if (contextBlocked.delete(sessionKey) && session) {
+        scheduleDeadline(sessionKey, session);
+        maybeReview(sessionKey);
+      }
+    }
+
     api.registerService({
       apiVersion: 2,
       id: "advisor",
       start: (ctx) => {
         scheduler = ctx.scheduler;
+        ctx.gatewayEvents?.onSessionsChanged(({ sessionKey, reason }) => {
+          if (reason === "rewind" || reason === "branch-switch") {
+            onHistoryChanged(sessionKey);
+          }
+        });
       },
       stop: () => {
         scheduler = undefined;
         forget("plugin_stop");
+        contextBlocked.clear();
       },
+    });
+
+    api.on("after_compaction", (_event, ctx) => {
+      if (ctx.sessionKey) {
+        onHistoryChanged(ctx.sessionKey);
+      }
     });
 
     api.on(
@@ -370,7 +419,14 @@ export default definePluginEntry({
     api.registerRuntimeLifecycle({
       id: "advisor",
       description: "Cancels in-flight advisor reviews when sessions or the plugin go away.",
-      cleanup: ({ sessionKey }) => forget(sessionKey ? "session_reset" : "plugin_stop", sessionKey),
+      cleanup: ({ sessionKey }) => {
+        forget(sessionKey ? "session_reset" : "plugin_stop", sessionKey);
+        if (sessionKey) {
+          contextBlocked.delete(sessionKey);
+        } else {
+          contextBlocked.clear();
+        }
+      },
       dispose: () => forget("plugin_stop"),
     });
   },

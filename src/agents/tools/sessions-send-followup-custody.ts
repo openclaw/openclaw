@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveGatewayOperatorRoleActor } from "../../gateway/operator-role-policy.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -11,6 +12,7 @@ import { prepareSessionMutationFacts } from "../../gateway/session-sharing-prepa
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-operator-authority.types.js";
@@ -117,11 +119,13 @@ export async function prepareSessionsSendFollowup(params: {
   let observationReleased = false;
   let authorityReleased = true;
   let requesterAuthority: ReturnType<typeof captureRequesterFollowupAuthority>;
+  let stopMembershipChanges: (() => void) | undefined;
   const releaseResources = () => {
     if (released || !observationReleased || !authorityReleased) {
       return;
     }
     released = true;
+    stopMembershipChanges?.();
     for (const read of facts) {
       read.release();
     }
@@ -154,6 +158,19 @@ export async function prepareSessionsSendFollowup(params: {
     if (actor.kind === "operator" && (!profile || profile.profileId !== actor.profileId)) {
       throw new FollowupAccessChangedError("Followup requester profile is unavailable.");
     }
+    const aliases = new Set(profile?.aliases ?? []);
+    const identityId =
+      client.authenticatedUserProfile?.profileId ??
+      (actor.kind === "operator" ? actor.profileId : undefined);
+    const memberIds = identityId ? [...new Set([identityId, ...aliases])] : [];
+    const seenMembership = [false, false];
+    const membershipTargets: Array<{
+      agentId: string;
+      sessionId: string;
+      keys: ReadonlySet<string>;
+      paths: ReadonlySet<string>;
+    }> = [];
+    let accessRevoked = false;
     for (const target of [
       {
         agentId: params.requesterAgentId,
@@ -165,29 +182,35 @@ export async function prepareSessionsSendFollowup(params: {
       facts.push(await prepareSessionMutationFacts({ cfg, ...target, sessionAccessOnly: true }));
       captured.assertCurrent();
     }
-    const assertCurrent = () => {
-      signal.throwIfAborted();
-      if (released) {
-        throw new Error("Followup completion custody was released.");
-      }
-      captured.assertCurrent();
-      for (const read of facts) {
-        const current = read.readCurrent(getRuntimeConfig()).target;
-        if (!current?.entry || current.entry.archivedAt !== undefined) {
-          throw new FollowupAccessChangedError("Followup conversation changed.");
-        }
-      }
-    };
     const admitTargets = () => {
       let parentMatched = false;
       const currentConfig = getRuntimeConfig();
+      const policy =
+        actor.kind === "system"
+          ? undefined
+          : client.internal?.operatorRunAuthority?.readCurrentRoleFacts?.().policy;
       for (const [index, read] of facts.entries()) {
         const currentFacts = read.readCurrent(currentConfig);
         const target = currentFacts.target;
         if (!target?.entry || target.entry.archivedAt !== undefined) {
+          accessRevoked = true;
           throw new FollowupAccessChangedError("Followup conversation changed.");
         }
         const { entry } = target;
+        if (memberIds.length && !membershipTargets[index]) {
+          const paths = [target.storePath, target.readSource?.path].filter(
+            (value): value is string => value !== undefined,
+          );
+          membershipTargets[index] = {
+            agentId: target.agentId,
+            sessionId: entry.sessionId,
+            keys: new Set([target.canonicalKey, target.storeKey, ...target.storeKeys]),
+            paths: new Set(paths.map((value) => path.resolve(value))),
+          };
+        }
+        if (memberIds.some((id) => currentFacts.membership.has(id))) {
+          seenMembership[index] = true;
+        }
         const matchesRequester =
           index === 0 && requester?.matches(target, captured.operatorAuthority);
         const sourceReply =
@@ -211,15 +234,19 @@ export async function prepareSessionsSendFollowup(params: {
           },
           currentFacts,
           {
-            policy:
-              actor.kind === "system"
-                ? undefined
-                : client.internal?.operatorRunAuthority?.readCurrentRoleFacts?.().policy,
-            aliases: new Set(profile?.aliases ?? []),
-            retainedReply: sourceReply ? "admitted-source" : childReply ? "owned-child" : undefined,
+            policy,
+            aliases,
+            retainedReply: seenMembership[index]
+              ? undefined
+              : sourceReply
+                ? "admitted-source"
+                : childReply
+                  ? "owned-child"
+                  : undefined,
           },
         );
         if (denied) {
+          accessRevoked = true;
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
         if (matchesRequester) {
@@ -227,8 +254,44 @@ export async function prepareSessionsSendFollowup(params: {
         }
       }
     };
-    admitTargets();
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (released) {
+        throw new Error("Followup completion custody was released.");
+      }
+      captured.assertCurrent();
+      if (accessRevoked) {
+        throw new FollowupAccessChangedError("Followup session access was revoked.");
+      }
+      if (profile && !profile.isCurrent()) {
+        accessRevoked = true;
+        throw new FollowupAccessChangedError("Followup requester profile is unavailable.");
+      }
+      admitTargets();
+    };
     assertCurrent();
+    if (memberIds.length) {
+      stopMembershipChanges = sessionChanges.subscribeFacts((change) => {
+        if (
+          "all" in change ||
+          !change.storePath ||
+          change.facts?.kind !== "member" ||
+          !memberIds.includes(change.facts.identityId)
+        ) {
+          return;
+        }
+        for (const [index, target] of membershipTargets.entries()) {
+          if (
+            (!change.agentId || change.agentId === target.agentId) &&
+            change.facts.sessionId === target.sessionId &&
+            target.keys.has(change.sessionKey) &&
+            target.paths.has(path.resolve(change.storePath))
+          ) {
+            seenMembership[index] = true;
+          }
+        }
+      });
+    }
     const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
     if (params.requesterTurnRunId && params.withRequesterAuthority) {
       const requesterTurnRunId = params.requesterTurnRunId;

@@ -516,7 +516,7 @@ describe("AgentSession loop correctness", () => {
 });
 
 describe("AgentSession extension dispatch", () => {
-  function streamAnswer(model: Model, consumed: readonly Promise<void>[] = []) {
+  function streamAnswer(model: Model, consumed: readonly Promise<void>[]) {
     const stream = createAssistantMessageEventStream();
     const message = createAssistant(model, "abc");
     stream.push({ type: "start", partial: { ...message, content: [] } });

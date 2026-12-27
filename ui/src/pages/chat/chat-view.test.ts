@@ -94,7 +94,10 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { ChatWelcome } from "./components/chat-welcome.tsx";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
+
+await loadNoticeContent.preload();
 
 const registeredAttachmentPayloads = new Map<
   string,
@@ -1137,7 +1140,7 @@ describe("chat loading skeleton", () => {
 
   it.each([
     [
-      "shows active model-switch progress over the previous run's terminal status",
+      "shows active send progress over the previous run's terminal status",
       {
         runStatus: {
           phase: "done" as const,
@@ -1145,9 +1148,9 @@ describe("chat loading skeleton", () => {
           sessionKey: "main",
           occurredAt: 1_000,
         },
-        queue: [createPendingSend({ createdAt: 999, sendState: "waiting-model" })],
+        queue: [createPendingSend({ createdAt: 999, sendState: "sending" })],
       },
-      "Preparing model",
+      "Sending message",
       false,
       true,
     ],

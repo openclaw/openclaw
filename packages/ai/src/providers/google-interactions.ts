@@ -15,8 +15,10 @@ import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-int
 import { prepareFinalModelRequestJson } from "../transports/model-request-body.js";
 import {
   awaitProviderLifecycleCallback,
+  coalesceSseReadEvents,
+  decodeSseFrames,
   failTransportStream,
-  iterateSseFrames,
+  iterateSseEvents,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
   parseTerminalToolCallArguments,
@@ -66,6 +68,74 @@ function resolveGoogleInteractionsApiKey<T extends GoogleApiType>(
 
 function logGoogleInteractionsDebug(message: string, data?: Record<string, unknown>): void {
   getAiTransportHost().logDebug("google-interactions", () => ({ message, data }));
+}
+
+type GoogleInteractionsSseEvent = {
+  event: Record<string, unknown>;
+  eventType: unknown;
+  data: string;
+};
+
+type GoogleInteractionsSseTextDelta = GoogleInteractionsSseEvent & {
+  event: { delta: { text: string } };
+};
+
+function parseGoogleInteractionsSseFrame(
+  frame: string,
+  terminated: boolean,
+): GoogleInteractionsSseEvent | "done" | null {
+  if (!terminated && !/[\r\n]$/.test(frame)) {
+    return null;
+  }
+  const data = frame
+    .split(/\r\n|\r|\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5))
+    .join("\n")
+    .trim();
+  if (!data || data === "[DONE]") {
+    return data === "[DONE]" ? "done" : null;
+  }
+  let event: Record<string, unknown>;
+  try {
+    event = asRecord(parseJsonPreservingUnsafeIntegers(data));
+  } catch (error) {
+    throw streamFragmentError(error);
+  }
+  const eventType = event.event_type || event.type;
+  logGoogleInteractionsDebug("stream event", {
+    eventType: typeof eventType === "string" ? eventType : "unknown",
+  });
+  return { event, eventType, data };
+}
+
+function isGoogleInteractionsSseTextDelta(
+  record: GoogleInteractionsSseEvent | "done" | null,
+): record is GoogleInteractionsSseTextDelta {
+  if (!record || record === "done" || record.eventType !== "step.delta") {
+    return false;
+  }
+  const delta = asOptionalRecord(record.event.delta);
+  return delta?.type === "text" && typeof delta.text === "string";
+}
+
+function mergeGoogleInteractionsSseTextDeltas(
+  previous: GoogleInteractionsSseTextDelta,
+  current: GoogleInteractionsSseTextDelta,
+): boolean {
+  const a = previous.event;
+  const b = current.event;
+  if (
+    a.index !== b.index ||
+    a.step_index !== b.step_index ||
+    a.step_id !== b.step_id ||
+    a.content_index !== b.content_index ||
+    a.item_id !== b.item_id
+  ) {
+    return false;
+  }
+  a.delta.text += b.delta.text;
+  return true;
 }
 
 function joinTextParts(value: unknown): string {
@@ -275,9 +345,10 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error(`No API key for provider: ${model.provider}`);
       }
       const providerInput = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
-      const providerContext = providerInput.includes("video")
-        ? await resolveProviderContext(context, options)
-        : context;
+      const providerContext =
+        providerInput.includes("video") || providerInput.includes("audio")
+          ? await resolveProviderContext(context, options)
+          : context;
       const videoSlots: GoogleVideoSlots = new Map();
       let body = buildGoogleInteractionsParams(model, providerContext, options, videoSlots);
       const finalJson = prepareFinalModelRequestJson(options);
@@ -558,34 +629,19 @@ export const streamGoogleInteractions: StreamFunction<
       let ambiguousInteraction = false;
       let creationModel: ReturnType<typeof readInteractionModelObservation>;
       let completionModel: ReturnType<typeof readInteractionModelObservation>;
-      for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
-        if (!terminated && !/[\r\n]$/.test(frame)) {
+      const events = coalesceSseReadEvents(
+        decodeSseFrames(parseGoogleInteractionsSseFrame),
+        isGoogleInteractionsSseTextDelta,
+        mergeGoogleInteractionsSseTextDeltas,
+      );
+      for await (const record of iterateSseEvents(reader.read.bind(reader), events)) {
+        if (!record) {
           continue;
         }
-        const dataStr = frame
-          .split(/\r\n|\r|\n/)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5))
-          .join("\n")
-          .trim();
-        if (!dataStr) {
-          continue;
-        }
-        if (dataStr === "[DONE]") {
+        if (record === "done") {
           break;
         }
-
-        let event: Record<string, unknown>;
-        try {
-          event = asRecord(parseJsonPreservingUnsafeIntegers(dataStr));
-        } catch (error) {
-          throw streamFragmentError(error);
-        }
-
-        const eventType = event.event_type || event.type;
-        logGoogleInteractionsDebug("stream event", {
-          eventType: typeof eventType === "string" ? eventType : "unknown",
-        });
+        const { event, eventType, data: dataStr } = record;
 
         if (eventType === "error") {
           const providerError = asOptionalRecord(event.error);

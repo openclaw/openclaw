@@ -4,6 +4,7 @@
   "doctorContract": {},
   "name": "Zalo",
   "description": "OpenClaw Zalo channel plugin for bot and webhook chats.",
+  "homepage": "https://bot.zaloplatforms.com/en",
   "activation": {
     "onStartup": false
   },

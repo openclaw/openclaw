@@ -50,7 +50,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {

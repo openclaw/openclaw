@@ -250,6 +250,32 @@ const ordered = native && boots.length === 3 && startedBetween(starts[0], old, r
 const handoff = ordered && endpoints && triggered && doctor &&
   log.filter(line => /^(?:Started|Restarted) systemd service:/.test(line)).length === 1 &&
   !log.some(line => /Gateway daemon detected; restarting|Gateway restart failed|Could not confirm Gateway restoration/.test(line));
+const stopEvents = rows.slice(first + 1, second).filter(row => row._COMM === 'systemd' &&
+  ['de5b426a63be47a7b6ac3eaac82e2f6f', '9d1aaa27d60140bd96365438aad20286'].includes(row.MESSAGE_ID));
+const [begin, end] = stopEvents;
+const pairedOwner = stopEvents.length === 2 &&
+  begin.MESSAGE_ID === 'de5b426a63be47a7b6ac3eaac82e2f6f' && end.MESSAGE_ID === '9d1aaa27d60140bd96365438aad20286' &&
+  stopEvents.every(row => row.USER_UNIT === unit && row._UID === uid && row.USER_INVOCATION_ID === invocations[0]);
+const pairedJob = pairedOwner && typeof begin.JOB_ID === 'string' && /^[1-9][0-9]*$/.test(begin.JOB_ID) &&
+  begin.JOB_ID === end.JOB_ID && end.JOB_RESULT === 'done';
+// A service can exit before recording a boot. Do not assign rows by position or infer a handoff.
+if (!handoff && starts.length === 2) {
+  const manager = starts.every(row => row.USER_UNIT === unit && row._UID === uid);
+  const distinct = ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)) &&
+    new Set(ids).size === 3 && invocations[1] === after;
+  const inFirst = pid => {
+    const index = linked(pid, invocations[0]);
+    return distinct && first < index && index < second;
+  };
+  const seen = new Set(rows.slice(first + 1, second).filter(row =>
+    row._SYSTEMD_USER_UNIT === unit && row._UID === uid && row._SYSTEMD_INVOCATION_ID === invocations[0] &&
+    typeof row._PID === 'string' && /^[1-9][0-9]*$/.test(row._PID)).map(row => row._PID));
+  const firstProcess = seen.size === 1 && inFirst(seen.values().next().value);
+  const finalProcess = distinct && second < linked(newPid, after);
+  const roles = boots.map(({pid}) => String(pid) === oldPid ? 'old' : String(pid) === newPid ? 'current' :
+    Number.isSafeInteger(pid) && pid > 0 && inFirst(pid) ? 'middle' : 'other');
+  console.error(`Published-running: rejected manager=${manager} invocations=${distinct} first-process=${firstProcess} final-process=${finalProcess} boot-roles=${roles.join(',') || 'none'} stop-pair=${manager && distinct && pairedJob}`);
+}
 if (lifecycle) {
   const disk = `${expected}2026.11.34 build ${build}.`;
   const diskTrigger = old.reason === `${disk}; restart (SIGUSR2: ${disk.slice(0, 200)})`;
@@ -258,14 +284,8 @@ if (lifecycle) {
     markers[2], markers[3], 'Doctor: maintenance release'];
   const doctorRepair = repair.every((line, i) => log.indexOf(line) > (i ? log.indexOf(repair[i-1]) : -1) &&
     log.indexOf(line) === log.lastIndexOf(line));
-  const stopEvents = rows.slice(first + 1, second).filter(row => row._COMM === 'systemd' &&
-    ['de5b426a63be47a7b6ac3eaac82e2f6f', '9d1aaa27d60140bd96365438aad20286'].includes(row.MESSAGE_ID));
-  const [begin, end] = stopEvents;
-  const stopOwner = ordered && stopEvents.length === 2 &&
-    begin.MESSAGE_ID === 'de5b426a63be47a7b6ac3eaac82e2f6f' && end.MESSAGE_ID === '9d1aaa27d60140bd96365438aad20286' &&
-    stopEvents.every(row => row.USER_UNIT === unit && row._UID === uid && row.USER_INVOCATION_ID === invocations[0]);
-  const stopJob = stopOwner && typeof begin.JOB_ID === 'string' && /^[1-9][0-9]*$/.test(begin.JOB_ID) &&
-    begin.JOB_ID === end.JOB_ID && end.JOB_RESULT === 'done';
+  const stopOwner = ordered && pairedOwner;
+  const stopJob = ordered && pairedJob;
   const managerStop = stopJob && rows.indexOf(begin) > middle &&
     stopEvents.every(row => typeof row.__REALTIME_TIMESTAMP === 'string' && /^[0-9]+$/.test(row.__REALTIME_TIMESTAMP)) &&
     Math.floor(Number(begin.__REALTIME_TIMESTAMP) / 1000) >= replacement.started_at_ms &&
@@ -277,6 +297,35 @@ if (lifecycle) {
 console.error(`Published-running: starts=${starts.length} boots=${boots.length} native=${native} endpoints=${endpoints} triggered=${triggered} ordered=${ordered} lifecycle=${lifecycle} lifecycle-failures=${failures.join(',') || 'none'} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor} handoff-evidence=${handoff}`);
 if (!handoff) process.exitCode = 1;
 NODE
+}
+# Called only after the published-running gate has rejected fallback. Never emit raw rows.
+fallback_summary() {
+  printf 'Published-running: fallback old-owned=%s new-owned=%s\n' \
+    "$(jq -r '.owned == true' <<< "$old_endpoint")" "$(jq -r '.owned == true' <<< "$new_endpoint")"
+  timeout 5s journalctl --user -u "$unit" --after-cursor "$cursor" --no-pager -o json \
+    --output-fields=_COMM,_UID,USER_UNIT,USER_INVOCATION_ID,MESSAGE_ID,JOB_ID,JOB_RESULT | \
+    head -n 4097 | head -c 4194305 > "$HOME/starts.json" || return 1
+  test "$(wc -c < "$HOME/starts.json")" -le 4194304 || return 1
+  jq -sr --arg unit "$unit" --arg uid "$(id -u)" --arg after "$after" --arg before "$before" '
+    if length > 4096 then error("oversize") else . end |
+    map(select(._COMM == "systemd")) |
+    def owned: .USER_UNIT == $unit and ._UID == $uid;
+    def start: .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf";
+    def stopping: .MESSAGE_ID == "de5b426a63be47a7b6ac3eaac82e2f6f";
+    def stopped: .MESSAGE_ID == "9d1aaa27d60140bd96365438aad20286";
+    map(select(start or stopping or stopped)) as $events |
+    map(select(start)) as $starts |
+    map(select(stopping or stopped)) as $stops |
+    ([$before] + ($starts | map(.USER_INVOCATION_ID))) as $ids |
+    (($starts | length) > 0 and all($starts[]; owned) and
+      all($ids[]; type == "string" and test("^[a-f0-9]{32}$")) and
+      ($ids | unique | length) == ($ids | length) and $ids[-1] == $after) as $linked |
+    ($linked and ($stops | length) == 2 and ($starts | length) <= 2 and
+      ($events[-3] | stopping) and ($events[-2] | stopped) and ($events[-1] | start) and
+      all($stops[]; owned and .USER_INVOCATION_ID == $ids[-2]) and
+      ($stops[0].JOB_ID | type == "string" and test("^[1-9][0-9]*$")) and
+      $stops[0].JOB_ID == $stops[1].JOB_ID and $stops[1].JOB_RESULT == "done") as $job |
+    "Published-running: fallback starts=\($starts | length) linked=\($linked) stop-events=\($stops | length) stop-job=\($job)"' "$HOME/starts.json"
 }
 running() {
   systemctl --user start "$unit"
@@ -298,7 +347,12 @@ running() {
   before="$(field InvocationID)"
   test -n "$before"
   if [[ $baseline == 2026.11.33 ]]; then test "$before" = "$initial_invocation"; fi
-  reinstall --no-prompt --no-onboard --verify
+  if [[ $baseline == 2026.11.33 ]]; then
+    # Diagnostic comparison only. The installer must not use this value for restoration.
+    OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD="$build" reinstall --no-prompt --no-onboard --verify
+  else
+    reinstall --no-prompt --no-onboard --verify
+  fi
   candidate_cli
   ready
   if [[ $baseline == 2026.11.33 ]]; then
@@ -314,6 +368,7 @@ running() {
     check_published_unit
     if grep -Fq 'Gateway daemon detected; restarting' "$HOME/installer.log"; then
       echo 'Unexpected installer fallback after published Gateway upgrade.' >&2
+      fallback_summary >&2 2>/dev/null || echo 'Published-running: fallback journal unavailable' >&2
       return 1
     fi
     journalctl --user -u "$unit" --after-cursor "$cursor" --no-pager -o json \

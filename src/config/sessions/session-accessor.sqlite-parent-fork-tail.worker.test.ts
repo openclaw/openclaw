@@ -1,0 +1,351 @@
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { afterAll, expect, it, vi } from "vitest";
+import {
+  prepareSessionForkFromParent,
+  resolveParentForkDecision,
+} from "../../auto-reply/reply/session-fork.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
+import { decideSqliteParentForkFromTail } from "./session-accessor.sqlite-parent-fork-tail.worker.js";
+import {
+  estimateParentForkPromptTokens,
+  planParentForkDecision,
+} from "./session-accessor.sqlite-parent-fork.js";
+import {
+  hydrateSqliteParentForkEvent,
+  planSqliteParentForkSource,
+} from "./session-accessor.sqlite-parent-plan.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
+import { readParentForkSource } from "./session-parent-fork.worker.js";
+import type { SessionEntry } from "./types.js";
+
+const dirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-tail-");
+const timestamp = "2026-09-15T00:00:00Z";
+type Row = Record<string, unknown>;
+type ForkFrom = "last-completed" | undefined;
+
+async function seed(sessionId: string, rows: Row[], storePath: string) {
+  const sessionKey = `agent:main:${sessionId}`;
+  const scope = { agentId: "main", path: storePath };
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey, storePath },
+    { sessionId, updatedAt: 1 },
+  );
+  runOpenClawAgentWriteTransaction((database) => {
+    appendTranscriptEventsInTransaction(database, { ...scope, sessionKey, sessionId }, [
+      { type: "session", version: 3, id: sessionId, timestamp },
+      ...rows,
+    ]);
+  }, scope);
+  return openOpenClawAgentDatabase(scope);
+}
+type Database = Awaited<ReturnType<typeof seed>>;
+
+const decide = (
+  database: Database,
+  parentEntry: SessionEntry,
+  options?: Parameters<typeof decideSqliteParentForkFromTail>[2],
+) => decideSqliteParentForkFromTail(database, parentEntry, options);
+const readFull = (database: Database, sessionId: string, forkFrom?: ForkFrom) =>
+  estimateParentForkPromptTokens(
+    planSqliteParentForkSource(database, sessionId, forkFrom),
+    (event) => hydrateSqliteParentForkEvent(database, sessionId, event),
+  );
+
+function chain() {
+  const rows: Row[] = [];
+  let parentId: string | null = null;
+  const add = (row: Row) => {
+    const id = `e${rows.length}`;
+    rows.push({ id, parentId, timestamp, ...row });
+    parentId = id;
+    return id;
+  };
+  const say = (role: string, size: number, extra: Row = {}) =>
+    add({
+      type: "message",
+      message: { role, content: [{ type: "text", text: "x".repeat(size) }], ...extra },
+    });
+  const tool = (size: number) => {
+    const id = `call-${rows.length}`;
+    return {
+      id,
+      result: () => say("toolResult", size, { toolCallId: id, toolName: "read", isError: false }),
+    };
+  };
+  return { rows, add, say, tool, moveTo: (id: string) => (parentId = id) };
+}
+
+it("reads the same few rows however long the parent is", async () => {
+  const storePath = path.join(dirs.make(), "long.sqlite");
+  const parsed: number[] = [];
+  for (const count of [1_000, 20_000]) {
+    const history = chain();
+    for (let index = 0; index < count; index++) {
+      history.say(index % 2 ? "assistant" : "user", 20);
+    }
+    // The stored count stops here; the tool output below is what it does not know about.
+    history.say("assistant", 20, { stopReason: "toolUse", usage: { input: 79_990, output: 10 } });
+    history.tool(100_504).result();
+    const sessionId = `long-${count}`;
+    const database = await seed(sessionId, history.rows, storePath);
+    const decideFor = {
+      sessionId,
+      updatedAt: 1,
+      totalTokens: 80_000,
+      totalTokensFresh: true,
+      totalTokensVersion: 2 as const,
+    };
+    const parse = vi.spyOn(JSON, "parse");
+    let decision: ReturnType<typeof readParentForkSource>;
+    try {
+      decision = readParentForkSource({ sessionId, decideFor }, { open: () => database });
+      parsed.push(parse.mock.calls.length);
+    } finally {
+      parse.mockRestore();
+    }
+    expect.soft(decision).toMatchObject({
+      status: "skip",
+      parentTokens: readFull(database, sessionId),
+    });
+  }
+  expect(parsed[1]).toBe(parsed[0]);
+  expect(parsed[1]).toBeLessThan(10);
+}, 60_000);
+
+function generate(seedValue: number) {
+  let state = seedValue;
+  const next = (max: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return Math.floor((state / 2 ** 32) * max);
+  };
+  const { rows, add, say, tool, moveTo } = chain();
+  const usage = () => ({ usage: { input: 60_000 + next(45_000), output: next(500) } });
+  const pending: string[] = [];
+  const older = () => String(rows[next(rows.length)]!.id);
+  const control = (kind: number) => {
+    if (kind === 0) {
+      add({ type: "compaction", summary: "s", firstKeptEntryId: older(), tokensBefore: 9 });
+    } else if (kind === 1) {
+      add({ type: "reset", reason: "reset", ...(next(2) ? { firstKeptEntryId: older() } : {}) });
+    } else if (kind === 2) {
+      const targetId = older();
+      add({ type: "leaf", targetId });
+      moveTo(targetId);
+    } else if (kind === 3) {
+      pending.push(
+        say("assistant", next(4_000), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true,
+          openclawModelPlacement: "pending",
+        }),
+      );
+    } else if (pending.length > 0) {
+      add({
+        type: "custom",
+        customType: "openclaw.background-result-placement",
+        data: { afterEntryId: null, resultEntryIds: [pending.shift()] },
+      });
+    }
+  };
+  const turn = () => {
+    say("user", next(4_000));
+    const steps = 1 + next(3);
+    for (let step = 0; step < steps; step++) {
+      const calls = Array.from({ length: 1 + next(3) }, () => tool(next(20_000)));
+      add({
+        type: "message",
+        message: {
+          role: "assistant",
+          stopReason: "toolUse",
+          content: calls.map(({ id }) => ({ type: "toolCall", id, name: "read", arguments: {} })),
+          ...(next(4) ? usage() : {}),
+        },
+      });
+      calls.forEach(({ result }) => result());
+    }
+  };
+  say("user", 10);
+  for (let index = 0, turns = 2 + next(6); index < turns; index++) {
+    turn();
+    say("assistant", next(4_000), { stopReason: "stop", ...usage() });
+    if (next(3) === 0) {
+      control(next(5));
+    }
+  }
+  // How the chat ends: after a turn, in the middle of one, or with something that moves the path.
+  const ending = ["done", "mid-turn", "extras", "control"][seedValue % 4]!;
+  if (ending !== "control") {
+    turn();
+  }
+  if (ending === "done" || ending === "extras") {
+    say("assistant", next(4_000), { stopReason: "stop", ...usage() });
+  }
+  if (ending === "extras") {
+    add({ type: "custom", customType: "note", data: { text: "x".repeat(next(3_000)) } });
+    add({
+      type: "custom_message",
+      customType: "note",
+      content: "x".repeat(next(9_000)),
+      display: false,
+    });
+    say("assistant", next(4_000), { excludeFromContext: true, ...usage() });
+    say("assistant", next(400), { provider: "openclaw", usage: { input: 0, output: 0 } });
+  } else if (ending === "control") {
+    control(seedValue % 5);
+    say("user", next(40_000));
+  }
+  return { rows, ending };
+}
+
+it("decides like the full read, or leaves the decision to it", async () => {
+  const storePath = path.join(dirs.make(), "generated.sqlite");
+  const chats = Number(process.env.FORK_TAIL_CHATS ?? 48);
+  const used: Record<string, number> = {};
+  const fallback: Record<string, number> = {};
+  const differences: unknown[] = [];
+  const statuses = { fork: 0, skip: 0 };
+  for (let seedValue = 1; seedValue <= chats; seedValue++) {
+    const sessionId = `generated-${seedValue}`;
+    const { rows, ending } = generate(seedValue);
+    const database = await seed(sessionId, rows, storePath);
+    for (const forkFrom of [undefined, "last-completed"] as const) {
+      const label = `${ending}${forkFrom ? "/last-completed" : ""}`;
+      const expected = readFull(database, sessionId, forkFrom) ?? 0;
+      // The product limit, then limits just below and above this chat's size.
+      for (const maxTokens of [100_000, expected - 1, expected, expected + 200]) {
+        if (maxTokens <= 0) {
+          continue;
+        }
+        const parent = { sessionId, updatedAt: 1 };
+        const actual = decide(database, parent, { forkFrom, maxTokens });
+        const counts = actual ? used : fallback;
+        counts[label] = (counts[label] ?? 0) + 1;
+        if (!actual) {
+          continue;
+        }
+        statuses[actual.status] += 1;
+        if (!isDeepStrictEqual(actual, planParentForkDecision(parent, expected, { maxTokens }))) {
+          differences.push({ seedValue, label, maxTokens, actual, expected });
+        }
+      }
+    }
+  }
+  if (process.env.FORK_TAIL_CHATS) {
+    console.log("COMPARED", JSON.stringify({ chats, used, fallback, statuses, differences }));
+  }
+  expect(differences).toEqual([]);
+  expect(statuses.fork).toBeGreaterThan(5);
+  expect(statuses.skip).toBeGreaterThan(5);
+  expect(fallback.control).toBeGreaterThan(5);
+}, 600_000);
+
+it("does not count a notice the model never sees after a compaction", async () => {
+  const storePath = path.join(dirs.make(), "notice.sqlite");
+  for (const compacted of [true, false]) {
+    const history = chain();
+    const first = history.say("user", 20);
+    if (compacted) {
+      history.add({ type: "compaction", summary: "s", firstKeptEntryId: first, tokensBefore: 9 });
+    }
+    history.say("assistant", 20, { stopReason: "stop", usage: { input: 99_980, output: 10 } });
+    history.add({
+      type: "custom_message",
+      customType: "run-failed-before-reply",
+      content: "x".repeat(400),
+      display: true,
+    });
+    const sessionId = `notice-${compacted}`;
+    const parent = { sessionId, updatedAt: 1 };
+    const database = await seed(sessionId, history.rows, storePath);
+    expect(planParentForkDecision(parent, readFull(database, sessionId)).status).toBe(
+      compacted ? "fork" : "skip",
+    );
+    // Only the full read knows whether the notice counts, also when the limit is far away.
+    expect(decide(database, parent)).toBeUndefined();
+    expect(decide(database, parent, { maxTokens: 110_000 })).toBeUndefined();
+  }
+});
+
+it("refuses through both product entry points without reading the older rows", async () => {
+  const storePath = path.join(dirs.make(), "entry-points.sqlite");
+  const history = chain();
+  for (let index = 0; index < 40; index++) {
+    history.say(index % 2 ? "assistant" : "user", 20);
+  }
+  history.say("assistant", 20, { stopReason: "stop", usage: { input: 104_990, output: 10 } });
+  const sessionId = "entry-points";
+  await seed(sessionId, history.rows, storePath);
+  // A full read fails on this row, so an answer proves that nothing read it.
+  runOpenClawAgentWriteTransaction(
+    ({ db }) =>
+      db
+        .prepare(
+          "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 5",
+        )
+        .run(sessionId),
+    { agentId: "main", path: storePath },
+  );
+  const parent = {
+    agentId: "main",
+    parentEntry: { sessionId, updatedAt: 1 },
+    parentSessionKey: `agent:main:${sessionId}`,
+    storePath,
+  };
+  const decision = { status: "skip", parentTokens: 105_000 };
+  expect(await resolveParentForkDecision(parent)).toMatchObject(decision);
+  for (const forkFrom of [undefined, "last-completed"] as const) {
+    expect(
+      await prepareSessionForkFromParent({
+        ...parent,
+        ...(forkFrom ? { forkFrom } : {}),
+        sessionKey: "agent:main:child",
+        enforceTokenLimit: true,
+      }),
+    ).toMatchObject({ status: "too-large", decision });
+  }
+});
+
+it("leaves an archived parent to the full read, also when its last row is still readable", async () => {
+  // Archiving empties ordinary rows but keeps rows with an escaped character as they are.
+  for (const [sessionId, text, kept] of [
+    ["emptied", "x", 0],
+    ["kept", "\u0001", 1],
+  ] as const) {
+    const storePath = path.join(dirs.make(), `${sessionId}.sqlite`);
+    const history = chain();
+    history.say("user", 20);
+    history.add({
+      type: "message",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        usage: { input: 104_990, output: 10 },
+      },
+    });
+    const parent = { sessionId, updatedAt: 1 };
+    const database = await seed(sessionId, history.rows, storePath);
+    expect(decide(database, parent)?.status).toBe("skip");
+    const scope = { agentId: "main", path: storePath };
+    setTranscriptActivity(scope, sessionId);
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) });
+    const archived = openOpenClawAgentDatabase(scope);
+    expect(
+      archived.db
+        .prepare(
+          "SELECT event_json IS NOT NULL AS kept FROM transcript_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1",
+        )
+        .get(sessionId),
+    ).toEqual({ kept });
+    expect(decide(archived, parent)).toBeUndefined();
+  }
+});

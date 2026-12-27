@@ -278,6 +278,22 @@ describe("Web Push OpenClaw ID owner alerts", () => {
           }),
         }),
       );
+
+      const delivery = createNotificationDelivery([
+        createWebPushNotificationDestination(() => cfg),
+      ]);
+      const notice = openclawIdAttentionIntent({
+        item: { kind: "kit-used", id: "claw:operation" },
+        ownerProfileId: owner.id,
+        isOwnerCurrent: () => true,
+        isCurrent: () => true,
+      });
+      mocks.send.mockResolvedValueOnce([{ ok: false }]);
+      expect(await delivery.deliverConfirmed(notice)).toBe(false);
+      mocks.send.mockResolvedValueOnce([{ ok: true }]);
+      expect(await delivery.deliverConfirmed(notice)).toBe(true);
+      setAdminBrowsers(memberBrowser, localBrowser);
+      expect(await delivery.deliverConfirmed(notice)).toBe(false);
     });
   });
 });

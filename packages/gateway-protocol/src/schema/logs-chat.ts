@@ -129,6 +129,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -357,6 +358,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),

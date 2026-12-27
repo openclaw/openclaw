@@ -353,7 +353,7 @@ export async function resolveSlackAttachmentContent(params: {
   assertCurrent?: () => void;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
 }): Promise<{
-  text: string;
+  textByAttachment: Map<SlackAttachment, string>;
   media: SlackMediaResult[];
   files?: (SlackFile & { reason: string })[];
   unavailableMediaCount: number;
@@ -418,7 +418,7 @@ export async function resolveSlackAttachmentContent(params: {
         return selected ? [selected] : [];
       }),
     });
-  const textBlocks: string[] = [];
+  const textByAttachment = new Map<SlackAttachment, string>();
   let unavailableMediaCount = 0;
   const govSlack = isGovSlackClient(params.client);
 
@@ -428,6 +428,7 @@ export async function resolveSlackAttachmentContent(params: {
       async () => {
         const attachmentMedia: SlackMediaResult[] = [];
         for (const att of forwardedAttachments) {
+          const textBlocks: string[] = [];
           const text = att.text?.trim() || att.fallback?.trim();
           if (text) {
             textBlocks.push(formatSlackForwardedMessage(text, att.author_name));
@@ -460,6 +461,9 @@ export async function resolveSlackAttachmentContent(params: {
               slackMediaLog.warn("slack: forwarded image unavailable");
             }
           }
+          if (textBlocks.length) {
+            textByAttachment.set(att, textBlocks.join("\n\n"));
+          }
           attachmentMedia.push(...((await resolveFiles(att.files)) ?? []));
         }
         return attachmentMedia;
@@ -479,9 +483,8 @@ export async function resolveSlackAttachmentContent(params: {
     return reason ? [{ ...file, reason }] : [];
   });
   unavailableMediaCount += unavailableFiles.length;
-  const combinedText = textBlocks.join("\n\n");
   if (
-    !combinedText &&
+    textByAttachment.size === 0 &&
     allMedia.length === 0 &&
     allFiles.length === 0 &&
     unavailableMediaCount === 0
@@ -489,7 +492,7 @@ export async function resolveSlackAttachmentContent(params: {
     return null;
   }
   return {
-    text: combinedText,
+    textByAttachment,
     media: allMedia,
     unavailableMediaCount,
     ...(unavailableFiles.length > 0 ? { files: unavailableFiles } : {}),

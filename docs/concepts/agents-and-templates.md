@@ -7,15 +7,11 @@ read_when:
 title: "Agents and Templates"
 ---
 
-An agent is something you give a job to. Each agent has its own workspace,
-instructions, and session history, so it can keep doing that job without you
-explaining it again.
+An agent has its own workspace, instructions, and session history, so it can keep
+doing a job without you explaining it again.
 
-A Template is that agent packaged so someone else can start with it. It carries
-the setup for the job and leaves your history behind.
-
-This page is a short guide to both. Each section links to the reference page
-that has the full details.
+A Template is an agent packaged for someone else to start from. It carries the
+setup for the job, not your history.
 
 ## When to make a new agent
 
@@ -25,17 +21,11 @@ second agent is worth making when a piece of work stands apart:
 - You keep asking for the same work, and you explain it again each time.
 - The work has its own instructions, tools, or schedule that the rest of your
   work does not need.
-- You want the agent to build up context on one job. Each agent keeps its own
-  workspace, memory files, and sessions, so what it learns about the job stays
-  with the job instead of mixing into your main agent's context.
+- You want what the agent learns about one job to stay out of your main agent's
+  memory.
 
-Jobs from engineering and developer relations that fit this description
-include:
-
-- Working through contributor pull requests and leaving a first review.
-- Watching a project's dependencies for new security advisories.
-- Monitoring mentions of a project and summarizing what needs a reply.
-- Turning a recording into clips and show notes.
+For example: reviewing contributor pull requests, watching dependencies for
+security advisories, or turning recordings into show notes.
 
 A one-off task does not need its own agent. Ask the agent you already have.
 
@@ -52,26 +42,21 @@ An agent can also serve a separate person, persona, or channel account. See
 
 ## Give the agent its job
 
-A new agent has a name and a workspace, but no job yet. Four things define the
-job:
+Four things define the job:
 
-- Instructions say what the job is and where it stops. They are Markdown files
-  in the agent's workspace: `AGENTS.md` holds operating instructions, and
-  `SOUL.md` holds persona, tone, and boundaries. Describe what the agent should
-  produce, what it must leave alone, and when it should ask you first. See
+- **Instructions** are Markdown files in the agent's workspace. Put what to do in
+  `AGENTS.md`, and persona and tone in `SOUL.md`. Say what the agent should
+  produce, what it must leave alone, and when to ask you first. See
   [Agent workspace](/concepts/agent-workspace).
-- Skills are the steps the agent should follow each time. A skill is a folder
-  with a `SKILL.md` file, and a skill in the workspace `skills/` directory is
-  visible only to that agent. See [Skills](/tools/skills) and
+- **Skills** are steps to follow each time. A skill in the workspace `skills/`
+  directory is visible only to that agent. See
   [Creating skills](/tools/skills#create-a-skill).
-- Plugins and MCP servers are the tools and services the job needs, such as a
-  chat channel, web search, or a third-party service. They are installed on the
-  Gateway and shared between agents, and per-agent tool policy can restrict
-  what each agent may use. See [Plugins](/tools/plugin),
+- **Plugins and MCP servers** are the tools and services the job needs. All agents
+  share them; tool policy can limit each agent. See [Plugins](/tools/plugin),
   [Connect MCP servers](/tools/mcp), and
   [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools).
-- Automations are when the agent runs without being asked. An automation is a
-  scheduled job assigned to an agent. See [Automations](/automation/cron-jobs).
+- **Automations** run the agent on a schedule. See
+  [Automations](/automation/cron-jobs).
 
 For example, this automation asks the `pr-review` agent to do its job every
 weekday at 09:00:
@@ -83,37 +68,40 @@ openclaw automations create "0 9 * * 1-5" \
   --agent pr-review
 ```
 
-It helps to run a job by hand a few times before scheduling it, so you know
-what the output looks like. When you ask for the same job several times, the
-agent can offer to turn it into an automation.
+Run the job by hand a few times before you schedule it, so you know what the output
+looks like.
 
 ## Package it as a Template
 
-Once an agent does its job well, you can package it so other people can start
-from the same setup. Templates are available by default, without a Labs opt-in.
-An existing advanced `gateway.controlUi.experimental.templates: false` still
-disables them; see [Templates](/cli/templates).
+A Template can include instructions, workspace files, skills, plugins, MCP servers,
+and automations. It does not include your memories, conversations, or credentials.
+Settings that need a secret use an environment variable reference.
 
-A Template can include agent instructions, workspace files, skills, plugins,
-MCP servers, and automations. It does not include your memories, conversations,
-or credentials. A setting that needs a secret, such as an MCP server token, is
-declared as an environment variable reference and never as a value.
+The agent can prepare the Template. You review it in the Control UI, which needs an
+administrator connection. If you do not see Templates, check that
+`gateway.controlUi.experimental.templates` is not `false`.
 
-The agent can prepare the Template itself. The review opens in the Control UI
-and needs an administrator connection.
+1. Choose **Create template** in the agent's menu, or ask the agent in chat to
+   make a private copy of itself. If it has the `create-template` skill, you can use
+   this command:
 
-1. Choose **Create template** in the agent's menu, or ask it to create a
-   template from itself. Review the private copy in the same conversation.
+   ```text
+   /skill create-template Copy this agent into a private draft and open it for review.
+   ```
+
+   To draft a different agent, describe its role in the same command.
+
+   ```text
+   /skill create-template Draft a new assistant for a chess club from this description. Open the private draft for review.
+   ```
+
 2. If the card asks you to **Sign in**, approve ClawHub access in your browser.
-   When the draft is ready, its card appears in the same chat. Select **Preview**
-   to inspect the exact files, skills, plugins, MCP servers, and automations. The preview is
-   read-only, so ask the agent to revise the proposal when something should
-   change. Known private paths and credential-like text are rejected, but read
-   the remaining text for personal details yourself.
-3. To share the Template, select **Publish** on the card or in the preview.
-   The agent cannot publish for you. The card shows **Pending**
-   while ClawHub checks the submission and **Published** once the Template is
-   available, with a link you can share.
+   When the draft is ready, select **Preview** on its card to see everything it
+   contains. To change something, ask the agent. Known private paths and text that
+   looks like a credential are rejected, but check for personal details yourself.
+3. To share the Template, select **Publish**. The agent cannot publish for you. The
+   card shows **Pending** while ClawHub checks it, then **Published** with a link you
+   can share.
 
 You can also write a Template by hand. See
 [Templates](/cli/templates#author-locally) for the package format.
@@ -121,33 +109,30 @@ You can also write a Template by hand. See
 ## Start from someone else's Template
 
 Published Templates live on [ClawHub](/clawhub). Open **Customize → Templates**
-to browse and search them. If Customize is not pinned, find it in **Pages**. You can also add a Template
-from the command line when someone shares its ClawHub reference:
+to browse them. If Customize is not pinned, find it in **Pages**. You can also add one
+from the command line:
 
 ```bash
 openclaw templates add @<publisher>/<slug>
 ```
 
-Adding a Template creates an ordinary agent that is yours to change. Add is a
-one-way action: there is no installed Template to update or remove afterward,
-and adding the same Template again creates another agent. Edit the new agent's
-instructions, skills, and automations as you would for an agent you made
-yourself, and delete it like any other agent.
+Adding a Template creates an ordinary agent that you can change or delete. It does
+not update when the Template changes. Adding the same Template again creates another
+agent.
 
-Review what a Template installs before you add it, because its instructions
-and requirements come from another author. On the Template detail page, use
-**Show more** under **Personality** to read the full `SOUL.md`. You can also see
-its skills, plugins, MCP servers, and automations. **Add** creates the agent
-right away, so read those details first.
-A Template that ClawHub flagged for review shows a warning and asks you to
-confirm. From the command line, preview without creating anything:
+Someone else wrote the Template, so review it first. Its page shows the skills,
+plugins, MCP servers, and automations. Use **Show more** under **Personality** to
+read the full `SOUL.md`. **Add** creates the agent right away. If ClawHub flagged the
+Template, you see a warning and must confirm.
+
+To preview from the command line without creating anything:
 
 ```bash
 openclaw templates add @<publisher>/<slug> --dry-run --json
 ```
 
-When you add from the Control UI, the new agent's first reply lists what still
-needs you, such as signing in to an MCP server or enabling an automation.
+When you add from the Control UI, the new agent's first reply lists what you still
+need to do, such as signing in to an MCP server or enabling an automation.
 
 ## Related
 

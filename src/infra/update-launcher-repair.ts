@@ -9,6 +9,7 @@ import {
 } from "./update-runtime-relocation.js";
 
 const UPDATE_STAGE_DIRECTORY = /^\.[^/\\]+-update-native-[A-Za-z0-9]{6}$/u;
+const MAX_LAUNCHER_SCRIPT_BYTES = 1024 * 1024;
 const CMD_SHIM_TARGET = /^# cmd-shim-target=(.+)$/mu;
 
 export type StagedLauncherRepair =
@@ -39,7 +40,7 @@ async function inspectStagedRuntimeLauncher(
   entryName = "openclaw.mjs",
 ): Promise<{ outcome: "current" | "not-ours" } | { outcome: "stale"; launcher: StaleLauncher }> {
   const stat = await fs.lstat(file).catch(() => undefined);
-  if (!stat?.isFile()) {
+  if (!stat?.isFile() || stat.size > MAX_LAUNCHER_SCRIPT_BYTES) {
     return { outcome: "not-ours" };
   }
   const content = await fs.readFile(file, "utf8").catch(() => undefined);

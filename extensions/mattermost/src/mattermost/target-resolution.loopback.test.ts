@@ -58,12 +58,32 @@ describe("Mattermost opaque channel resolution over real HTTP", () => {
           });
           expect(resolved).toEqual({ kind, to: `channel:${id}` });
 
+          const explicit = await resolveMattermostOpaqueTarget({
+            input: `channel:${id}`,
+            cfg,
+            accountId: "default",
+          });
+          expect(explicit).toEqual(kind === "group" ? resolved : null);
+
+          for (const prefix of ["group:", "GROUP:", " Group: "]) {
+            expect(
+              await resolveMattermostOpaqueTarget({
+                input: `${prefix}${id}`,
+                cfg,
+                accountId: "default",
+              }),
+            ).toEqual(explicit);
+          }
+          expect(
+            await resolveMattermostOpaqueTarget({ input: `user:${id}`, cfg, accountId: "default" }),
+          ).toBeNull();
+
           const route = resolveMattermostOutboundSessionRoute({
             cfg,
             agentId: "main",
             accountId: "default",
             target: `channel:${id}`,
-            resolvedTarget: { to: `channel:${id}`, kind, source: "directory" },
+            resolvedTarget: explicit ? { ...explicit, source: "directory" } : undefined,
             threadId: "loopback-thread",
           });
           expect(route).toMatchObject({
@@ -77,7 +97,7 @@ describe("Mattermost opaque channel resolution over real HTTP", () => {
 
         expect(requests).toEqual(
           cases.flatMap(({ id }) =>
-            ["users", "channels"].map((resource) => ({
+            ["users", "channels", "channels"].map((resource) => ({
               method: "GET",
               path: `/api/v4/${resource}/${id}`,
               authorization: "Bearer mattermost-loopback-fixture",

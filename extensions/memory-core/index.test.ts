@@ -14,6 +14,11 @@ import * as intents from "./src/standing-intents.js";
 
 const closeAllMemorySearchManagersMock = vi.hoisted(() => vi.fn(async () => {}));
 const getMemorySearchManagerMock = vi.hoisted(() => vi.fn(async () => ({ manager: null })));
+const readForWrite = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
+  readConfigFileSnapshotForWrite: readForWrite,
+}));
 const authorizeSearchHitsMock = vi.hoisted(() => vi.fn(async ({ hits }) => hits));
 const createMemoryRuntimeMock = vi.hoisted(() =>
   vi.fn((_host: MemoryCoreRuntimeHost = {}) => ({
@@ -354,6 +359,33 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).not.toHaveProperty("properties.channelScope");
     expect(ownerTool.parameters).toHaveProperty("properties.scope.default", "channel");
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
+  });
+
+  it("checks saved memory sources while a reload is pending", async () => {
+    const registerGatewayMethod = vi.fn();
+    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod });
+    const start = registerGatewayMethod.mock.calls.find(
+      ([name]) => name === "memory.knowledgeImport.start",
+    )?.[1];
+    readForWrite.mockResolvedValueOnce({
+      snapshot: {
+        valid: true,
+        hash: "saved",
+        runtimeConfig: {
+          memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
+        },
+      },
+    });
+    const respond = vi.fn();
+    await start({
+      context: {
+        getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
+        configRevisionProjector: { projectRawHash: (hash: string) => hash },
+      },
+      params: { baseHash: "saved" },
+      respond,
+    });
+    expect(respond).toHaveBeenCalledWith(true, { blocked: "sessions" });
   });
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {

@@ -7,7 +7,7 @@ import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { deserialize, GCProfiler, serialize } from "node:v8";
-import { inflateRawSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { inflateRawSync } from "node:zlib";
 import type { LocalWorkspacePreparation } from "../../src/gateway/worker-environments/local-workspace-cas.js";
 import type { DB } from "../../src/state/openclaw-state-db.generated.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
@@ -357,10 +357,8 @@ async function run() {
   const started = performance.now();
   const snapshot = readLocalWorkspaceManifestRows(db, { id, revision: 0, action });
   const readMs = performance.now() - started;
-  const wire = zstdCompressSync(serialize([snapshot, action]));
-  const args = deserialize(zstdDecompressSync(wire)) as Parameters<
-    typeof executeLocalWorkspaceManifestRead
-  >;
+  const wire = serialize([snapshot, action]);
+  const args = deserialize(wire) as Parameters<typeof executeLocalWorkspaceManifestRead>;
   const result = await executeLocalWorkspaceManifestRead(...args);
   assert.equal(result.kind, "materialize");
   assert.ok(result.kind === "materialize");

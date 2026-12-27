@@ -5,6 +5,7 @@ import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { buildAgentHookConversationMessages } from "../harness/hook-history.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -130,21 +131,25 @@ function createCliModelRequestGate(params: {
     if (params.beforePrompt) {
       await params.beforePrompt();
     }
-    const result = await params.hookRunner.runBeforeModelRequest(
-      {
-        runtime: "cli",
-        requestKind: params.requestKind ?? "turn",
-        payload: requestPayload,
-        provider: params.provider,
-        model: params.model,
-        messages,
-      },
-      params.hookContext,
-    );
-    return readCliModelRequestPayload(
-      result ? result.payload : requestPayload,
-      payload.images !== undefined,
-    );
+    try {
+      const result = await params.hookRunner.runBeforeModelRequest(
+        {
+          runtime: "cli",
+          requestKind: params.requestKind ?? "turn",
+          payload: requestPayload,
+          provider: params.provider,
+          model: params.model,
+          messages,
+        },
+        params.hookContext,
+      );
+      return readCliModelRequestPayload(
+        result ? result.payload : requestPayload,
+        payload.images !== undefined,
+      );
+    } catch (cause) {
+      throw new AgentHarnessModelRequestPolicyError({ cause });
+    }
   };
 }
 

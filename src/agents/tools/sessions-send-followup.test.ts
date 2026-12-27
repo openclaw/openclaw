@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
-import type { PreparedSessionMutationFacts } from "../../gateway/session-sharing-policy.js";
+import {
+  admittedSessionSend,
+  type PreparedSessionMutationFacts,
+} from "../../gateway/session-sharing-policy.js";
 import { rolePolicyConfig, sharingPolicyClient } from "../../gateway/session-sharing.test-utils.js";
+import * as agentRuns from "../../infra/agent-run-registry.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { expectCollected } from "../../test-utils/retention.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../admitted-run-context.test-support.js";
 import {
   readFollowupRequest,
   SessionFollowupCompletion,
@@ -20,6 +29,7 @@ import { startSessionsSendReplyFlow } from "./sessions-send-reply-flow.js";
 import * as sendDelivery from "./sessions-send-tool.delivery.js";
 vi.mock("./sessions-send-reply-flow.js", () => ({ startSessionsSendReplyFlow: vi.fn() }));
 const mocks = vi.hoisted(() => ({
+  caller: vi.fn(),
   config: vi.fn<() => OpenClawConfig>(),
   client: vi.fn<() => GatewayClient | null>(),
   capture: vi.fn(),
@@ -40,9 +50,9 @@ vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
   prepareUserProfileRoleAuthority: mocks.profile,
 }));
-// mock-isolation: a fixed requester caller with no admitted run, so no tool-caller session source applies.
+// mock-isolation: the test controls the admitted requester and its session source.
 vi.mock("./gateway-caller-context.js", () => ({
-  getGatewayToolCallerIdentity: () => ({ agentId: "main", sessionKey: "agent:main:requester" }),
+  getGatewayToolCallerIdentity: mocks.caller,
   resolveGatewayToolOperatorSelection: () => ({
     operatorAuthority: undefined,
     assertCurrent: () => {},
@@ -63,6 +73,7 @@ const storageTarget = (canonicalKey: string) => ({
   canonicalKey,
 });
 beforeEach(() => {
+  mocks.caller.mockReturnValue({ agentId: "main", sessionKey: "agent:main:requester" });
   mocks.config.mockReturnValue({ ...rolePolicyConfig(), agents: { entries: { main: {} } } });
   mocks.client.mockReturnValue(sharingPolicyClient({ user: "requester" }));
   mocks.profile.mockResolvedValue({
@@ -110,10 +121,13 @@ afterEach(() => {
     request.completion?.close();
     request.custody.release();
   }
+  agentRuns.clearAgentRunContext("followup-parent");
   vi.clearAllMocks();
 });
-async function prepare() {
-  const request = await prepareSessionsSendFollowup(input);
+async function prepare(extra?: {
+  admittedChild: { sessionId: string; lifecycleRevision: string };
+}) {
+  const request = await prepareSessionsSendFollowup({ ...input, ...extra });
   if (!request) {
     throw new Error("Expected admitted followup custody");
   }
@@ -253,12 +267,164 @@ describe("followup retained session authorization", () => {
     }
   });
 
-  it("retains admitted access after membership changes", async () => {
+  it("stops a retained completion when membership is removed", async () => {
     const request = await prepare();
+    const completion = SessionFollowupCompletion.bind(request);
+    request.completion = completion;
+    completion.markAccepted(input.runId);
     target().membership = new Set();
     sessionChanges.emit({ sessionKey: input.targetSessionKey });
     expect(request.custody.signal.aborted).toBe(false);
+    expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
+    target().membership = new Set(["requester"]);
+    await expect(completion.settle(input.runId, { status: "ok" })).rejects.toThrow(
+      "Followup session access was revoked",
+    );
+  });
+
+  it("stops when the retained requester profile changes without reacquiring it", async () => {
+    let current = true;
+    mocks.profile.mockResolvedValue({
+      profileId: "requester",
+      aliases: ["requester"],
+      isCurrent: () => current,
+    });
+    const request = await prepare();
     expect(() => request.custody.assertCurrent()).not.toThrow();
+    current = false;
+    expect(() => request.custody.assertCurrent()).toThrow("requester profile is unavailable");
+    expect(mocks.profile).toHaveBeenCalledOnce();
+    expect(mocks.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    "unchanged",
+    "child visibility",
+    "child membership",
+    "read-only invitation",
+    "transient membership",
+    "parent visibility",
+  ] as const)("handles a host-admitted child return after %s", async (change) => {
+    const initialMember = change === "child membership";
+    const role = {
+      agents: "*",
+      scopes: ["operator.sessions.write"],
+      sessions: {
+        others: "view",
+        ...(change === "read-only invitation" ? { maxInvitedAccess: "send" as const } : {}),
+      },
+    } satisfies GatewayOperatorRoleDefinition;
+    const authority = createTestOperatorAuthority({
+      profileId: "requester",
+      scopes: ["operator.sessions.write"],
+      source: {},
+      invocation: {
+        [admittedSessionSend]: {
+          agentId: "main",
+          sessionKey: input.requesterSessionKey,
+          sessionId: input.requesterSessionKey + "-id",
+        },
+      },
+      readCurrentRoleFacts: () => ({ assignedRole: "view", policy: role }),
+    });
+    const client = sharingPolicyClient({ user: "requester", scopes: ["operator.sessions.write"] });
+    client.internal = { operatorRunAuthority: authority };
+    mocks.client.mockReturnValue(client);
+    mocks.capture.mockResolvedValue({
+      operatorAuthority: authority,
+      assertCurrent: () => {},
+      signal: new AbortController().signal,
+      release: mocks.release,
+      run: (work: () => unknown) => work(),
+    });
+    const { operationalRunInstance } = createTestAdmittedRunContext("followup-parent");
+    agentRuns.registerAgentRunContext("followup-parent", {
+      agentId: "main",
+      sessionKey: input.requesterSessionKey,
+      sessionId: input.requesterSessionKey + "-id",
+    });
+    mocks.caller.mockReturnValue({
+      agentId: "main",
+      sessionKey: input.requesterSessionKey,
+      operationalRunInstance,
+      operatorAuthority: authority,
+      receiptAuthority: () => {},
+    });
+    const parent = facts.get(input.requesterSessionKey)!;
+    parent.membership = new Set();
+    Object.assign(parent.target!.entry, {
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: "other" },
+    });
+    target().membership = new Set(initialMember ? ["requester"] : []);
+    Object.assign(target().target!.entry, {
+      visibility: "shared",
+      spawnedBy: input.requesterSessionKey,
+    });
+    const request = await prepare({
+      admittedChild: { sessionId: input.targetSessionKey + "-id", lifecycleRevision: "one" },
+    });
+    agentRuns.clearAgentRunContext("followup-parent");
+    const completion = SessionFollowupCompletion.bind(request);
+    request.completion = completion;
+    completion.markAccepted(input.runId);
+    sessionChanges.emit({
+      sessionKey: input.targetSessionKey,
+      agentId: "main",
+      storePath: "/synthetic/another.sqlite",
+      facts: {
+        kind: "member",
+        sessionId: input.targetSessionKey + "-id",
+        identityId: "requester",
+        present: false,
+      },
+    });
+    expect(() => request.custody.assertCurrent()).not.toThrow();
+    if (change === "unchanged") {
+      await expect(completion.settle(input.runId, { status: "ok" })).resolves.toMatchObject({
+        kind: "terminal",
+      });
+      completion.finishExecution(input.runId);
+      await expect(completion.take()).resolves.toMatchObject({ status: "ok" });
+      expect(mocks.profile).toHaveBeenCalledOnce();
+      expect(mocks.prepare).toHaveBeenCalledTimes(2);
+      return;
+    }
+    if (change === "child membership") {
+      target().membership = new Set();
+    } else if (change === "child visibility") {
+      target().target!.entry.visibility = "draft";
+    } else if (change === "read-only invitation") {
+      target().membership = new Set(["requester"]);
+      target().memberAccess = { requester: "read" };
+    } else if (change === "transient membership") {
+      for (const present of [true, false]) {
+        sessionChanges.emit({
+          sessionKey: input.targetSessionKey,
+          agentId: "main",
+          storePath: storageOwner.storePath,
+          facts: {
+            kind: "member",
+            sessionId: input.targetSessionKey + "-id",
+            identityId: "requester",
+            present,
+          },
+        });
+      }
+    } else {
+      parent.target!.entry.visibility = "draft";
+    }
+    expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
+    if (change === "read-only invitation") {
+      target().membership = new Set();
+      target().memberAccess = {};
+      expect(() => request.custody.assertCurrent()).toThrow("Followup session access was revoked");
+    }
+    await expect(completion.settle(input.runId, { status: "ok" })).rejects.toThrow(
+      "Followup session access was revoked",
+    );
+    expect(mocks.profile).toHaveBeenCalledOnce();
+    expect(mocks.prepare).toHaveBeenCalledTimes(2);
   });
 
   it("refuses delivery to an archived conversation", async () => {

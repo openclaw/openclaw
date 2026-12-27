@@ -1,6 +1,9 @@
 {
   "id": "stepfun",
   "categories": ["models"],
+  "homepage": "https://platform.stepfun.ai/",
+  "privacyPolicyUrl": "https://platform.stepfun.ai/docs/en/agreement/userprivacy",
+  "termsOfServiceUrl": "https://platform.stepfun.ai/docs/en/agreement/userservice",
   "name": "StepFun",
   "activation": {
     "onStartup": false

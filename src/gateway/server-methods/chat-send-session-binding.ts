@@ -17,6 +17,7 @@ import {
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { bindSessionControllerEntryTarget } from "../../sessions/session-controller.state.js";
+import { readChatSendSessionAdoption } from "../chat-send-session-adoption.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export function bindChatSendPreparedSession(params: {
@@ -79,7 +80,9 @@ export function createChatSendSessionInitialization(params: {
   sessionKey: string;
   agentId: string;
   needsCreationBinding: boolean;
-  bindOwnerSession?: (source: SessionEntry) => void;
+  assertAdoptedSessionSettings: (
+    entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
+  ) => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -93,10 +96,14 @@ export function createChatSendSessionInitialization(params: {
 }): () => ReturnType<typeof params.getSessionInitializationOptions> &
   Pick<
     InternalGetReplyOptions,
-    "bindSessionCreation" | "onDatabaseRegistration" | "onSessionCreated"
+    | "adoptConcurrentSessionCreation"
+    | "bindSessionCreation"
+    | "onDatabaseRegistration"
+    | "onSessionCreated"
   > {
   const { authorization } = params;
   const target = { sessionKey: params.sessionKey, agentId: params.agentId };
+  const adoptConcurrentSessionCreation = readChatSendSessionAdoption(authorization);
   return () => ({
     ...params.getSessionInitializationOptions(),
     onDatabaseRegistration: authorization?.followRegistration
@@ -110,10 +117,16 @@ export function createChatSendSessionInitialization(params: {
           },
           onSessionCreated: (created) => {
             authorization.recordCreatedSession?.(created);
-            if (created.agentId === target.agentId && created.sessionKey === target.sessionKey) {
-              params.bindOwnerSession?.(created.entry);
-            }
           },
+          ...(adoptConcurrentSessionCreation
+            ? {
+                adoptConcurrentSessionCreation: async () =>
+                  await adoptConcurrentSessionCreation({
+                    ...target,
+                    assertAdoptedEntry: params.assertAdoptedSessionSettings,
+                  }),
+              }
+            : {}),
         }
       : {}),
   });

@@ -16,7 +16,7 @@ const actor: Execution = {
 };
 const activity = { ...actor, toolName: "crabbox_activity", toolCallId: "two" };
 
-function harness() {
+function harness(admittedSessionId = "current") {
   const controller = new AbortController();
   const pending = new Map<string, () => void | Promise<unknown>>();
   const scheduler: PluginServiceSchedulerV1 = {
@@ -40,7 +40,7 @@ function harness() {
       };
     },
   };
-  const target = { agentId: "demo", sessionKey: "agent:demo:main", sessionId: "current" };
+  const target = { agentId: "demo", sessionKey: "agent:demo:main", sessionId: admittedSessionId };
   const current = {
     signal: controller.signal,
     target,
@@ -76,7 +76,7 @@ function harness() {
     }
     return { id, resume };
   }
-  return { service, controller, work, run, start };
+  return { service, controller, work, run, start, pending };
 }
 
 it("executes only in the admitted session and keeps results out of other sessions", async () => {
@@ -95,6 +95,15 @@ it("executes only in the admitted session and keeps results out of other session
   });
   service.close();
   await expect(service.execute(activity, get)).rejects.toThrow();
+});
+it("discards a background operation admitted for a replacement session", async () => {
+  const { start, service, pending, run } = harness("replacement");
+  await expect(start()).rejects.toThrow(/No recoverable session authority/);
+  expect(pending.size).toBe(0);
+  expect(run).not.toHaveBeenCalled();
+  await expect(service.execute(activity, { action: "recent" })).resolves.toEqual({
+    operations: [],
+  });
 });
 it("does not run a queued operation if session authority has been revoked", async () => {
   const { work, start, run, service } = harness();

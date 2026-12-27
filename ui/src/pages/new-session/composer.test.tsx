@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   buildFallbackSlashCommands,
   getSkillCommandCompletions,
@@ -148,6 +149,40 @@ describe("new-session submission preview", () => {
 });
 
 describe("new-session composer keyboard submission", () => {
+  it("loads each draft catalog instead of reusing agent metadata or the previous draft", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    const request = vi
+      .spyOn(client, "request")
+      .mockResolvedValue({ commands: [skillEntry("guide_first")] } satisfies CommandsListResult);
+    beginChatMetadataPublication(client, { agentId: "main" }).publish({ commands: [] });
+    const { composer, rerenderForDraftRoute } = renderComposer({
+      context: composerContext({ client }),
+    });
+    const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_first"));
+    typeDraft(getComposerTextarea(composer), "/guide_f");
+    expect(request).toHaveBeenCalledOnce();
+
+    const next = createDeferred<CommandsListResult>();
+    request.mockResolvedValue({
+      commands: [skillEntry("guide_next")],
+    } satisfies CommandsListResult);
+    request.mockReturnValueOnce(next.promise);
+    rerenderForDraftRoute("draft:two", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    expect(menu()).not.toContain("/guide_first");
+    next.resolve({ commands: [skillEntry("guide_next")] });
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(menu()).not.toContain("/guide_first");
+    expect(request).toHaveBeenCalledTimes(2);
+    rerenderForDraftRoute("draft:one", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("opens slash commands and inserts the selected command with Enter", () => {
     replaceSlashCommands([
       {

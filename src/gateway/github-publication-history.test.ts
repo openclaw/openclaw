@@ -43,7 +43,6 @@ async function historyFixture() {
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
-  let pushStatus = "";
   const pr = {
     url,
     userId: 42,
@@ -74,7 +73,6 @@ async function historyFixture() {
         const result = await workspace.local(
           argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
         );
-        pushStatus = result.stdout.toString("utf8");
         if (published && result.code === 0) {
           pr.headSha = await remoteHead();
         }
@@ -154,12 +152,8 @@ async function historyFixture() {
     calls,
     pr,
     publish,
-    state,
     remote,
     remoteHead,
-    get pushStatus() {
-      return pushStatus;
-    },
     commit,
     publishMessage,
     commitFacts: async () => ({

@@ -1077,6 +1077,26 @@ it("ignores unknown activity fields in native chat failure markers", () => {
   expect(error.diagnostic.context).toEqual([]);
 });
 
+it("distinguishes XCTest assertion and lookup failures without retaining private messages", () => {
+  const location = "/private/build/OpenClawSnapshotUITests+Helpers.swift:350: error: ";
+  const error = new OperationError(
+    "native-test",
+    "exit",
+    65,
+    [
+      `${location}private XCTest: XCTAssertTrue failed`,
+      `${location}Failed to get matching snapshot: Multiple matching elements found for private`,
+      "unrelated log: application crashed",
+    ].join("\n"),
+  );
+  expect(error.diagnostic.context).toEqual([
+    "xctest-location:OpenClawSnapshotUITests+Helpers.swift:350",
+    "xctest-reason:assert-true",
+    "xctest-reason:multiple-matches",
+    "xctest-reason:snapshot-failed",
+  ]);
+});
+
 it("retains bounded Swift build locations without paths or diagnostic contents", () => {
   const error = new OperationError(
     "native-build",
@@ -1729,9 +1749,8 @@ it.each([
       stdout.write("simslim 0.11.0");
     } else if (args.includes("scripts/ios-simulator-prepare.sh")) {
       stderr.write("private simulator output\nOPENCLAW_SIMULATOR_TIM");
-      stderr.write("ING phase=cold-boot seconds=1.250 exit=0\n");
       stderr.write(
-        `OPENCLAW_SIMULATOR_TIMING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
+        `ING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
       );
       if (scenario === "simulator-timing-failure") {
         return 23;
@@ -2007,6 +2026,7 @@ it.each([
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable. The operation may have completed; check its status before retrying. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
@@ -2267,7 +2287,6 @@ it.each([
               operation: "simulator-slim",
               status: scenario === "simulator-timing-failure" ? "failed" : "passed",
               preparationTimings: [
-                { phase: "cold-boot", seconds: 1.25, exitCode: 0 },
                 {
                   phase: "configure",
                   seconds: 2.5,
@@ -2529,6 +2548,8 @@ it.each([
                 "app-send-stage:transport-start",
                 "app-send-stage:failed",
                 "app-send-rpc-error:INVALID_REQUEST",
+                "app-send-rpc-error:UNAVAILABLE",
+                "app-send-unavailable:operator-policy-outcome-unknown",
                 "app-send-stage:dispatch-route-changed",
               ]),
           ...(scenario === "reply-failure-history-error"

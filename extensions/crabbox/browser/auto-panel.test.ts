@@ -449,6 +449,16 @@ describe("automatic Crabbox panel", () => {
       }
     },
   );
+  it("rejects a conflicting revision even while the roster lacks a session ID", () => {
+    const { current, open, receive, tool } = setup();
+    receive({ ...tool("portal"), sessionId: "previous", lifecycleRevision: "old" });
+    Object.assign(current, { lifecycleRevision: "old" });
+    receive(tool("crabbox"));
+    expect(open).not.toHaveBeenCalled();
+    Object.assign(current, { lifecycleRevision: "new" });
+    receive(tool("crabbox"));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
   it("rechecks unresolved focus after an inactive lookup settles while off roster", async () => {
     const { current, open, tool } = setup();
     const first = Promise.withResolvers<unknown>();

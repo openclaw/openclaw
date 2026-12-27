@@ -236,6 +236,7 @@ export function useBrowserFollowupFixture() {
         expectedProfileId?: string;
         signal?: AbortSignal;
         sessionMutationCommitGuard?: () => void;
+        takeSessionInterventionDecision?: () => (() => void) | undefined;
       },
       p = params,
       handler = handleChatSend,
@@ -256,6 +257,7 @@ export function useBrowserFollowupFixture() {
               req: { ...request.req, expectedProfileId: binding.expectedProfileId },
               signal: binding.signal,
               sessionMutationCommitGuard: binding.sessionMutationCommitGuard,
+              takeSessionInterventionDecision: binding.takeSessionInterventionDecision,
               extraHandlers: { "chat.send": handler },
             },
             undefined,

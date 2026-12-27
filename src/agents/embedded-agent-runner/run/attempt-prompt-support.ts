@@ -208,6 +208,7 @@ type AttemptPromptObservabilityParams = Pick<
   | "channelContext"
   | "chatId"
   | "currentChannelId"
+  | "media"
   | "messageChannel"
   | "messageProvider"
   | "messageTo"
@@ -289,13 +290,14 @@ export function observeEmbeddedAttemptPrompt(input: {
     }
   }
 
-  const promptSkipReason = skipPromptSubmission
-    ? null
-    : resolvePromptSubmissionSkipReason({
-        prompt: input.promptForModel,
-        messages: input.sessionMessages,
-        imageCount: input.imageCount,
-      });
+  const promptSkipReason =
+    skipPromptSubmission || attempt.media?.some((fact) => fact.nativeAudio)
+      ? null
+      : resolvePromptSubmissionSkipReason({
+          prompt: input.promptForModel,
+          messages: input.sessionMessages,
+          imageCount: input.imageCount,
+        });
   if (promptSkipReason) {
     skipPromptSubmission = true;
     const skipContext =

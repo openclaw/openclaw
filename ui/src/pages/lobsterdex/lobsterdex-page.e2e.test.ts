@@ -40,21 +40,24 @@ suite.define(() => {
               ids,
             );
           const count = page.locator(".lobsterdex-page__count");
+          const visibleCount = count.locator(":scope > :not([aria-hidden])");
           await record(palettes.slice(0, 9));
-          await expect.poll(() => count.textContent()).toBe("9/52 visited");
+          await expect.poll(() => visibleCount.textContent()).toBe("9/52 visited");
           await page.evaluate(() => document.fonts.ready);
           const original = await grid.boundingBox();
+          const originalCount = await count.boundingBox();
           const trailingEdge = await count.evaluate((badge) => badge.getBoundingClientRect().right);
           await record(palettes);
-          await expect.poll(() => count.textContent()).toBe("10/52 visited");
+          await expect.poll(() => visibleCount.textContent()).toBe("10/52 visited");
+          expect((await count.boundingBox())!.width).toBe(originalCount!.width);
           expect(await count.evaluate((badge) => badge.getBoundingClientRect().right)).toBe(
             trailingEdge,
           );
           expect((await grid.boundingBox())!.y).toBe(original!.y);
           expect(
-            await count.evaluate((badge) => {
+            await visibleCount.evaluate((label) => {
               const range = document.createRange();
-              range.selectNodeContents(badge);
+              range.selectNodeContents(label);
               return range.getClientRects().length;
             }),
           ).toBe(1);

@@ -353,6 +353,32 @@ describe("workspace attachment preparation", () => {
     );
   });
 
+  it.each([false, true])(
+    "keeps native audio out of workspace file transfers (required: %s)",
+    async (requirePreparation) => {
+      const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
+        async () => "[media attached: /remote/report.pdf]",
+      );
+      bindWorkspace({ prepareTurnAttachments: prepare });
+      const clip = {
+        url: "media://inbound/voice.wav",
+        contentType: "audio/wav",
+        nativeAudio: true as const,
+        audioCaption: "display only",
+      };
+      await expect(
+        prepareAttachments({ turn: { ...turn, media: [clip] }, requirePreparation }),
+      ).resolves.toBeUndefined();
+      expect(prepare).not.toHaveBeenCalled();
+      const recorder = createDeferredRecorder({ text: "Check this", media: [clip, ...turn.media] });
+      await expect(
+        prepareAttachments({ turn: { ...turn, ...deferredTurn(recorder) }, requirePreparation }),
+      ).resolves.toBe("[media attached: /remote/report.pdf]");
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0].media).toMatchObject(turn.media);
+    },
+  );
+
   it("does not substitute local preparation for a registered remote owner", async () => {
     const prepare = vi.fn(async () => "remote note");
     bindWorkspace({ prepareTurnAttachments: prepare });

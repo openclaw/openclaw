@@ -400,7 +400,11 @@ extension OpenClawSnapshotUITests {
         app.launch()
         self.app = app
 
-        submitGatewaySetupLink(in: app) { setup in
+        let dismissSystemPrompt: (() -> Void)? =
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1" ||
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1"
+            ? { self.acceptLiveCameraPermissionIfPresented() } : nil
+        submitGatewaySetupLink(in: app, dismissSystemPrompt: dismissSystemPrompt) { setup in
             setup.press(forDuration: 1)
             XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
             app.menuItems["Paste"].tap()
@@ -684,27 +688,33 @@ extension OpenClawSnapshotUITests {
         }
     }
 
-    /// The picker sheet opens at its medium detent; drag its title bar up to the large one.
     func expandModelPickerSheet(in app: XCUIApplication) {
-        let bar = app.navigationBars["Model"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 3), app.debugDescription)
-        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 3), app.debugDescription)
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.015)).press(
             forDuration: 0.1,
             thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
     }
 
-    /// Provider accounts is the picker's last row; the composer can also offer a sign-in shortcut.
+    func dismissModelPicker(in app: XCUIApplication) {
+        let picker = app.descendants(matching: .any)["chat-model-picker"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 3), app.debugDescription)
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.015)).press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), app.debugDescription)
+    }
+
     func pickerSignInRow(in app: XCUIApplication) -> XCUIElement {
-        let signIn = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ AND label == %@", "chat-model-sign-in", "Provider accounts")).element
-        if !signIn.waitForExistence(timeout: 2) {
-            self.expandModelPickerSheet(in: app)
-        }
+        let more = app.buttons["chat-model-picker-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
+        more.tap()
+        let signIn = app.buttons["chat-model-sign-in"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertEqual(signIn.label, "Provider sign in")
         return signIn
     }
 
-    /// The phone composer shows its model and effort chips while the draft is focused.
     func inlineModelChip(in app: XCUIApplication) -> XCUIElement {
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
@@ -715,10 +725,8 @@ extension OpenClawSnapshotUITests {
     /// Opens a provider in the model picker card and returns one of its model rows.
     func pickerModelRow(_ selectionID: String, provider: String, in app: XCUIApplication) -> XCUIElement {
         let providerRow = app.buttons["chat-model-picker-provider-\(provider)"]
-        if !providerRow.waitForExistence(timeout: 2) {
-            self.expandModelPickerSheet(in: app)
-        }
         XCTAssertTrue(providerRow.waitForExistence(timeout: 3), app.debugDescription)
+        if !providerRow.isHittable { app.buttons["chat-model-picker-favorites"].swipeLeft() }
         providerRow.tap()
         let row = app.buttons["chat-model-picker-model-\(selectionID)"]
         XCTAssertTrue(row.waitForExistence(timeout: 3), app.debugDescription)
@@ -784,7 +792,7 @@ extension OpenClawSnapshotUITests {
 
     func verifyComposerMenus(in app: XCUIApplication) {
         let inlinePermissions = app.buttons["chat-composer-inline-permissions"]
-        let inlineEffort = app.buttons["chat-composer-inline-effort"]
+        let model = app.buttons["chat-composer-inline-model"]
         let contextUsage = app.buttons["chat-context-usage"]
         // The side margin stays outside the menus and the transcript's interactive content.
         let outsideMenu = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.4))
@@ -797,13 +805,12 @@ extension OpenClawSnapshotUITests {
         app.buttons["chat-composer-permissions-close"].tap()
         self.chatMessageInput(in: app).tap()
 
-        inlineEffort.tap()
+        model.tap()
         XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["Fast"].exists)
+        XCTAssertTrue(app.buttons["chat-model-picker-speed"].isEnabled)
         XCTAssertFalse(app.buttons["Default (inherited)"].exists, "The effort bar shows only levels")
         self.attachScreenshot(named: "chat-composer-effort")
-        outsideMenu.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar"].waitForNonExistence(timeout: 3))
+        self.dismissModelPicker(in: app)
 
         app.buttons["Chat actions"].tap()
         XCTAssertTrue(contextUsage.waitForExistence(timeout: 3))

@@ -31,6 +31,61 @@ const tupleSchema = {
 } as unknown as Parameters<typeof lookupConfigSchema>[0];
 
 describe("config schema", () => {
+  it("rebases local $ref pointers of embedded plugin and channel schemas", () => {
+    const withDefs = {
+      type: "object",
+      properties: {
+        account: { $ref: "#/$defs/account" },
+        self: { type: "array", items: { $ref: "#" } },
+        fallback: { type: "string", default: "#/$defs/not-a-ref" },
+        inner: {
+          $id: "https://example.test/inner",
+          properties: { token: { $ref: "#/$defs/token" } },
+          $defs: { token: { type: "string" } },
+        },
+      },
+      $defs: {
+        account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
+        token: { type: "string" },
+      },
+    };
+    const { schema } = buildConfigSchemaCore({
+      plugins: [{ id: "mail/box", configSchema: withDefs }],
+      channels: [{ id: "chat", configSchema: withDefs }],
+    });
+    const resolve = (ref: string) =>
+      ref
+        .slice(2)
+        .split("/")
+        .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>(
+          (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+          schema,
+        );
+    const refs: string[] = [];
+    JSON.stringify(schema, (key, value: unknown) => {
+      if (key === "$ref" && typeof value === "string" && value.startsWith("#")) {
+        refs.push(value);
+      }
+      return value;
+    });
+    const config = resolve(
+      "#/properties/plugins/properties/entries/properties/mail~1box/properties/config",
+    );
+    const channel = resolve("#/properties/channels/properties/chat");
+
+    for (const embedded of [config, channel] as Array<Record<string, any>>) {
+      expect(resolve(embedded.properties.self.items.$ref)).toBe(embedded);
+      expect(embedded.properties.fallback.default).toBe("#/$defs/not-a-ref");
+      expect(embedded.properties.inner.properties.token.$ref).toBe("#/$defs/token");
+    }
+    const rebased = refs.filter((ref) => ref !== "#/$defs/token");
+    expect(rebased).toHaveLength(6);
+    for (const ref of rebased) {
+      expect(resolve(ref), ref).toBeDefined();
+    }
+  });
+
   it("requires concrete Gateway policy identities and accepts an explicitly empty ceiling", () => {
     expect(acceptsTools({ gatewayPolicy: { allow: [] } })).toBe(true);
     expect(

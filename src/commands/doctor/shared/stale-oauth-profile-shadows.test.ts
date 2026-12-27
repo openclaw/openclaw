@@ -408,6 +408,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
         return await originalReaddir(...args);
       });
     } else {
+      await cleanupSessionStateForTest({ stateDir });
       await fs.rm(path.join(stateDir, "agents"), { recursive: true, force: true });
     }
 

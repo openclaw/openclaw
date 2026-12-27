@@ -2,11 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -16,6 +12,7 @@ import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { withSessionCompactionPersistenceAsync } from "../../agents/sessions/session-compaction-persistence.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -28,7 +25,9 @@ import {
   persistCompactionBoundaryWithSessionEntryAsync,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
+import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
@@ -44,6 +43,7 @@ import {
 } from "../../plugins/runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   createChannelTestPluginBase,
@@ -172,6 +172,109 @@ it("continues a resumed turn after compaction and a runtime row notification", a
     },
   );
 });
+
+it.for(["before", "after"] as const)(
+  "keeps an unread subagent task in its original row when settings change %s it is claimed",
+  async (change, { signal }) => {
+    await withOpenClawTestState(
+      { label: "unread-task-readmission", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const config = await configureEventState(state, completionConfig(state.workspaceDir));
+        const sessionId = "unread-task";
+        const target = { agentId: "main", sessionKey: "agent:main:subagent:unread-task" };
+        await replaceSessionEntry(target, {
+          sessionId,
+          lifecycleRevision: "original",
+          permissionMode: "full",
+          updatedAt: Date.now(),
+        });
+        const expectedTarget = await captureSessionEventTargetForHost(
+          target.agentId,
+          target.sessionKey,
+        );
+        const scope = {
+          ...target,
+          sessionId,
+          storePath: expectDefined(expectedTarget.storePath, "store path"),
+        };
+        const runId = `original-task-${change}`;
+        const staged = await stageSessionPendingInput(scope, {
+          runId,
+          message: {
+            role: "user",
+            content: "Original task",
+            timestamp: 1,
+            idempotencyKey: `${runId}:user`,
+          },
+          assertCurrent: () => {},
+        });
+        staged?.relinquish();
+        await staged?.settled?.();
+        const task = expectDefined(await readUnreadSubagentTask(scope, runId), "unread task");
+        const started = createDeferred();
+        const release = createDeferred();
+        const rows: unknown[] = [];
+        runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+          await startEmbeddedTurn(params, "reply admission");
+          if (params.prompt.includes("Earlier work")) {
+            started.resolve();
+            await withinTest(release.promise, signal);
+          } else {
+            rows.push(
+              ...openOpenClawAgentDatabase({ agentId: "main", env: state.env })
+                .db.prepare(
+                  "SELECT input_id, idempotency_key FROM session_pending_inputs WHERE state = 'queued'",
+                )
+                .all(),
+            );
+          }
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const enqueue = (
+          text: string,
+          options: Partial<Parameters<typeof enqueueSessionEventForHost>[1]>,
+        ) =>
+          enqueueSessionEventForHost(text, {
+            ...target,
+            source: "restart",
+            expectedTarget,
+            abortSignal: signal,
+            deliver: false,
+            ...options,
+          });
+        const receipts: ReturnType<typeof enqueue>[] = [];
+        try {
+          if (change === "after") {
+            receipts.push(enqueue("Earlier work", { source: "task" }));
+            await withinTest(started.promise, signal);
+          }
+          const resumed = enqueue(task.text, { recoverQueuedInput: task.row });
+          receipts.push(resumed);
+          if (change === "after") {
+            await expect(resumed.accepted).resolves.toEqual({ ok: true });
+          }
+          setRuntimeConfigSnapshot({ ...config, tools: { deny: ["exec"] } });
+          release.resolve();
+          const outcome = await withinTest(resumed.settled, signal);
+          expect(outcome, outcome.error).toMatchObject({ status: "completed" });
+          expect(
+            runEmbeddedAgentMock.mock.calls.filter(([params]) =>
+              params.prompt.includes("Original task"),
+            ),
+          ).toHaveLength(1);
+          expect(rows).toEqual([
+            { input_id: task.row.input_id, idempotency_key: task.row.idempotency_key },
+          ]);
+        } finally {
+          release.resolve();
+          await Promise.allSettled(receipts.map((receipt) => receipt.settled));
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
 
 it("executes a recovery event after its producer's plugin scope closes", async ({ signal }) => {
   await withOpenClawTestState(
@@ -819,9 +922,9 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
           ...(gmail ? {} : { delivery: normalizeSessionDeliveryState({ context: route }) }),
           updatedAt: Date.now(),
         });
-        const firstStarted = createDeferred();
+        const firstStarted = createTestCheckpoint();
         const releaseFirst = createDeferred();
-        const queued = createDeferred();
+        const queued = createTestCheckpoint();
         const prompts: string[] = [];
         let messageError: unknown;
         runEmbeddedAgentMock
@@ -876,14 +979,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
         });
         let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstStarted.promise,
-              first.settled,
-              "first turn never started",
-            ),
-            signal,
-          );
+          await firstStarted.waitBefore(first.settled, "first turn never started", signal);
           scheduled = runCronSessionTurn({
             ...TEST_SCHEDULED_TURN,
             ...scope,
@@ -908,10 +1004,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
               }
             },
           });
-          await withinTest(
-            awaitGateBeforeSettlement(queued.promise, scheduled, "scheduled turn never queued"),
-            signal,
-          );
+          await queued.waitBefore(scheduled, "scheduled turn never queued", signal);
           if (gmail) {
             setRuntimeConfigSnapshot({
               ...config,

@@ -2,13 +2,19 @@ import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { execa } from "execa";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { buildContextReply } from "../../auto-reply/reply/commands-context-report.js";
+import { commandFixture } from "../../auto-reply/reply/commands-handler-fixture.test-support.js";
+import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { loadSessionEntry, patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { projectSessionEntryUsageUpdate } from "../../config/sessions/session-entry-usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { resolvePluginSetupCliBackend } from "../../plugins/setup-registry.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import { createCliRunnerPrepareFixture } from "../cli-runner.test-helpers.js";
 import { makeRunAgentAttemptParams } from "../command/attempt-execution.cli.test-support.js";
@@ -16,7 +22,7 @@ import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
-import { buildCliSessionBinding } from "./cli-run-settlement.js";
+import { buildCliRunResult, buildCliSessionBinding } from "./cli-run-settlement.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
@@ -28,6 +34,7 @@ import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
 } from "./prepare.test-support.js";
+import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const modelId = "gemini-3.1-pro-preview";
@@ -154,6 +161,64 @@ async function prepareTurn(
   });
 }
 
+it.for(["enabled", "never"])(
+  "reports the settled CLI profile after reopening the session (%s)",
+  async (mode) => {
+    if (mode === "never") {
+      carrier = { systemPromptWhen: "never" };
+    }
+    const { dir, sessionTarget } = fixture.session;
+    const context = await prepareTurn(false, caller, { sessionId: sessionTarget.sessionId });
+    try {
+      const output = { text: "done" };
+      const { meta } = buildCliRunResult({
+        context,
+        output,
+        preparedReply: prepareCliRunTerminalReply(context, output),
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: true,
+        preparedContextAgentMeta: {},
+      });
+      const update = expectDefined(
+        prepareSessionUsageUpdate({
+          modelUsed: meta.agentMeta?.model,
+          providerUsed: meta.agentMeta?.provider,
+          systemPromptReport: meta.systemPromptReport,
+        }),
+        "settled usage",
+      );
+      await patchSessionEntryCore(sessionTarget, (entry) =>
+        projectSessionEntryUsageUpdate(entry, update),
+      );
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+    await cleanupSessionStateForTest({ stateDir: dir });
+    clearRuntimeConfigSnapshot();
+    const reply = await buildContextReply(
+      commandFixture("/context json", {
+        ...sessionTarget,
+        model: undefined,
+        sessionEntry: expectDefined(loadSessionEntry(sessionTarget), "reopened session"),
+        cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
+      }),
+    );
+    const text = expectDefined(reply.text, "context JSON");
+    const reported = JSON.parse(text).report.modelProfile;
+    if (mode === "never") {
+      expect(reported).toBeUndefined();
+      return;
+    }
+    expect(reported).toMatchObject({
+      status: "resolved",
+      profileId: "openclaw/gpt-5",
+      selectionSource: "defaults-explicit",
+    });
+    expect(text).not.toMatch(/fixture\/not-installed|Caller instructions stay|persona_latch/);
+  },
+);
+
 it.for([
   { automatic: false, resumed: false, markedTurn: false },
   { automatic: true, resumed: false, markedTurn: false },
@@ -197,6 +262,14 @@ it.for([
     try {
       const reuse = context.reusableCliSession;
       expect(reuse.mode).toBe(resumed ? "reuse" : "none");
+      expect(context.systemPromptReport).toMatchObject({
+        source: "run",
+        modelProfile: {
+          status: "resolved",
+          profileId: automatic ? "openclaw/base" : "openclaw/gpt-5",
+          selectionSource: automatic ? "baseline" : "defaults-explicit",
+        },
+      });
       await executePreparedCliRun(context, reuse.mode === "reuse" ? reuse.sessionId : undefined);
     } finally {
       await context.preparedBackend.cleanup?.();
@@ -247,6 +320,13 @@ it.for([
       expect(context.params.prompt).not.toContain("<persona_latch>");
       expect(context.params.prompt).not.toContain(caller);
       expect(context.systemPrompt).toContain("<persona_latch>");
+      if (value.systemPromptWhen === "never") {
+        expect(context.systemPromptReport.modelProfile).toBeUndefined();
+      } else {
+        expect(context.systemPromptReport.modelProfile).toMatchObject({
+          profileId: "openclaw/gpt-5",
+        });
+      }
     } finally {
       await context.preparedBackend.cleanup?.();
     }
@@ -262,6 +342,7 @@ it.for([
   async (overrides) => {
     const context = await prepareTurn(false, caller, overrides);
     try {
+      expect(context.systemPromptReport.modelProfile).toBeUndefined();
       expect(context.params.prompt).not.toContain(caller);
       expect(context.params.prompt).not.toContain("<persona_latch>");
       expect(context.systemPrompt).not.toContain("<persona_latch>");
@@ -342,6 +423,12 @@ it("forwards each Gemini profile through process resume and model fallback", asy
 
   async function execute(context: Awaited<ReturnType<typeof prepareTurn>>) {
     try {
+      const report = context.systemPromptReport.modelProfile;
+      expect(report).toMatchObject({
+        status: "resolved",
+        profileId: captured.length === 0 ? "openclaw/base" : "[redacted]",
+      });
+      expect(JSON.stringify(report)).not.toMatch(/fixture\/gemini|Instructions for/);
       const reuse = context.reusableCliSession;
       const output = await executePreparedCliRun(
         context,
