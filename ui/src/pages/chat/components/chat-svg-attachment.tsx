@@ -51,7 +51,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
       onSettled(() => {
         let stopObserving: (() => void) | undefined;
         if (src.trim()) {
-          // The exported Solid component attaches its host after this nested render settles.
           queueMicrotask(() => {
             if (current()) {
               stopObserving = observeChatAttachmentViewport(host.parentElement ?? host, () => {
@@ -87,7 +86,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
       };
       const Preview = () => {
         const bytes = createMemo(async () => {
-          // The served Control UI CSP does not admit arbitrary remote image origins.
           if (
             (sizeBytes !== undefined && sizeBytes > SVG_PREVIEW_MAX_BYTES) ||
             isCrossOriginHttpSource(src)
@@ -125,7 +123,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
           }
         });
         const renderImage = (data: ArrayBuffer) => {
-          // Object URLs belong to the committed image, never a discardable async result.
           const [result, setResult] = createSignal<SvgRenderSource | Error>();
           const renderSource = createMemo(() => {
             const value = result();

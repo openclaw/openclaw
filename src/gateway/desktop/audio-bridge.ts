@@ -5,7 +5,10 @@ import { rawDataToString } from "../../../packages/gateway-client/src/websocket-
 import { WebSocket, WebSocketServer } from "../../../packages/gateway-client/src/websocket.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import type { DesktopAudioSource } from "./managed-linux-audio.js";
@@ -15,7 +18,6 @@ import {
 } from "./observe-requester.js";
 
 const DESKTOP_AUDIO_PATH = "/desktop/audio";
-// A quarter second of stereo PCM. Slow viewers disconnect instead of hearing stale audio.
 const MAX_BUFFERED_BYTES = (48_000 * 2 * 2) / 4;
 const audioWss = new WebSocketServer({ noServer: true, maxPayload: 128 });
 
@@ -29,7 +31,6 @@ const tickets = createOneTimeTicketStore<AudioObservation>({
   onExpire: (entry) => entry.close(),
 });
 
-/** The authenticated screen observation, not its bearer ticket, owns audio authority. */
 export function mintDesktopAudioObserver(params: {
   source: DesktopAudioSource;
   requester?: DesktopObserveRequester;
@@ -95,7 +96,6 @@ export function mintDesktopAudioObserver(params: {
       ws.once("close", () => {
         stop();
         stopKeepalive();
-        // Closing audio must not close the screen, but this one-use audio session is retired.
         close();
       });
       ingress?.signal.addEventListener("abort", close, { once: true });
@@ -108,9 +108,7 @@ export function mintDesktopAudioObserver(params: {
         let value: unknown;
         try {
           value = binary ? undefined : JSON.parse(rawDataToString(raw));
-        } catch {
-          /* Invalid control frames retire this stream. */
-        }
+        } catch {}
         if (
           !isRecord(value) ||
           Object.keys(value).length !== 1 ||
@@ -132,7 +130,6 @@ export function mintDesktopAudioObserver(params: {
         captureAbort = controller;
         const current = () =>
           isAttachCurrent() && !controller.signal.aborted && ws.readyState === WebSocket.OPEN;
-        // Serialize capture teardown and startup so repeated clicks never overlap recorders.
         schedule(async () => {
           if (!(await ready.promise) || !current()) {
             return;
@@ -253,6 +250,9 @@ export function handleDesktopAudioUpgrade(
     rejectWebSocketUpgrade(socket, { status: 401 });
     return true;
   }
-  audioWss.handleUpgrade(req, socket, head, (ws) => entry.attach(ws, req));
+  audioWss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
+    entry.attach(ws, req);
+  });
   return true;
 }

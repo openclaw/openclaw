@@ -1,4 +1,3 @@
-/** Add a large workspace and lazy legacy predicates to an offline team-shape fixture. */
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -39,7 +38,6 @@ if (values["complete-gib"]) {
       config.agents?.entries?.main?.workspace === path.join(root, "workspace"),
     "Completion only accepts the isolated team-shape fixture configuration",
   );
-  // Validate the existing synthetic database before opening any write-capable owner.
   const databasePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
   const inspection = new DatabaseSync(databasePath, { readOnly: true });
   let sessions;
@@ -297,7 +295,6 @@ if (values["legacy-predicates"] || values["canonical-payloads"]) {
         )
         .get();
     assert(selected);
-    // Reproduce the shipped lazy-predicate state while retaining valid identity/index facts.
     const rows = database.db
       .prepare(
         "SELECT seq,event_json,event_zstd,event_utf8_bytes FROM transcript_events WHERE session_id=?",

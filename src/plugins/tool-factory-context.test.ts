@@ -102,7 +102,6 @@ it("enters the registered owner's scopes and retains the execution cancellation 
     expect(tool.prepareArguments?.(args)).toBe(args);
     await tool.execute("probe", args);
     expect(observed).toEqual(["probe", "probe", "probe"]);
-    // Count invocation/recovery frames independently of the source-authority store.
     expect(frames.mock.calls.filter(([frame]) => frame instanceof InvocationFrame)).toHaveLength(4);
     expect(getPluginRuntimeGatewayRequestScope()).toBeUndefined();
   } finally {

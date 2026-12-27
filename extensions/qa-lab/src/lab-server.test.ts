@@ -12,12 +12,19 @@ import {
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QaLabRunSelection, QaLabRunnerSnapshot } from "../runner-contract.js";
-import { writeQaLabSuiteResultFixture } from "./lab-server-suite.test-support.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
+import {
+  observeQaLabSuiteSummary,
+  writeQaLabSuiteResultFixture,
+} from "./lab-server-suite.test-support.js";
 import { resolveUiAssetVersion } from "./lab-server-ui.js";
 import { startQaLabServer, type QaLabServerStartParams } from "./lab-server.js";
 import * as runConfig from "./run-config.js";
 import * as selfCheck from "./self-check.js";
-import * as suiteSummary from "./suite-summary.js";
 
 const qaChannelMock = vi.hoisted(() => ({
   resolveAccount: vi.fn(),
@@ -205,6 +212,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (cleanups.length > 0) {
     await cleanups.pop()?.();
   }
@@ -490,7 +498,7 @@ describe("qa-lab server", () => {
     }
   });
 
-  it.each<{
+  it.for<{
     name: string;
     scenarios?: NonNullable<Parameters<typeof suiteResult>[0]>["scenarios"];
     summary?: string;
@@ -538,7 +546,9 @@ describe("qa-lab server", () => {
         },
       ],
     },
-  ])("$name", async (fixture) => {
+  ])("$name", async (fixture, { signal }) => {
+    const summary = observeQaLabSuiteSummary();
+    using _ = summary.spy;
     const lab = await startLab();
     const result = await suiteResult({ scenarios: fixture.scenarios });
     if (fixture.summary) {
@@ -553,7 +563,8 @@ describe("qa-lab server", () => {
         })
       : postBaselineSuite(lab.baseUrl));
     expect(response.status).toBe(202);
-    await expectBootstrap(lab.baseUrl, {
+    await withinTest(summary.settled, signal);
+    expect(await readBootstrap(lab.baseUrl)).toMatchObject({
       runner: {
         status: fixture.expectedError === null ? "completed" : "failed",
         error:
@@ -681,16 +692,8 @@ describe("qa-lab server", () => {
   it("serializes suite admission and drains accepted work before stopping the bus", async ({
     signal,
   }) => {
-    const summaryValidated = Promise.withResolvers<number>();
-    const readSummary = suiteSummary.readQaSuiteFailedOrSkippedScenarioCountFromFile;
-    using _ = vi
-      .spyOn(suiteSummary, "readQaSuiteFailedOrSkippedScenarioCountFromFile")
-      .mockImplementation((...args) => {
-        const validation = readSummary(...args);
-        // Returning the same promise lets the server publish status before this test resumes.
-        void validation.then(summaryValidated.resolve, summaryValidated.reject);
-        return validation;
-      });
+    const summary = observeQaLabSuiteSummary();
+    using _ = summary.spy;
     const modelCatalog = await import("./model-catalog.runtime.js");
     using catalog = vi.spyOn(modelCatalog, "loadQaRunnerModelOptions").mockResolvedValue([]);
     const lab = await startStoppableLab();
@@ -736,11 +739,33 @@ describe("qa-lab server", () => {
       }
     } finally {
       finishSuite.resolve(result);
-      await withinTest(summaryValidated.promise, signal);
+      expect(await withinTest(summary.settled, signal)).toMatchObject({ status: "fulfilled" });
       await withinTest(stoppedRun, signal);
     }
     expect(stopped).toBe(true);
     await expect(fetch(`${lab.baseUrl}/healthz`)).rejects.toThrow();
+  });
+
+  it("denies the credentialed Google Ultra run before dashboard dispatch", async () => {
+    vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+    vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, "/synthetic/inherited-admission");
+    const lab = await startLab();
+    const response = await postLabJson(lab.baseUrl, "/api/scenario/suite", {
+      profile: "all",
+      channelDriver: "qa-channel",
+      providerMode: "live-frontier",
+      primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+      scenarioIds: ["google-ai-ultra-oauth"],
+      googleUltraStateDir: "/synthetic/spoofed-admission",
+      explicitScenarioSelection: true,
+    });
+
+    expect(response.status).toBe(400);
+    const result = await response.json();
+    expect(result).toEqual({ error: expect.stringContaining("explicit local QA CLI") });
+    expect(JSON.stringify(result)).not.toContain("/synthetic/");
+    expect(suiteLaunchMock.runQaSuite).not.toHaveBeenCalled();
+    expect(liveTransportMock.listAdapterFactories).not.toHaveBeenCalled();
   });
 
   it("rejects empty and unknown explicit selections before dispatch", async () => {
@@ -1010,7 +1035,6 @@ describe("qa-lab server", () => {
       },
     });
 
-    // Missing evidence must fail before success headers are written, without resetting the connection.
     const missing = await request(
       "/api/evidence",
       { path: ".artifacts/qa-e2e/server/does-not-exist.json" },
@@ -1315,7 +1339,6 @@ describe("qa-lab server", () => {
 
     await lab.stop();
     if (process.platform !== "win32") {
-      // stop joins the catalog command's close, after its SIGTERM handler writes this marker.
       expect(await readFile(stoppedPath, "utf8")).toBe("terminated");
     }
   });
@@ -1408,4 +1431,3 @@ describe("qa-lab server", () => {
     expect(captureMock.store.close).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

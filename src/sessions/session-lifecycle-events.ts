@@ -6,9 +6,7 @@ export type SessionLifecycleEvent = {
   parentSessionKey?: string;
   label?: string;
   displayName?: string;
-  /** Runtime events preserve stored rows; entry events preserve worker placement facts. */
   scope?: "runtime" | "session-entry";
-  /** The committed change affects model, account, or runtime catalog projection. */
   catalogChanged?: true;
 } & (
   | { reason: string; swarmGroupId?: never; kind?: never; text?: never }
@@ -21,9 +19,7 @@ export type SessionIdentityMutationTarget = {
 };
 
 export type SessionIdentityMutation = {
-  /** Physical source captured by the committing database owner. */
   databaseIdentity: string | symbol;
-  /** Resolved operation scope for bare keys; qualified keys retain their own agent. */
   agentId: string;
 } & (
   | {
@@ -63,4 +59,33 @@ export function onSessionIdentityMutation(listener: SessionIdentityMutationListe
 
 export function emitSessionIdentityMutation(mutation: SessionIdentityMutation): void {
   notifyListeners(SESSION_IDENTITY_MUTATION_LISTENERS, mutation);
+}
+
+type MaintenanceArchiveStore = { agentId: string; selector?: string; databasePath: string };
+type MaintenanceArchiveListener = (event: {
+  stateDir: string;
+  store?: MaintenanceArchiveStore;
+}) => Promise<boolean> | boolean;
+const worktreeArchiveListeners = resolveGlobalSet<MaintenanceArchiveListener>(
+  Symbol.for("openclaw.sessionMaintenanceWorktreeArchiveListeners"),
+  "close-and-restart",
+);
+export function onMaintenanceWorktreeArchive(
+  stateDir: string,
+  listener: (store?: MaintenanceArchiveStore) => Promise<boolean> | boolean,
+): () => void {
+  const scoped: MaintenanceArchiveListener = (event) =>
+    event.stateDir === stateDir && listener(event.store);
+  worktreeArchiveListeners.add(scoped);
+  return () => worktreeArchiveListeners.delete(scoped);
+}
+export async function emitMaintenanceWorktreeArchive(
+  stateDir: string,
+  store?: MaintenanceArchiveStore,
+): Promise<void> {
+  for (const listener of worktreeArchiveListeners) {
+    if (await listener({ stateDir, store })) {
+      return;
+    }
+  }
 }

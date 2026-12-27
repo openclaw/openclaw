@@ -1,4 +1,3 @@
-// Zalo tests share isolated durable-ingress state and Bot API envelopes.
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, vi } from "vitest";

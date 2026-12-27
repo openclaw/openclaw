@@ -1,5 +1,3 @@
-// Planner labels retain the pre-November 3 resource and timing profiles.
-// Translate only at admission: Blacksmith now supplies the full requested size.
 export const blacksmithRunnerLabel = (runner, minimumMemoryBytes = 0) => {
   const match = /^blacksmith-(4|8|16|32)vcpu-ubuntu-(2204|2404)$/.exec(runner ?? "");
   if (!match) {

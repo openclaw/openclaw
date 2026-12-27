@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import {
+  OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS,
+  OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
+} from "./realtime-quicksilver-instructions.js";
+import {
   buildOpenAIQuicksilverSession,
   createOpenAIQuicksilverCall,
 } from "./realtime-quicksilver-wire.js";
@@ -33,20 +37,11 @@ function respond(body: string, init: ResponseInit) {
 }
 
 it.each([undefined, false, true])(
-  "keeps progress claims grounded with hostControlsInput=%s",
+  "includes host-control policy only when the host controls input (%s)",
   (hostControlsInput) => {
     const session = buildOpenAIQuicksilverSession({ model: "gpt-live-test", hostControlsInput });
-    expect(session.instructions).toContain("Do not invent acknowledgments or progress claims.");
-    expect(session.instructions).toContain(
-      "When the host explicitly requests a natural launch acknowledgment, keep it brief and provisional",
-    );
-    expect(session.instructions).toContain(
-      "a delegation or task receipt is not evidence of progress",
-    );
-    expect(session.instructions.includes("Wait for the host control result")).toBe(
-      hostControlsInput === true,
-    );
-    expect(session.instructions.includes("Only that fresh result establishes")).toBe(
+    expect(session.instructions).toContain(OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS);
+    expect(session.instructions.includes(OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS)).toBe(
       hostControlsInput === true,
     );
   },

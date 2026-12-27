@@ -79,7 +79,6 @@ function createQueuedProjectionFence(stage: ProjectionStage) {
         acknowledged.resolve();
       }
     };
-    // Both foreground writes and canonical publication enter this same per-path FIFO.
     observeMessage((message) => {
       if (message.type === stage && !fenced) {
         fenced = true;
@@ -105,7 +104,6 @@ function createQueuedProjectionFence(stage: ProjectionStage) {
     async cleanup(): Promise<void> {
       release.resolve();
       await blocker;
-      // On baseline failure, settlement can beat this handler; join it before fixture disposal.
       if (fenced && stage === "done") {
         await write();
       } else if (fenced) {
@@ -274,7 +272,6 @@ it("gives another agent a turn at a session boundary without a priority queue", 
         return on(event, (message: SessionTranscriptReconcileWorkerMessage) => {
           if (message.type === "plan-finish" && !heldFirstFinish) {
             heldFirstFinish = true;
-            // Hold delivery before the parent computes the ACK's admission decision.
             releaseAcknowledgement = () => listener(message);
             paused.resolve();
             return;

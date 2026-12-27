@@ -7,9 +7,11 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as exec from "../../infra/exec-request-context.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
+import { CommandLane } from "../../process/lanes.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -175,6 +177,9 @@ it.each([
           : await createPluginsTool(options).execute("reload-route", request);
         expect(result.details).toMatchObject({ status: "started" });
       });
+    if (afterTurn) {
+      registerAgentRunContext(runId, { ...scope, sessionId, replyLane: CommandLane.CronNested });
+    }
     try {
       await withPluginRuntimeGatewayRequestScope(
         { context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
@@ -188,6 +193,7 @@ it.each([
           ),
       );
       if (afterTurn) {
+        clearAgentRunContext(runId);
         expect(deferredWork).not.toHaveBeenCalled();
         const terminal = await resolveEmbeddedRunTerminal(
           makeTerminalInput({
@@ -219,6 +225,8 @@ it.each([
         expect(resumedText).toContain('"answer":"Retained result"');
         expect(deferredWork).toHaveBeenCalledTimes(1);
         expect(options.source).toBe("tool_handoff");
+        expect(options.sourceRunId).toBe(runId);
+        expect(options.handoffLane).toBe(CommandLane.CronNested);
       }
       if (expectedRoute) {
         expect(options.deliveryContext).toEqual({ channel: "webchat" });
@@ -226,6 +234,9 @@ it.each([
         expect(options).not.toHaveProperty("deliveryContext");
       }
     } finally {
+      if (afterTurn) {
+        clearAgentRunContext(runId);
+      }
       cleanup.resolve();
       operation.complete();
     }

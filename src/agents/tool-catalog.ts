@@ -1,5 +1,4 @@
 import { CORE_TOOL_DEFINITIONS, type CoreToolId } from "./core-tool-facts.js";
-/** Catalog presentation joins the canonical runtime-free tool facts. */
 import {
   AGENTS_WAIT_TOOL_DISPLAY_SUMMARY,
   ASK_USER_TOOL_DISPLAY_SUMMARY,
@@ -43,6 +42,7 @@ const CORE_TOOL_SECTION_ORDER: Array<{ id: string; label: string }> = [
   { id: "web", label: "Web" },
   { id: "memory", label: "Memory" },
   { id: "sessions", label: "Sessions" },
+  { id: "github", label: "GitHub" },
   { id: "ui", label: "UI" },
   { id: "messaging", label: "Messaging" },
   { id: "automation", label: "Automation" },
@@ -107,7 +107,7 @@ const CORE_TOOL_DESCRIPTIONS = {
   agents_list: "List agents",
   get_goal: "Get current thread goal",
   create_goal: "Create a thread goal",
-  update_goal: "Complete or block a thread goal",
+  update_goal: "Complete, block, resume, or clear the current goal",
   progress_card: "Maintain the session progress card",
   ask_user: ASK_USER_TOOL_DISPLAY_SUMMARY,
   skill_workshop: SKILL_WORKSHOP_TOOL_DISPLAY_SUMMARY,
@@ -123,14 +123,12 @@ const CORE_TOOL_DESCRIPTIONS = {
   pdf: "PDF reading and extraction",
 } satisfies Record<CoreToolId, string>;
 
-// Section membership is static; capability filtering and response objects stay per request.
 const CORE_TOOL_SECTIONS = CORE_TOOL_SECTION_ORDER.map(({ id, label }) => ({
   id,
   label,
   tools: CORE_TOOL_DEFINITIONS.filter((tool) => tool.sectionId === id),
 }));
 
-/** Lists configurable core tools; per-run authorization belongs to runtime assembly. */
 export function listCoreToolSections(params?: {
   swarmEnabled?: boolean;
   personalInstructionsEnabled?: boolean;
@@ -143,8 +141,6 @@ export function listCoreToolSections(params?: {
     description: string;
   }>;
 }> {
-  // Callers resolve the swarm gate and pass the fact in; resolving config here
-  // would couple this ui-shared module to the server graph.
   const swarmEnabled = params?.swarmEnabled === true;
   return CORE_TOOL_SECTIONS.map((section) => ({
     id: section.id,

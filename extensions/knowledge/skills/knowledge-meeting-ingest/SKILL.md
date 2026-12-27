@@ -74,9 +74,6 @@ candidates, and new proper nouns. Later steps draft from the digest. Return to t
 transcript only for specific line ranges (to check wording or a quote), never for
 a full reread.
 
-The evidence gate below addresses
-[unsupported meeting records](https://github.com/openclaw/openclaw/pull/205816).
-
 Before publishing from the digest, identify a passage that establishes a
 meeting topic, decision or other substantive exchange. A single clear decision
 in any language qualifies. If the complete transcript contains only greetings,
@@ -116,8 +113,7 @@ Transcript support is not enough on its own. Also check:
   profiles; keep it on the meeting page with both citations and list it in the
   report for the user to resolve. Override only with explicit, verbatim support,
   and still report the change.
-- **Plausibility:** is it possible given what else is known? (Two people can't
-  both have started the same project; a company founded last year wasn't
+- **Plausibility:** is it possible given what else is known? (A company founded last year wasn't
   acquired five years ago.) An impossibility usually means a garble.
 - **Surprise:** if the user would say "wait, what?", apply every check. Surface
   the surprise as a question; don't explain it away.
@@ -176,12 +172,12 @@ Run [verify](references/verify.md) first. Then check:
   filler ("like", "you know") may differ. Fix a failing quote by restoring the
   spoken words or choosing a cleaner span; never keep a paraphrase in a quote.
 - **Sequence:** compare narrated order (before/during/after, places, people) with
-  timestamps, independently of heading order. Use
-  `knowledge_chronicle_day` (meeting date and timezone) and `knowledge_timeline`
-  for related entities. An inversion or impossible place/time is a contradiction;
+  timestamps, independently of heading order. Call `knowledge_timeline` with
+  `mode: "day"`, the meeting's `date` and `timezone`; query the timeline by
+  `entity` for related pages. An inversion or impossible place/time is a contradiction;
   never invent transit. Fix and recheck, or record an explicit user waiver as
   WAIVED, not resolved. A waiver covers sequence only. A participant missing from
-  the day's chronicle usually means the meeting's `source_event` claim lacks
+  the day's timeline usually means the meeting's `source_event` claim lacks
   them in `entities` (an attendance edge alone does not date anyone):
   investigate, don't block. Genuinely ambiguous order is flagged in the report, not blocked.
 

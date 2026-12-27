@@ -13,8 +13,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 const STEP = "activated-gateway-startup";
 const READINESS_BUDGET_MS = 120_000;
 
-// The check boots the activated release on the operator's real state, so it
-// must not reach external services: no channels, providers, cron or watchers.
 const QUIET_STARTUP_ENV = {
   OPENCLAW_SKIP_CHANNELS: "1",
   OPENCLAW_SKIP_PROVIDERS: "1",
@@ -26,17 +24,9 @@ const QUIET_STARTUP_ENV = {
   OPENCLAW_NO_AUTO_UPDATE: "1",
 };
 
-/**
- * Without a service restart nothing boots the activated release before the
- * operator next starts it. Boot it once on real state and fail the update when
- * it cannot become ready, so the existing post-activation rollback restores the
- * previous release. A Gateway that already owns the state keeps serving the old
- * code until its own restart; that case is reported, not checked.
- */
 export async function checkActivatedGatewayStartup(params: {
   result: UpdateRunResult;
   env: NodeJS.ProcessEnv;
-  /** Profiles without a configured local Gateway are not booted; the probe speaks plain HTTP only. */
   gateway?: { remote: boolean; tls: boolean };
   stateDir: string;
   nodeRunner?: string;
@@ -73,7 +63,6 @@ export async function checkActivatedGatewayStartup(params: {
     );
   }
   if (params.gateway?.tls) {
-    // Accepted: the readiness probe is plain HTTP. TLS Gateways are verified on restart.
     return skipped("The Gateway serves TLS; startup is verified when it restarts.");
   }
   let entry: string | undefined;
@@ -88,7 +77,6 @@ export async function checkActivatedGatewayStartup(params: {
     entry = (await resolveGatewayInstallEntrypoint(root)) ?? undefined;
     port = entry ? await tryListenOnPort({ port: 0, host: "127.0.0.1" }) : undefined;
   } catch (error) {
-    // Preparation failures still settle through post-activation rollback.
     return finish({ exitCode: 1, stderrTail: `Startup check could not start: ${String(error)}` });
   }
   if (!entry) {

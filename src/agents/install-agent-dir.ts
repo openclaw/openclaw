@@ -23,9 +23,6 @@ type InstallAgentDirectory = {
   migrationState: "legacy" | "current" | "explicit";
 };
 
-// Shipped 2026.9.x SDK directories retain their recorded database owner until Doctor migrates them.
-// Explicit directory lookup precedes config inspection; the configured migration target is not ownership.
-// Remove the legacy read after the migration ships in a release.
 export function resolveInstallAgentDir(
   cfg:
     | OpenClawConfig
@@ -125,7 +122,6 @@ export function resolveInstallAgentDir(
     },
     get migrationTarget() {
       const { config } = read();
-      // Retained provenance can target migration without selecting a runtime directory.
       const candidate =
         tryResolveAmbientOwnerAgentId(config) ?? tryResolveLegacyDataOwnerAgentId(config);
       const owner = candidate && listAgentIds(config).includes(candidate) ? candidate : undefined;

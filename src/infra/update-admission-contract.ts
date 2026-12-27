@@ -9,7 +9,6 @@ const authorityEnvKeys = new Set<string>([
   "OPENCLAW_COMPATIBILITY_HOST_VERSION",
 ]);
 
-/** Admission may observe a live profile, but cannot inherit an update or service continuation. */
 export function isUpdateAdmissionAuthorityEnvKey(key: string): boolean {
   const normalized = key.toUpperCase();
   return authorityEnvKeys.has(normalized) || normalized.startsWith("OPENCLAW_UPDATE_");
@@ -48,7 +47,6 @@ const contextSchema = z.object({
 
 export type UpdateAdmissionContext = z.infer<typeof contextSchema>;
 
-/** Admission carries observations only, never update execution authority. */
 export function parseUpdateAdmissionContext(value: unknown): UpdateAdmissionContext | null {
   const parsed = contextSchema.safeParse(value);
   return parsed.success ? parsed.data : null;

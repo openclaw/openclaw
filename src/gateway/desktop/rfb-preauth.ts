@@ -52,7 +52,6 @@ export class RfbAuthenticationRejectedError extends Error {
   }
 }
 
-/** Parses the fixed-width RFB ProtocolVersion banner without socket state. */
 export function parseRfbVersionBanner(buffer: Buffer):
   | {
       kind: "rfb";
@@ -101,7 +100,6 @@ export function writeRfbPreauthFrame(
   );
 }
 
-/** Exact-byte queue for each sequential stream or WebSocket handshake. */
 export class RfbPreauthBuffer {
   private buffered = Buffer.alloc(0);
   private failure: Error | undefined;
@@ -183,7 +181,6 @@ class StreamRfbPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
   }
 }
 
-/** Exact-byte peer for one Duplex. Caller disposes before any other reader. */
 export function attachRfbPreauthStream(stream: Duplex): {
   peer: RfbPreauthPeer;
   dispose(): void;
@@ -305,7 +302,6 @@ async function negotiateArdAuth(params: {
   const privateKey = bufferToBigInt(randomBytes(keyLength));
   const clientPublic = modularExponentiation(generator, privateKey, modulus);
   const shared = modularExponentiation(serverPublic, privateKey, modulus);
-  // MD5 and AES-ECB are mandated by ARD/RFB wire compatibility; they do not protect stored data.
   const key = createHash("md5").update(leftPadBigInt(shared, keyLength)).digest();
   const encryptedCredentials = encryptAesEcb(
     key,
@@ -333,7 +329,6 @@ function buildVncAuthResponse(password: string, challenge: Buffer): Buffer {
   for (let index = 0; index < key.length; index += 1) {
     key[index] = reverseByteBits(key[index] ?? 0);
   }
-  // EDE with K1=K2 matches DES-ECB on OpenSSL builds that omit des-ecb.
   const cipher = createCipheriv("des-ede", Buffer.concat([key, key]), null);
   cipher.setAutoPadding(false);
   return Buffer.concat([cipher.update(challenge), cipher.final()]);
@@ -359,9 +354,7 @@ async function readSecurityResult(peer: RfbPreauthPeer, signal: AbortSignal): Pr
   let reason = "";
   try {
     reason = await readReason(peer, signal);
-  } catch {
-    // Older servers may close immediately after the status word.
-  }
+  } catch {}
   throw new RfbAuthenticationRejectedError(status, reason);
 }
 
@@ -418,7 +411,6 @@ async function negotiateBrowser(browser: RfbPreauthPeer, signal: AbortSignal): P
   }
 }
 
-/** Overlaps browser negotiation with upstream authentication, withholding browser success. */
 export async function preauthenticateRfb(params: {
   server: Duplex;
   browser: RfbPreauthPeer;

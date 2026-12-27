@@ -194,7 +194,6 @@ it("publishes permanent revocation once across committed, rolled-back and unknow
   expect(survivorNotifications).toEqual([]);
   expect(survivor.getCredential(environmentId)).toBeDefined();
 
-  // Lost rollback confirmation is unknown; a still-present credential forbids a fence event.
   delivery.pending = "rollback";
   await expect(revoke()).rejects.toBe(delivery.resultFailure);
   expect(survivor.getCredential(environmentId)).toBeDefined();
@@ -204,7 +203,6 @@ it("publishes permanent revocation once across committed, rolled-back and unknow
     database,
   });
 
-  // Committed no-ops still carry explicit permanent transfer-fencing requests.
   for (const [index, outcome] of (["settlement", "receipt", "unknown"] as const).entries()) {
     delivery.pending = outcome;
     await expect(revoke()).rejects.toBe(delivery.resultFailure);

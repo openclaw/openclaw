@@ -15,7 +15,6 @@ type SpeechDirectiveRule = readonly [
   },
 ];
 
-/** Share alias dispatch and policy gating while providers retain their value contracts. */
 export function createSpeechDirectiveParser(
   rules: Record<string, SpeechDirectiveRule>,
   options?: {

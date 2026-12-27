@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import { expressionBuilder, type InsertObject } from "kysely";
+import { expressionBuilder, type InsertObject, type SelectQueryBuilder } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -22,7 +22,6 @@ export type SessionEntrySnapshot = {
 
 export type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
 
-/** One statement owns hot and cold facts; JSON remains opaque to SQLite's depth limit. */
 export function sessionEntrySnapshotColumnsForKeys(
   keys?: readonly string[],
   projection: SessionEntryProjection = "full",
@@ -48,6 +47,30 @@ export function sessionEntrySnapshotColumnsForKeys(
 }
 
 export const sessionEntrySnapshotColumns = sessionEntrySnapshotColumnsForKeys();
+
+export function selectFullSessionEntrySnapshots<O>(
+  database: EngineConnection,
+  query: SelectQueryBuilder<DB, "session_nodes", O>,
+): SelectQueryBuilder<DB, "session_nodes", O & SessionEntrySnapshotRow> {
+  if (!isPostgresSqlConnection(database)) {
+    return query.select(sessionEntrySnapshotColumns);
+  }
+  return query
+    .leftJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom("session_entry_snapshots")
+          .whereRef("session_entry_snapshots.session_key", "=", "session_nodes.session_key")
+          .select((inner) =>
+            snapshotColumns.map(([field, alias]) =>
+              inner.fn.max("value_json").filterWhere("field", "=", field).as(alias),
+            ),
+          )
+          .as("snapshots"),
+      (join) => join.onTrue(),
+    )
+    .selectAll("snapshots");
+}
 
 export function splitSessionEntrySnapshots(
   entry: SessionEntry | Record<string, unknown>,
@@ -79,8 +102,6 @@ export function splitSessionEntrySnapshots(
   for (const [field, alias] of snapshotsChanged ? snapshotColumns : []) {
     const valueJson = JSON.stringify(values[field]);
     if (valueJson !== undefined) {
-      // Publication and removals need every field. The database only needs bytes
-      // that differ from this transaction’s canonical side-table row.
       const stored = previous?.previousRow?.[alias];
       const snapshot = { field, valueJson };
       snapshots.push(snapshot);
@@ -121,7 +142,6 @@ export function buildSessionEntrySnapshotUpsert(
     );
 }
 
-/** The entry writer owns this synchronous transaction and publishes its committed facts. */
 export function writeSessionEntrySnapshots(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionKey: string,

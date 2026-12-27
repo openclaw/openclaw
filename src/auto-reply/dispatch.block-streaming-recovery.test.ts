@@ -1,16 +1,13 @@
 import { createServer } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { setSessionMcpRuntimeScheduler } from "../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { model as createModelFixture } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -28,6 +25,8 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
+const testTimeoutMs = 60_000;
+const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
 const fallbackText = "The backup produced a second answer.";
@@ -114,7 +113,7 @@ it.for([
   "fallback-direct-rejected",
 ] as const)(
   "dispatchInboundMessageWithBufferedDispatcher settles %s streamed blocks before final suppression",
-  { timeout: 60000 },
+  { timeout: testTimeoutMs },
   async (scenario, { signal }) => {
     const timesOut = scenario === "timeout-media";
     const fallback = scenario.startsWith("fallback-");
@@ -274,7 +273,6 @@ it.for([
         },
         tools: {
           profile: "minimal",
-          // This provider scripts a direct media call to exercise delivery settlement.
           ...(directMedia ? { toolSearch: false, alsoAllow: ["fixture_media"] } : {}),
         },
       } satisfies OpenClawConfig;
@@ -282,7 +280,7 @@ it.for([
       setRuntimeConfigSnapshot(cfg);
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfg));
       let blocks = 0;
-      const blockStarted = createDeferred();
+      const blockStarted = createTestCheckpoint();
       const releaseBlock = createDeferred();
       const noSend = new PlatformMessageNotDispatchedError("channel rejected the continuation", {
         cause: new Error("transport unavailable before send"),
@@ -301,10 +299,11 @@ it.for([
         },
         cfg,
       };
+      using timers = timesOut ? vi.spyOn(globalThis, "setTimeout") : undefined;
       const dispatch = dispatchInboundMessageWithBufferedDispatcher({
         ...dispatchParams,
         replyOptions: {
-          blockReplyTimeoutMs: timesOut ? 50 : undefined,
+          blockReplyTimeoutMs: timesOut ? blockReplyTimeoutMs : undefined,
           onAgentRunTerminalOutcome: () => {
             if (timesOut) {
               releaseBlock.resolve();
@@ -348,7 +347,14 @@ it.for([
               }
               if (uncertainMedia ? payload.mediaUrls?.includes(finalMediaUrl) : blocks === 2) {
                 if (timesOut) {
-                  await releaseBlock.promise;
+                  const deadline = timers?.mock.calls.findLast(
+                    ([, ms]) => ms === blockReplyTimeoutMs,
+                  );
+                  if (!deadline) {
+                    throw new Error("Second block delivery deadline was not armed");
+                  }
+                  deadline[0]();
+                  await withinTest(releaseBlock.promise, signal);
                   delivered.push(call);
                   return { visibleReplySent: true };
                 }
@@ -381,10 +387,7 @@ it.for([
           | ReturnType<typeof dispatchInboundMessageWithBufferedDispatcher>
           | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(blockStarted.promise, dispatch, "first transport start"),
-            signal,
-          );
+          await blockStarted.waitBefore(dispatch, "first transport start", signal);
           otherDispatch = dispatchInboundMessageWithBufferedDispatcher({
             ...dispatchParams,
             ctx: {

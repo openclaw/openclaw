@@ -6,6 +6,7 @@ import { expectDefined } from "../packages/normalization-core/src/expect.ts";
 import { compareAscii as compareText } from "./lib/canonical-json.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -348,7 +349,6 @@ type AndroidResourceReferenceSource = {
 function readAndroidResourceReferences(
   root = ANDROID_MAIN_ROOT,
 ): Promise<AndroidResourceReferenceSource[]> {
-  // Source-set roots exclude Gradle build output.
   return readAndroidSource(root, /\.(?:kt|kts|xml)$/u);
 }
 
@@ -472,7 +472,6 @@ const UI_MODEL_CLASS_FIELDS = new Map<string, ReadonlySet<string>>([
 ]);
 const KOTLIN_STRING_LITERAL_RE = /"""([\s\S]*?)"""|"((?:\\.|[^"\\])+?)"/gu;
 
-// These literals are either technical data or immutable source tokens localized at a typed render edge.
 const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
   [
     "*",
@@ -509,17 +508,14 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt",
-    // Plan checklist chrome: numeric done-counter and checkmark glyph.
     new Set(["$completedCount/${steps.size}", "✓"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt",
-    // Discovered-gateway subtitles are host:port endpoints, not translatable copy.
     new Set(["${endpoint.host}:${endpoint.port}"]),
   ],
   [
     "apps/android/app/src/main/java/ai/openclaw/app/ui/SidebarShell.kt",
-    // Compose animation labels are tooling identifiers, not rendered copy.
     new Set(["sidebar-content-translation"]),
   ],
   [
@@ -532,7 +528,6 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
   ],
   [
     "apps/android/wear/src/main/java/ai/openclaw/wear/WearScreens.kt",
-    // Compose animation labels are tooling identifiers, not rendered copy.
     new Set(["voice-swipe-hint", "voice-swipe-hint-offset"]),
   ],
 ]);
@@ -1032,8 +1027,11 @@ async function readArtifacts(): Promise<Map<string, NativeTranslations>> {
       NATIVE_I18N_LOCALES.map(async (locale) => {
         const parsed = JSON.parse(
           await readFile(path.join(ARTIFACT_ROOT, `${locale}.json`), "utf8"),
-        ) as { translations?: NativeTranslations };
-        return [locale, parsed.translations ?? {}] as const;
+        ) as { version?: number; translations?: NativeTranslations };
+        return [
+          locale,
+          expandNativeTranslations(locale, parsed.version, parsed.translations ?? {}),
+        ] as const;
       }),
     ),
   );
@@ -1107,7 +1105,6 @@ function renderStringsXml(
 function renderGeneratedString(key: string, entry: { source: string; value: string }): string {
   const formatted =
     (readKotlinInterpolations(entry.source)?.length ?? 0) > 0 ? "" : ' formatted="false"';
-  // Translation-memory text preserves technical tokens and source punctuation.
   return `    <string name="${key}"${withGeneratedTranslationLintIgnores(formatted)}>"${renderAndroidResourceValue(entry.source, entry.value)}"</string>`;
 }
 
@@ -1320,7 +1317,6 @@ export async function syncAndroidAppI18n(
   const catalog = await buildAndroidAppI18nCatalog();
   const drift: string[] = [];
   for (const [filePath, expected] of catalog.resources) {
-    // Build outputs are checked against their input contracts, never tracked projections.
     if (filePath.startsWith(`${GENERATED_RESOURCE_ROOT}${path.sep}`)) {
       continue;
     }

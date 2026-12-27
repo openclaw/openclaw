@@ -34,7 +34,6 @@ function sender(surface: "preferred" | "legacy") {
   return send;
 }
 
-// Discovery and runtime validation share this schema (#131292).
 function assertConfigAcceptance(value: unknown, expected: boolean, label: string): void {
   const runtime = a2aPluginConfigSchema.runtime;
   assert(runtime, "expected A2A runtime config schema");
@@ -157,7 +156,6 @@ describe("A2A channel message adapter", () => {
     expect(request).toMatchObject({
       headers: { "content-type": "application/json", authorization: "Bearer test-outbound-token" },
       method: "POST",
-      // The SSRF guard inspects redirects itself instead of delegating to fetch.
       redirect: "manual",
       signal: expect.any(AbortSignal),
     });

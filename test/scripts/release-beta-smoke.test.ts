@@ -71,6 +71,7 @@ it("replaces stale Telegram proof placeholders", () => {
 
 it("inserts Telegram proof before the next release notes subsection", () => {
   const merged = mergeTelegramProofIntoReleaseBody(releaseBody(), telegramProof);
+  expect(merged).toContain(telegramProof);
   expect(merged.indexOf("actions/runs/123")).toBeLessThan(merged.indexOf("### Assets"));
 });
 

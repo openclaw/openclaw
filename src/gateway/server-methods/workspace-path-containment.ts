@@ -27,7 +27,6 @@ async function resolveRequestedRealPath(
   }
 }
 
-/** Resolves a Gateway path against the real roots of configured agent workspaces. */
 export async function resolveWorkspacePathContainment(
   requestedPath: string | undefined,
   cfg: OpenClawConfig,
@@ -66,7 +65,6 @@ export async function resolveWorkspacePathContainment(
   return workspaceRoot ? { path: requestedRealPath, workspaceRoot } : null;
 }
 
-/** Revalidates an async containment result against the current workspace configuration. */
 export function isWorkspacePathContainmentCurrent(
   containment: { path: string; workspaceRoot: string },
   cfg: OpenClawConfig,

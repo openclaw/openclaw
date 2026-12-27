@@ -26,7 +26,6 @@ const reviewedFixturePaths = new Set([
   "src/daemon/schtasks.installed-package.test.ts",
 ]);
 
-/** The source observer may differ from the package only in these reviewed proof fixtures. */
 export function verifyInstalledFingerprintSource(params: {
   sourceSha: string;
   toolingSha: string;
@@ -76,7 +75,6 @@ if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
   execFileSync("git", ["--no-optional-locks", "diff", "--quiet", "HEAD", "--"]);
   const selectedPrefix = prefix(input, "2026.9.4");
   await prepareInstalledPackage({ ...input, installRoot: selectedPrefix });
-  // A fresh tooling checkout is shallow; acquire only the already-authenticated candidate commit.
   const candidateCommit = spawnSync("git", ["cat-file", "-e", `${input.sourceSha}^{commit}`], {
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
     stdio: "ignore",
@@ -134,7 +132,6 @@ if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
     evidence[2]?.sha256,
     "456fbdf78533b773edc8cd84036125a975a65b4b62015deab913f029b0a743d1",
   );
-  // These exact published facades have named exports; the generic ambiguity guard stays unchanged.
   const oldService: Pick<
     typeof import("./service.js"),
     "readGatewayServiceState" | "resolveGatewayService"
@@ -187,7 +184,6 @@ if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
   });
   assert.ok(candidateVerdict.kind === "owned");
   assert.equal(candidateVerdict.refreshDefinition, true);
-  // Writable revalidation can accept drift; equality independently proves the legacy fingerprint contract.
   assert.equal(candidateVerdict.fingerprint, oldVerdict.fingerprint);
   console.log(
     JSON.stringify({

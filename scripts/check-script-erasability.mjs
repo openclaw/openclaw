@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Verifies that script TypeScript uses Node's transformation-free syntax subset.
 import fs from "node:fs";
 import nodeModule from "node:module";
 import path from "node:path";
@@ -67,9 +66,6 @@ function diagnosticLine(error, sourceUrl) {
   return Number.isFinite(line) ? line : undefined;
 }
 
-/**
- * Checks each TypeScript implementation file under a scripts tree without resolving imports.
- */
 export function checkScriptErasability(rootDir = SCRIPT_ROOT) {
   if (process.versions.bun) {
     throw new Error("Script erasability must be checked with Node's strip-only parser.");

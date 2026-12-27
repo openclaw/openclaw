@@ -24,16 +24,13 @@ struct NativeExecPolicyCLITests {
             profile: AppProfile(environment: environment),
             searchPaths: [external.path],
             projectRoot: root)
-        let result = try await BoundedProcess.runCapturingError(
-            path: #require(launch.command.first),
-            arguments: Array(launch.command.dropFirst()),
-            environment: launch.environment,
-            input: Data("{\"operation\":\"get\"}\n".utf8),
-            outputLimit: 4096,
+        let output = try await NativeExecPolicyOwner.invoke(
+            launch,
+            operation: "get",
+            input: Data("{\"operation\":\"get\"}".utf8),
             timeout: 5)
-        #expect(result.terminationStatus == 0)
         let runtime = bundle.bundleURL.appendingPathComponent("Contents/Resources/runtime")
-        #expect(String(data: result.output, encoding: .utf8) == """
+        #expect(String(data: output, encoding: .utf8) == """
         {"operation":"get"}
         \(state.path)
         \(selectedConfig.path)
@@ -50,6 +47,22 @@ struct NativeExecPolicyCLITests {
         """)
         #expect(!FileManager.default.fileExists(atPath: external.appendingPathComponent("invoked").path))
         #expect(!FileManager.default.fileExists(atPath: state.path))
+    }
+
+    @Test(arguments: ["get", "commit"])
+    func `policy timeout identifies the operation without exposing the request`(operation: String) async {
+        let launch = MacNodeHostWorkerLaunch(command: ["/bin/sleep", "30"])
+        do {
+            _ = try await NativeExecPolicyOwner.invoke(
+                launch,
+                operation: operation,
+                input: Data("private request".utf8),
+                timeout: 2)
+            Issue.record("Expected the policy helper to time out")
+        } catch {
+            #expect(error.localizedDescription.contains("approval helper timed out after 2 seconds (\(operation))"))
+            #expect(!error.localizedDescription.contains("private request"))
+        }
     }
 
     @Test(arguments: ["build", "bun"])
@@ -123,6 +136,7 @@ struct NativeExecPolicyCLITests {
         // Exercise the actual subprocess launch, stdin, arguments and environment, not a resolver mock.
         try """
         IFS= read -r request
+        printf 'diagnostic\\n' >&2
         printf '%s\\n' "$request" "$OPENCLAW_STATE_DIR" "$OPENCLAW_CONFIG_PATH" \\
           "$OPENCLAW_PROFILE" "$OPENCLAW_SQLITE_LIBRARY" "$PRESERVED" "$@"
         """.write(to: package.appendingPathComponent("openclaw.mjs"), atomically: true, encoding: .utf8)

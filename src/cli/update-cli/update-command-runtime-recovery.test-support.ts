@@ -12,7 +12,6 @@ export function getNodeRuntimeFixture() {
   const nodeExecutable = resolveTestNodeExecPath();
   let versions = nodeRuntimeVersions.get(nodeExecutable);
   if (!versions) {
-    // Bun's Node compatibility version is not the selected executable's version.
     versions = process.versions.bun
       ? (JSON.parse(
           execFileSync(nodeExecutable, ["-p", "JSON.stringify(process.versions)"], {
@@ -56,7 +55,6 @@ const instruction = (kind: UpdateRecoveryStep["kind"], text: string): UpdateReco
   instruction: text,
 });
 
-// Independent operator-facing fixtures shared by CLI and preflight boundary tests.
 export function expectedRuntimeRecoverySteps(
   node: string,
   root?: string,

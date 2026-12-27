@@ -122,8 +122,6 @@ function createNodeFrames(testSignal?: AbortSignal) {
     outbound,
     ready,
     waitForMessage: async (matches: (message: JsonRpcRecord) => boolean) => {
-      // Retain frames before waking readers: responses may precede the waiter.
-      // The test's cancellation owns the wait, not an arbitrary RPC poll deadline.
       for (;;) {
         signal.throwIfAborted();
         const message = outbound.find(matches);
@@ -211,8 +209,6 @@ async function readNodeProcessNotifications(
         String(message.method).startsWith("process/") &&
         (message.params as { processId?: string }).processId === processId,
     );
-  // Codex records exit before asynchronously notifying; closed can arrive first.
-  // Wait for both facts, then reject extra notifications with the exact count.
   await frames.waitForMessage(
     (message) =>
       message.method === "process/closed" &&
@@ -236,8 +232,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // A timed-out test aborts its signal; join native cleanup before restoring
-  // the shared environment or allowing the next test to start another child.
   await pendingNodeProof?.catch(() => {});
   pendingNodeProof = undefined;
   setManagedCodexPluginRoot(undefined);
@@ -442,7 +436,6 @@ describe("Codex node exec-server", () => {
         allowedDecisions: ["allow-once", "allow-always"],
       }),
     );
-    // Gateway approval descriptions are bounded to 256 characters.
     expect(request.mock.lastCall?.[0].description.slice(0, 256)).toContain(
       "arbitrary processes and filesystem access across the node account, not only this workspace",
     );
@@ -605,7 +598,6 @@ process.stdout.write(JSON.stringify({home: process.env.HOME, codexHome: process.
               response.resume();
               response.once('end', () => process.stdout.write(process.argv[1] + '\\n'));
             });`;
-          // Codex deliberately omits jsonrpc:"2.0" from every wire envelope.
           await initializeNode(frames, invocation);
 
           const script = [
@@ -623,7 +615,6 @@ process.stdout.write(JSON.stringify({home: process.env.HOME, codexHome: process.
             "ssh: process.env.SSH_AUTH_SOCK ?? null,",
             "injection: process.env.NODE_OPTIONS ?? null",
             "})",
-            // Keep the inherited output pipes open until the test observes the parent's exit.
             `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(lateOutputScript)}, output],`,
             "{ stdio: ['ignore', 'inherit', 'inherit'] }).once('spawn', () => process.exit(0))",
             "})",
@@ -641,8 +632,6 @@ process.stdout.write(JSON.stringify({home: process.env.HOME, codexHome: process.
             writeId: "node-proof-write",
           });
           const notifications = await readNodeProcessNotifications(frames, "node-proof", 3);
-          // The helper checks the exact count, sequence and terminal closed event;
-          // the exit and output assertions below account for the other two frames.
           expect(
             notifications.find((message) => message.method === "process/exited"),
           ).toMatchObject({
@@ -673,7 +662,6 @@ process.stdout.write(JSON.stringify({home: process.env.HOME, codexHome: process.
           }
           isolatedHome = observed.home;
 
-          // A response spanning many pipe chunks must arrive as one intact frame.
           const chunkedUri = pathToFileURL(path.join(cwd, "chunked.txt")).href;
           const chunkedDataBase64 = Buffer.alloc(256 * 1024, 0x61).toString("base64");
           expect(

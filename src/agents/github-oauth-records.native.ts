@@ -13,7 +13,6 @@ import {
   parseGitHubDeviceAuthorizationRecord,
 } from "./github-oauth-records.js";
 
-/** Retained only for the deprecated synchronous Gateway Plugin SDK service. */
 export function readGitHubDeviceAuthorizationRecordNative(requestId: string) {
   const name = githubDeviceRecordName(requestId);
   const raw = withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
@@ -37,12 +36,10 @@ function remove(name: string) {
   }
 }
 
-/** Retained only for the deprecated synchronous Gateway Plugin SDK service. */
 export function deleteGitHubDeviceAuthorizationRecordNative(requestId: string): void {
   remove(githubDeviceRecordName(requestId));
 }
 
-/** Retained only for the deprecated synchronous Gateway Plugin SDK service. */
 export function deleteGitHubOAuthRecordNative(profileId: string): void {
   remove(githubOAuthRecordName(profileId));
 }

@@ -1,5 +1,3 @@
-// PDF Blob documents inherit their creator's CSP. Keep this HTTP worker's
-// response policy separate from the app's anti-framing policy.
 let currentUrl;
 self.addEventListener("message", ({ data }) => {
   if (data?.type === "dispose") {
@@ -11,19 +9,27 @@ self.addEventListener("message", ({ data }) => {
     self.postMessage({ type: "disposed" }, []);
     return;
   }
+  // An open tab can load this worker after the Gateway's assets have been updated.
+  const blob = data?.blob;
+  const bytes = data?.bytes;
+  const size =
+    blob === undefined && bytes instanceof ArrayBuffer
+      ? bytes.byteLength
+      : blob instanceof Blob && blob.type === "application/pdf"
+        ? blob.size
+        : 0;
   if (
     data?.type !== "show" ||
     !Number.isSafeInteger(data.generation) ||
     data.generation < 1 ||
-    !(data.bytes instanceof ArrayBuffer) ||
-    data.bytes.byteLength === 0 ||
-    data.bytes.byteLength > 16 * 1024 * 1024
+    size === 0 ||
+    size > 16 * 1024 * 1024
   ) {
     self.postMessage({ type: "error", generation: data?.generation }, []);
     return;
   }
   try {
-    const next = URL.createObjectURL(new Blob([data.bytes], { type: "application/pdf" }));
+    const next = URL.createObjectURL(blob ?? new Blob([bytes], { type: "application/pdf" }));
     if (currentUrl) {
       URL.revokeObjectURL(currentUrl);
     }
@@ -33,4 +39,4 @@ self.addEventListener("message", ({ data }) => {
     self.postMessage({ type: "error", generation: data.generation }, []);
   }
 });
-self.postMessage({ type: "ready" }, []);
+self.postMessage({ type: "ready", acceptsPdfBlob: true }, []);

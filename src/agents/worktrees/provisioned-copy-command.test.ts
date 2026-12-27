@@ -42,7 +42,6 @@ it.each(["mixed", "unsupported", "invalid", "legacy", "incomplete"] as const)(
         stderr.end();
         child.emit("close", 0);
       });
-      // Only the child transport is simulated; the production protocol consumes its streams.
       return child;
     });
     const details: ProvisionCopyDetails = {

@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/hosted-doctor-measure.mts
-// --repo <built-checkout> --fixture <stopped-teamBoot-fixture> --output <new-directory>
-// --work-root <new-private-directory-on-the-fixture-filesystem>
-// Run A/A controls and interleaved A/B samples with separate synthetic fixture copies.
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";

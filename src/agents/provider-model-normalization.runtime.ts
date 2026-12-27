@@ -1,16 +1,13 @@
-/** Reads prepared provider hooks without activating plugins during model-reference parsing. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { ProviderNormalizeModelIdContext } from "../plugins/provider-runtime.types.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 
-/** Refines an already statically normalized model id through its provider hook. */
 export function normalizeProviderModelIdWithRuntime(params: {
   provider: string;
   context: ProviderNormalizeModelIdContext;
 }): string | undefined {
-  // An exact generation, including an empty one, cannot borrow ambient hooks.
   const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
   if (!registry) {
     return undefined;
@@ -30,8 +27,6 @@ export function normalizeProviderModelIdWithRuntime(params: {
   if (!normalizeModelId) {
     return undefined;
   }
-  // Managed hooks retain their bound receiver. Plain hooks get provider fields
-  // on demand, with original getter receivers and invocation-local writes.
   const fields = { pluginId: registration.pluginId, normalizeModelId };
   let deleted: Set<string | symbol> | undefined;
   const materialize = (key: string | symbol) => {

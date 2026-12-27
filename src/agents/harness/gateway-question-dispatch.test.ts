@@ -523,7 +523,6 @@ describe("question dispatch ownership", () => {
           if (receipt) {
             await receipt.entered;
             if (receiptMode === "delayed") {
-              // A delayed independent response must not expire a committed claim.
               await new Promise((resolve) => {
                 setTimeout(resolve, 1_500);
               });

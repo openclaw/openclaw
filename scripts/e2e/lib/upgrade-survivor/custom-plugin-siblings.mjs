@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { assertTerminalUpdateReceipt } from "../../../lib/update-receipt.mjs";
 import { readJson, write } from "../fixtures/common.mjs";
 import { readDatabase } from "./observations.mjs";
 
@@ -195,7 +196,6 @@ function assertRefusal(packageRoot, exitCode) {
     "Supervisor left an owned fixture process alive",
   );
   fs.unlinkSync(refusalArm);
-  // Keep refusal evidence separate; the existing assertion must prove the healthy retry itself.
   fs.renameSync(registrations, path.join(artifacts, "sibling-refusal-registrations.jsonl"));
   write(registrations, "");
   console.log(
@@ -213,8 +213,6 @@ function cleanupRefusal() {
     path.join(artifacts, "sibling-refusal-cleanup.json"),
     JSON.stringify({ survivors, namespaceInit: processIdentity(1) }),
   );
-  // These are not this process's children. Preserve identities for the container
-  // owner instead of signalling a stale group or claiming that a signal joined it.
   assert.deepEqual(survivors, [], "Refusal cleanup incomplete; recorded processes remain");
 }
 
@@ -223,6 +221,8 @@ function digest(file) {
 }
 
 function seed() {
+  const token = process.env.GATEWAY_AUTH_TOKEN_REF;
+  assert(token, "Missing sibling Gateway fixture token");
   write(registrations, "");
   const observe = (surface) => `fs.appendFileSync(${JSON.stringify(registrations)}, JSON.stringify({
       value,
@@ -352,7 +352,7 @@ for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
       gateway: {
         mode: "local",
         bind: "loopback",
-        auth: { mode: "token", token: "survivor-sibling-token" },
+        auth: { mode: "token", token },
         controlUi: { enabled: false },
       },
       agents: { defaults: { workspace: path.join(root, "workspace") } },
@@ -391,13 +391,36 @@ function readRegistrations() {
 
 function assertUpdateImports(updatePath) {
   const update = readJson(updatePath);
+  const events = readRegistrations();
+  const assertLocalImports = (observations, entrypoint) => {
+    for (const event of observations) {
+      assert.equal(event.value, marker, "Activation loaded the wrong sibling source");
+      assert.equal(event.sourceSha256, digest(path.join(pluginRoot, entrypoint)));
+      assert.equal(event.sharedSourceSha256, digest(path.join(sharedRoot, "value.mjs")));
+    }
+  };
+  if (update.phase !== undefined) {
+    assertTerminalUpdateReceipt(update, "succeeded");
+    for (const step of ["candidate-release-check", "activating"]) {
+      assert(update.steps.some((entry) => entry.step === step && entry.status === "completed"));
+    }
+    const runtime = events.filter(
+      (event) =>
+        event.surface === "runtime" &&
+        event.stateDir === stateDir &&
+        event.argv.includes("gateway") &&
+        !event.argv.includes("--update-canary"),
+    );
+    assert(runtime.length > 0, "Activated Gateway did not register the sibling plugin");
+    assertLocalImports(runtime, "index.mjs");
+    return;
+  }
   assert.equal(update.status, "ok", "Sibling upgrade did not succeed");
   const passed = (name) => update.steps.some((step) => step.name === name && step.exitCode === 0);
   const activated =
     !passed("candidate-doctor-lint") &&
     (passed("update-driver-handoff") ||
       update.steps.some((step) => step.name === "activated-gateway-startup"));
-  const events = readRegistrations();
   const canary = events.filter(
     (event) => event.stateDir !== stateDir && event.stateDir?.includes("openclaw-update-canary-"),
   );
@@ -407,11 +430,7 @@ function assertUpdateImports(updatePath) {
       (event) => event.surface === "doctor-contract" && event.stateDir === stateDir,
     );
     assert(doctor.length > 0, "Installed Doctor did not execute the sibling plugin contract");
-    for (const event of doctor) {
-      assert.equal(event.value, marker, "Installed Doctor loaded the wrong sibling source");
-      assert.equal(event.sourceSha256, digest(path.join(pluginRoot, "doctor-contract-api.mjs")));
-      assert.equal(event.sharedSourceSha256, digest(path.join(sharedRoot, "value.mjs")));
-    }
+    assertLocalImports(doctor, "doctor-contract-api.mjs");
   } else {
     assert(
       canary.some((event) => event.surface === "doctor-contract"),

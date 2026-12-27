@@ -19,18 +19,14 @@ export function presentMcpAppInSidebar(host: McpAppViewElement, target: HTMLElem
   const previous = Object.keys(styles).map(
     (key) => [key, host.style.getPropertyValue(key)] as const,
   );
-  // Anchoring the existing top-layer host avoids reparenting/reloading its iframe.
   target.style.setProperty("anchor-name", anchor);
   host.style.setProperty("position-anchor", anchor);
-  // This foreign-DOM presenter owns the dynamic anchor geometry and releases only its styles.
   for (const [key, value] of Object.entries(styles)) {
     host.style.setProperty(key, value);
   }
   host.style.removeProperty("visibility");
   host.setAttribute("data-sidebar-ready", "");
   host.displayMode = "fullscreen";
-  // A desktop sidebar can disappear when the pane narrows or changes panels.
-  // Return the same frame inline instead of leaving a detached top-layer surface.
   const stopResize = observeResize([target], (entries) => {
     if (entries.some((entry) => entry.contentRect.width === 0 || entry.contentRect.height === 0)) {
       host.displayMode = "inline";
@@ -52,7 +48,6 @@ export function presentMcpAppInSidebar(host: McpAppViewElement, target: HTMLElem
   };
 }
 
-/** The containing conversation can present an expanded App beside its composer. */
 export function requestMcpAppDisplayMode(
   view: McpAppViewElement,
   appIdentity?: McpAppIdentity,
@@ -75,7 +70,7 @@ export function requestMcpAppDisplayMode(
                 view,
                 appIdentity,
               });
-              openAppPanel?.();
+              openAppPanel?.("detail");
             } else if (
               state.sidebarContent?.kind === "mcp-app-preview" &&
               state.sidebarContent.view === view

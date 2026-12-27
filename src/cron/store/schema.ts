@@ -1,6 +1,5 @@
 import type { Insertable, Selectable } from "kysely";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-/** Kysely row types and table facade for the cron_jobs SQLite table. */
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 
@@ -15,7 +14,6 @@ type CronStoreDatabase = Pick<
   | "operator_approval_standing_grant_generations"
 >;
 
-// Keep native integer conversion in the table's column order.
 export const CRON_JOB_READ_COLUMNS = [
   "job_id",
   "declaration_key",
@@ -31,7 +29,6 @@ export const CRON_JOB_READ_COLUMNS = [
   "updated_at",
 ] as const;
 
-// Writable opens install the additive projections before callers use this shape.
 export const CRON_JOB_GENERATION_READ_COLUMNS = [
   ...CRON_JOB_READ_COLUMNS.slice(0, 7),
   "grant_definition_revision",
@@ -40,20 +37,16 @@ export const CRON_JOB_GENERATION_READ_COLUMNS = [
   ...CRON_JOB_READ_COLUMNS.slice(7),
 ] as const;
 
-/** Complete stored row used by independent cron inventories. */
 export type CronJobRow = Selectable<CronJobsTable>;
 
-/** Read shape consumed by cron decoding, conflict checks, and owner migration. */
 export type CronJobReadRow = Pick<CronJobRow, (typeof CRON_JOB_READ_COLUMNS)[number]>;
 export type CronJobGenerationReadRow = Pick<
   CronJobRow,
   (typeof CRON_JOB_GENERATION_READ_COLUMNS)[number]
 >;
 
-/** Insert/update shape for rows in the cron_jobs SQLite table. */
 export type CronJobInsert = Insertable<CronJobsTable>;
 
-/** Creates the Kysely facade scoped to cron_jobs for synchronous SQLite access. */
 export function getCronStoreKysely(db: EngineConnection) {
   return getNodeSqliteKysely<CronStoreDatabase>(db);
 }

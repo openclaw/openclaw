@@ -36,7 +36,6 @@ it("records agent folders under canonical ids for the recovery manifest", async 
   const inspectionPlan = await discoverUpdateStateSchemaInspectionInProcess(input);
   const backup = await createUpdateDatabaseBackupInProcess({ ...input, inspectionPlan });
   const owners = backup.databaseOwners?.filter(({ role }) => role === "agent");
-  // "!!!" would normalize to main: its bytes are captured, but it names no agent.
   expect(owners).toEqual(
     expect.arrayContaining([
       { path: database("BA-EA"), role: "agent", agentId: "ba-ea" },

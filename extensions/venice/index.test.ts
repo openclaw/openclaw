@@ -126,6 +126,24 @@ it.each([
   expect(payload).not.toHaveProperty("prompt_cache_options");
 });
 
+it("classifies only the cataloged Venice GPT-5 route for embedded prompts", async () => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const promptClass = "openclaw:gpt-5-prompt";
+  const ctx = {
+    provider: "venice",
+    modelId: "openai-gpt-56-sol",
+    task: "chat",
+    runtime: "embedded",
+    classes: ["other"],
+  } as const;
+  const resolve = provider.resolveModelProfileClasses!;
+  expect(resolve(ctx)).toEqual(["other", promptClass]);
+  expect(resolve({ ...ctx, classes: [promptClass] })).toBeUndefined();
+  expect(resolve({ ...ctx, modelId: "openai-gpt-56-sol-test" })).toBeUndefined();
+  expect(resolve({ ...ctx, provider: "proxy" })).toBeUndefined();
+  expect(resolve({ ...ctx, runtime: "claude-cli" })).toBeUndefined();
+});
+
 it("applies the shared xAI compat patch to Grok-backed Venice models only", async () => {
   const provider = await registerSingleProviderPlugin(plugin);
   const model = { ...veniceModel("grok-4"), compat: { supportsUsageInStreaming: true } };

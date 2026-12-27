@@ -64,7 +64,6 @@ it("delegates bound resets to the gateway session reset authority", async () => 
     agentId: "claude",
     commandSource: "discord:native",
     armSessionDiffBaselineCapture: true,
-    // Channel-native resets carry host-owned system authority.
     operatorRoleActor: { kind: "system" },
   });
 });

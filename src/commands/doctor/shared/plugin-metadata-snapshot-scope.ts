@@ -32,7 +32,6 @@ type DoctorPluginMetadataSnapshotScope = AsyncDisposable & {
 
 const configWideDoctorSnapshots = new WeakSet<PluginMetadataSnapshot>();
 
-/** Aligns Doctor's immutable snapshot view with config-wide agent workspace discovery. */
 export function resolveConfigWideDoctorPluginMetadataSnapshot(params: {
   snapshot: PluginMetadataSnapshot;
   config: OpenClawConfig;
@@ -44,8 +43,6 @@ export function resolveConfigWideDoctorPluginMetadataSnapshot(params: {
   const manifestRegistry = resolveConfigWidePluginManifestRegistry({
     config: params.config,
     env: params.env,
-    // Doctor calls this after filesystem repairs; the process-current snapshot
-    // may describe the pre-repair manifest and must not restore stale owners.
     allowCurrent: false,
   });
   const snapshot =
@@ -56,7 +53,6 @@ export function resolveConfigWideDoctorPluginMetadataSnapshot(params: {
   return snapshot;
 }
 
-/** Reuses one exact immutable plugin metadata generation per Doctor workspace. */
 export function createDoctorPluginMetadataSnapshotScope(params: {
   getBaseSnapshot?: () => PluginMetadataSnapshot | undefined;
   env?: NodeJS.ProcessEnv;
@@ -89,8 +85,6 @@ export function createDoctorPluginMetadataSnapshotScope(params: {
   };
 
   const resolveSnapshot = (config: OpenClawConfig, workspaceDir: string | undefined) => {
-    // An unqualified operation inherits compatible prepared context, not the system workspace.
-    // Explicit workspace requests and narrower bases must retain their exact scope.
     const inheritedBase =
       workspaceDir === undefined && currentBaseSnapshot?.pluginIds === undefined
         ? currentBaseSnapshot
@@ -138,14 +132,11 @@ export function createDoctorPluginMetadataSnapshotScope(params: {
 
   return {
     async [Symbol.asyncDispose]() {
-      // Borrowed snapshots retain their caller's lifetime; only retire our private inventories.
       await Promise.all([...ownedCaches].map((owned) => owned[Symbol.asyncDispose]()));
       ownedCaches.clear();
     },
     run,
     invalidate: () => {
-      // Inventory repairs invalidate every derived workspace generation even
-      // when updater preflight intentionally left the base snapshot absent.
       currentBaseSnapshot = undefined;
       snapshotsByWorkspace.clear();
       cache = createOwnedCache();

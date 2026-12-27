@@ -1,4 +1,3 @@
-// Isolated proof only: hold the real native Codex spawn at its synchronous boundary.
 import childProcess from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";

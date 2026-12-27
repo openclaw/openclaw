@@ -10,7 +10,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { CodexBindingStateStore, StoredCodexAppServerBinding } from "./session-binding.js";
 
-/** Both adapters address the fixture's exact plugin namespace and private state directory. */
 export function createCodexSqliteTestBindingStateStore(
   options: OpenKeyedStoreOptions & { env: NodeJS.ProcessEnv },
 ) {
@@ -37,7 +36,6 @@ export function createCodexSqliteTestBindingStateStore(
   };
 }
 
-/** The calling host fixture owns the runtime's isolated state scope and cleanup. */
 export function createCodexRuntimeTestBindingStateStore(
   runtime: { state: Pick<PluginRuntime["state"], "openSyncKeyedStore" | "openKeyedStoreV2"> },
   options: OpenKeyedStoreOptions,

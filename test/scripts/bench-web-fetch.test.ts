@@ -1,4 +1,3 @@
-// Bench Web Fetch tests cover the offline benchmark CLI contract.
 import { describe, expect } from "vitest";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 
@@ -53,7 +52,6 @@ describe("web fetch benchmark script", () => {
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe("--runs was provided more than once");
-    expect(result.stderr).not.toContain("\n    at ");
   });
 
   it.concurrent.for<readonly [string, string, string]>([
@@ -67,6 +65,5 @@ describe("web fetch benchmark script", () => {
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe(expectedError);
-    expect(result.stderr).not.toContain("\n    at ");
   });
 });

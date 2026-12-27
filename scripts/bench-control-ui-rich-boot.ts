@@ -20,7 +20,6 @@ import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway
 import { startControlUiBenchProxy } from "./lib/control-ui-bench-proxy.ts";
 import { emulateNavigationWorkerNetwork } from "./lib/control-ui-navigation-network.ts";
 
-// A small initial transcript isolates first-paint delays in optional rich renderers.
 const { values } = parseArgs({
   options: {
     "bundle-dir": { type: "string" },
@@ -88,7 +87,6 @@ const viewport =
 if (engines.some((engine) => !["chromium", "webkit", "firefox"].includes(engine))) {
   throw new Error("engines must be a comma-separated list of chromium, webkit, firefox");
 }
-// Preserve historical CDP profiles only for the existing Chromium-only invocation.
 const legacyProfile = !values["boot-state"] && !values.engines;
 const observeAfterReadyMs = Number(values["observe-after-ready-ms"]);
 const pairs = Number(values.pairs);
@@ -291,7 +289,6 @@ try {
                 }
               });
               const scenario = {
-                // This benchmark observes its own enabled-composer/content boundary.
                 awaitInitialRoster: legacyProfile,
                 methodResponses: {
                   "config.get": {
@@ -346,7 +343,6 @@ try {
                 await installMockGateway(targetPage, scenario);
                 await targetPage.unrouteAll();
               } else {
-                // HTTP routing disables browser caches; the server owns bootstrap delivery.
                 await targetPage.addInitScript({
                   content: createControlUiMockGatewayInitScript(scenario),
                 });
@@ -463,7 +459,6 @@ try {
                   } else if (trackFontReady) {
                     void document.fonts.ready.then(() => {
                       timings.fontsReadyMs = performance.now();
-                      // This promise starts after every content boundary has been observed.
                       timings.usableMs = timings.fontsReadyMs;
                     });
                   }
@@ -583,10 +578,7 @@ try {
                   `Native auth navigation sent ${workerSetup.nativeAuthRequests} requests`,
                 );
               }
-              // Retire the warm document before stopping its worker: its resume and
-              // offline-cache probes must not restart it during cold-state setup.
               await page.goto("about:blank");
-              // Own browser/profile only: exercise a stopped worker with cold assets.
               await cdp?.send("ServiceWorker.enable");
               await cdp?.send("ServiceWorker.stopAllWorkers");
               await cdp?.send("Storage.clearDataForOrigin", {
@@ -674,7 +666,6 @@ try {
                 }
                 await controlled;
               }
-              // Give warm/updated visits the same settled prime, including optional downloads.
               if (!legacyProfile || values["service-worker"]) {
                 await page.waitForTimeout(observeAfterReadyMs);
               }
@@ -718,7 +709,6 @@ try {
                 if (bootState !== "updated") {
                   throw error;
                 }
-                // Retired A chunks can start the product's recovery navigation during this visit.
                 navigationInterruption = String(error);
               }
             }

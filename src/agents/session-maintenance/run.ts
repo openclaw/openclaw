@@ -37,13 +37,13 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { runWithSessionControllerCleanup } from "../../sessions/session-controller.owner-context.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { createCommandBudget } from "../command/maintenance-budget.js";
 import {
   loadAgentRunnerMemoryRuntime,
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
-import type { CompactionRequestBudget } from "../sessions/compaction/preparation.types.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
 const log = createSubsystemLogger("agents/session-maintenance");
@@ -64,16 +64,14 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
-  agentHarnessId?: string;
-  compactionRequestBudget?: CompactionRequestBudget;
+  compactionPending?: true;
 };
 
-/** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
 export async function prepareSessionMaintenanceRequest(
   request: Omit<SessionMaintenanceRequest, "sourceTarget" | "sourceIdentities">,
 ): Promise<SessionMaintenanceRequest | undefined> {
   const sessionKey = request.prepared.sessionKey;
-  if (!sessionKey || request.oneShotCliRun) {
+  if (!sessionKey || request.oneShotCliRun || isIncognitoSessionKey(sessionKey)) {
     return undefined;
   }
   try {
@@ -112,7 +110,6 @@ export async function prepareSessionMaintenanceRequest(
   }
 }
 
-/** Copy data only: turn callbacks, tool grants, delivery context and writer custody stay behind. */
 export function createSessionMaintenanceFollowup(params: {
   run: Pick<
     FollowupRun["run"],
@@ -127,6 +124,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationToolPolicy"
     | "requesterOrigin"
     | "operatorProfileId"
+    | "sessionUserProfileId"
     | "conversationId"
     | "messageThreadId"
     | "groupId"
@@ -147,6 +145,7 @@ export function createSessionMaintenanceFollowup(params: {
   provider: string;
   model: string;
   auth: Pick<FollowupRun["run"], "authProfileId" | "authProfileIdSource">;
+  operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
   return {
@@ -169,6 +168,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
       operatorProfileId: run.operatorProfileId,
+      sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,
       messageThreadId: run.messageThreadId,
       groupId: run.groupId,
@@ -187,12 +187,11 @@ export function createSessionMaintenanceFollowup(params: {
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
     },
-    // A pre-compaction flush resolves the source turn's audience from this, not the run's grant.
     memoryAudienceSenderIsOwner: run.senderIsOwner === true,
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   };
 }
 
-/** Optional work has a fresh root and writer admission after the foreground owner closes. */
 export function scheduleSessionMaintenance(
   request: SessionMaintenanceRequest,
   afterOwnerSettles?: Promise<boolean>,
@@ -240,8 +239,6 @@ export function scheduleSessionMaintenance(
     }
     readSource?.assertSourceCurrent();
   };
-  // Maintenance leaves the completed turn's controller and plugin custody.
-  // Its original Gateway selects the generation when this work becomes eligible.
   const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() =>
       runWithSessionControllerCleanup(async () => {
@@ -276,7 +273,6 @@ export function scheduleSessionMaintenance(
                         sessionId: request.sessionId,
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
-                        // Post-turn upkeep must not look like the finished turn restarting.
                         projectSessionActive: false,
                       },
                       async (operation, operationSignal) => {
@@ -296,6 +292,7 @@ export function scheduleSessionMaintenance(
                           } = await loadSessionStoreRuntime();
                           let entry: SessionEntry | undefined;
                           const admission = await beginSessionEffect({
+                            producer: "agent-session-maintenance",
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],
@@ -377,10 +374,11 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              const flushed = await memory.runMemoryFlushIfNeeded({
+                              await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                compactionPending: request.compactionPending,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -392,34 +390,7 @@ export function scheduleSessionMaintenance(
                                 replyOperation: operation,
                                 abortSignal: operationSignal,
                               });
-                              // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
                               assertTurnCurrent();
-                              entry = flushed.sessionEntry ?? entry;
-                              followupRun.run.sessionId = entry.sessionId;
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              await memory.runSessionCompactionIfNeeded({
-                                cfg: prepared.cfg,
-                                followupRun,
-                                promptForEstimate: "",
-                                // The completed user is canonical history; do not reserve its input twice.
-                                compactionRequestBudget: request.compactionRequestBudget
-                                  ? { ...request.compactionRequestBudget, pendingTokens: 0 }
-                                  : undefined,
-                                sessionEntry: entry,
-                                sessionStore,
-                                sessionKey,
-                                runtimePolicySessionKey:
-                                  prepared.runtimePolicySessionKey ?? sessionKey,
-                                storePath: prepared.storePath,
-                                defaultModel: followupRun.run.model,
-                                agentHarnessId: request.agentHarnessId,
-                                abortSignal: operationSignal,
-                                authorize: () => {
-                                  assertTurnCurrent();
-                                  return true;
-                                },
-                              });
                             });
                           } finally {
                             admission.release();

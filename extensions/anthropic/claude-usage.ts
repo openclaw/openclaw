@@ -33,8 +33,6 @@ function readClaudeWindow(
   };
 }
 
-// Normalize fields independently: malformed optional data must not discard
-// valid sibling windows or billing in either OAuth or web usage responses.
 function parseClaudeUsage(value: unknown) {
   const usage = isRecord(value) ? value : {};
   const windows = [
@@ -88,8 +86,6 @@ function buildClaudeUsageWindows(
   options?: { skipExtraUsage?: boolean },
 ): UsageWindow[] {
   const { extra_usage: extraUsage } = usage;
-  // Skipped when the caller also emits an extra-usage budget billing entry;
-  // rendering both would duplicate the same credits as window and budget.
   if (
     !options?.skipExtraUsage &&
     extraUsage?.is_enabled === true &&
@@ -172,6 +168,7 @@ export async function fetchClaudeUsage(
   token: string,
   timeoutMs: number,
   fetchFn: typeof fetch,
+  allowWebSessionFallback = true,
 ): Promise<ProviderUsageSnapshot> {
   const res = await fetchJson(
     "https://api.anthropic.com/api/oauth/usage",
@@ -200,10 +197,11 @@ export async function fetchClaudeUsage(
       }
     } catch {}
 
-    // Claude Code CLI setup-token yields tokens that can be used for inference, but may not
-    // include user:profile scope required by the OAuth usage endpoint. When a claude.ai
-    // browser sessionKey is available, fall back to the web API.
-    if (res.status === 403 && message?.includes("scope requirement user:profile")) {
+    if (
+      allowWebSessionFallback &&
+      res.status === 403 &&
+      message?.includes("scope requirement user:profile")
+    ) {
       const sessionKey = resolveClaudeWebSessionKey();
       if (sessionKey) {
         const web = await fetchClaudeWebUsage(sessionKey, timeoutMs, fetchFn);
@@ -236,7 +234,6 @@ export async function fetchClaudeUsage(
       ? [
           {
             type: "budget" as const,
-            // Anthropic reports extra-usage currency in minor units.
             used: extra.used_credits / 100,
             limit: extra.monthly_limit / 100,
             unit,

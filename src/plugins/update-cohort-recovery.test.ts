@@ -52,6 +52,25 @@ import {
 afterEach(() => vi.restoreAllMocks());
 import { config, fence, generation, packageName } from "./update-cohort-recovery.test-support.js";
 
+function updateVersions(state: OpenClawTestState) {
+  return {
+    from: { root: state.root, nodePath: process.execPath, version: "2026.10.9", buildId: "old" },
+    to: { root: state.root, nodePath: process.execPath, version: "2026.10.10", buildId: "new" },
+  };
+}
+
+async function beginPayloadRecovery(state: OpenClawTestState) {
+  const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
+  const pair = await beginUpdatePluginCohort({
+    runId,
+    installKey: state.root,
+    env: state.env,
+    fence,
+    ...updateVersions(state),
+  });
+  return { runId, pair };
+}
+
 async function fixture(state: OpenClawTestState) {
   await state.writeConfig(config);
   const original = generation(state, "1.0.0");
@@ -80,8 +99,7 @@ async function fixture(state: OpenClawTestState) {
     claimKind: "initial",
     handoff: null,
     source: { stateDir: state.stateDir, configPath: state.configPath },
-    from: { root: state.root, nodePath: process.execPath, version: "2026.10.9", buildId: "old" },
-    to: { root: state.root, nodePath: process.execPath, version: "2026.10.10", buildId: "new" },
+    ...updateVersions(state),
     createdAtMs: 1,
     updatedAtMs: 1,
     effects: [],
@@ -127,7 +145,38 @@ async function fixture(state: OpenClawTestState) {
     recoveryStore.beginPluginCohortRecovery(reservation, cohort, fence, { env: state.env });
   const settle = () =>
     settleUpdatePluginCohort({ runId, env: state.env, fence, action: "rollback" });
-  return { runId, original, middle, latest, later, current, cohort, begin, settle };
+  const capture = <T>(operation: () => Promise<T>) =>
+    withPluginCohortConfigCapture(
+      {
+        runId,
+        installKey: cohort.installKey,
+        env: state.env,
+        assertCurrent: () => fence.assertCurrent(),
+      },
+      operation,
+    );
+  async function expectRollbackAfterReopen() {
+    await closeOpenClawStateDatabaseAsync();
+    await settle();
+    expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env })).toEqual({
+      fixture: original.record,
+      later,
+    });
+    expect(recoveryStore.loadPluginCohortRecovery(runId, { env: state.env })).toBeUndefined();
+  }
+  return {
+    runId,
+    original,
+    middle,
+    latest,
+    later,
+    current,
+    cohort,
+    begin,
+    settle,
+    capture,
+    expectRollbackAfterReopen,
+  };
 }
 
 it.each([false, true])(
@@ -138,7 +187,6 @@ it.each([false, true])(
       async (state) => {
         const f = await fixture(state);
         f.begin();
-        // In-memory install closures already compensated their own fresh artifacts.
         fs.rmSync(f.middle.npmRoot, { recursive: true });
         if (removeLatest) {
           fs.rmSync(f.latest.npmRoot, { recursive: true });
@@ -352,15 +400,7 @@ it.each(["records", "same-record", "successor"] as const)(
               ];
         f.begin();
         if (mode === "records") {
-          await withPluginCohortConfigCapture(
-            {
-              runId: f.runId,
-              installKey: f.cohort.installKey,
-              env: state.env,
-              assertCurrent: () => fence.assertCurrent(),
-            },
-            () => collectInstalledPluginSourceSnapshots(state.stateDir),
-          );
+          await f.capture(() => collectInstalledPluginSourceSnapshots(state.stateDir));
           expect(fs.existsSync(originalDescriptor.artifact.path)).toBe(true);
         }
         if (mode === "successor") {
@@ -378,7 +418,6 @@ it.each(["records", "same-record", "successor"] as const)(
               },
             ],
           });
-          // The later snapshot owns the plugin: its record and snapshot both stay.
           await f.settle();
           expect(
             (await readPersistedInstalledPluginIndex({ env: state.env }))?.plugins.find(
@@ -426,7 +465,6 @@ it("refuses a corrupt publication chain before cumulative index restore", async 
     { label: "cohort-conflicting-records", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
       const f = await fixture(state);
-      // Journal corruption, not a later writer: the chain itself disagrees.
       f.cohort.publications[1] = {
         kind: "records",
         records: [
@@ -468,7 +506,6 @@ it.each(["install record", "package files"] as const)(
           records: [{ pluginId: "local", before: localBefore, after: localAfter }],
         });
         f.begin();
-        // A later install replaced the fixture's record, or its published payload.
         const independent =
           laterChange === "install record"
             ? { ...f.latest.record, version: "independent" }
@@ -507,27 +544,19 @@ it("retires an inactive intermediate generation instead of making it discoverabl
     async (state) => {
       const f = await fixture(state);
       f.begin();
-      await withPluginCohortConfigCapture(
-        {
-          runId: f.runId,
-          installKey: f.cohort.installKey,
-          env: state.env,
-          assertCurrent: () => fence.assertCurrent(),
-        },
-        async () => {
-          const context = pluginCohortPublicationContext.getStore();
-          if (!context) {
-            throw new Error("Plugin cohort capture is missing");
-          }
-          await markRetainedManagedNpmInstall({
-            packageDir: f.middle.packageDir,
-            pluginId: "fixture",
-            reason: RETAINED_MANAGED_NPM_KEEP_FILES_REASON,
-            beforeWrite: (contents) =>
-              recordPluginCohortRetentionMarker(context, f.middle.packageDir, contents),
-          });
-        },
-      );
+      await f.capture(async () => {
+        const context = pluginCohortPublicationContext.getStore();
+        if (!context) {
+          throw new Error("Plugin cohort capture is missing");
+        }
+        await markRetainedManagedNpmInstall({
+          packageDir: f.middle.packageDir,
+          pluginId: "fixture",
+          reason: RETAINED_MANAGED_NPM_KEEP_FILES_REASON,
+          beforeWrite: (contents) =>
+            recordPluginCohortRetentionMarker(context, f.middle.packageDir, contents),
+        });
+      });
       await f.settle();
       await f.settle();
       expect(
@@ -552,28 +581,20 @@ it("reopens a cohort after tentative index publication and owned config compensa
       const f = await fixture(state);
       f.begin();
       const refusal = new Error("configuration publication refused");
-      await withPluginCohortConfigCapture(
-        {
-          runId: f.runId,
-          installKey: f.cohort.installKey,
-          env: state.env,
-          assertCurrent: () => fence.assertCurrent(),
-        },
-        async () => {
-          await expect(
-            recordCommit.commitPluginInstallRecordsWithConfig({
-              previousInstallRecords: f.current,
-              nextInstallRecords: { ...f.current, fixture: f.middle.record },
-              nextConfig: { ...config, gateway: { mode: "local" } },
-              writeOptions: {
-                beforeCommit: () => {
-                  throw refusal;
-                },
+      await f.capture(async () => {
+        await expect(
+          recordCommit.commitPluginInstallRecordsWithConfig({
+            previousInstallRecords: f.current,
+            nextInstallRecords: { ...f.current, fixture: f.middle.record },
+            nextConfig: { ...config, gateway: { mode: "local" } },
+            writeOptions: {
+              beforeCommit: () => {
+                throw refusal;
               },
-            }),
-          ).rejects.toBe(refusal);
-        },
-      );
+            },
+          }),
+        ).rejects.toBe(refusal);
+      });
       expect(
         await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
       ).toEqual(f.current);
@@ -590,15 +611,7 @@ it("reopens a cohort after tentative index publication and owned config compensa
           records: [{ pluginId: "fixture", before: f.middle.record, after: f.latest.record }],
         },
       ]);
-      await closeOpenClawStateDatabaseAsync();
-      await f.settle();
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual({
-        fixture: f.original.record,
-        later: f.later,
-      });
-      expect(recoveryStore.loadPluginCohortRecovery(f.runId, { env: state.env })).toBeUndefined();
+      await f.expectRollbackAfterReopen();
     },
   );
 });
@@ -614,30 +627,15 @@ it("restores valid install records when the prior index metadata requires regene
         { revision: 1, index: { version: 999, installRecords: f.current } },
         { env: state.env },
       );
-      await withPluginCohortConfigCapture(
-        {
-          runId: f.runId,
-          installKey: f.cohort.installKey,
-          env: state.env,
-          assertCurrent: () => fence.assertCurrent(),
-        },
-        () =>
-          withPluginLifecycleLeaseAsync({ env: state.env }, (lease) =>
-            writePersistedInstalledPluginIndexInstallRecordsWithLease(
-              { ...f.current, fixture: f.middle.record },
-              { config, env: state.env, lease },
-            ),
+      await f.capture(() =>
+        withPluginLifecycleLeaseAsync({ env: state.env }, (lease) =>
+          writePersistedInstalledPluginIndexInstallRecordsWithLease(
+            { ...f.current, fixture: f.middle.record },
+            { config, env: state.env, lease },
           ),
+        ),
       );
-      await closeOpenClawStateDatabaseAsync();
-      await f.settle();
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual({
-        fixture: f.original.record,
-        later: f.later,
-      });
-      expect(recoveryStore.loadPluginCohortRecovery(f.runId, { env: state.env })).toBeUndefined();
+      await f.expectRollbackAfterReopen();
     },
   );
 });
@@ -648,26 +646,23 @@ it("journals owned index-row deletion before reopening cumulative cohort recover
     async (state) => {
       const f = await fixture(state);
       f.begin();
-      await withPluginCohortConfigCapture(
-        {
-          runId: f.runId,
-          installKey: f.cohort.installKey,
-          env: state.env,
-          assertCurrent: () => fence.assertCurrent(),
-        },
-        () =>
-          withPluginLifecycleLeaseAsync({ env: state.env }, async (lease) => {
-            const receipt = await writePersistedInstalledPluginIndexInstallRecordsWithLease(
-              f.current,
-              { config, env: state.env, lease },
-            );
-            expect(
-              await restorePersistedInstalledPluginIndexIfCurrent(null, receipt.revision, {
-                env: state.env,
-                lease,
-              }),
-            ).toBe(true);
-          }),
+      await f.capture(() =>
+        withPluginLifecycleLeaseAsync({ env: state.env }, async (lease) => {
+          const receipt = await writePersistedInstalledPluginIndexInstallRecordsWithLease(
+            f.current,
+            {
+              config,
+              env: state.env,
+              lease,
+            },
+          );
+          expect(
+            await restorePersistedInstalledPluginIndexIfCurrent(null, receipt.revision, {
+              env: state.env,
+              lease,
+            }),
+          ).toBe(true);
+        }),
       );
       expect(
         await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
@@ -682,15 +677,7 @@ it("journals owned index-row deletion before reopening cumulative cohort recover
           { pluginId: "later", before: f.later },
         ],
       });
-      await closeOpenClawStateDatabaseAsync();
-      await f.settle();
-      expect(
-        await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual({
-        fixture: f.original.record,
-        later: f.later,
-      });
-      expect(recoveryStore.loadPluginCohortRecovery(f.runId, { env: state.env })).toBeUndefined();
+      await f.expectRollbackAfterReopen();
     },
   );
 });
@@ -705,25 +692,7 @@ it.each(["replacement-active", "database-restored", "later-payload"] as const)(
         const original = generation(state, "1.0.0");
         await seedInstalledPluginIndex({ fixture: original.record }, { config, env: state.env });
         fs.rmSync(original.npmRoot, { recursive: true });
-        const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-        const pair = await beginUpdatePluginCohort({
-          runId,
-          installKey: state.root,
-          env: state.env,
-          fence,
-          from: {
-            root: state.root,
-            nodePath: process.execPath,
-            version: "2026.10.9",
-            buildId: "old",
-          },
-          to: {
-            root: state.root,
-            nodePath: process.execPath,
-            version: "2026.10.10",
-            buildId: "new",
-          },
-        });
+        const { runId, pair } = await beginPayloadRecovery(state);
         expect(pair.cohort.priorArtifacts).toEqual([
           {
             pluginId: "fixture",
@@ -774,7 +743,6 @@ it.each(["replacement-active", "database-restored", "later-payload"] as const)(
             path.join(original.packageDir, "package.json"),
             '{"version":"independent"}',
           );
-          // A later payload at the originally absent path keeps the repaired record.
           await settleUpdatePluginCohort({ runId, env: state.env, fence, action: "rollback" });
           expect(
             await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
@@ -814,20 +782,7 @@ it("keeps a damaged npm payload without package.json as its rollback baseline", 
       const original = generation(state, "1.0.0");
       await seedInstalledPluginIndex({ fixture: original.record }, { config, env: state.env });
       fs.rmSync(path.join(original.packageDir, "package.json"));
-      const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-      const pair = await beginUpdatePluginCohort({
-        runId,
-        installKey: state.root,
-        env: state.env,
-        fence,
-        from: {
-          root: state.root,
-          nodePath: process.execPath,
-          version: "2026.10.9",
-          buildId: "old",
-        },
-        to: { root: state.root, nodePath: process.execPath, version: "2026.10.10", buildId: "new" },
-      });
+      const { runId, pair } = await beginPayloadRecovery(state);
       const damaged = { ...original.identity, manifestSha256: null };
       expect(pair.cohort.priorArtifacts).toMatchObject([
         { pluginId: "fixture", packageDir: original.packageDir, identity: damaged },
@@ -861,7 +816,9 @@ it("keeps a damaged npm payload without package.json as its rollback baseline", 
       await settleUpdatePluginCohort({ runId, env: state.env, fence, action: "rollback" });
       expect(
         await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
-      ).toEqual({ fixture: original.record });
+      ).toEqual({
+        fixture: original.record,
+      });
       expect(fs.existsSync(path.join(original.packageDir, "package.json"))).toBe(false);
       expect(recoveryStore.loadPluginCohortRecovery(runId, { env: state.env })).toBeUndefined();
     },

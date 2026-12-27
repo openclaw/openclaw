@@ -2,15 +2,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveDefaultAgentId } from "../../agents/agent-scope.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { MemorySearchRequest } from "../../plugins/memory-provider-runtime-types.js";
 import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
-import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
@@ -38,8 +37,6 @@ function requireNumberIfPresent(value: unknown, name: string, integer = false): 
   return value;
 }
 
-// Reject malformed or empty source restrictions before provider admission; an empty
-// list would otherwise reach legacy managers as "no filter" and broaden the search.
 function requireSourcesIfPresent(value: unknown): MemorySearchRequest["sources"] {
   if (value === undefined) {
     return undefined;
@@ -102,11 +99,6 @@ function parseOperation(method: string, params: Record<string, unknown>) {
   return { kind: "health" as const };
 }
 
-/**
- * A connected operator reads with the scopes the dispatcher already authorized for
- * this method, as `memory.search` v1 does. Synthetic, agent-tool, and agent-runtime
- * callers act for an admitted run, so they keep that run's captured operator authority.
- */
 async function captureMemoryReadAuthority(
   options: GatewayRequestHandlerOptions,
   assertRequestCurrent: () => void,
@@ -138,23 +130,10 @@ async function captureMemoryReadAuthority(
   };
 }
 
-/**
- * Operator reads release an agent's private memory, which session turns reach
- * only with the owner audience. A role's agent ceiling bounds every read; on a
- * shared Gateway, content reads also need an administrator, matching the owner
- * status that grants that audience to a turn.
- */
 function assertOperatorMemoryAccess(params: {
-  client: GatewayRequestHandlerOptions["client"];
-  cfg: OpenClawConfig;
-  agentId: string;
   operation: ReturnType<typeof parseOperation>;
   scopes: readonly string[];
 }): void {
-  const roleAgents = resolveOperatorRoleAgents(params.client, params.cfg);
-  if (roleAgents && !roleAgents.includes(params.agentId)) {
-    throw new Error(`Your operator role does not include agent "${params.agentId}".`);
-  }
   if (
     params.operation.kind !== "health" &&
     !params.scopes.includes(ADMIN_SCOPE) &&
@@ -166,7 +145,6 @@ function assertOperatorMemoryAccess(params: {
   }
 }
 
-/** Neutral reads deliberately do not use workspace RPCs or Memory Core artifacts. */
 async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions) {
   const { params, req, respond, context, client, signal } = options;
   const cfg = context.getRuntimeConfig();
@@ -193,6 +171,9 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
     return;
   }
+  if (refuseAgentOutsideRole(client, cfg, agentId, respond)) {
+    return;
+  }
 
   let open = true;
   const assertRequestCurrent = () => {
@@ -208,12 +189,12 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     assertRequestCurrent();
     captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
     const { scopes, assertCurrent } = captured;
-    assertOperatorMemoryAccess({ client, cfg, agentId, operation, scopes });
+    assertOperatorMemoryAccess({ operation, scopes });
     assertCurrent();
     const acquired = await getActiveMemoryProviderCore({
       cfg,
       agentId,
-      purpose: "cli",
+      purpose: operation.kind === "search" ? "default" : "cli",
       context: {
         authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
         assertCurrent,

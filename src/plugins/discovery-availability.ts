@@ -1,10 +1,6 @@
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  extractErrorCode,
-  formatErrorMessageWithCode,
-  isMissingPathError,
-} from "../infra/errors.js";
+import { extractErrorCode, formatErrorMessageWithCode, hasErrnoCode } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
@@ -16,6 +12,7 @@ import {
   pluginCacheExistsSync,
   pluginCacheStatSync,
   readPluginCacheDirectory,
+  readPluginCacheFile,
 } from "./plugin-cache-files.js";
 import type { PluginStatFacts } from "./plugin-cache-files.types.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
@@ -24,10 +21,32 @@ import { PLUGIN_AVAILABILITY_POLICY } from "./runtime-degraded-state.js";
 const CONFIGURED_PLUGIN_PATH_UNAVAILABLE = "configured-plugin-path-unavailable";
 const CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED = "configured-plugin-path-inspection-failed";
 
+const OPENSHELL_2026_12_20_NPM_ENTRY_SHA256 =
+  "23ee8250fc7384a4dfcff89bdc026aefb75407d8add21e344d4429d9b526098e";
+
+function matchesPublishedOpenShellEntry(params: {
+  packageDir: string;
+  rootRealPath?: string;
+  rejectHardlinks?: boolean;
+}): boolean {
+  const entry = readPluginCacheFile({
+    rootDir: params.packageDir,
+    rootRealPath: params.rootRealPath,
+    rejectHardlinks: params.rejectHardlinks ?? true,
+    relativePath: "dist/index.js",
+    maxBytes: 74_204,
+  });
+  return entry.ok && entry.hash === OPENSHELL_2026_12_20_NPM_ENTRY_SHA256;
+}
+
 export function shouldSkipIncompatiblePackagePluginApi(params: {
   inspectingPreviousArtifact?: boolean;
   origin: PluginOrigin;
   packageManifest: OpenClawPackageManifest | undefined;
+  packageName?: string;
+  packageVersion?: string;
+  rootRealPath?: string;
+  rejectHardlinks?: boolean;
   pluginId: string;
   packageDir: string;
   env: NodeJS.ProcessEnv;
@@ -52,7 +71,26 @@ export function shouldSkipIncompatiblePackagePluginApi(params: {
     return false;
   }
   const compatibilityHostVersion = resolveCompatibilityHostVersion(params.env);
-  if (satisfiesPluginApiRange(compatibilityHostVersion, packagePluginApiRange)) {
+  const supported = satisfiesPluginApiRange(compatibilityHostVersion, packagePluginApiRange);
+  if (
+    supported &&
+    params.packageName === "@openclaw/openshell-sandbox" &&
+    params.packageVersion === "2026.12.20" &&
+    Array.isArray(params.packageManifest?.runtimeExtensions) &&
+    params.packageManifest.runtimeExtensions.includes("./dist/index.js") &&
+    matchesPublishedOpenShellEntry(params)
+  ) {
+    params.diagnostics.push({
+      level: "warn",
+      configDisposition: "preserve",
+      source: path.join(params.packageDir, "package.json"),
+      pluginId: params.pluginId,
+      message:
+        "OpenShell 2026.12.20 requires workspace SDK exports unavailable on this host; skipping discovery. Keep the matching stable host and provider together until a compatible provider is installed.",
+    });
+    return true;
+  }
+  if (supported) {
     return false;
   }
   params.diagnostics.push({
@@ -76,7 +114,7 @@ export function pluginPathFailureDiagnostic(
   origin: PluginOrigin,
   error: unknown,
 ): PluginDiagnostic {
-  if (origin === "config" && !isMissingPathError(error)) {
+  if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
     const errorCode = extractErrorCode(error) ?? "UNKNOWN";
     const recovery =
       errorCode === "EACCES" || errorCode === "EPERM"
@@ -87,12 +125,15 @@ export function pluginPathFailureDiagnostic(
     const fixHint = `${recovery}, then run \`${PLUGIN_AVAILABILITY_POLICY.repairCommand}\`.`;
     return {
       level: "warn",
-      code: CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED,
-      configDisposition: "preserve",
+      code:
+        origin === "config"
+          ? CONFIGURED_PLUGIN_PATH_INSPECTION_FAILED
+          : "plugin-discovery-inspection-failed",
+      ...(origin === "config" ? { configDisposition: "preserve" as const } : {}),
       errorCode,
       source,
       fixHint,
-      message: `Configured plugin load path inspection failed: ${source} (${formatErrorMessageWithCode(error)}). Uninspected plugin configuration is preserved. ${fixHint}`,
+      message: `${origin === "config" ? "Configured plugin load path" : "Plugin discovery path"} inspection failed: ${source} (${formatErrorMessageWithCode(error)}). Uninspected plugin configuration is preserved. ${fixHint}`,
     };
   }
   return origin === "config"
@@ -112,11 +153,10 @@ export function inspectPluginLoadPath(
   diagnostics: PluginDiagnostic[],
 ): PluginStatFacts | null {
   try {
-    const stat = pluginCacheStatSync(source, origin === "config");
+    const stat = pluginCacheStatSync(source, true);
     if (!stat && !pluginCacheExistsSync(source)) {
       diagnostics.push(pluginPathFailureDiagnostic(source, origin, undefined));
     }
-    // Inspect selected directories before bundled provenance can replace their config origin.
     if (origin === "config" && stat) {
       if (stat.isDirectory()) {
         readPluginCacheDirectory(source);
@@ -133,12 +173,10 @@ export function inspectPluginLoadPath(
   }
 }
 
-/** Consumers consult discovery's disposition without reclassifying availability. */
 export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiagnostic[]) {
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
-/** Project the recorded fact onto a config surface whose owner could not be inspected. */
 export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, configPath: string) {
   return {
     path: configPath,
@@ -150,14 +188,12 @@ export function pluginDiagnosticToConfigWarning(diagnostic: PluginDiagnostic, co
   };
 }
 
-/** Missing metadata cannot prove that authored plugin configuration is stale. */
 export function hasIncompletePluginDiscovery(diagnostics: readonly PluginDiagnostic[]): boolean {
   return diagnostics.some(
     (diagnostic) => diagnostic.level === "error" || diagnostic.configDisposition === "preserve",
   );
 }
 
-/** Blocked candidates are present, not stale. Explicit identity excludes path-name guesses. */
 export function createBlockedPluginDiagnosticLookup(params: {
   diagnostics: readonly PluginDiagnostic[];
   config?: OpenClawConfig;

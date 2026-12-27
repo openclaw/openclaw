@@ -1,8 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Plugin-consent copy is registered when its lazy surface loads so capability
-// inspection does not tax every Control UI startup.
 const enPluginConsent = {
   pluginConsent: {
     widenedTitle: "What changed",

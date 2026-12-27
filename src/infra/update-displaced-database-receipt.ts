@@ -1,11 +1,9 @@
-/** Receipt for `<db>.migrated-<runId>` files a database rollback moved aside. */
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { writeTextAtomic } from "./json-files.js";
 
-/** Update run ids as the run ledger issues them; also names capture and receipt files. */
 export const UPDATE_RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/u;
 const SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const RECEIPT_SUFFIX = ".receipt.json";
@@ -28,7 +26,6 @@ const ReceiptSchema = z
       )
       .max(SUFFIXES.length),
   })
-  // A receipt can only name its own family; it never authorizes any other path.
   .refine((receipt) =>
     receipt.files.every((file, index, files) =>
       SUFFIXES.some(
@@ -48,7 +45,6 @@ export function displacedDatabaseReceiptPath(databasePath: string, runId: string
   return `${displacedDatabasePath(databasePath, runId)}${RECEIPT_SUFFIX}`;
 }
 
-/** Splits `<db>.migrated-<runId>[-wal|-shm|-journal][.receipt.json]` into its parts. */
 export function parseDisplacedDatabaseName(
   fileName: string,
 ): { databaseName: string; runId: string; receipt: boolean } | undefined {
@@ -60,7 +56,6 @@ export function parseDisplacedDatabaseName(
   }
   let runId = match[2]!;
   if (!receipt) {
-    // A sidecar suffix is ambiguous with a run id ending in "-wal"; prefer the family.
     for (const suffix of SUFFIXES.slice(1)) {
       if (runId.endsWith(suffix) && runId.length > suffix.length) {
         runId = runId.slice(0, -suffix.length);
@@ -86,10 +81,6 @@ export function readDisplacedDatabaseReceipt(
   }
 }
 
-/**
- * Written durably before the first rename: a crash after it leaves files the receipt names,
- * a crash before it leaves no displaced file. Identity survives rename (same dev/ino/mtime).
- */
 export async function writeDisplacedDatabaseReceipts(
   runId: string,
   moves: readonly { databasePath: string; target: string; identity: BigIntStats }[],
@@ -113,8 +104,6 @@ export async function writeDisplacedDatabaseReceipts(
     byDatabase.set(databasePath, receipt);
   }
   for (const receipt of byDatabase.values()) {
-    // Keep the database directory's own mode: the writer would otherwise reset it to the
-    // umask default, and private stores (client credentials) refuse a widened directory.
     const directory = path.dirname(receipt.databasePath);
     await writeTextAtomic(
       displacedDatabaseReceiptPath(receipt.databasePath, runId),

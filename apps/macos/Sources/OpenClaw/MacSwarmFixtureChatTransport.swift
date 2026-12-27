@@ -66,7 +66,7 @@ struct MacSwarmFixtureChatTransport: OpenClawChatTransport {
     }
 
     func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult {
-        let groupID = "swarm:\(parentKey):research"
+        let groupID = "research"
         return OpenClawChatChildSessionsResult(rows: [
             self.session(
                 key: "polling",

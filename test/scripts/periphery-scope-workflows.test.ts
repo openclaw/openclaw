@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { compileFunction } from "node:vm";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -31,6 +31,7 @@ type WorkflowStep = {
   if?: string;
   with?: {
     "fetch-depth"?: number;
+    "sparse-checkout"?: string;
     script?: string;
   };
 };
@@ -50,7 +51,7 @@ type ScopeWorkflow = {
   >;
 };
 type ScopeFunction = (
-  ...args: [unknown, unknown, unknown, NodeJS.Require, unknown]
+  ...args: [unknown, unknown, unknown, (id: string) => unknown, unknown]
 ) => Promise<void>;
 
 type ScopeOptions = {
@@ -64,7 +65,7 @@ type ScopeOptions = {
 };
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const require = createRequire(import.meta.url);
+const manifest = "scripts/native-protocol-inputs.json";
 
 function compileScopeWorkflow(workflowPath: string, outputName = "should-scan") {
   const workflow = parse(readFileSync(workflowPath, "utf8")) as ScopeWorkflow;
@@ -92,7 +93,8 @@ async function runScope(
   };
   const exec = {
     async getExecOutput(command: string, args: string[]) {
-      if (command !== "git" || args.slice(0, 5).join(" ") !== "diff --quiet HEAD^1 HEAD --") {
+      const prefix = "diff-tree -r --quiet --no-renames HEAD^1 HEAD --".split(" ");
+      if (command !== "git" || args.slice(0, prefix.length).join(" ") !== prefix.join(" ")) {
         throw new Error(`unexpected scope command: ${command} ${args.join(" ")}`);
       }
       if (options.diffExitCode !== undefined) {
@@ -102,7 +104,7 @@ async function runScope(
         const result = spawnSync(command, args, { cwd: options.repoRoot });
         return { exitCode: result.status ?? 128 };
       }
-      const pathspecs = args.slice(5);
+      const pathspecs = args.slice(prefix.length);
       const filenames = (options.files ?? []).flatMap((file) =>
         typeof file === "string"
           ? [file]
@@ -123,7 +125,13 @@ async function runScope(
     context,
     { setOutput: (name: string, value: string) => outputs.set(name, value) },
     exec,
-    require,
+    (id) => {
+      expect(id).toBe("node:fs");
+      return {
+        readFileSync: (file: string) =>
+          readFileSync(path.join(options.repoRoot ?? ".", file), "utf8"),
+      };
+    },
     {
       env: {
         PERIPHERY_SHARED_ONLY: String(options.sharedOnly ?? false),
@@ -150,6 +158,7 @@ function makeRepo() {
   git("init", "--initial-branch=main");
   git("config", "user.name", "OpenClaw Test");
   git("config", "user.email", "openclaw-test@example.com");
+  write(manifest, readFileSync(manifest, "utf8"));
   return { root, git, write, commit };
 }
 
@@ -158,9 +167,13 @@ it.each(WORKFLOW_CASES)(
   ({ workflow }) => {
     expect(workflow.on?.pull_request?.types).toContain("converted_to_draft");
     expect(workflow.on?.pull_request?.paths).toBeUndefined();
-    expect(
-      workflow.jobs.scope.steps.find((step) => step.name === "Checkout")?.with?.["fetch-depth"],
-    ).toBe(2);
+    expect(workflow.jobs.scope.steps.find((step) => step.name === "Checkout")?.with).toMatchObject({
+      "fetch-depth": 2,
+      "persist-credentials": false,
+      filter: "blob:none",
+      "sparse-checkout": `/${manifest}`,
+      "sparse-checkout-cone-mode": false,
+    });
   },
 );
 
@@ -182,7 +195,7 @@ it.each(WORKFLOW_CASES)("selects only $name scope changes", async (fixture) => {
   );
   await check({ files: [{ filename: "docs/Moved.swift", previous_filename: scopedPath }] }, "true");
   await expect(runScope(fixture, { diffExitCode: 128 })).rejects.toThrow(
-    "git diff failed with exit code 128",
+    "git diff-tree failed with exit code 128",
   );
 });
 
@@ -242,6 +255,44 @@ it("keeps app, shared-only and iOS-only admission independent in the canonical g
       String(!shared && !ios),
     );
   }
+});
+
+it("reads only the merge manifest even when a protocol input moves", async () => {
+  const { git, root, write, commit } = makeRepo();
+  write(manifest, JSON.stringify({ directories: ["fixture-schema"], files: [] }));
+  write("fixture-schema/before.ts", "export {};\n");
+  commit("base");
+  git("switch", "-c", "pr");
+  git("mv", "fixture-schema/before.ts", "fixture-schema/after.ts");
+  commit("move");
+  git("switch", "main");
+  write("docs/unrelated.md", "base drift\n");
+  commit("advance main");
+  git("merge", "--no-ff", "pr", "-m", "synthetic merge");
+  git("config", "uploadpack.allowFilter", "true");
+
+  const repoRoot = tempDirs.make("openclaw-periphery-checkout-");
+  const inputs = sharedWorkflow.workflow.jobs.scope.steps.find(
+    (step) => step.name === "Checkout",
+  )!.with!;
+  git(
+    "clone",
+    "--depth=2",
+    "--no-checkout",
+    "--filter=blob:none",
+    pathToFileURL(root).href,
+    repoRoot,
+  );
+  const checkout = (...args: string[]) => git("-C", repoRoot, ...args);
+  checkout("sparse-checkout", "set", "--no-cone", inputs["sparse-checkout"]!);
+  checkout("checkout", "--quiet", "HEAD");
+  const blobs = () =>
+    checkout("cat-file", "--batch-all-objects", "--batch-check=%(objecttype)")
+      .split("\n")
+      .filter((type) => type === "blob");
+  expect(blobs()).toHaveLength(1);
+  await expect(runScope(sharedWorkflow, { repoRoot })).resolves.toBe("true");
+  expect(blobs()).toHaveLength(1);
 });
 
 it("ignores scoped files added only by base-branch drift", async () => {

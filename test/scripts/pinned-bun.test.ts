@@ -200,7 +200,6 @@ it.each(["cache", "binding"] as const)("verifies offline %s bytes before executi
   expect(admit()).toBe(f.command);
   execute.mockClear();
   fs.writeFileSync(f.command, "x".repeat(Buffer.byteLength(bytes)));
-  // A forged matching stamp must not authorize executing unverified bytes.
   fs.writeFileSync(
     f.stamp,
     JSON.stringify({ ...f.readStamp(), mtimeMs: fs.statSync(f.command).mtimeMs }),

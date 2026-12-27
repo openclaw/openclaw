@@ -9,7 +9,6 @@ function getRenewers(): Map<string, AgentRunDeadlineRenewer> {
   );
 }
 
-/** The Gateway owns reply deadlines; fallback only requests a fresh attempt budget. */
 export function registerAgentRunDeadlineRenewer(
   runId: string,
   renew: AgentRunDeadlineRenewer,

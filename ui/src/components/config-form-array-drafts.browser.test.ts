@@ -26,7 +26,6 @@ function mountForm(
   const styles = document.createElement("style");
   styles.textContent = baseStyles;
   container.append(styles);
-  // The app root does not scroll; controls need an owned scrolling pane.
   container.style.cssText = "height: 100%; overflow: auto";
   document.body.append(container);
   const renderValue = () => {
@@ -191,7 +190,6 @@ function addControl(container: HTMLElement) {
   return container.querySelector<HTMLButtonElement>("button[aria-controls]")!;
 }
 
-// Programmatic focus applies only after the test frame received a user interaction.
 async function focusRemoveControl(container: HTMLElement, button: HTMLButtonElement | undefined) {
   const { userEvent } = await import("vitest/browser");
   await userEvent.click(container.querySelector("input")!);

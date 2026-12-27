@@ -5,7 +5,6 @@ import { isPostgresSqlConnection } from "./sql-connection.js";
 import { getAdmittedSqliteSchemaFacts, runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
-/** Install missing additive objects using the connection's admitted schema lifecycle. */
 export function createSqliteSchemaEnsurer(
   schemaSql: () => string,
   objects: { tables: readonly string[]; indexes?: readonly string[] },

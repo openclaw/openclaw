@@ -46,7 +46,6 @@ function resolveToolMediaMaxBytes(profile: string | undefined, context?: Zalouse
   const route = context?.deliveryContext;
   if (route?.channel === "zalouser" && route.accountId) {
     const account = resolveZalouserAccountSync({ cfg, accountId: route.accountId });
-    // Profiles are credentials, not account IDs; only the actual route can select an account cap.
     if (
       normalizeZalouserCredentialProfile(account.profile) ===
       normalizeZalouserCredentialProfile(profile)
@@ -74,9 +73,7 @@ function resolveAmbientZalouserTarget(context?: ZalouserToolContext): {
   ) {
     try {
       return parseZalouserOutboundTarget(rawTarget);
-    } catch {
-      // Ignore unrelated delivery targets; explicit tool params still win.
-    }
+    } catch {}
   }
   if (deliveryContext?.channel && deliveryContext.channel !== "zalouser") {
     return {};

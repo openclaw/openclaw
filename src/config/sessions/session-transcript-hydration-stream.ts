@@ -10,7 +10,6 @@ export type SessionTranscriptHydrationConsumer = (
   transfers: ArrayBuffer[],
 ) => void | Promise<void>;
 
-/** One framing owner for native row bytes and already-selected retained entries. */
 export function createSessionTranscriptHydrationStream(
   encoding: string,
   consume: SessionTranscriptHydrationConsumer,

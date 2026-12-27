@@ -1,4 +1,3 @@
-// Keeps wrapper failures visible even when preceding diagnostics are truncated.
 export function writeFailedTrailer(
   tool: string,
   exitCode: number | string | null | undefined,

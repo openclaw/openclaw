@@ -32,8 +32,8 @@ function linkFixture(options?: Parameters<typeof createControlUiWireLink>[0]) {
         callback();
       },
     });
-    const stop = link.connect(source, target, () => {});
-    return { source, target, writes, stop };
+    link.connect(source, target, () => {});
+    return { source, target, writes };
   };
   return { link, connect };
 }
@@ -120,7 +120,6 @@ it("stops feeding a blocked destination until it drains", async () => {
   link.connect(source, target, () => {});
   source.end(Buffer.alloc(262_144));
   await vi.advanceTimersByTimeAsync(200);
-  // At most one propagation window was already in flight when backpressure arrived.
   expect(bytes).toBe(16_384);
   while (callbacks.length) {
     callbacks.shift()!();
@@ -158,7 +157,6 @@ it("preserves bytes when propagation timers wake out of order", async () => {
   link.connect(source, target, () => {});
   source.end(body);
   await vi.advanceTimersByTimeAsync(2);
-  // Real timer buckets can wake nearby propagation deadlines out of order.
   vi.setSystemTime(Date.now() + 100);
   for (const wake of [...pending.values()].toReversed()) {
     wake();

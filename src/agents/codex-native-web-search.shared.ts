@@ -1,9 +1,5 @@
-/**
- * Shared settings for Codex native web search from canonical config.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Resolve Codex native web-search config from OpenClaw tool settings. */
 export function resolveCodexNativeWebSearchConfig(config: OpenClawConfig | undefined) {
   const nativeConfig = config?.tools?.web?.search?.openaiCodex;
   return {
@@ -15,7 +11,6 @@ export function resolveCodexNativeWebSearchConfig(config: OpenClawConfig | undef
   };
 }
 
-/** Return concise prompt/status text for enabled Codex native search. */
 export function describeCodexNativeWebSearch(
   config: OpenClawConfig | undefined,
 ): string | undefined {

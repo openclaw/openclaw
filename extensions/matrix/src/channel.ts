@@ -47,6 +47,7 @@ import {
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { matrixMessageActions } from "./actions.js";
 import { matrixApprovalCapability } from "./approval-native.js";
+import { resolveMatrixRoomToolPolicyProjection } from "./channel-policy-state.js";
 import { matrixPluginBase } from "./channel.setup.js";
 import {
   legacyConfigRules as MATRIX_LEGACY_CONFIG_RULES,
@@ -59,7 +60,7 @@ import {
   type ResolvedMatrixAccount,
 } from "./matrix/accounts.js";
 import { prepareMatrixConversationRouteOwnersAsync } from "./matrix/conversation-route-owner.js";
-import { normalizeMatrixUserId } from "./matrix/monitor/allowlist.js";
+import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monitor/allowlist.js";
 import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
@@ -88,7 +89,6 @@ const loadMatrixChannelRuntime = createLazyRuntimeNamedExport(
   "matrixChannelRuntime",
 );
 
-// Share the import across account starts; the monitor pulls in the reply pipeline.
 const loadMatrixMonitorModule = createLazyRuntimeModule(() =>
   import("./matrix/monitor/index.js").catch((error: unknown) => {
     loadMatrixMonitorModule.clear();
@@ -110,15 +110,21 @@ const matrixDoctor: ChannelDoctorAdapter = {
   normalizeCompatibilityConfig: normalizeMatrixCompatibilityConfig,
 };
 
-function resolveMatrixGroupScope(params: ChannelGroupContext) {
+function resolveMatrixGroupScope(params: ChannelGroupContext, useMonitorToolPolicy = false) {
   const matrixConfig = resolveMatrixAccountConfig({
     cfg: params.cfg,
     accountId: params.accountId,
   });
-  const tree = buildMatrixRoomScopeTree(matrixConfig.groups ?? matrixConfig.rooms);
+  const rooms = useMonitorToolPolicy
+    ? resolveMatrixRoomToolPolicyProjection({
+        cfg: params.cfg,
+        accountId: params.accountId,
+        config: matrixConfig,
+      })
+    : (matrixConfig.groups ?? matrixConfig.rooms);
+  const tree = buildMatrixRoomScopeTree(rooms);
   const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
   const groupChannel = normalizeMatrixResolvableTarget(params.groupChannel ?? "");
-  // Core may fall back to the display name; only recover the same room ID's casing.
   const aliases =
     roomId && groupChannel.toLowerCase() === roomId.toLowerCase() ? [groupChannel] : [];
   return {
@@ -278,7 +284,6 @@ function matchesMatrixToolContextRoom(params: {
     ? resolveMatrixTargetIdentity(toolContext.currentChannelId)
     : null;
   const target = resolveMatrixTargetIdentity(params.target);
-  // A Matrix user target can select a different DM room; only verified room IDs may share threads.
   return (
     currentTarget?.kind === "room" && target?.kind === "room" && currentTarget.id === target.id
   );
@@ -399,13 +404,19 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
       groups: {
         resolveRequireMention: (params) =>
           resolveScopeRequireMention(resolveMatrixGroupScope(params)),
-        resolveToolPolicy: (params) => resolveScopeToolsPolicy(resolveMatrixGroupScope(params)),
+        resolveToolPolicy: (params) => {
+          const scope = resolveMatrixGroupScope(params, true);
+          if (scope.path.length === 0) {
+            return undefined;
+          }
+          const policy = resolveScopeToolsPolicy(scope);
+          return { ...policy, deny: policy?.deny ?? [] };
+        },
       },
       conversationBindings: {
         supportsCurrentConversationBinding: true,
         bindingStore: "adapter",
         defaultTopLevelPlacement,
-        // Released synchronous runtime setters dispatch here through 2026-12-31.
         setIdleTimeoutBySessionKey: ({ targetSessionKey, accountId, idleTimeoutMs }) =>
           setMatrixThreadBindingIdleTimeoutBySessionKey({
             targetSessionKey,
@@ -440,6 +451,7 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         targetPrefixes: ["matrix"],
         targetIdComparison: "case-sensitive",
         normalizeTarget: normalizeMatrixMessagingTarget,
+        resolveDirectTarget: resolveMatrixDirectTarget,
         inferTargetChatType: ({ to }) => {
           const target = resolveMatrixTargetIdentity(to);
           return target ? (target.kind === "user" ? "direct" : "channel") : undefined;

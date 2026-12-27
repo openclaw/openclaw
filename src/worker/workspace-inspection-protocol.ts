@@ -17,7 +17,29 @@ export function isWorkspaceInspectionCommand(argv: readonly string[]): boolean {
 }
 
 const text = z.string().min(1).max(4096);
-const files = z.array(z.object({ path: text, kind: z.enum(["read", "modified"]) }).strict());
+const activity = z.object({ path: text, kind: z.enum(["read", "modified"]) }).strict();
+const files = z.array(activity);
+const ACTIVITY_MAX_BYTES = WORKSPACE_INSPECTION_MAX_BYTES - 64 * 1024;
+
+export function projectWorkspaceInspectionActivity(
+  entries: readonly { path: string; kind: string }[],
+): z.infer<typeof files> {
+  const projected: z.infer<typeof files> = [];
+  let bytes = 0;
+  for (const entry of entries) {
+    const parsed = activity.safeParse({ path: entry.path, kind: entry.kind });
+    if (!parsed.success) {
+      continue;
+    }
+    const size = Buffer.byteLength(JSON.stringify(parsed.data)) + 1;
+    if (bytes + size > ACTIVITY_MAX_BYTES) {
+      continue;
+    }
+    bytes += size;
+    projected.push(parsed.data);
+  }
+  return projected;
+}
 const owner = { sessionKey: text };
 const schema = z.discriminatedUnion("operation", [
   z

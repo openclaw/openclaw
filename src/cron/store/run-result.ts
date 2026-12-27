@@ -11,7 +11,6 @@ import type { CronEvent, CronJob } from "../types.js";
 import type { CronRunHistoryWrite } from "./run-history.types.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 
-/** The persisted terminal fact and the published event describe the same result. */
 export function cronRunResultEvent(
   job: CronJob,
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
@@ -24,7 +23,11 @@ export function cronRunResultEvent(
     status: quiet ? "skipped" : result.status,
     completionStatus: quiet ? "failed" : result.completionStatus,
     error: quiet ? "queued manual run skipped: trigger condition not met" : result.error,
-    summary: quiet ? undefined : result.summary,
+    summary: quiet
+      ? undefined
+      : result.job.state.restartResume
+        ? ["Resumed after restart.", result.summary].filter(Boolean).join("\n")
+        : result.summary,
     result: quiet ? undefined : result.result,
     diagnostics: result.diagnostics,
     ...(result.status === "error" && result.agentTerminal
@@ -34,7 +37,10 @@ export function cronRunResultEvent(
     deliveryStatus: result.deliveryState.status,
     deliveryError: result.deliveryState.error,
     deliverySuppressionReason: result.deliveryState.deliverySuppressionReason,
-    failureNotificationDelivery: failureNotificationDeliveryFromJobState(job),
+    failureNotificationDelivery:
+      job.state.lastFailureNotificationId !== result.job.state.lastFailureNotificationId
+        ? failureNotificationDeliveryFromJobState(job)
+        : undefined,
     delivery: result.delivery,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
@@ -56,11 +62,18 @@ export function cronRunResultHistory(
   defaultAgentId?: string,
 ): CronRunHistoryWrite {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
-  const entry = cronRunLogEntryFromEvent(
-    cronRunResultEvent(job, result),
-    result.endedAt,
-    result.errorReason,
-  );
+  const event = cronRunResultEvent(job, result);
+  if (result.conflictNotice) {
+    const recorded = event.status === "ok" ? event.result?.summary : undefined;
+    event.summary = [
+      event.summary,
+      recorded && !event.summary?.includes(recorded) ? recorded : undefined,
+      result.conflictNotice,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  const entry = cronRunLogEntryFromEvent(event, result.endedAt, result.errorReason);
   return {
     storeKey,
     jobId: result.jobId,

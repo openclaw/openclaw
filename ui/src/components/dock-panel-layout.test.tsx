@@ -2,6 +2,8 @@
 
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loadDragPreview } from "../app/drag-preview.ts";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -120,7 +122,6 @@ it("reads saved intent once per attachment and preserves explicit choices across
   controller.hideWithoutPersisting();
   expect(controller.restoreOpenState()).toBe(true);
   controller.dispose();
-  // A new attachment captures the saved preference afresh.
   layout.save({ ...layout.defaults, open: false });
   controller.connect();
   expect(controller.open).toBe(false);
@@ -170,6 +171,135 @@ it("lets only the standalone bottom dock own the shared reservation", () => {
   expect(reservation()).toEqual({ bottom: "320px", right: "0px" });
   standalone.dispose();
   expect(reservation()).toEqual(cleared);
+});
+
+it("keeps the page usable when a second right dock opens and restores the preferred width", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  setShellSidebarWidth(52);
+  const layout = createLayout("right", { minWidth: 380 });
+  layout.save({ ...layout.defaults, open: true, width: 1230 });
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", { layout, ...host });
+  const home = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
+  const assistant = createDock("assistant", {
+    layout: createLayout("bottom"),
+    rightSidebar: () => home,
+  });
+  try {
+    browser.connect();
+    browser.syncReservation();
+    expect(reserve("browser")).toBe("1008px");
+    assistant.connect();
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("648px");
+    expect(reserve("assistant")).toContain("360px");
+    const { container } = mountResizer(host, browser);
+    keydown(await separatorIn(container), "ArrowLeft");
+    expect(layout.load().width).toBe(1230);
+    expect(browser.width).toBe(648);
+    assistant.setOpen(false);
+    expect(reserve("browser")).toBe("1008px");
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("648px");
+    keydown(await separatorIn(container), "ArrowRight");
+    expect(layout.load().width).toBeCloseTo(617.2);
+    browser.setDock("bottom");
+    expect(reserve("assistant")).toContain("400px");
+    expect(home.width).toBe(400);
+    browser.setDock("right");
+    expect(browser.width).toBe(608);
+    vi.stubGlobal("innerWidth", 1024);
+    window.dispatchEvent(new Event("resize"));
+    expect(browser.width).toBe(380);
+    expect(reserve("assistant")).toContain("360px");
+  } finally {
+    assistant.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});
+
+it.each(["embedded", "fullscreen"])(
+  "releases the viewport when a mounted dock becomes %s",
+  (mode) => {
+    vi.stubGlobal("innerWidth", 1540);
+    setShellSidebarWidth(52);
+    let hosted = false;
+    const layout = createLayout("right", { minWidth: 380 });
+    layout.save({ ...layout.defaults, open: true, width: 1230 });
+    const browser = createDock("browser", {
+      layout,
+      isEmbedded: () => hosted && mode === "embedded",
+      isFullscreen: () => hosted && mode === "fullscreen",
+    });
+    const home = createDock("assistant", {
+      layout: createLayout("bottom"),
+      rightSidebar: () => ({ width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() }),
+    });
+    const root = document.documentElement.style;
+    try {
+      browser.connect();
+      browser.syncReservation();
+      home.connect();
+      home.setOpen(true);
+      expect(reserve("assistant")).toContain("360px");
+      hosted = true;
+      browser.syncReservation();
+      expect(reserve("assistant")).toContain("400px");
+      expect(reserve("browser")).toBe("0px");
+      expect(browser.width).toBe(1230);
+      root.setProperty("--oc-browser-reserve-right", "17px");
+      setShellSidebarWidth(72);
+      window.dispatchEvent(new Event("resize"));
+      expect(reserve("browser")).toBe("17px");
+      hosted = false;
+      browser.syncReservation();
+      expect(reserve("browser")).toBe("588px");
+      hosted = true;
+      browser.dispose();
+      expect(reserve("browser")).toBe("0px");
+    } finally {
+      browser.dispose();
+      home.dispose();
+      setShellSidebarWidth(0);
+    }
+  },
+);
+
+it("only refits peers whose rendered width changes during divider input", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", host);
+  const fit = vi.fn();
+  const terminal = createDock("terminal", {
+    onResize: fit,
+    layout: createLayout("right", { storageKey: "test.terminal", defaultWidth: 460 }),
+  });
+  try {
+    browser.connect();
+    browser.setOpen(true);
+    terminal.connect();
+    terminal.setOpen(true);
+    const { container } = mountResizer(host, browser);
+    const divider = await separatorIn(container);
+    fit.mockClear();
+    keydown(divider, "ArrowLeft");
+    expect(browser.width).toBeCloseTo(550.8);
+    expect(terminal.width).toBe(460);
+    expect(fit).not.toHaveBeenCalled();
+    keydown(await separatorIn(container), "End");
+    expect(terminal.width).toBe(460);
+    keydown(await separatorIn(container), "Home");
+    expect(terminal.width).toBe(320);
+    expect(fit).toHaveBeenCalledOnce();
+    vi.stubGlobal("innerWidth", 1800);
+    window.dispatchEvent(new Event("resize"));
+    expect(terminal.width).toBe(460);
+    expect(reserve("terminal")).toBe("460px");
+  } finally {
+    browser.dispose();
+    terminal.dispose();
+  }
 });
 
 it("resizes and restores a width without reserving the global viewport", async () => {
@@ -231,4 +361,160 @@ it("exposes keyboard-operable separator semantics for right and bottom docks", a
   expect(container.querySelector("resizable-divider")).toBeNull();
   controller.dispose();
   unmount();
+});
+
+it("previews a drag on reservation readers and writes <html> once on release", async () => {
+  vi.stubGlobal("innerWidth", 1600);
+  const home = createDock("assistant", {
+    rightSidebar: () => ({ width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() }),
+  });
+  home.connect();
+  home.setOpen(true, false);
+  const root = document.documentElement.style;
+  root.setProperty("--oc-browser-reserve-right", "100px");
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div class="shell"><main class="content"></main></div>
+     <openclaw-browser-panel></openclaw-browser-panel><section class="assistant-panel"></section>`,
+  );
+  const content = document.querySelector<HTMLElement>(".content")!;
+  const browser = document.querySelector<HTMLElement>("openclaw-browser-panel")!;
+  const assistant = document.querySelector<HTMLElement>(".assistant-panel")!;
+  await loadDragPreview();
+  const host = { notify: vi.fn() };
+  const controller = createDock("terminal", host);
+  controller.connect();
+  controller.setOpen(true, false);
+  const { container, unmount } = mountResizer(host, controller);
+  const separator = await separatorIn(container);
+  const setRoot = vi.spyOn(root, "setProperty");
+  for (const width of [480, 400]) {
+    separator.dispatchEvent(
+      new CustomEvent("resize", {
+        bubbles: true,
+        detail: { splitRatio: 1 - width / window.innerWidth },
+      }),
+    );
+    controller.syncReservation();
+  }
+  flush();
+  expect(setRoot).not.toHaveBeenCalled();
+  expect(reserve("terminal")).toBe("520px");
+  expect(getComputedStyle(content).marginRight).toContain("400px");
+  expect(getComputedStyle(browser).getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+  expect(getComputedStyle(assistant).getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+
+  separator.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+  expect(reserve("terminal")).toBe("400px");
+  expect(setRoot).toHaveBeenCalledTimes(2);
+  flush();
+  expect(document.querySelector("style[data-drag-preview]")).toBeNull();
+  expect(getComputedStyle(content).marginRight).not.toContain("400px");
+  setRoot.mockRestore();
+  home.dispose();
+  controller.dispose();
+  unmount();
+  document.body.replaceChildren();
+  root.removeProperty("--oc-browser-reserve-right");
+  root.removeProperty("--oc-terminal-reserve-right");
+  root.removeProperty("--oc-terminal-reserve-bottom");
+});
+
+it("refits a neighboring right dock while a drag previews a constrained width", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  setShellSidebarWidth(52);
+  const layout = createLayout("right", { minWidth: 380 });
+  layout.save({ ...layout.defaults, open: true, width: 560 });
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", { layout, ...host });
+  const home = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
+  const assistant = createDock("assistant", {
+    layout: createLayout("bottom"),
+    rightSidebar: () => home,
+  });
+  await loadDragPreview();
+  const { container, unmount } = mountResizer(host, browser);
+  try {
+    browser.connect();
+    browser.syncReservation();
+    assistant.connect();
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    const separator = await separatorIn(container);
+    const drag = (width: number) =>
+      separator.dispatchEvent(
+        new CustomEvent("resize", {
+          bubbles: true,
+          detail: { splitRatio: 1 - width / window.innerWidth },
+        }),
+      );
+    drag(600);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    drag(700);
+    expect(reserve("browser")).toBe("648px");
+    expect(reserve("assistant")).toContain("360px");
+    drag(560);
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    separator.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+    expect(reserve("browser")).toBe("560px");
+    expect(reserve("assistant")).toContain("400px");
+    expect(document.querySelector("style[data-drag-preview]")).toBeNull();
+  } finally {
+    unmount();
+    assistant.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});
+
+it("shares the page budget with a pending Browser until its live reservation takes over", () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const terminal = createDock("terminal");
+  const browser = createDock("browser", {
+    layout: createLayout("right", { minWidth: 380, defaultWidth: 1230 }),
+  });
+  try {
+    setShellSidebarWidth(52, 1230);
+    expect(reserve("browser")).toBe("1008px");
+    vi.stubGlobal("innerWidth", 1530);
+    setShellSidebarWidth(52, 1230);
+    expect(reserve("browser")).toBe("998px");
+    vi.stubGlobal("innerWidth", 1540);
+    setShellSidebarWidth(52, 1230);
+    terminal.connect();
+    terminal.setOpen(true, false);
+    expect(reserve("terminal")).toBe("520px");
+    expect(reserve("browser")).toBe("488px");
+    browser.connect();
+    browser.setOpen(true, false);
+    expect(reserve("browser")).toBe("488px");
+    expect(reserve("terminal")).toBe("520px");
+    terminal.dispose();
+    expect(reserve("browser")).toBe("1008px");
+  } finally {
+    terminal.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});
+
+it("replaces a disposed Browser's zero reservation on remount and clears a cancelled restore", () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const browser = createDock("browser");
+  try {
+    browser.connect();
+    browser.setOpen(true, false);
+    browser.dispose();
+    expect(reserve("browser")).toBe("0px");
+    setShellSidebarWidth(52, 1230);
+    expect(reserve("browser")).toBe("1008px");
+    setShellSidebarWidth(52);
+    expect(reserve("browser")).toBe("");
+  } finally {
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
 });

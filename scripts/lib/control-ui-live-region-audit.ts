@@ -1,4 +1,3 @@
-/** One-shot diagnostic: serialize into the browser; DOM updates never prove speech. */
 export function createControlUiLiveRegionAudit() {
   type Changes = { textMutations: number; addedNodes: number };
   type Aria = Record<"live" | "atomic" | "relevant" | "busy", string | null>;
@@ -129,7 +128,6 @@ export function createControlUiLiveRegionAudit() {
         .slice(0, 240);
       const text = element.textContent ?? "";
       counts.regionDeliveries++;
-      // Keep the beginning and completion of a long stream within 200 records.
       if (samples.length === 200) {
         samples.splice(100, 1);
       }

@@ -88,6 +88,10 @@ const nodeConnect: Client["connect"] = {
   role: "node",
   client: { ...operatorConnect.client, id: "openclaw-macos", mode: "node" },
 };
+const nativeOperatorConnect: Client["connect"] = {
+  ...operatorConnect,
+  client: { ...operatorConnect.client, id: "openclaw-ios" },
+};
 const readableOperator = { ...operatorConnect, role: "operator", scopes: ["operator.read"] };
 function device(id: string): NonNullable<Client["connect"]["device"]> {
   return {
@@ -284,6 +288,30 @@ it("counts accepted event bytes per socket with bounded names and live operator 
   }
 });
 
+it.each([
+  { kind: "gateway", origin: "https://example.test", configured: undefined, deadline: 65_000 },
+  { kind: "gateway", origin: undefined, configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: " ", configured: undefined, deadline: 30_000 },
+  { kind: "worker", origin: "https://example.test", configured: undefined, deadline: 30_000 },
+  { kind: "gateway", origin: "https://example.test", configured: 12_000, deadline: 12_000 },
+])(
+  "bounds the $kind handshake with Origin $origin at $deadline ms",
+  ({ kind, origin, configured, deadline }) => {
+    vi.useFakeTimers();
+    Object.assign(socket, { [GATEWAY_WS_CONNECTION_KIND_PROPERTY]: kind });
+    attachWs({
+      headers: origin === undefined ? {} : { origin },
+      options: { preauthHandshakeTimeoutMs: configured },
+    });
+    vi.advanceTimersByTime(deadline - 1);
+    expect(socket.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(logWsControl.warn.mock.calls[0]?.[0]).toContain("handshake timeout");
+    socket.emit("close", 1000, Buffer.alloc(0));
+  },
+);
+
 it("keeps public worker sockets off the legacy challenge and plugin surface", async () => {
   const previous = {
     connId: "worker-previous",
@@ -449,7 +477,7 @@ it.each([
     });
   }
   const handler = await connectWs({ socket });
-  registerClient(handler, socket, { presenceKey: "ping-client" });
+  registerClient(handler, socket, { connect: nativeOperatorConnect, presenceKey: "ping-client" });
   vi.advanceTimersByTime(25_000);
   expect(socket.ping).toHaveBeenCalledTimes(1);
   expect(touchPresence).not.toHaveBeenCalled();
@@ -755,6 +783,33 @@ it.each([
 });
 
 it.each([
+  { id: "openclaw-control-ui", timeoutMs: 115_000, correlated: true },
+  { id: "openclaw-ios", timeoutMs: 50_000, correlated: false },
+  { id: "openclaw-browser-copilot", timeoutMs: 50_000, correlated: false },
+] as const)(
+  "keeps the expected heartbeat deadline for $id",
+  async ({ id, timeoutMs, correlated }) => {
+    vi.useFakeTimers();
+    socket = makeSocket({ ping: true });
+    socket.ping?.mockImplementation((_data, _mask, callback) => callback?.());
+    const handler = await connectWs({ socket });
+    registerClient(handler, socket, {
+      connect: { ...operatorConnect, client: { ...operatorConnect.client, id } },
+    });
+    try {
+      vi.advanceTimersByTime(25_000);
+      expect(socket.ping?.mock.calls[0]?.[0]).toEqual(correlated ? expect.any(Buffer) : undefined);
+      vi.advanceTimersByTime(timeoutMs - 25_001);
+      expect(socket.terminate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(socket.terminate).toHaveBeenCalledTimes(1);
+    } finally {
+      socket.emit("close", 1006, Buffer.alloc(0));
+    }
+  },
+);
+
+it.each([
   { write: "normal", durationMs: 1_000, cause: undefined, code: 1000 },
   { write: "pending", durationMs: 75_000, cause: "heartbeat-timeout", code: 1006 },
   { write: "completed", durationMs: 50_000, cause: "heartbeat-timeout", code: 1006 },
@@ -777,7 +832,6 @@ it.each([
     });
     socket.bufferedAmount = 41;
     socket.terminate.mockImplementation(() => {
-      // Destroy can settle a pending write before close; retain the decision snapshot.
       callbacks.at(-1)?.(new Error("private teardown error"));
       socket.bufferedAmount = 0;
       socket.emit("close", 1006, Buffer.alloc(0));
@@ -786,6 +840,7 @@ it.each([
 
     registerClient(handler, socket, {
       connId: "conn-authenticated-user",
+      connect: nativeOperatorConnect,
       authenticatedUserId: "alice@example.com",
     });
 
@@ -793,7 +848,7 @@ it.each([
       vi.advanceTimersByTime(25_000);
       socket.emit("pong");
       vi.advanceTimersByTime(25_000);
-      callbacks[0]?.(); // An old completion must not mark the new attempt completed.
+      callbacks[0]?.();
       vi.advanceTimersByTime(25_000);
     } else {
       vi.advanceTimersByTime(durationMs);

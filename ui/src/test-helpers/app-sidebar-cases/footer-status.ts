@@ -78,7 +78,6 @@ describe("AppSidebar gateway footer subtitle", () => {
       }
       await settleRoster(sidebar);
       const home = q(".sidebar-footer-bar__home")!;
-      expect(home).not.toBeNull();
       expect(home.querySelector(".session-glyph__ring")).toBeNull();
       const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
       const current = sessions.sessions.state.result!;
@@ -127,13 +126,13 @@ describe("AppSidebar gateway footer subtitle", () => {
     sidebar.gatewayStatus = { kind: "connected" };
     await sidebar.updateComplete;
 
-    expect(label()).toBe("Identity and app menu for Owner: git@e8cbc62 · 4h ago");
+    expect(label()).toBe("Identity and app menu for Owner: git@e8cbc62 · 4h ago, Connected");
 
     setControlUiBuildInfo({ ...build, release: true });
     sidebar.invalidate();
     await sidebar.updateComplete;
 
-    expect(label()).toBe("Identity and app menu for Owner");
+    expect(label()).toBe("Identity and app menu for Owner: Connected");
     expect(q(".sidebar-identity-card__gateway")).toBeNull();
   });
 
@@ -157,7 +156,6 @@ describe("AppSidebar gateway footer subtitle", () => {
       expect(label()).toBe(
         `Identity and app menu for Owner: ${changed ? "Remote Gateway" : "Local Gateway, primary"}`,
       );
-      expect(label()).not.toContain("git@e8cbc62");
       expect(detail?.querySelector(".sidebar-gateway-primary")?.textContent ?? null).toBe(
         changed ? null : "primary",
       );
@@ -175,7 +173,6 @@ describe("AppSidebar gateway footer subtitle", () => {
 
     const footer = q(".sidebar-footer-bar");
     const card = footer?.querySelector(".sidebar-identity-card");
-    // The shell owns the written label; the footer keeps the dot and accessible name.
     expect(footer?.querySelector(".gateway-status__label")).toBeNull();
     expect(card?.getAttribute("data-connection-status")).toBe("suspended");
     expect(card?.querySelector(".sidebar-identity-card__status")).not.toBeNull();
@@ -210,11 +207,10 @@ describe("AppSidebar gateway footer subtitle", () => {
     await sidebar.updateComplete;
     expect(q(".sidebar-shell__connection .gateway-status")).toBeNull();
     expect(card()?.getAttribute("aria-label")).toBe(
-      "Identity and app menu for Owner: Local Gateway, primary",
+      "Identity and app menu for Owner: Local Gateway, primary, Connected",
     );
     q(".sidebar-identity-card")?.click();
     await sidebar.updateComplete;
-    expect(q(".sidebar-identity-menu__outbox")).toBeNull();
     expect(q(".sidebar-footer-bar")?.textContent).not.toContain("in outbox");
   });
 

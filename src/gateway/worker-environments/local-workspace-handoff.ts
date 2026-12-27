@@ -4,7 +4,6 @@ import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-ide
 import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 
-/** Only a committed cut receipt plus live successor authority can change incarnation. */
 export async function finishLocalWorkspaceHandoff(
   owner: LocalWorkspaceOwner,
   handoff: NonNullable<InternalSessionEntry["localWorkspaceHandoff"]>,
@@ -22,8 +21,6 @@ export async function finishLocalWorkspaceHandoff(
         "Local workspace handoff lost its saved projection; recovery data was preserved",
       );
     }
-    // An in-place history cut keeps the session id and rotates only the lifecycle
-    // revision, so custody transfers on the incarnation pair, not the id alone.
     if (row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision) {
       assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
       return;
@@ -47,8 +44,6 @@ export async function finishLocalWorkspaceHandoff(
         "Local workspace changed after history-cut settlement; saved edits were preserved",
       );
     }
-    // Update only ownership. Baselines, inventories, files and recovery receipts stay put.
-    // The store recovers committed facts after reply loss before releasing custody.
     await store.update(
       row,
       { session_id: owner.sessionId, lifecycle_revision: owner.lifecycleRevision },

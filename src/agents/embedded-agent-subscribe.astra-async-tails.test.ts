@@ -60,7 +60,6 @@ type Request =
   | string
   | readonly WireItem[]
   | { readonly items: readonly WireItem[]; readonly endTurn: false };
-// Each model request is a real Responses wire stream through the shipped transport.
 function responsesStream(id: string, request: Request) {
   const items: readonly WireItem[] =
     typeof request === "string"
@@ -183,7 +182,6 @@ it.each([
       "NO_REPLY",
     ],
     delivered: [voice],
-    // The kept attachment answer owns the result; its parsed text is empty, not NO_REPLY.
     reply: { disposition: "empty" },
   }),
   scenario("a voice reply normalized to exact NO_REPLY before subscription stays silent", {
@@ -281,7 +279,6 @@ it.each([
     },
     async (event) => {
       if (row.persistedFirst && event.type === "message_end") {
-        // A backpressured subscriber sees the message after persistence normalized it.
         applyAssistantDeliveryDirectives(event.message);
       }
       emit(event);

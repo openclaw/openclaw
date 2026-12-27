@@ -3,8 +3,6 @@ import type { MarkdownIndentedSource } from "../../packages/markdown-core/src/re
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { findCodeOwnership } from "../shared/text/code-regions.js";
 
-// from/to bound pending source; start/end and body bounds address the rendered projection.
-// regionStart can be negative when parser-owned framing precedes the pending source.
 type Replacement = {
   from: number;
   to: number;
@@ -18,7 +16,6 @@ type Replacement = {
   open: boolean;
 };
 
-/** Project parser-owned code into the chunker's existing balanced-fence path. */
 export function prepareIndentedCode(
   source: string,
   context: string,
@@ -73,8 +70,6 @@ export function prepareIndentedCode(
       length += rendered.length;
       cursor = to;
       if (open && !force) {
-        // Trailing blank lines can still join the next indented line. They have no
-        // stable ownership yet, so leave them in the original pending source.
         break;
       }
     }
@@ -131,8 +126,6 @@ export function prepareIndentedCode(
       if (!replacement) {
         return index;
       }
-      // Keep code whitespace inside a content-bearing fragment, not at the
-      // message edge where renderers can treat it as block framing.
       const start = Math.max(minimum - 1, replacement.bodyStart);
       let at = index;
       while (at > start + 1 && (/\s/u.test(text.charAt(at)) || /\s/u.test(text.charAt(at - 1)))) {
@@ -140,7 +133,6 @@ export function prepareIndentedCode(
       }
       at = avoidTrailingHighSurrogateBreak(text, start, at);
       if (/\s/u.test(text.charAt(at)) || /\s/u.test(text.charAt(at - 1))) {
-        // No content-bearing cut fits before this whitespace run; keep the capped boundary.
         at = index;
       }
       const mapped = sourceIndex(replacement, replacement.valueStart + at - replacement.bodyStart);

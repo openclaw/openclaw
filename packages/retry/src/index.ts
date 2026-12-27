@@ -25,7 +25,6 @@ export function racePromiseWithAbortSignal<T>(
   }
   const abortError = () => createError(signal);
   if (signal.aborted) {
-    // Observe an already-running source while preserving the existing abort's precedence.
     // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Callers own abort reasons, including non-Error values.
     const aborted = Promise.reject(abortError());
     return typeof operation === "function" ? aborted : Promise.race([aborted, operation]);
@@ -41,7 +40,6 @@ export function racePromiseWithAbortSignal<T>(
   });
 }
 
-/** Bounds observation without cancelling work; a factory starts only after the timer is armed. */
 export async function raceWithTimeout<T, F>(
   operation: Promise<T> | (() => Promise<T>),
   timeoutMs: number,
@@ -83,7 +81,6 @@ export async function raceWithTimeout<T, F>(
     try {
       source = typeof operation === "function" ? operation() : operation;
     } catch (error) {
-      // A throwing factory must observe cancellation before synchronous cleanup.
       void deadline.catch(() => {});
       throw error;
     }
@@ -105,8 +102,13 @@ export type BackoffPolicy = {
 
 export function computeBackoff(policy: BackoffPolicy, attempt: number): number {
   const base = Math.min(policy.maxMs, policy.initialMs * policy.factor ** Math.max(attempt - 1, 0));
-  const jitter = base * policy.jitter * Math.random();
-  return Math.min(policy.maxMs, Math.round(base + jitter));
+  const multiplier = 1 + policy.jitter;
+  const upper = Math.min(policy.maxMs, base * multiplier);
+  const lower =
+    policy.jitter > 0
+      ? Math.min(base, Math.max(policy.initialMs, policy.maxMs / multiplier))
+      : base;
+  return Math.min(policy.maxMs, Math.round(lower + (upper - lower) * Math.random()));
 }
 
 export function computeBackoffSchedule(scheduleMs: readonly number[], attempt: number): number {
@@ -149,7 +151,6 @@ export async function sleepWithAbort(
       onAbort();
       return;
     }
-    // Retry loops can stay abortable without keeping an otherwise idle process alive.
     if (options.ref === false) {
       timer.unref?.();
     }
@@ -207,7 +208,6 @@ export type RetryConfig = {
   attempts?: number;
   minDelayMs?: number;
   maxDelayMs?: number;
-  /** Fractional symmetric spread or full jitter. */
   jitter?: number | "full";
 };
 
@@ -248,7 +248,6 @@ const DEFAULT_RETRY_CONFIG: Required<RetryConfig> = {
 
 const defaultSleep = async (ms: number): Promise<void> => {
   let remainingMs = ms;
-  // Native timers overflow to a near-immediate wake; split rather than shorten a long wait.
   do {
     const delayMs = Math.min(remainingMs, MAX_TIMER_TIMEOUT_MS);
     await new Promise<void>((resolve) => {
@@ -299,33 +298,6 @@ export function resolveRetryConfig(
           ? Math.min(Math.max(jitter, 0), 1)
           : fallbackJitter,
   };
-}
-
-type JitterMode = "symmetric" | "positive";
-
-function applyJitter(
-  delayMs: number,
-  jitter: number | "full",
-  mode: JitterMode,
-  random: () => number,
-): number {
-  if (jitter === "full") {
-    if (mode === "symmetric") {
-      // Over-cap Retry-After cannot be honored. Spread downward instead of
-      // letting the final cap collapse every client onto the same instant.
-      return Math.max(0, Math.round(delayMs * (0.5 + random() * 0.5)));
-    }
-    return Math.max(0, Math.ceil(delayMs * (1 + random())));
-  }
-  if (jitter <= 0) {
-    return mode === "positive" ? Math.ceil(delayMs) : delayMs;
-  }
-  const fraction = random();
-  const offset = mode === "positive" ? fraction * jitter : (fraction * 2 - 1) * jitter;
-  const raw = delayMs * (1 + offset);
-  // Retry-After is a lower bound. Positive jitter must round upward or a
-  // fractional server hint can be undercut even with a zero random draw.
-  return Math.max(0, mode === "positive" ? Math.ceil(raw) : Math.round(raw));
 }
 
 export function toRetryError(value: unknown, fallbackMessage = "Non-Error thrown"): Error {
@@ -397,6 +369,9 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
         };
         const retryAfterMs = options.retryAfterMs?.(err);
         const hasRetryAfter = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs);
+        if (hasRetryAfter && retryAfterMs > retryAfterMaxDelayMs) {
+          break;
+        }
         const configuredDelay =
           typeof options.delayMs === "function" ? options.delayMs(context) : options.delayMs;
         const resolvedConfiguredDelay =
@@ -407,20 +382,26 @@ export function createRetryRunner(runtime: RetryRuntime = {}) {
             ? minDelayMs * 2 ** (attempt - 1)
             : Math.max(resolvedConfiguredDelay, minDelayMs);
         const delayCap = hasRetryAfter ? retryAfterMaxDelayMs : maxDelayMs;
-        let delay = Math.min(baseDelay, delayCap);
-
-        // Honorable Retry-After hints use positive jitter. Only an over-cap,
-        // already-unsatisfiable hint may spread downward to avoid lockstep.
-        const canHonorRetryAfter = hasRetryAfter && (retryAfterMs ?? 0) <= delayCap;
-        const wantsPositiveDraw =
-          resolved.jitter === "full" ? !hasRetryAfter || canHonorRetryAfter : canHonorRetryAfter;
-        delay = applyJitter(
-          delay,
-          resolved.jitter,
-          wantsPositiveDraw ? "positive" : "symmetric",
-          random,
-        );
-        delay = Math.min(Math.max(delay, minDelayMs), delayCap);
+        const cappedBase = Math.min(baseDelay, delayCap);
+        let delay: number;
+        if (resolved.jitter === "full") {
+          const fraction = clampNumber(random(), 0, 0, 1);
+          if (hasRetryAfter || resolvedConfiguredDelay !== undefined) {
+            const upper = Math.min(2 * cappedBase, delayCap, Number.MAX_VALUE);
+            delay = Math.ceil(cappedBase + (upper - cappedBase) * fraction);
+          } else {
+            delay =
+              minDelayMs === 0 ? 0 : Math.round(minDelayMs + (cappedBase - minDelayMs) * fraction);
+          }
+        } else if (resolved.jitter === 0) {
+          delay = Math.ceil(cappedBase);
+        } else {
+          const spread = cappedBase * resolved.jitter;
+          const lower = hasRetryAfter ? cappedBase : Math.max(minDelayMs, cappedBase - spread);
+          const upper = Math.min(delayCap, cappedBase + spread, Number.MAX_VALUE);
+          const sampled = lower + (upper - lower) * clampNumber(random(), 0, 0, 1);
+          delay = hasRetryAfter ? Math.ceil(sampled) : Math.round(sampled);
+        }
 
         await options.onRetry?.({ ...context, delayMs: delay });
         if (delay > 0) {

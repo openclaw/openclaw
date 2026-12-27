@@ -61,7 +61,7 @@ describe("Usage English loading", () => {
     );
     expect(manager.t("usage.export.label")).toBe("Export");
     expect(manager.t("usage.export.changed")).toBe(
-      "Session context changed while preparing the export. Refresh usage and try again.",
+      "OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
     );
   });
 });

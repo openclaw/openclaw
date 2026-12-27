@@ -81,7 +81,6 @@ it.each([
 });
 
 it("connects a configured rerun's hatch to the running Gateway instead of --local", async () => {
-  // The real lock creates the state database, so this case needs the real filesystem check.
   const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
   vi.mocked(existsSync).mockImplementation(actualFs.existsSync);
   const gateway = await acquireGatewayLock({ allowInTests: true, role: "gateway", port: 18789 });

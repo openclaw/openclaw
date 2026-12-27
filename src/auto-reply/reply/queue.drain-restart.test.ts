@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   resetGatewayWorkAdmission();
 });
 const nextTurn = () =>
@@ -64,8 +64,7 @@ function enqueue(prompt: string, settings = defaults) {
   enqueueFollowupRun(key, createRun({ prompt }), settings);
 }
 const queuedState = () => getExistingFollowupQueue(key);
-const waitForRoots = (count = 0) =>
-  vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(count));
+const waitForRoots = () => vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
 it.each(
   [
@@ -95,9 +94,8 @@ it.each(
     const delivered = vi.fn();
     let attempts = 0;
     const retry = async (run: FollowupRun) => {
-      // Stop a broken wake consumer before it can starve the fake clock.
       if (attempts > 2) {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         return;
       }
       if (stillClosed) {
@@ -146,6 +144,45 @@ it.each(
   },
 );
 
+it("restarts a queue that gave up on a new message, but not during a Gateway restart or a later turn", async () => {
+  const refused = createDeferred();
+  const running = createDeferred();
+  const release = createDeferred();
+  const calls: string[] = [];
+  enqueue("first");
+  enqueue("second");
+  scheduleFollowupDrain(key, async (run) => {
+    calls.push(run.prompt);
+    if (calls.length === 1) {
+      refused.resolve();
+      rejectQueuePreparation(run, new GatewayOperatorAccessUnavailableError());
+    }
+    if (calls.length === 2) {
+      running.resolve();
+      await release.promise;
+    }
+  });
+  await refused.promise;
+  await waitForRoots();
+  await vi.waitFor(() => expect(queuedState()?.draining).toBe(false));
+  const signal = beginGatewayRestartSignalAdmission();
+  if (!signal) {
+    throw new Error("expected restart-signal fence");
+  }
+  const arrive = () => reserveSessionControllerSource(key, { policy: defaults });
+  const { mailbox } = arrive();
+  await nextTurn();
+  expect(calls).toEqual(["first"]);
+
+  expect(signal.rollback()).toBe(true);
+  await running.promise;
+  arrive();
+  expect(mailbox.dispatchEnabled).toBe(false);
+
+  release.resolve();
+  await vi.waitFor(() => expect(calls).toEqual(["first", "first", "second"]));
+});
+
 it("parks queued input when database admission closes until a fresh drain is requested", async () => {
   vi.useFakeTimers();
   const target = { agentId: "main", path: "/synthetic/followup-drain/agent.sqlite" };
@@ -156,9 +193,8 @@ it("parks queued input when database admission closes until a fresh drain is req
   let closing = true;
   const runFollowup = async (run: FollowupRun) => {
     attempts += 1;
-    // Bound the broken implementation so the regression cannot starve Vitest.
     if (closing && attempts > 1) {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     try {
       assertAgentDatabaseResourceAdmission(target);
@@ -198,7 +234,7 @@ it("keeps debounce dormant and does not acquire a root after the queue is cleare
   enqueueFollowupRun(key, run, { ...defaults, debounceMs: 60_000 });
   scheduleFollowupDrain(key, execute);
   expect(getActiveGatewayRootWorkCount()).toBe(0);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   await run.controllerInput!.settlement.promise;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(execute).not.toHaveBeenCalled();
@@ -263,7 +299,7 @@ it("restarts an idle drain across distinct enqueue and drain module instances wh
 
     expect(calls.map((run) => run.prompt)).toEqual(["before-idle", "after-idle"]);
   } finally {
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
 
     resetRecentQueuedMessageIdDedupe();
   }
@@ -306,7 +342,7 @@ it.each(["open", "draining", "pending restart"] as const)(
 );
 
 it.each(["followup", "collect"] as const)(
-  "waits for a normal drain kick after a restart signal rolls back (%s)",
+  "resumes by itself after a restart signal rolls back (%s)",
   async (mode) => {
     resetGatewayWorkAdmission();
     const queueKey = `test-restart-signal-rollback-${mode}`;
@@ -326,10 +362,6 @@ it.each(["followup", "collect"] as const)(
       expect(execute).not.toHaveBeenCalled();
       expect(getExistingFollowupQueue(queueKey)?.items).toEqual([run]);
       expect(signal.rollback()).toBe(true);
-      await vi.waitFor(() => expect(getExistingFollowupQueue(queueKey)?.draining).toBe(false));
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(execute).not.toHaveBeenCalled();
-      scheduleFollowupDrain(queueKey, execute);
       await delivered.promise;
       await run.controllerInput!.settlement.promise;
       await run.controllerInput!.claim?.settlement.promise;
@@ -338,7 +370,7 @@ it.each(["followup", "collect"] as const)(
       expect(getExistingFollowupQueue(queueKey)).toBeUndefined();
     } finally {
       signal.rollback();
-      clearFollowupQueue(queueKey);
+      clearFollowupQueue(queueKey, "reset");
       resetGatewayWorkAdmission();
     }
   },
@@ -413,7 +445,7 @@ it.each(["old", "new"] as const)(
     }
     if (queuedState()) {
       forcedCleanup = true;
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     await timer;
     await waitForRoots();
@@ -519,7 +551,7 @@ it.each(["outside the turn", "inside the turn"] as const)(
       operation.complete();
       releaseSessionControllerClaim(claim);
       await claim.settlement.promise;
-      clearFollowupQueue(otherKey);
+      clearFollowupQueue(otherKey, "reset");
     }
   },
 );
@@ -581,7 +613,6 @@ it.each([
       expect((await liveItem.promise).prompt).toBe("second");
     }
     for (const run of deliveries) {
-      // A lone overflowed source runs as itself; a collect batch renders every source.
       expect(run.prompt).toEqual(
         mode === "collect"
           ? expect.stringMatching(/^\[Queued messages while agent was busy\][\s\S]*first/)

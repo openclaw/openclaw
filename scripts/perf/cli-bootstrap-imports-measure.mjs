@@ -1,35 +1,31 @@
-/**
- * Linux: node scripts/perf/cli-bootstrap-imports-measure.mjs --base <full-sha> --pairs 5
- * Build qaRuntime first. Runs the complete production guard in fresh processes,
- * against one unchanged build, alternating baseline/candidate. Only the guard
- * source differs; its import closure and installed dependencies must match.
- * Cold/warm refer to separate Node compile-cache states, not storage caches.
- * GNU time includes the guard's worker children. Counts are a separate untimed
- * traversal of the actual worker bundles; no Gateway or whole-CI claim.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { Parser } from "acorn";
 import { visitJavaScriptStatements } from "../lib/javascript-statements.mjs";
 
 const { values } = parseArgs({
   options: { base: { type: "string" }, pairs: { type: "string", default: "5" } },
 });
-assert(process.platform === "linux", "GNU time on Linux is required");
+assert(["linux", "darwin"].includes(process.platform), "Linux or macOS time is required");
 assert(/^[a-f0-9]{40}$/u.test(values.base ?? ""), "--base must be a full commit SHA");
 const pairs = Number(values.pairs);
 assert(Number.isSafeInteger(pairs) && pairs >= 5 && pairs <= 20);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const guard = "scripts/check-cli-bootstrap-imports.mts";
+const helper = "scripts/lib/javascript-statements.mjs";
 const baselineSource = execFileSync("git", ["show", `${values.base}:${guard}`], { cwd: root });
+const baselineHelper = execFileSync("git", ["show", `${values.base}:${helper}`], { cwd: root });
 const candidateSource = fs.readFileSync(path.join(root, guard));
+const candidateHelper = fs.readFileSync(path.join(root, helper));
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const baselinePath = path.join(root, "scripts", `.bootstrap-measure-${process.pid}.mts`);
+const baselineHelperPath = path.join(root, "scripts/lib", `.bootstrap-measure-${process.pid}.mjs`);
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-bootstrap-measure-"));
 const workerFiles = fs
   .readdirSync(path.join(root, "dist/worker"))
@@ -43,14 +39,27 @@ const inventory = () =>
   });
 const before = inventory();
 const records = [];
-fs.writeFileSync(baselinePath, baselineSource, { flag: "wx" });
+let baselineWritten = false;
+let helperWritten = false;
 try {
+  fs.writeFileSync(baselineHelperPath, baselineHelper, { flag: "wx" });
+  helperWritten = true;
+  assert(baselineSource.includes("./lib/javascript-statements.mjs"));
+  fs.writeFileSync(
+    baselinePath,
+    baselineSource
+      .toString()
+      .replace("./lib/javascript-statements.mjs", `./lib/${path.basename(baselineHelperPath)}`),
+    { flag: "wx" },
+  );
+  baselineWritten = true;
   console.log(
     JSON.stringify({
       event: "workload",
       base: values.base,
       node: process.version,
       guardHashes: { baseline: hash(baselineSource), candidate: hash(candidateSource) },
+      helperHashes: { baseline: hash(baselineHelper), candidate: hash(candidateHelper) },
       lockfileHash: hash(fs.readFileSync(path.join(root, "pnpm-lock.yaml"))),
       workerFiles: before.length,
       workerBytes: before.reduce((n, f) => n + f.bytes, 0),
@@ -74,10 +83,7 @@ try {
     const result = spawnSync(
       "/usr/bin/time",
       [
-        "-f",
-        "%e %U %S %M",
-        "-o",
-        metrics,
+        ...(process.platform === "darwin" ? ["-l"] : ["-f", "%e %U %S %M", "-o", metrics]),
         process.execPath,
         "--import",
         "./scripts/tsx.mjs",
@@ -90,11 +96,18 @@ try {
       0,
       `${arm} guard failed: ${result.error ?? ""}\n${result.stdout}\n${result.stderr}`,
     );
-    const [seconds, userSeconds, systemSeconds, maxRssKiB] = fs
-      .readFileSync(metrics, "utf8")
-      .trim()
-      .split(/\s+/u)
-      .map(Number);
+    const timing =
+      process.platform === "darwin"
+        ? result.stderr
+            .match(
+              /([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys\s+(\d+)\s+maximum resident set size/u,
+            )
+            ?.slice(1)
+            .map(Number)
+        : fs.readFileSync(metrics, "utf8").trim().split(/\s+/u).map(Number);
+    assert(timing, "Missing process timing");
+    const [seconds, userSeconds, systemSeconds, maxRss] = timing;
+    const maxRssKiB = maxRss / (process.platform === "darwin" ? 1024 : 1);
     assert([seconds, userSeconds, systemSeconds, maxRssKiB].every(Number.isFinite));
     const record = {
       arm,
@@ -126,6 +139,32 @@ try {
   }
   assert.deepEqual(inventory(), before, "Built worker artifacts changed during measurement");
   const counts = { objects: 0, leaves: 0, leafMetadata: 0 };
+  const tokenCallbacks = { baseline: 0, candidate: 0 };
+  const baselineVisitor = (await import(pathToFileURL(baselineHelperPath).href))
+    .visitJavaScriptStatements;
+  const next = Parser.prototype.next;
+  for (const [arm, visit] of [
+    ["baseline", baselineVisitor],
+    ["candidate", visitJavaScriptStatements],
+  ]) {
+    Parser.prototype.next = function (...args) {
+      if (this.options.onToken) {
+        tokenCallbacks[arm]++;
+      }
+      return Reflect.apply(next, this, args);
+    };
+    try {
+      for (const name of workerFiles) {
+        visit(
+          fs.readFileSync(path.join(root, "dist/worker", name), "utf8"),
+          { sourceType: "module", allowHashBang: true },
+          () => {},
+        );
+      }
+    } finally {
+      Parser.prototype.next = next;
+    }
+  }
   for (const name of workerFiles) {
     visitJavaScriptStatements(
       fs.readFileSync(path.join(root, "dist/worker", name), "utf8"),
@@ -163,7 +202,7 @@ try {
       },
     );
   }
-  console.log(JSON.stringify({ event: "counts", ...counts }));
+  console.log(JSON.stringify({ event: "counts", ...counts, tokenCallbacks }));
   for (const cache of ["cold", "warm"]) {
     for (const arm of ["baseline", "candidate"]) {
       const rows = records.filter((r) => r.cache === cache && r.arm === arm);
@@ -190,6 +229,11 @@ try {
     }
   }
 } finally {
-  fs.rmSync(baselinePath);
+  if (baselineWritten) {
+    fs.rmSync(baselinePath);
+  }
+  if (helperWritten) {
+    fs.rmSync(baselineHelperPath);
+  }
   fs.rmSync(temporary, { recursive: true, force: true });
 }

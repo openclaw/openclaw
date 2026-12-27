@@ -1,4 +1,3 @@
-// Covers path alias escape guards.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assertNoPathAliasEscape } from "@openclaw/fs-safe/advanced";

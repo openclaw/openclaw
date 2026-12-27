@@ -12,7 +12,6 @@ export interface ShellNewSessionHost extends Pick<HTMLElement, "isConnected"> {
   readonly shellNavigation: Pick<ShellNavigationCapability, "openNewSession">;
 }
 
-/** Native startup may queue navigation; a keyboard action belongs to the ready surface only. */
 export function openShellNewSession(
   host: ShellNewSessionHost,
   source: "native" | "shortcut",

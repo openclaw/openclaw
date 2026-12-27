@@ -1,4 +1,3 @@
-// Doctor-only removal for the retired commitments JSON store.
 import path from "node:path";
 import { root, type Root } from "@openclaw/fs-safe";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -31,7 +30,6 @@ type LegacyCommitmentsSnapshot = LegacyMigrationSourceSnapshot & {
   recordCount: number;
 };
 
-/** Detect the exact retired store only when an explicit Doctor flow opts in. */
 export async function detectLegacyCommitments(params: {
   stateDir: string;
   env?: NodeJS.ProcessEnv;
@@ -53,9 +51,7 @@ export async function detectLegacyCommitments(params: {
         { env: params.env },
       );
       hasPendingReceipt = receipt !== undefined && receipt !== null && !receipt.removedSource;
-    } catch {
-      // Detection must not replace the schema repair diagnostics for an older or unhealthy DB.
-    }
+    } catch {}
   }
   return {
     sourcePath,
@@ -243,7 +239,6 @@ async function migrateWithExclusiveStateOwnership(params: {
   };
 }
 
-/** Discard retired persistent state while excluding active Gateway owners. */
 export async function migrateLegacyCommitments(params: {
   detected: NonNullable<LegacyStateDetection["commitments"]>;
   stateDir: string;

@@ -25,8 +25,6 @@ import type { OpenClawConfig } from "./types.js";
 
 export { collectConfigRuntimeEnvVars, isConfigRuntimeEnvVarAllowed } from "./config-env-values.js";
 
-// Read-time application is not a runtime publication, but isolated write preparation
-// still needs its provenance to distinguish config-owned values from equal OS values.
 const appliedConfigEnvOwnership = new WeakMap<object, Record<string, string>>();
 
 function resolveAppliedConfigEnvOwnership(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -36,7 +34,6 @@ function resolveAppliedConfigEnvOwnership(env: NodeJS.ProcessEnv): Record<string
   };
 }
 
-/** Capture read-time provenance separately from runtime publication authority. */
 export function snapshotEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const snapshot = cloneEnvWithPlatformSemantics(env);
   appliedConfigEnvOwnership.set(captureEnvironmentKey(snapshot), {
@@ -45,7 +42,6 @@ export function snapshotEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return snapshot;
 }
 
-/** Roll back a rejected read only while both its values and provenance are current. */
 export function restoreEnvChangesIfUnchanged(params: {
   env: NodeJS.ProcessEnv;
   before: Record<string, string | undefined>;
@@ -76,7 +72,6 @@ export function restoreEnvChangesIfUnchanged(params: {
     if (!envSnapshotEntriesEqual(before.get(key), after.get(key))) {
       replaceEnvSnapshotEntry(params.env, current.get(key), before.get(key));
     }
-    // Lower-precedence replacement can change ownership without changing bytes.
     replaceEnvSnapshotEntry(owned, currentOwned.get(key), beforeOwned.get(key));
   }
   appliedConfigEnvOwnership.set(captureEnvironmentKey(params.env), owned);
@@ -90,7 +85,6 @@ type ConfigReadEnvChanges = {
 };
 const configReadEnvChanges = new AsyncLocalStorage<ConfigReadEnvChanges>();
 
-/** Retain only synchronous reader effects for a containing write's compensation. */
 export async function withConfigReadEnvChanges<T>(
   env: NodeJS.ProcessEnv,
   run: (restore: () => void) => Promise<T>,
@@ -120,8 +114,6 @@ function snapshotConfigEnvOwnership(
   return new Map(
     Object.entries(appliedConfigEnvOwnership.get(resolveEnvironmentKey(env)) ?? {}).map(
       ([key, value]) => {
-        // Windows aliases may enumerate a different spelling than the config collector.
-        // Bind provenance to that actual slot, retaining its spelling for restoration.
         const propertyKey =
           !properties.has(key) && Object.hasOwn(env, key)
             ? [...properties.keys()].find(
@@ -134,7 +126,6 @@ function snapshotConfigEnvOwnership(
   );
 }
 
-/** Awaited validation may change other keys; the producer owns only its synchronous effects. */
 export function captureConfigReadEnvMutation<T>(
   env: NodeJS.ProcessEnv,
   run: () => T,
@@ -184,8 +175,6 @@ export function captureConfigReadEnvMutation<T>(
         continue;
       }
       const destination = destinations[0]!;
-      // Pair aliases only when this environment actually resolves them. Plain
-      // objects and Windows Worker environments can have separate case-sensitive keys.
       change.after = destination.after;
       change.afterOwned = destination.afterOwned;
       pairedDestinations.add(destination.key);
@@ -213,13 +202,11 @@ export function captureConfigReadEnvMutation<T>(
         if (!envSnapshotEntriesEqual(change.before, change.after)) {
           replaceEnvSnapshotEntry(env, current.get(key), change.before);
         }
-        // Equal-byte replacement can still transfer ownership from a lower-precedence layer.
         replaceEnvSnapshotEntry(owned, currentOwned.get(key), change.beforeOwned);
       }
       appliedConfigEnvOwnership.set(captureEnvironmentKey(env), owned);
       normalizeFsSafeNativeEnv(env);
     };
-    // Snapshot rejection and include compensation consume the same receipt once.
     retainRestore?.(restore);
     if (scope?.active && scope.environmentKey === resolveEnvironmentKey(env)) {
       scope.receipts.push(restore);
@@ -227,11 +214,6 @@ export function captureConfigReadEnvMutation<T>(
   }
 }
 
-/**
- * Windows snapshots preserve case-insensitive access through a non-cloneable Proxy.
- * Do not pass them to structuredClone or worker postMessage; capture plain facts instead.
- * Session storage uses captureSessionTranscriptStorageEnvironment for this boundary.
- */
 export function cloneEnvWithPlatformSemantics(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   let cloned: NodeJS.ProcessEnv = { ...fsSafeEnvInput(env) };
   if (process.platform === "win32") {
@@ -335,8 +317,6 @@ export function collectConfigRuntimeEnvOwnership(
   const beforeInput = fsSafeEnvInput(before);
   const afterInput = fsSafeEnvInput(after);
   const ownedEnv: Record<string, string> = {};
-  // Equal bytes cannot reveal that config replaced a lower-precedence layer.
-  // Carry the apply-time replacement signal so later reloads can remove that owned value.
   const replacedLowerPrecedenceKeys = new Set(
     (options.replacedLowerPrecedenceKeys ?? []).map(envSnapshotKey),
   );
@@ -485,7 +465,6 @@ export function prepareConfigRuntimeEnvLoad(params: {
   return {
     env,
     captureDotEnvBaseline: () => {
-      // Capture in the dotenv caller's finally, before any config or shell effects.
       dotenvBaseline = cloneEnvWithPlatformSemantics(env);
     },
     prepare: (nextConfig) => {
@@ -510,8 +489,6 @@ export function prepareConfigRuntimeEnvLoad(params: {
         const original = before.get(key);
         const base = initialBase.get(key);
         const loaded = dotenv.get(key);
-        // Failure preserves the original config-owned layer, including values
-        // stripped from the isolated base before dotenv was loaded.
         if (envSnapshotEntriesEqual(original, base) && !envSnapshotEntriesEqual(base, loaded)) {
           replaceEnvSnapshotEntry(preparedEnv, original, loaded);
         }
@@ -529,7 +506,6 @@ function prepareConfigRuntimeEnvPublication(params: {
   targetEnv: NodeJS.ProcessEnv;
   before: ReadonlyMap<string, EnvSnapshotEntry>;
   preparedEnv: NodeJS.ProcessEnv;
-  /** Omitted for ambient dotenv publication after a failed strict load. */
   configState?: {
     sourceConfig: OpenClawConfig;
     ownedEnv: Readonly<Record<string, string>>;
@@ -600,8 +576,6 @@ function prepareConfigRuntimeEnvPublication(params: {
         if (commit) {
           return;
         }
-        // Reloads settle one publication. If another publication intervenes, leave
-        // its environment alone; overlapping failed reloads may require a restart to recover.
         if (processPublicationState && publishedConfigRuntimeEnvState !== processPublicationState) {
           return;
         }
@@ -623,7 +597,6 @@ function prepareConfigRuntimeEnvPublication(params: {
   };
 }
 
-/** Applies config env vars to an environment without overwriting existing non-empty values. */
 export function applyConfigEnvVars(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,

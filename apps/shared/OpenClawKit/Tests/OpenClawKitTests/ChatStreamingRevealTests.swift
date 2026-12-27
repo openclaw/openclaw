@@ -16,7 +16,7 @@ struct ChatStreamingRevealTests {
     @Test func `appended words receive staggered deadlines`() {
         let state = step(
             state: ChatStreamingRevealState(),
-            newText: "one two three",
+            input: .init("one two three"),
             now: 10)
 
         #expect(state.words.count == 3)
@@ -26,7 +26,7 @@ struct ChatStreamingRevealTests {
 
     @Test func `burst catch up is capped and retains only trailing window`() throws {
         let text = (0..<40).map { "word\($0)" }.joined(separator: " ")
-        let state = step(state: ChatStreamingRevealState(), newText: text, now: 20)
+        let state = step(state: ChatStreamingRevealState(), input: .init(text), now: 20)
 
         #expect(state.words.count == 24)
         #expect((state.latestDeadline ?? .infinity) <= 20.400001)
@@ -36,30 +36,30 @@ struct ChatStreamingRevealTests {
     }
 
     @Test func `revealed word never becomes hidden after append`() {
-        let initial = step(state: ChatStreamingRevealState(), newText: "one", now: 0)
+        let initial = step(state: ChatStreamingRevealState(), input: .init("one"), now: 0)
         let revealed = revealedOpacities(state: initial, now: 0.2)
         #expect(revealed.fading.isEmpty)
 
-        let appended = step(state: initial, newText: "one two", now: 0.2)
+        let appended = step(state: initial, input: .init("one two"), now: 0.2)
         let frame = revealedOpacities(state: appended, now: 0.2)
         #expect(frame.fading.first?.characterRange == 4..<7)
         #expect(frame.fading.count == 1)
     }
 
     @Test func `non append rewrite reveals replacement immediately then restarts`() {
-        let initial = step(state: ChatStreamingRevealState(), newText: "draft words", now: 0)
-        let rewritten = step(state: initial, newText: "replacement text", now: 0.01)
+        let initial = step(state: ChatStreamingRevealState(), input: .init("draft words"), now: 0)
+        let rewritten = step(state: initial, input: .init("replacement text"), now: 0.01)
 
         #expect(rewritten.words.isEmpty)
         #expect(revealedOpacities(state: rewritten, now: 0.01).fading.isEmpty)
 
-        let appended = step(state: rewritten, newText: "replacement text continues", now: 0.02)
+        let appended = step(state: rewritten, input: .init("replacement text continues"), now: 0.02)
         #expect(appended.words.count == 1)
     }
 
     @Test func `empty state schedules first delta`() {
-        let empty = step(state: ChatStreamingRevealState(), newText: "", now: 0)
-        let first = step(state: empty, newText: "hello", now: 1)
+        let empty = step(state: ChatStreamingRevealState(), input: .init(""), now: 0)
+        let first = step(state: empty, input: .init("hello"), now: 1)
 
         #expect(empty.words.isEmpty)
         #expect(first.words.count == 1)
@@ -68,11 +68,26 @@ struct ChatStreamingRevealTests {
 
     @Test func `unicode runs are one word without whitespace and reveal fully`() {
         let text = "👋🏽你好世界"
-        let state = step(state: ChatStreamingRevealState(), newText: text, now: 5)
+        let state = step(state: ChatStreamingRevealState(), input: .init(text), now: 5)
 
         #expect(state.words.count == 1)
         #expect(state.words.first?.characterRange == 0..<text.count)
         #expect(revealedOpacities(state: state, now: 6).fading.isEmpty)
+    }
+
+    @Test func `retained fade outside prepared tail keeps its deadline`() {
+        let oldText = (0..<26).map { "word\($0)" }.joined(separator: " ")
+        let previous = ChatStreamingRevealState(
+            text: oldText,
+            words: [.init(characterRange: 0..<5, fadeStart: 0, deadline: 0.12)])
+        let input = ChatStreamingRevealInput(oldText + " next")
+        #expect(!input.trailingWordRanges.contains(0..<5))
+
+        let result = step(state: previous, input: input, now: 0.01)
+
+        #expect(result.words.map(\.characterRange) == [0..<5, (oldText.count + 1)..<input.text.count])
+        #expect(result.words.first?.fadeStart == 0)
+        #expect(result.words.first?.deadline == 0.12)
     }
 
     struct AppendScheduleCase: Sendable {
@@ -121,8 +136,8 @@ struct ChatStreamingRevealTests {
             ]),
     ])
     func `append scheduling preserves partial words and retained fade timing`(_ sample: AppendScheduleCase) throws {
-        let initial = step(state: ChatStreamingRevealState(), newText: sample.initialText, now: 0)
-        let appended = step(state: initial, newText: sample.appendedText, now: sample.now)
+        let initial = step(state: ChatStreamingRevealState(), input: .init(sample.initialText), now: 0)
+        let appended = step(state: initial, input: .init(sample.appendedText), now: sample.now)
 
         #expect(appended.words.count == sample.wordCount)
         for expected in sample.samples {

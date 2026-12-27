@@ -122,7 +122,10 @@ describe("sendMessageSlack Enterprise listener scope", () => {
         await secondStarted.promise;
       }
       release.resolve();
-      await Promise.all([first, second]);
+      const [, result] = await Promise.all([first, second]);
+      expect(result.receipt.parts).toMatchObject([
+        { [Symbol.for("openclaw.messageAction.teamId")]: teamId },
+      ]);
       expect(secondClient.chat.postMessage).toHaveBeenCalledOnce();
       expect(replacementClient.chat.postMessage).not.toHaveBeenCalled();
     },

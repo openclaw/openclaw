@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { levenshteinDistance } from "./levenshtein-distance.js";
 
-// Full matrix reference: no cutoff, row reuse, or early exit.
 function referenceDistance(left: string, right: string): number {
   const matrix = Array.from({ length: left.length + 1 }, (_, i) =>
     Array.from({ length: right.length + 1 }, (_value, j) => (i === 0 ? j : j === 0 ? i : 0)),
@@ -72,7 +71,6 @@ describe("levenshteinDistance", () => {
       const distance = referenceDistance(left, right);
       expect(levenshteinDistance(left, right)).toBe(distance);
       for (const bound of [0, 1, 3, Math.floor(left.length * 0.4), distance, Infinity]) {
-        // Preserve the existing bounded empty-string contract, including equality first.
         const expected = left === right ? 0 : !left || !right || distance > bound ? null : distance;
         expect(
           levenshteinDistance(left, right, bound),
