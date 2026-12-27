@@ -25,6 +25,7 @@ export type ToolSurface = {
   toolPolicy: string;
   tools?: ToolDefinition[];
   unresolvedToolNames?: string[];
+  missingToolIdentities?: Record<string, unknown>;
   reservedNodeNames?: string[];
   publicationListing?: PublicationListing;
   requesterMcpListingKey?: string;
@@ -67,6 +68,9 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
         // SAFETY: the session prompt owner alone writes the tool definitions and publication listing checkpoint.
         tools: data.tools as ToolDefinition[],
         unresolvedToolNames: checkpointNames(data.unresolvedToolNames),
+        missingToolIdentities: isRecord(data.missingToolIdentities)
+          ? data.missingToolIdentities
+          : undefined,
         reservedNodeNames: checkpointNames(data.reservedNodeNames),
         // SAFETY: the session prompt owner alone checkpoints PublicationListing values; older pins omit the field.
         publicationListing: data.publicationListing as PublicationListing | undefined,
