@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
-import { NODE_SERVICE_KIND } from "./constants.js";
+import { isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import {
@@ -12,7 +12,11 @@ import {
 import { readLaunchAgentGatewayForRemoval } from "./launchd-gateway-ownership.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
-import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
+import {
+  decodeLaunchdPlistMetadata,
+  launchAgentStartupPolicyKeys,
+  readLaunchAgentProgramArgumentsFromFile,
+} from "./launchd-plist.js";
 import {
   bootstrapLaunchAgentOrThrow,
   compareLaunchAgentDefinitionSync,
@@ -26,6 +30,7 @@ import {
   captureLaunchAgentInstallFiles,
   readExistingLaunchAgentPlist,
   removeBootedOutLaunchAgentPlist,
+  resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
   writeLaunchAgentPlist,
 } from "./launchd-service-files.js";
@@ -172,6 +177,17 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
+  if (label.toLowerCase() === "ai.openclaw.mac" && !isUpdateOwnedGatewayServiceCommand()) {
+    const existing = await readLaunchAgentProgramArgumentsFromFile(
+      targetPlistPath,
+      resolveLaunchAgentEnvironmentReadOptions(args.env, label),
+    ).catch(ignoreNonCleanupCommandError);
+    if (!isGatewayServiceEnv(existing?.environment ?? {})) {
+      throw new Error(
+        `The OpenClaw app uses ${targetPlistPath} for Launch at Login, so the "mac" profile cannot install a Gateway service there. The file was not changed. Use another profile name.`,
+      );
+    }
+  }
   const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {
