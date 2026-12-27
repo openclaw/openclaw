@@ -26,6 +26,7 @@ import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { withDoctorConfigPreflightHome } from "../../doctor-config-preflight.test-support.js";
 import { createTestConfigSnapshot } from "../../test-runtime-config-helpers.js";
+import { planLegacyConfigForUpdateChannel } from "../legacy-config-repair.js";
 import {
   commitAutomaticConfigRepair,
   planAutomaticConfigRepair,
@@ -424,6 +425,104 @@ describe("automatic config repair", () => {
       });
     },
   );
+
+  it.each([
+    {
+      name: "repairs the main file beside an included section",
+      config: idleConfig({ env: { $include: "./included.json" } }),
+      included: { vars: { SYNTHETIC_KEY: "synthetic-secret" } },
+      repaired: true,
+    },
+    {
+      name: "repairs the main file beside a root include",
+      config: idleConfig({ $include: "./included.json" }),
+      included: { env: { vars: { SYNTHETIC_KEY: "synthetic-secret" } } },
+      repaired: true,
+    },
+    {
+      name: "refuses when an included value would replace the repaired one",
+      config: idleConfig({ $include: "./included.json" }),
+      included: { session: { idleMinutes: 90 } },
+      repaired: false,
+    },
+    {
+      name: "refuses when the agent list is included",
+      config: idleConfig({ agents: { entries: { $include: "./included.json" } } }),
+      included: { main: { name: "Synthetic" } },
+      repaired: false,
+    },
+    {
+      name: "repairs the main file beside a file for one agent",
+      config: idleConfig({ agents: { entries: { main: { $include: "./included.json" } } } }),
+      included: { name: "synthetic-secret" },
+      repaired: true,
+    },
+    {
+      name: "leaves a replaced value to the included file that holds it",
+      config: { gateway: { mode: "local" }, logging: { $include: "./included.json" } },
+      included: { consoleStyle: "compact" },
+      repaired: false,
+      includeRepair: true,
+    },
+    {
+      name: "does not override an included value in a section shared with the main file",
+      config: {
+        $include: "./included.json",
+        gateway: { mode: "local" },
+        logging: { level: "debug" },
+      },
+      included: { logging: { consoleStyle: "compact" } },
+      repaired: false,
+    },
+    {
+      name: "leaves a directly included value to its file",
+      config: {
+        gateway: { mode: "local" },
+        logging: { consoleStyle: { $include: "./included.json" } },
+      },
+      included: "compact",
+      repaired: false,
+      includeRepair: true,
+    },
+    {
+      name: "refuses a new setting the writer cannot add beside an include",
+      config: {
+        gateway: { mode: "local" },
+        session: { $include: "./included.json", idleMinutes: 45 },
+      },
+      included: { scope: "per-sender" },
+      repaired: false,
+    },
+  ])("$name", async ({ config, included, repaired, includeRepair = false }) => {
+    await withDoctorConfigPreflightHome(async (home) => {
+      const { configPath, raw } = await writeFixture(home, config);
+      const includedPath = path.join(path.dirname(configPath), "included.json");
+      const includedRaw = JSON.stringify(included);
+      await fs.writeFile(includedPath, includedRaw);
+      const snapshot = await readFixture(configPath);
+      expect(snapshot.valid).toBe(false);
+      expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+
+      const plan = await planAutomaticConfigRepair(snapshot);
+      const updatePlan = planLegacyConfigForUpdateChannel(snapshot);
+      expect([plan !== null, updatePlan !== undefined]).toEqual([
+        repaired,
+        repaired || includeRepair,
+      ]);
+      if (plan) {
+        await commitAutomaticConfigRepair(plan, snapshot);
+      }
+
+      const written = await fs.readFile(configPath, "utf8");
+      expect(written === raw).toBe(!repaired);
+      expect(written).toContain('"$include"');
+      expect(written).not.toContain("synthetic-secret");
+      expect(await fs.readFile(includedPath, "utf8")).toBe(includedRaw);
+      const reloaded = await readFixture(configPath);
+      expect(reloaded.valid).toBe(repaired);
+      expect(reloaded.sourceConfig.session?.reset?.idleMinutes).toBe(repaired ? 45 : undefined);
+    });
+  });
 
   it.each<[string, Record<string, unknown>, string[]?]>([
     ["a non-legacy type error", { gateway: { port: "not-a-number" } }],

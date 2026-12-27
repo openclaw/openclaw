@@ -10,6 +10,7 @@ import {
   preserveDeferredPluginMigrationConfig,
   setDeferredPluginMigrationConfigFacts,
 } from "../../../config/deferred-plugin-migration-config.js";
+import { canRepairMainConfig } from "../../../config/include-write-boundary.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
 import { createConfigValidationFailedError } from "../../../config/io.write-errors.js";
@@ -66,8 +67,8 @@ export function canPlanAutomaticConfigRepair(
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     ) &&
-    (snapshot.includedPaths?.length ?? 0) === 0 &&
-    !containsConfigIncludeDirective(snapshot.parsed) &&
+    ((snapshot.includedPaths?.length ?? 0) === 0 ||
+      containsConfigIncludeDirective(snapshot.parsed)) &&
     (pendingStateMigration ||
       needsCoreRepair(snapshot) ||
       voiceCallIds.some((id) => snapshot.sourceConfig.plugins?.entries?.[id]?.config))
@@ -162,6 +163,9 @@ async function planConfigRepair(
     !additionalMigration?.pendingStateMigration &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
+    return null;
+  }
+  if (containsConfigIncludeDirective(snapshot.parsed) && !canRepairMainConfig(snapshot, config)) {
     return null;
   }
   // Migration rebuilds the source object; retain only facts whose values survived.
