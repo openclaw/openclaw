@@ -14,6 +14,7 @@ import {
   isPinnedRegistrySpec,
   readInstalledPackageVersion,
 } from "../infra/package-update-utils.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
@@ -206,8 +207,7 @@ export async function collectPluginsTrustFindings(params: {
   const { roots, pluginInstalls } = await listInstalledPluginDirs({
     stateDir: params.stateDir,
   });
-  const pluginDirs = [...new Set(roots.values())];
-  if (pluginDirs.length > 0) {
+  if (roots.size > 0) {
     const allow = params.cfg.plugins?.allow;
     const allowConfigured = Array.isArray(allow) && allow.length > 0;
     const pluginIndex = loadPluginRegistrySnapshot({
@@ -215,6 +215,25 @@ export async function collectPluginsTrustFindings(params: {
       stateDir: params.stateDir,
     });
     const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
+
+    // A package can contribute several separately allowlisted runtime entries.
+    const idsByRoot = new Map<string, string[]>();
+    for (const plugin of pluginIndex.plugins) {
+      if (!plugin.rootDir || plugin.origin === "bundled") {
+        continue;
+      }
+      const root = roots.has(plugin.rootDir)
+        ? plugin.rootDir
+        : await realpathOrResolve(plugin.rootDir);
+      if (roots.has(root)) {
+        const ids = idsByRoot.get(root) ?? [];
+        ids.push(plugin.pluginId);
+        idsByRoot.set(root, ids);
+      }
+    }
+    const pluginDirs = [
+      ...new Set(Array.from(roots, ([root, entry]) => idsByRoot.get(root) ?? [entry.id]).flat()),
+    ];
 
     if (allowConfigured) {
       const installedPluginIds = new Set(pluginDirs.map((id) => id.toLowerCase()));
@@ -281,7 +300,7 @@ export async function collectPluginsTrustFindings(params: {
         severity: skillCommandsLikelyExposed ? "critical" : "warn",
         title: "Extensions exist but plugins.allow is not set",
         detail:
-          `Found ${pluginDirs.length} extension(s). Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
+          `Found ${roots.size} extension(s). Without plugins.allow, any discovered plugin id may load (depending on config and plugin behavior).` +
           (skillCommandsLikelyExposed
             ? "\nNative skill commands are enabled on at least one configured chat surface; treat unpinned/unallowlisted extensions as high risk."
             : ""),

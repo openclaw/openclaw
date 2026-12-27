@@ -22,6 +22,7 @@ const mockChannelPlugins = vi.hoisted(() => [
   },
 ]);
 const mockPluginRegistryIds = vi.hoisted(() => ["anthropic", "discord", "some-plugin"]);
+const mockPackage = vi.hoisted(() => ({ rootDir: "" }));
 const mockPluginTools = vi.hoisted(() => ({ names: ["some_plugin_tool"] as string[] | undefined }));
 
 const readInstalledPackageVersionMock = vi.hoisted(() =>
@@ -57,7 +58,11 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   createPluginRegistryIdNormalizer: () => (id: string) => id,
   loadPluginRegistrySnapshot: () => ({
     diagnostics: [],
-    plugins: mockPluginRegistryIds.map((pluginId) => ({
+    plugins: [
+      ...mockPluginRegistryIds,
+      ...(mockPackage.rootDir ? ["pack/one", "pack/two"] : []),
+    ].map((pluginId) => ({
+      rootDir: pluginId.startsWith("pack/") ? mockPackage.rootDir : undefined,
       pluginId,
       contributions:
         pluginId === "some-plugin" && mockPluginTools.names !== undefined
@@ -132,6 +137,7 @@ describe("security audit install metadata findings", () => {
   });
 
   afterEach(async () => {
+    mockPackage.rootDir = "";
     await closeOpenClawStateDatabaseAsync();
   });
 
@@ -169,10 +175,45 @@ describe("security audit install metadata findings", () => {
       ).toContain("Enabled extension plugins: some-plugin.");
       const deep = await collectPluginsCodeSafetyFindings({ stateDir });
       expect(deep.filter((item) => item.checkId === "plugins.code_safety")).toEqual([
-        expect.objectContaining({ title: expect.stringContaining("some-plugin") }),
+        expect.objectContaining({
+          title: expect.stringContaining("some-plugin"),
+          remediation: expect.stringContaining("openclaw plugins uninstall some-plugin"),
+        }),
       ]);
     },
   );
+
+  it("checks allowed runtime entries but scans the package once by install owner", async () => {
+    const stateDir = await makeTmpDir("package");
+    const root = await makeTmpDir("external-pack");
+    mockPackage.rootDir = await fs.realpath(root);
+    await writePluginIndexInstallRecords(stateDir, { pack: { source: "path", sourcePath: root } });
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    const trust = await runInstallMetadataAudit({ plugins: { allow: ["pack/one"] } }, stateDir);
+    expect(
+      requireInstallFinding(trust, "plugins.tools_reachable_permissive_policy").detail,
+    ).toContain("Enabled extension plugins: pack/one.");
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    for (const id of ["plugins.code_safety.manifest_parse_error", "plugins.code_safety"]) {
+      expect(deep.filter((item) => item.checkId === id)).toEqual([
+        expect.objectContaining({
+          remediation: expect.stringContaining("openclaw plugins uninstall pack"),
+        }),
+      ]);
+    }
+  });
+
+  it("keeps directory guidance for an unindexed extension", async () => {
+    const stateDir = await makeTmpDir("unindexed");
+    const root = path.join(stateDir, "extensions", "legacy");
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, "package.json"), "{");
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(
+      requireInstallFinding(deep, "plugins.code_safety.manifest_parse_error").remediation,
+    ).toContain("extensions state directory");
+  });
 
   it("evaluates install metadata findings", async () => {
     type Flags = Partial<Record<"pinned" | "integrity" | "resolved" | "drift", boolean>>;

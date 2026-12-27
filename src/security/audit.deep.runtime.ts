@@ -77,6 +77,7 @@ function appendCodeSafetySummaryFindings(
   kind: "plugins" | "skills",
   name: string,
   rootDir: string,
+  removal?: string,
 ): void {
   const skill = kind === "skills";
   const label = `${skill ? "Skill" : "Plugin"} "${name}"`;
@@ -109,7 +110,7 @@ function appendCodeSafetySummaryFindings(
     remediation: critical
       ? skill
         ? `Review the skill source code before use. If untrusted, remove "${rootDir}".`
-        : "Review the plugin source code carefully before use. If untrusted, remove the plugin from your OpenClaw extensions state directory."
+        : `Review the plugin source code carefully before use. ${removal}`
       : skill
         ? "Check that the behavior in flagged lines is intentional and safe."
         : "Check that the flagged code is intentional and safe.",
@@ -162,7 +163,11 @@ export async function collectPluginsCodeSafetyFindings(params: {
     },
   });
 
-  for (const [pluginPath, pluginName] of roots) {
+  for (const [pluginPath, { id: pluginName, recorded }] of roots) {
+    const owner = /^[a-zA-Z0-9@_][a-zA-Z0-9@_./-]*$/.test(pluginName) ? pluginName : "<install-id>";
+    const removal = recorded
+      ? `If untrusted, run \`openclaw plugins uninstall ${owner} --dry-run\` to review the package, then rerun without --dry-run to uninstall it or detach its link.`
+      : "If untrusted, remove the plugin from your OpenClaw extensions state directory.";
     let extensionEntries: string[] = [];
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);
@@ -174,8 +179,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
         detail:
           `Could not parse plugin manifest: ${String(manifestErr)}.\n` +
           "The extension entrypoint list is unavailable. Deep scan will cover the plugin directory but may miss entries declared via `openclaw.extensions`.",
-        remediation:
-          "Inspect the plugin package.json for syntax errors. If the plugin is untrusted, remove it from your OpenClaw extensions state directory.",
+        remediation: `Inspect the plugin package.json for syntax errors. ${removal}`,
       });
     }
     const forcedScanEntries: string[] = [];
@@ -228,7 +232,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
     if (!summary) {
       continue;
     }
-    appendCodeSafetySummaryFindings(findings, summary, "plugins", pluginName, pluginPath);
+    appendCodeSafetySummaryFindings(findings, summary, "plugins", pluginName, pluginPath, removal);
   }
 
   return findings;
