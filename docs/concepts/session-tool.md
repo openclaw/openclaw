@@ -313,21 +313,25 @@ action.
 
 ### Communication preferences
 
-Open **Advanced** in the session menu to choose **Always**, **Ask**, or **Never** for
-**Send messages** and **Receive messages**. **Ask** shows a question to an authorized
-person in the Control UI first. A refused or expired request starts no work. **Reset**
-follows [`session.communication`](/gateway/config-agents/sessions#communication-defaults).
-Both default to **Always**.
+In the session menu, open **Advanced** to set **Send messages** and **Receive messages**
+to **Always** (default), **Ask**, or **Never**. **Reset** restores
+[`session.communication`](/gateway/config-agents/sessions#communication-defaults).
 
-Only the session's creator or a Gateway administrator can change these. They never grant
-extra access, do not block people from writing, and do not stop work that is running.
+**Ask** prompts an authorized person in the Control UI. Explicitly choosing **Full access**
+preapproves only that session's side. Defaults don't count. For automatic send approval, the turn
+must retain full access. Codex applies changes on the next turn.
+
+A recipient set to **Ask** needs separate approval. Ancestors still prompt for **Ask**.
+**Never**, refusal, or expiration blocks delivery.
+
+Only the creator or a Gateway administrator can change these settings. They don't grant
+access, block people from writing, or interrupt ongoing work.
 
 ### Send a message
 
-`sessions_send` sends `message` to another session, chosen by `sessionKey`, `label`, or
-`agentId`. It does not post to a channel; use `message` for that. A missing target
-session is created. An optional `description` (280 characters) is shown as the preview in
-the Control UI.
+`sessions_send` sends `message` by `sessionKey`, `label`, or `agentId` and creates missing
+target sessions. The Control UI previews the optional `description` (280 characters).
+For channel posts, use `message`.
 
 | `timeoutSeconds` | Behavior                                                                                       |
 | ---------------- | ---------------------------------------------------------------------------------------------- |

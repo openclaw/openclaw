@@ -31,6 +31,7 @@ import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.j
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
+import { deferLifecycleBlockedDispatchClaim } from "./dispatch-from-config.claim-retry.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import {
   isAutomaticSuccessorCurrent,
@@ -58,6 +59,8 @@ import type {
   AdmittedFollowupTurn,
   PrepareReplyAgentTurnParams,
   PreparedReplyAgentTurn,
+  ReplyTurnAdmission,
+  ReplyTurnAdmissionParams,
 } from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
@@ -122,15 +125,45 @@ export async function prepareReplyAgentTurn<TConfigured>(
       normalizeOptionalString(replySessionKey) ?? source.sessionFile;
     const kind = params.kind ?? "queued_followup";
     const sourceSignal = resolveFollowupAbortSignal(params.queued);
+    async function admitClaimedTurn(
+      options: ReplyTurnAdmissionParams,
+    ): Promise<ReplyTurnAdmission> {
+      let expectedDatabaseIncarnation: string | undefined;
+      for (;;) {
+        try {
+          return await admitReplyTurn({
+            ...options,
+            mailboxClaim,
+            expectedDatabaseIncarnation,
+            upstreamAbortSignal:
+              sourceSignal && mailboxClaim
+                ? AbortSignal.any([sourceSignal, mailboxClaim.abortController.signal])
+                : (sourceSignal ?? mailboxClaim?.abortController.signal),
+          });
+        } catch (error) {
+          if (existingClaim || !params.claimSource) {
+            throw error;
+          }
+          const deferred = await deferLifecycleBlockedDispatchClaim(error, mailboxClaim);
+          if (!deferred) {
+            throw error;
+          }
+          expectedDatabaseIncarnation ??= deferred.databaseIncarnation;
+          mailboxClaim = await params.claimSource();
+          if (!mailboxClaim) {
+            return { status: "skipped", reason: "aborted" } as const;
+          }
+        }
+      }
+    }
     const admission = params.providedReplyOperation
       ? {
           status: "owned" as const,
           operation: params.providedReplyOperation,
           sessionEntry: initialEntry,
         }
-      : await admitReplyTurn({
+      : await admitClaimedTurn({
           operatorAuthority,
-          mailboxClaim,
           rotationEvidence: params.rotationEvidence ?? params.queued.queuedRotationEvidence?.(),
           runId: params.queued.controllerInput?.protocolRunId,
           onDatabaseRegistration: params.defaults.opts?.onDatabaseRegistration,
@@ -176,10 +209,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
           resetTriggered: params.resetTriggered === true,
           routeThreadId: params.routeThreadId ?? params.queued.originatingThreadId,
           originatingLeafEntryId: params.queued.turnAdoptionLifecycle?.originatingLeafEntryId,
-          upstreamAbortSignal:
-            sourceSignal && mailboxClaim
-              ? AbortSignal.any([sourceSignal, mailboxClaim.abortController.signal])
-              : (sourceSignal ?? mailboxClaim?.abortController.signal),
         });
     if (admission.status === "skipped") {
       if (admission.error) {

@@ -4,6 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
+const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
@@ -65,6 +66,7 @@ export const GATEWAY_SERVER_CAPS = {
   SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
+  SESSION_MESSAGE_ORDER,
   SESSION_SIDE_CHAT: "session-side-chat-v1",
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",
