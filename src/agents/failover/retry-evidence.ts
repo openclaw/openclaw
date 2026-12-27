@@ -213,7 +213,7 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
 // Use the same attempt for the retry floor and the quota window. SDKs may
 // keep its details separate from the headline, including on a thrown error.
 export function resolveRetryMessage(message: string | undefined, source?: unknown) {
-  const details = typeof source === "string" ? [source] : readDirectErrorDetails(source);
+  const details = typeof source === "string" ? [source] : readDirectErrorDetails(source, "timing");
   return resolveFailoverEvidence({
     message,
     details: details?.filter((text) => text.includes("attempts")),
@@ -253,19 +253,28 @@ export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
 }
 
 export function classifyRateLimitWindow(
-  message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
+  message: string | Pick<FailoverSignal, "message" | "errorType" | "details"> | undefined,
   nowMs = Date.now(),
 ): RateLimitWindow {
-  if (typeof message === "object" && message.errorType === "usage_limit_reached") {
+  const input = typeof message === "object" ? message : { message };
+  return rateLimitWindow(resolveFailoverEvidence(input), input.message, nowMs);
+}
+
+function rateLimitWindow(
+  { signal, retryMessage, retryDiagnostic }: ReturnType<typeof resolveFailoverEvidence>,
+  message: string | undefined,
+  nowMs: number,
+): RateLimitWindow {
+  if (signal.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const reported = (typeof message === "object" ? message.message : message)?.trim();
-  if (!reported) {
+  const reported = message?.trim() ?? "";
+  if (!reported && !retryDiagnostic) {
     return { kind: "unknown" };
   }
-  const raw = resolveRetryMessage(reported)?.trim() ?? "";
+  const raw = retryMessage?.trim() ?? "";
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
-  const retryAfterSeconds = retryTextSeconds(raw, nowMs, reported);
+  const retryAfterSeconds = retryTextSeconds(raw, nowMs, retryDiagnostic);
 
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS
@@ -294,7 +303,8 @@ export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
   signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
 }): boolean {
-  const { signal } = resolveFailoverEvidence(params.signal);
+  const evidence = resolveFailoverEvidence(params.signal);
+  const { signal } = evidence;
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (
@@ -314,7 +324,8 @@ export function shouldRetryFailoverSignal(params: {
   ) {
     return false;
   }
-  const hasLongLimitWindow = classifyRateLimitWindow(signal).kind === "long";
+  const hasLongLimitWindow =
+    rateLimitWindow(evidence, params.signal.message, Date.now()).kind === "long";
   return !(
     hasLongLimitWindow &&
     (reason === "billing" || reason === "rate_limit" || hasRateLimitRetryContext(signal))

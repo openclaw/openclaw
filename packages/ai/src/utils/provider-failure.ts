@@ -1,4 +1,4 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -137,6 +137,17 @@ export function retryDetailKeys(response: boolean) {
   return response ? RESPONSE_DETAIL_KEYS : ATTEMPT_DETAIL_KEYS;
 }
 
+// SDKs can serialize an array of errors. Only retry diagnostics use the
+// entire list. Field selection still requires a single response object.
+function readRetryDiagnostic(text: string) {
+  const body = extractErrorHttpStatus(text, "rejection")?.rest ?? text;
+  if (body.endsWith("]")) {
+    const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
+    return Array.isArray(list) ? list : undefined;
+  }
+  return readDiagnostic(body);
+}
+
 type RetryDetailReader =
   | { text(value: string): void }
   | { record(value: object, encoded: boolean): void; maxRecords: number; maxItems: number };
@@ -153,9 +164,7 @@ export function visitRetryDetails(root: unknown, reader: RetryDetailReader) {
       const text = value.trim();
       const marker = "text" in reader ? '"attempts"' : "retryDelay";
       const body = stripRetryTiming(text);
-      const nested =
-        text.includes(marker) &&
-        readDiagnostic(extractErrorHttpStatus(body, "rejection")?.rest ?? body);
+      const nested = text.includes(marker) && readRetryDiagnostic(body);
       if (nested) {
         pending.push({ value: nested, selected: false, encoded: true, response });
         if ("text" in reader && body !== text) {

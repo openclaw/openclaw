@@ -25,6 +25,7 @@ import {
 } from "./embedded-agent-helpers/error-text.js";
 import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
+import { resolveFailoverReasonFromError } from "./failover-error.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import { classifyFailoverSignal } from "./failover/classify.js";
 import {
@@ -1206,6 +1207,48 @@ describe("formatAssistantErrorText", () => {
       }
     }
   });
+  it.each(["inline", "detached"])(
+    "keeps selected structured waits in the %s quota check",
+    (source) => {
+      for (const seconds of [12, 75]) {
+        const body = JSON.stringify({
+          attempts: [
+            { status: 422, details: { details: [{ retryDelay: "90s" }] } },
+            { status: 429, details: { details: [{ retryDelay: seconds + "s" }] } },
+          ],
+        });
+        const signal =
+          source === "inline"
+            ? { status: 429, message: "429 " + body }
+            : { status: 429, message: "Too many requests", details: [body] };
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: "rate_limit" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(seconds < 60);
+        expect(classifyRateLimitWindow(signal).kind).toBe(seconds < 60 ? "short" : "long");
+        expect(resolveRetryAfterMs(signal.message, Date.now(), signal.details?.[0])).toBe(
+          seconds * 1000,
+        );
+      }
+    },
+  );
+
+  it("classifies a thrown SDK body getter without reading it during timing", () => {
+    let reads = 0;
+    class ProviderFailure extends Error {
+      status = 400;
+      get body() {
+        reads++;
+        return { error: { message: "Too many concurrent requests" } };
+      }
+    }
+    const error = new ProviderFailure("Request failed upstream");
+    expect(resolveFailoverReasonFromError(error)).toBe("rate_limit");
+    const classified = reads;
+    expect(classified).toBeGreaterThan(0);
+    expect(resolveRetryAfterMs(error.message, Date.now(), error)).toBeUndefined();
+    expect(reads).toBe(classified);
+  });
+
   it.each([
     ["Your credit balance is too low", "Too many requests", "rate_limit"],
     ["Too many requests", "Your credit balance is too low", "billing"],

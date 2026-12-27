@@ -597,6 +597,7 @@ function selectedAttemptText(attempt: Record<string, unknown>): string {
 
 export function resolveFailoverEvidence(input: FailoverSignal) {
   let rejection: ReturnType<typeof rejectedInputKind> | undefined;
+  let retryDiagnostic = input.message;
   function clean(text: string) {
     const result = scanRejectedInput(text);
     const filtered = result.text;
@@ -621,6 +622,9 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       }
       if (candidate.status !== undefined || !rejection || rejection.kind === "request") {
         rejection = candidate;
+        // The prose omits structured RetryInfo. The window check still
+        // needs the original envelope that supplied this attempt.
+        retryDiagnostic = candidate.attempt ? text : input.message;
       }
     }
     return proxy || text.includes("trace") ? withoutRejectedInput(text, "selected") : filtered;
@@ -634,7 +638,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       : input.details;
   const details = candidates?.map(clean);
   if (!rejection) {
-    return { signal: input, rejectedInput: undefined, retryMessage: raw };
+    return { signal: input, rejectedInput: undefined, retryMessage: raw, retryDiagnostic };
   }
   const signal = { ...input, message, details };
   // An SDK can append a transport header outside the attempted response.
@@ -672,6 +676,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   return {
     signal,
     rejectedInput: rejection.kind,
+    retryDiagnostic,
     retryMessage: keepHeadline ? `${message}\n${selected}` : (selected ?? signal.message),
   };
 }

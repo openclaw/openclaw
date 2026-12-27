@@ -160,6 +160,15 @@ describe("provider error retry authority", () => {
     expect(googleDelay({ attempts: [{ status: 429, details, attempts }] })).toBeUndefined();
   });
 
+  it("honors serialized lists of retry diagnostics without reading earlier attempts", () => {
+    const earlier = { error: { details: [{ retryDelay: "75s" }] } };
+    const current = { error: { details: [{ retryDelay: "12s" }] } };
+    expect(googleDelay(JSON.stringify([current]))).toBe(12);
+    expect(googleDelay("503 " + JSON.stringify([current, earlier]))).toBe(75);
+    expect(googleDelay(JSON.stringify([{ attempts: [earlier, current] }]))).toBe(12);
+    expect(googleDelay(JSON.stringify([{ received: earlier }, current]))).toBe(12);
+  });
+
   it("reads RetryInfo in any key order without invoking getters", () => {
     const retryInfo = (retryDelay: unknown) => ({
       error: { details: [{ retryDelay, "@type": "type.googleapis.com/google.rpc.RetryInfo" }] },

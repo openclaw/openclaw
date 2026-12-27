@@ -343,7 +343,7 @@ function normalizeErrorSignal(
     errorType: read(readDirectErrorType),
     message: message || undefined,
     provider: read(readDirectProvider) ?? providerHint,
-    details: readDirectErrorDetails(err),
+    details: readDirectErrorDetails(err, "classification"),
   };
 }
 

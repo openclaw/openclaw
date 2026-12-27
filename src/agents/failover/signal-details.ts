@@ -130,19 +130,21 @@ export function extractFailoverSignalDetails(...values: unknown[]): string[] | u
   return candidates.length > 0 ? candidates : undefined;
 }
 
-// Thrown errors can expose only a headline while the response body carries
-// the proxy history. Classification and pacing must read the same fields.
-export function readDirectErrorDetails(error: unknown) {
+// Classification reads the SDK's exposed properties, including inherited
+// accessors. Timing is a separate probe and must not invoke getters again.
+export function readDirectErrorDetails(error: unknown, purpose: "classification" | "timing") {
   const record = asOptionalObjectRecord(error);
   if (!record) {
     return undefined;
   }
+  const read = (key: string) =>
+    purpose === "classification" ? record[key] : ownValue(record, key);
   return extractFailoverSignalDetails(
-    ownValue(record, "param"),
-    ownValue(record, "errorBody"),
-    ownValue(record, "body"),
-    ownValue(record, "detail"),
-    ownValue(record, "error"),
+    read("param"),
+    read("errorBody"),
+    read("body"),
+    read("detail"),
+    read("error"),
     Array.isArray(ownValue(record, "attempts")) ? projectedAttemptBody(record) : undefined,
   );
 }
