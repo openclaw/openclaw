@@ -591,6 +591,58 @@ describe("SQLite report payload selection", () => {
     expect(new Set(read.mock.calls.map((call) => call[2]))).toEqual(new Set(statusSeqs));
   });
 
+  it("finds an indexed run without reading newer reports of other types", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      {
+        type: "custom_message",
+        id: "saved",
+        parentId: "root",
+        customType: "status",
+        content: body,
+        display: true,
+        details: { runId: "saved" },
+      },
+    ]);
+    await expectReport({
+      kind: "custom",
+      customTypes: ["status"],
+      customRunId: "fill",
+      selectReport: (latest) =>
+        latest ? undefined : { ...statusReport("next"), details: { runId: "fill" } },
+    });
+    const covered = Number(
+      (db.prepare("SELECT seq FROM transcript_report_run_coverage").get() as { seq: number }).seq,
+    );
+    for (let index = 0; index < 3; index += 1) {
+      await expectReport({
+        kind: "custom",
+        customTypes: [],
+        selectReport: () => ({ customType: "status-marker", content: body, display: false }),
+      });
+    }
+    const markers = transcriptSnapshot(db)
+      .events.map((event) => Number(event.seq))
+      .filter((seq) => seq > covered);
+    expect(markers.length).toBeGreaterThanOrEqual(3);
+    const database = agentDatabase();
+    const { generation } = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+    const record = vi.fn();
+    using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    const { latest } = prepareTranscriptReportSelection(
+      database,
+      resolveSqliteTranscriptScope(scope),
+      { kind: "custom", customTypes: ["status"], customRunId: "saved" },
+      generation,
+      record,
+    );
+    expect(latest?.details).toEqual({ runId: "saved" });
+    expect(record).not.toHaveBeenCalled();
+    expect(read.mock.calls.map((call) => call[2]).filter((seq) => markers.includes(seq))).toEqual(
+      [],
+    );
+  });
+
   it("reuses compressed report identities only until the transcript is rewritten", async () => {
     const reports = (first: string) =>
       [first, "other"].map((runId, index) => ({

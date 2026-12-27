@@ -403,11 +403,10 @@ export function readIndexedTranscriptReport(
   const entries =
     generation && runs && runId !== undefined
       ? (function* () {
-          yield* record
-            ? recordCustomReportEntries(tail, selection.customTypes, runs.readRunId, (recorded) =>
-                record({ generation, replace: indexedThrough === undefined, ...recorded }),
-              )
-            : readCustomReportEntries(tail);
+          const recorder = record
+            ? recordCustomReportEntries(tail, selection.customTypes, runs.readRunId)
+            : undefined;
+          yield* recorder ? recorder.entries() : readCustomReportEntries(tail);
           if (indexedThrough !== undefined) {
             yield* readCustomReportEntries(
               candidates((query) =>
@@ -418,6 +417,10 @@ export function readIndexedTranscriptReport(
                 ),
               ),
             );
+          }
+          const recorded = recorder?.finish();
+          if (record && recorded) {
+            record({ generation, replace: indexedThrough === undefined, ...recorded });
           }
         })()
       : readCustomReportEntries(tail);
@@ -536,11 +539,10 @@ function readPayloadFacts(row: ReportPayloadRow) {
   return { event: undefined, facts, identity };
 }
 
-function* recordCustomReportEntries(
+function recordCustomReportEntries(
   rows: Iterable<ReportPayloadRow>,
   customTypes: readonly string[],
   readRunId: (seq: number) => string | undefined,
-  finish: (recorded: Pick<TranscriptReportRunIndex, "through" | "runs">) => void,
 ) {
   let through: number | undefined;
   let runs: TranscriptReportRunIndex["runs"] | undefined = [];
@@ -556,35 +558,39 @@ function* recordCustomReportEntries(
       return undefined;
     }
   };
-  for (const row of rows) {
-    through ??= row.seq;
-    const { event, facts } = readPayloadFacts(row);
-    if (facts.kind !== "canonical" || facts.entry.type !== "custom_message") {
-      continue;
-    }
-    const { customType } = facts.entry;
-    let customRunId = readCustomReportRunId(event);
-    if (event === undefined && runs) {
-      if (customType === undefined || !customTypes.includes(customType)) {
-        otherTypes.push(row.seq);
-      } else {
-        customRunId = read(row.seq);
+  return {
+    *entries() {
+      for (const row of rows) {
+        through ??= row.seq;
+        const { event, facts } = readPayloadFacts(row);
+        if (facts.kind !== "canonical" || facts.entry.type !== "custom_message") {
+          continue;
+        }
+        const { customType } = facts.entry;
+        let customRunId = readCustomReportRunId(event);
+        if (event === undefined && runs) {
+          if (customType === undefined || !customTypes.includes(customType)) {
+            otherTypes.push(row.seq);
+          } else {
+            customRunId = read(row.seq);
+          }
+        }
+        if (customRunId !== undefined) {
+          runs?.push({ seq: row.seq, runId: customRunId });
+        }
+        yield { seq: row.seq, customType, customRunId };
       }
-    }
-    if (customRunId !== undefined) {
-      runs?.push({ seq: row.seq, runId: customRunId });
-    }
-    yield { seq: row.seq, customType, customRunId };
-  }
-  for (const seq of otherTypes) {
-    const runId = runs && read(seq);
-    if (runId !== undefined) {
-      runs?.push({ seq, runId });
-    }
-  }
-  if (runs) {
-    finish({ through, runs });
-  }
+    },
+    finish(): Pick<TranscriptReportRunIndex, "through" | "runs"> | undefined {
+      for (const seq of otherTypes) {
+        const runId = runs && read(seq);
+        if (runId !== undefined) {
+          runs?.push({ seq, runId });
+        }
+      }
+      return runs && { through, runs };
+    },
+  };
 }
 
 function* readCustomReportEntries(rows: Iterable<ReportPayloadRow>) {
