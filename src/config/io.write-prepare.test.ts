@@ -259,6 +259,15 @@ const writeCases: Record<string, WriteCase> = {
     next: { gateway: { mode: "local", auth: { mode: "none", token: "new", strategy: "strict" } } },
     expected: gatewayInclude({ token: "new", mode: "none", strategy: "strict" }),
   },
+  "keeps a nested include from adding fallback models to a replacement object": {
+    current: withDefaults({ model: "fixture/old" }),
+    authored: {
+      $include: "./outer.json",
+      agents: { defaults: { $include: "./inner.json", model: "fixture/old" } },
+    },
+    next: withDefaults({ model: { primary: "fixture/new" } }),
+    error: "Config write would flatten $include-owned config",
+  },
   "removes only a root override beside a nested include": {
     current: { gateway: { mode: "local", port: 18789 } },
     authored: { $include: "./defaults.json", gateway: { $include: "./gateway.json", port: 18789 } },

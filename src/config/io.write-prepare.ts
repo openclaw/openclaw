@@ -530,7 +530,7 @@ function projectRootAuthoredIncludeSibling(params: {
     const authoredPresent = Object.hasOwn(params.authored, key);
     const baselinePresent = Object.hasOwn(params.baseline, key);
     const nextPresent = Object.hasOwn(params.next, key);
-    if (nestedInclude && (key === "$include" || !authoredPresent)) {
+    if (nestedInclude && (key === "$include" || !authoredPresent || nextPresent)) {
       if (
         baselinePresent !== nextPresent ||
         !isDeepStrictEqual(params.baseline[key], params.next[key])
