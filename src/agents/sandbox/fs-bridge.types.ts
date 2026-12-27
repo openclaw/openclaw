@@ -54,6 +54,7 @@ export type SandboxFsBridge = {
     filePath: string;
     cwd?: string;
     expectedPolicyPath?: string;
+    requireComplete?: boolean;
     signal?: AbortSignal;
   }): Promise<DirectoryEntry[]>;
   readFile(params: {
