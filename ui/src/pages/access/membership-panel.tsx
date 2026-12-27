@@ -13,6 +13,7 @@ import { createTimeout } from "../../lib/reactive/timers.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
+import { DeviceRequest } from "./device-request.tsx";
 import { InviteForm } from "./invite-form.tsx";
 import { createMembershipInvite } from "./invites.ts";
 import { MemberDevices } from "./member-devices.tsx";
@@ -152,6 +153,18 @@ function ChangeRole(props: {
           </>
         )}
       </Show>
+    </div>
+  );
+}
+
+function KitMisuse(props: { advice: string }) {
+  return (
+    <div class="ocid-access__hint">
+      {roleText("kitMisuse")}
+      <details class="ocid-access__details">
+        <summary>{roleText("kitMisuseWhat")}</summary>
+        <p>{props.advice}</p>
+      </details>
     </div>
   );
 }
@@ -307,12 +320,13 @@ export function MembershipPanel(props: {
           {notice()}
         </p>
       </Show>
+      <Show when={!props.params?.member && !request()}>
+        <DeviceRequest host={props.host} inventory={props.inventory} disabled={disabled()} />
+      </Show>
       <Show when={owner() && !props.params?.member && !request() && ownerDevices().length}>
         <section class="ocid-access__section">
           <h3>{roleText("yourDevices")}</h3>
-          <p class="ocid-access__hint">
-            {roleText("kitReplacesKeys")} {roleText("kitMisuseOwner")}
-          </p>
+          <KitMisuse advice={roleText("kitMisuseOwner")} />
           <Show keyed when={version()}>
             <MemberDevices
               devices={ownerDevices()}
@@ -469,9 +483,7 @@ export function MembershipPanel(props: {
         <section class="ocid-access__section">
           <h3>{roleText(owner() ? "members" : "yourDevices")}</h3>
           <Show when={!owner() && members()[0]?.recoveryKit}>
-            <p class="ocid-access__hint">
-              {roleText("kitReplacesKeys")} {roleText("kitMisuseMember")}
-            </p>
+            <KitMisuse advice={roleText("kitMisuseMember")} />
           </Show>
           <Show when={owner() && props.params?.member}>
             <a href={props.host.pageHref()}>{roleText("allAccess")}</a>
