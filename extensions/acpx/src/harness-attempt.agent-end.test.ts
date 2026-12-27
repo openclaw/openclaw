@@ -1711,6 +1711,44 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "",
     },
     {
+      name: "a standalone space inside a Liquid tag split by a thought",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" "), chunk("endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "a standalone space inside a Liquid tag split by usage_update",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY{%"), usage, chunk(" "), chunk("endraw %}")],
+      text: "NO_REPLY",
+      visible: "",
+    },
+    {
+      name: "literal continuation after a standalone space inside a Liquid tag",
+      events: [chunk("NO_REPLY{%"), thought, chunk(" "), chunk("oops")],
+      text: "NO_REPLY{%\n\n oops",
+      visible: "NO_REPLY{%\n\n oops",
+    },
+    {
+      name: "a late literal continuation after a split silent candidate",
+      events: [chunk("NO"), thought, chunk("_REPLY"), chunk(".")],
+      text: "NO\n\n_REPLY.",
+      visible: "NO\n\n_REPLY.",
+    },
+    {
+      name: "a late literal continuation across multiple split boundaries",
+      agent: "antigravity",
+      events: [chunk("NO"), usage, chunk("_RE"), thought, chunk("PLY"), chunk(".")],
+      text: "NO\n\n_RE\n\nPLY.",
+      visible: "NO\n\n_RE\n\nPLY.",
+    },
+    {
+      name: "an incomplete split silent candidate at turn end",
+      events: [chunk("NO"), thought, chunk("_RE")],
+      text: "NO\n\n_RE",
+      visible: "NO\n\n_RE",
+    },
+    {
       name: "separation after an empty chunk following usage_update",
       agent: "antigravity",
       events: [chunk("NO"), usage, chunk(""), chunk(" more text")],
@@ -1896,6 +1934,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       events: [chunk("NO_REPLY"), usage, chunk("\n\n"), chunk("Done.")],
       text: "\n\nDone.",
       visible: "\n\nDone.",
+    },
+    {
+      name: "a split silent wake-up after a complete silent reply",
+      agent: "antigravity",
+      events: [chunk("NO_REPLY"), usage, chunk("\n\n"), chunk("NO_"), chunk("REPLY")],
+      text: "NO_REPLY",
+      visible: "",
     },
     {
       name: "a visible Antigravity wake-up reply",
