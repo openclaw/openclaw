@@ -24,7 +24,7 @@ import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { resolveChatMetadataReadParams } from "./chat-metadata-handler.js";
 import { UnknownModelCatalogProviderError } from "./models-list-capabilities.js";
-import { prepareSessionModelsList, readRetainedModelsList } from "./models-list-session.js";
+import { prepareSessionModelsList } from "./models-list-session.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -149,7 +149,10 @@ export const modelsHandlers: GatewayRequestHandlers = {
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
             };
-            const retained = await readRetainedModelsList(context, request);
+            const retained =
+              params.refresh !== true
+                ? await context.readPreparedModelsList?.(request, { retainedOnly: true })
+                : undefined;
             if (!retained) {
               await recovery;
               assertCurrent();

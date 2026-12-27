@@ -7,6 +7,7 @@ import {
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as authProfiles from "../agents/auth-profiles.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -95,7 +96,9 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
   const rebuild = publishOwner(active);
   try {
     active = { ...active, agents: { ...active.agents, entries: { main, pinned } } };
-    expect.soft(await read("second", true)).toBeUndefined();
+    await expect(read("second", true)).rejects.toBeInstanceOf(
+      PreparedModelRuntimePublicationSupersededError,
+    );
     active = {
       ...active,
       agents: {
@@ -103,7 +106,9 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
         defaults: { ...active.agents?.defaults, workspace: state.path("moved") },
       },
     };
-    expect.soft(await read("main", true)).toBeUndefined();
+    await expect(read("main", true)).rejects.toBeInstanceOf(
+      PreparedModelRuntimePublicationSupersededError,
+    );
     expect.soft((await read("pinned", true))?.models).toContainEqual(selected);
     pinned.workspace += "/.";
     expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
@@ -161,23 +166,31 @@ it("retains unchanged providers during discovery and immediately applies auth an
   const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
   const rebuild = publishOwner(activeConfig).catch((error: unknown) => error);
+  const firstFiltered = modelRoutes.requestModelsList(context, {
+    view: "configured",
+    provider: "openai",
+  });
   try {
     expect(await read()).toContain("openai/gpt-5.4");
+    const expectWithdrawal = () =>
+      expect(lifecycle.readModelsList(request, { retainedOnly: true })).rejects.toBeInstanceOf(
+        PreparedModelRuntimePublicationSupersededError,
+      );
     const main = expectDefined(activeConfig.agents?.entries?.main, "main agent");
     main.agentDir = state.path("replacement-agent");
-    expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await expectWithdrawal();
     delete main.agentDir;
     main.workspace = state.path("replacement-workspace");
-    expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await expectWithdrawal();
     await retry();
     delete main.workspace;
     const defaults = expectDefined(activeConfig.agents?.defaults, "agent defaults");
     defaults.authInheritance = { agentId: "other" };
-    expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await expectWithdrawal();
     delete defaults.authInheritance;
     const stateDir = process.env.OPENCLAW_STATE_DIR;
     vi.stubEnv("OPENCLAW_STATE_DIR", state.path("replacement-state"));
-    expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await expectWithdrawal();
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_TEST_UNRELATED", "enabled");
     expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeDefined();
@@ -187,7 +200,7 @@ it("retains unchanged providers during discovery and immediately applies auth an
     expect.soft(lookup).not.toHaveBeenCalled();
     lookup.mockRestore();
     mocks.preparedAuthStore = undefined;
-    expect.soft(await lifecycle.readModelsList(request, { retainedOnly: true })).toBeUndefined();
+    await expectWithdrawal();
     await retry();
     mocks.preparedAuthStore = structuredClone(signedIn);
     activeConfig = { ...config, plugins: { allow: ["other-plugin"] } };
@@ -212,7 +225,13 @@ it("retains unchanged providers during discovery and immediately applies auth an
     activeConfig = { ...config, env: { vars: { OPENAI_API_KEY: "" } } };
     expect(await read()).not.toContain("openai/gpt-5.4");
   } finally {
+    activeConfig = config;
     discovery.resolve({ entries: [model], routeVariants: [] });
     await rebuild;
   }
+  const filtered = await firstFiltered;
+  expect(filtered.mock.calls[0]?.slice(0, 2)).toMatchObject([
+    true,
+    { models: expect.arrayContaining([expect.objectContaining({ id: model.id })]) },
+  ]);
 });

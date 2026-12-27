@@ -432,12 +432,11 @@ export function createGatewayChatMetadataRuntime(params: {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const config = params.getConfig();
     const scope = modelListAuthScope(config, published.source.agentId, published.inheritedAuth);
-    if (published.authScope !== scope) {
-      return undefined;
-    }
-    const authStore = published.readAuthStore();
+    const authStore = published.authScope === scope ? published.readAuthStore() : undefined;
     if (!authStore) {
-      return undefined;
+      throw new PreparedModelRuntimePublicationSupersededError(
+        "Model catalog changed while preparing this result. Retry the request.",
+      );
     }
     return retainPublishedModelsList(published.result, published.source, {
       config,
