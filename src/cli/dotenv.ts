@@ -1,5 +1,6 @@
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { recordConfigDotEnvPaths } from "../config/recovery-command.js";
 import { loadGlobalRuntimeDotEnvFiles, loadWorkspaceDotEnvFile } from "../infra/dotenv.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
@@ -15,9 +16,13 @@ export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
   if (opts?.loadGlobalEnv === false) {
     return;
   }
-  loadGlobalRuntimeDotEnvFiles({
+  const loaded = loadGlobalRuntimeDotEnvFiles({
     stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
   });
+  recordConfigDotEnvPaths(process.env, [
+    ...loaded.stateEnvAppliedKeys,
+    ...loaded.gatewayEnvAppliedKeys,
+  ]);
 }
 
 export async function loadCliDotEnvForEarlyDiagnostic(

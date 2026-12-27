@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { requireValidConfig, requireValidConfigForWrite } from "./config-validation.js";
 import * as fixture from "./test-runtime-config-helpers.js";
 
@@ -86,4 +87,18 @@ it.each([
   expect(runtime.error.mock.calls.map(([line]) => line)).toEqual(
     expect.arrayContaining([`Fix: ${cli} doctor --fix`, `Inspect: ${cli} config validate`]),
   );
+});
+
+it("keeps default in Windows recovery commands for a case-insensitive file profile", async () => {
+  reads.readConfigFileSnapshot.mockResolvedValue({
+    ...fixture.baseConfigSnapshot,
+    sourceConfig: { env: { vars: { openclaw_profile: "work" } } },
+    valid: false,
+    issues: [{ path: "gateway.mode", message: "Invalid input" }],
+  });
+  await withEnvAsync({ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+    withMockedWindowsPlatform(() => requireValidConfig(runtime)),
+  );
+  expect(runtime.error).toHaveBeenCalledWith("Fix: openclaw --profile default doctor --fix");
+  expect(runtime.error).toHaveBeenCalledWith("Inspect: openclaw --profile default config validate");
 });

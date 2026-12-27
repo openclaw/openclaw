@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
 import { loadCliDotEnv } from "./dotenv.js";
 import { shouldLoadCliDotEnv } from "./run-main-policy.js";
 
@@ -37,6 +38,23 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
 
     expect(process.env.OPENCLAW_GATEWAY_PASSWORD).toBe("from-fallback");
   });
+
+  it.each(["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR"])(
+    "keeps the inherited profile's dotenv %s when formatting a repair",
+    (key) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      const custom = path.join(root, "custom");
+      writeHomeFile(".openclaw-work/.env", `${key}=${custom}\n`);
+      loadCliDotEnv();
+      expect(process.env[key]).toBe(custom);
+      expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+      vi.stubEnv(key, undefined);
+      expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe(
+        "openclaw --profile work doctor --fix",
+      );
+    },
+  );
 
   it("still loads dotenv for the state .env file", () => {
     writeHomeFile(".openclaw/.env", "OPENCLAW_GATEWAY_PASSWORD=from-state\n");

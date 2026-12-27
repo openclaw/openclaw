@@ -1,4 +1,4 @@
-import { collectConfigRuntimeEnvVars } from "../config/config-env-values.js";
+import { collectConfigRuntimeEnvVars, pickConfigEnvValues } from "../config/config-env-values.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { findJsonRootSuffix } from "../config/io.recovery.js";
 import { formatConfigRecoveryCommand } from "../config/recovery-command.js";
@@ -10,7 +10,9 @@ export function formatSnapshotRecoveryCommand(
   snapshot: ConfigFileSnapshot,
   command: string,
 ): string {
-  const fileProfile = collectConfigRuntimeEnvVars(snapshot.sourceConfig).OPENCLAW_PROFILE;
+  const fileProfile = pickConfigEnvValues(collectConfigRuntimeEnvVars(snapshot.sourceConfig), [
+    "OPENCLAW_PROFILE",
+  ]).OPENCLAW_PROFILE;
   return formatConfigRecoveryCommand(command, process.env, fileProfile);
 }
 
