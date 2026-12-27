@@ -71,7 +71,11 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import {
+  createOperationalRunInstanceRef,
+  readAdmittedRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import {
@@ -832,6 +836,107 @@ function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
+
+test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
+  const sessionKey = "agent:main:telegram:group:-100001:topic:42";
+  const runId = "parent-followup";
+  const scope = { agentId: "main", sessionKey };
+  const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };
+  const entry = {
+    sessionId: "parent-followup",
+    lifecycleRevision: "original",
+    permissionMode: "full" as const,
+    chatType: "group" as const,
+    delivery: normalizeSessionDeliveryState({ context: route }),
+    updatedAt: Date.now(),
+  };
+  await replaceSessionEntry(scope, entry);
+  const exec = createExecTool({
+    config,
+    ...fullGatewayExec,
+    ...scope,
+    runId,
+    scopeKey: sessionKey,
+    notifyOnExit: true,
+    allowBackground: true,
+    messageProvider: route.channel,
+    currentChannelId: route.to,
+    currentThreadTs: route.threadId,
+    accountId: route.accountId,
+  });
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    },
+    { trackOwner: true },
+  );
+  const release = (name: string) => path.join(state.workspaceDir, "report-" + name);
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      async () => {
+        for (const [name, reportOnExit] of [
+          ["requested", true],
+          ["internal", false],
+          ["changed", true],
+        ] as const) {
+          const result = await exec.execute(name, {
+            command: nodeCommand(waitForRelease(release(name))),
+            background: true,
+            reportOnExit,
+            awaitResults: false,
+            pty: false,
+            elevated: false,
+          });
+          runningSession(result.details);
+        }
+      },
+    );
+  } finally {
+    releaseAgentRunContext(runId, claim);
+  }
+  const routeFinal = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const routeProgress = vi
+    .spyOn(replyRoutes, "routeReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  for (const name of ["requested", "internal", "changed"]) {
+    if (name === "changed") {
+      await replaceSessionEntry(scope, {
+        ...entry,
+        delivery: normalizeSessionDeliveryState({ context: { ...route, threadId: "43" } }),
+      });
+    }
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      const text = name + " answer";
+      return {
+        payloads: [{ text: "interim", isCommentary: true }, { text }],
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+      };
+    });
+    await fs.writeFile(release(name), "release");
+    const outcome = await completion(signal);
+    expect(outcome.delivered, name).toBe(name === "requested");
+    if (name === "changed") {
+      expect(outcome.deliveryError).toContain("original conversation");
+    }
+  }
+  expect(routeProgress).not.toHaveBeenCalled();
+  expect(routeFinal).toHaveBeenCalledOnce();
+  const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
+  expect(call).toMatchObject(route);
+  expect(JSON.stringify(call.plan)).toContain("requested answer");
+  expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
+});
 
 test.for(["launch", "later wait"])(
   "Stop leaves a background service running without waking its %s request",

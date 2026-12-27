@@ -143,7 +143,6 @@ export type RunCliAgentParams = Pick<
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
   execCompletion?: true;
-  privateExecReply?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {
     phase: EmbeddedAgentExecutionPhase;

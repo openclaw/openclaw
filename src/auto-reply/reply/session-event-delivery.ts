@@ -9,6 +9,7 @@ import {
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -89,6 +90,7 @@ export function createSessionEventReplyDelivery(params: {
       const route = params.route() ?? target?.deliveryContext;
       return params.options.deliver === false ||
         target?.deliver === false ||
+        params.options.execDelivery !== undefined ||
         !route?.channel ||
         route.channel === INTERNAL_MESSAGE_CHANNEL
         ? undefined
@@ -99,7 +101,7 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
-      const route = state.channelRoute;
+      let route = state.channelRoute;
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -109,9 +111,31 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
+      const saved = params.options.execDelivery;
+      if (saved?.reportRoute !== undefined) {
+        const target = params.target();
+        route = params.route() ?? target?.deliveryContext;
+        if (
+          !terminalAnswer ||
+          isHostNoticePayload(payload) ||
+          !target ||
+          params.sourceReplyDelivered()
+        ) {
+          return;
+        }
+        if (
+          !resolveExecExitDelivery(params.options, target, route).report ||
+          !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
+        ) {
+          state.deliveryError =
+            "Background command update withheld because the original conversation or its delivery policy changed.";
+          return;
+        }
+      }
       if (!route) {
         if (
           terminalAnswer &&
+          !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
           metadata?.localTranscriptDeliveryConfirmed === true &&

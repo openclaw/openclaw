@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -98,6 +99,7 @@ export function prepareExecExitNotification(
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
   runtimePolicySessionKey?: string,
+  reportOnExit = false,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -117,6 +119,7 @@ export function prepareExecExitNotification(
   const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority,
+    reportOnExit,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
@@ -135,6 +138,12 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      session.execDelivery = captureExecExitDelivery(
+        target,
+        session.notifyDeliveryContext,
+        reportOnExit,
+        hiddenSubagent || session.mcpTask === true || targetKey !== session.sessionKey,
+      );
     },
     (error: unknown) => {
       if (!hiddenSubagent) {
@@ -247,6 +256,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
+              deliver: session.execDelivery ? false : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
@@ -513,6 +523,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
         mcpTask: owed.originFacts?.mcpTask,
+        execDelivery: owed.originFacts?.execDelivery,
         execResultStored: stored,
         contextKey: owed.id,
         sourceTurnId: owed.id,
@@ -623,6 +634,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
+          execDelivery: session.execDelivery,
           mcpTask: session.mcpTask,
         },
       };

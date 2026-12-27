@@ -1660,9 +1660,7 @@ async function prepareCliRunContextWithinReadFence(
     params.assertCurrent?.();
     // Private completions carry their own instructions; automatic-delivery guidance contradicts them.
     const effectiveReplyGuidance =
-      includeTurnContext &&
-      (!(params.privateCompletion || params.privateExecReply) ||
-        messageToolOwnsVisibleReply(params))
+      includeTurnContext && (!params.privateCompletion || messageToolOwnsVisibleReply(params))
         ? buildCliVisibleReplyGuidance(params, {
             messageToolAvailable,
             requireExplicitMessageTarget,

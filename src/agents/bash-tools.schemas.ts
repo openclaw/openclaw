@@ -38,6 +38,12 @@ export const execSchema = Type.Object({
         "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
+  reportOnExit: Type.Optional(
+    Type.Boolean({
+      description:
+        "Set true when the user is waiting for your final update after this command exits in the background. Omit or set false for internal checks.",
+    }),
+  ),
   background: Type.Optional(
     Type.Boolean({
       description:
@@ -137,10 +143,13 @@ function buildExecSchemas(defaults?: ExecSchemaDefaults) {
     }),
   });
   return offersSecretProxyOptOut(defaults)
-    ? { standard: complete, completion: Type.Omit(complete, ["yieldMs", "background"]) }
+    ? {
+        standard: complete,
+        completion: Type.Omit(complete, ["yieldMs", "background", "reportOnExit"]),
+      }
     : {
         standard: Type.Omit(complete, ["secretProxy"]),
-        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background"]),
+        completion: Type.Omit(complete, ["secretProxy", "yieldMs", "background", "reportOnExit"]),
       };
 }
 

@@ -67,12 +67,10 @@ import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import {
-  isDeliverableMessageChannel,
-  normalizeMessageChannel,
-} from "../../utils/message-channel.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
+import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -259,6 +257,7 @@ export function enqueueSessionEventForHost(
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
   let answerOwed = false;
+  let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -575,6 +574,17 @@ export function enqueueSessionEventForHost(
         delivery.answerConfirmed ??
         (sourceReplyDelivery === "delivered" ||
           sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      if (
+        (reportFinished || delivery.deliveryError !== undefined) &&
+        options.execDelivery?.reportRoute !== undefined &&
+        status === "completed" &&
+        !answered &&
+        sourceReplyDelivery !== "pending"
+      ) {
+        delivery.deliveryError ??=
+          "Background command update was not confirmed in the original conversation.";
+        log.warn(delivery.deliveryError, { occurrenceId });
+      }
       const unconfirmed =
         status === "completed" &&
         !answered &&
@@ -837,21 +847,7 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
-    const scheduledOrigin = readSessionEventTargetScheduledOrigin(target);
-    const privateExecReply =
-      options.source === "exec" &&
-      target.privateParentCompletion &&
-      target.deliver === false &&
-      options.deliver !== false &&
-      !options.mcpTask &&
-      !options.scheduledAutomation &&
-      !scheduledOrigin &&
-      !isCronSessionKey(sessionKey) &&
-      route?.channel &&
-      route.to?.trim() &&
-      isDeliverableMessageChannel(route.channel)
-        ? true
-        : undefined;
+    const exec = resolveExecExitDelivery(options, target, route);
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -941,8 +937,9 @@ export function enqueueSessionEventForHost(
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
-          scheduledOrigin,
-          privateExecReply,
+          scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          privateParentCompletion: exec.parent ? true : undefined,
+          reportOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {
@@ -997,7 +994,10 @@ export function enqueueSessionEventForHost(
             }
           },
           execRequestOwners: input.execRequestOwners,
-          deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          deliver:
+            options.deliver === false || exec.restricted || (exec.marked && !exec.report)
+              ? false
+              : undefined,
           restartRequester:
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
@@ -1053,15 +1053,7 @@ export function enqueueSessionEventForHost(
               !deliveryEvidence.meta?.continuationPending
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
-              if (
-                privateExecReply &&
-                sourceReplyDelivery === "missing" &&
-                deliveryEvidence.meta?.terminalReply?.disposition === "visible"
-              ) {
-                delivery.deliveryError =
-                  "Background command reply kept private. No final message to the originating chat was confirmed.";
-                log.warn(delivery.deliveryError, { runId });
-              }
+              reportFinished = options.execDelivery?.reportRoute !== undefined;
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

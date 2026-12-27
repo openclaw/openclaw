@@ -23,6 +23,7 @@ export type DurableProcessRecord = Pick<
   | "startedByTaskRunId"
   | "cleanupMs"
   | "maxOutputChars"
+  | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
   | "cancellationRequested"

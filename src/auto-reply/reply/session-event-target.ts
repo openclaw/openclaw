@@ -38,6 +38,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import {
@@ -79,7 +80,14 @@ import {
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import {
+  resolveSessionDispatchKind,
+  isCronSessionKey,
+  isDashboardSessionKey,
+  isSubagentSessionKey,
+} from "../../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
@@ -100,6 +108,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
+import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
 type InteractionSender = {
   bindingPluginId?: string;
@@ -186,6 +195,30 @@ function hasCurrentInteractionRequester(context: BuiltChannelInboundEventContext
   return Boolean(readVerifiedChannelRequester(context)) && !readChannelOperatorRefusal(context);
 }
 
+export function allowsExecReport(
+  cfg: ReturnType<typeof getSessionEventRuntimeConfig>,
+  sessionKey: string,
+  entry: SessionEntry | undefined,
+) {
+  return (
+    entry &&
+    !entry.incognito &&
+    entry.archivedAt === undefined &&
+    !isCronSessionKey(sessionKey) &&
+    !isSubagentSessionKey(sessionKey) &&
+    !isDashboardSessionKey(sessionKey) &&
+    resolveSessionDispatchKind(sessionKey, entry) === "agent" &&
+    resolveSendPolicy({ cfg, entry, sessionKey, chatType: entry.chatType }) === "allow" &&
+    resolveSourceReplyDeliveryMode({
+      cfg,
+      ctx: {
+        ChatType: resolveEffectiveReplyRoute({ ctx: { InternalTurnSource: "event" }, entry })
+          .chatType,
+      },
+    }) === "automatic"
+  );
+}
+
 export async function captureSessionEventTargetForHost(
   requestedAgentId: string,
   requestedSessionKey: string,
@@ -201,6 +234,7 @@ export async function captureSessionEventTargetForHost(
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
     interaction?: SessionEventInteraction;
+    reportOnExit?: boolean;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -365,21 +399,35 @@ export async function captureSessionEventTargetForHost(
           liveAuthority: requesterAuthority,
         }
       : undefined;
+    const privateParent =
+      deliver === false &&
+      !subagent &&
+      !scheduledCaller &&
+      callerAgentMatches &&
+      caller.sessionEventDelivery !== false &&
+      callerRun?.agentId === agentId &&
+      callerRun.privateParentCompletion &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
+    const reportAllowed =
+      (privateParent || options.reportOnExit) && allowsExecReport(cfg, sessionKey, entry);
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
       storePath,
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
-      privateParentCompletion:
-        deliver === false &&
-        !subagent &&
-        callerAgentMatches &&
-        callerRun?.agentId === agentId &&
-        callerRun.privateParentCompletion &&
-        resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey
+      execReportDisabled:
+        options.reportOnExit &&
+        (!reportAllowed ||
+          scheduledCaller ||
+          callerRun?.replyOwnedByPeerSession ||
+          (caller &&
+            (!callerAgentMatches ||
+              resolveSessionEventKey(agentId, caller.sessionKey) !== sessionKey)) ||
+          (callerRun?.projectSessionMessages === false && !callerRun.privateParentCompletion))
           ? true
           : undefined,
+      privateParentCompletion: privateParent && reportAllowed ? true : undefined,
       assertCurrent: options.assertCurrent,
       requiredQueuedStartScope: options.requiredQueuedStartScope,
       sessionId: entry?.sessionId ?? "",
@@ -989,6 +1037,8 @@ export function renewSessionEventTargetForHost(
     settings: narrowSessionEventSettings(original.settings, admitted.settings),
     toolsAllow: intersectSessionEventToolsAllow(original.toolsAllow, admitted.toolsAllow),
     deliver: admitted.deliver === false ? false : original.deliver,
+    privateParentCompletion:
+      admitted.deliver === false ? undefined : original.privateParentCompletion,
   };
   targetScopes.set(renewed, {
     ...targetScopes.get(original),

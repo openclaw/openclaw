@@ -192,7 +192,7 @@ describe("ordinary session event execution", () => {
   );
 
   it.for(["embedded", "cli"] as const)(
-    "explains how to deliver an owed update on a private %s exec wake",
+    "requests a final update without lifting privacy for the next command on a marked %s exec wake",
     async (runtime) => {
       const followupRun = createFollowupRun({
         sessionKey: "agent:main:main",
@@ -201,7 +201,8 @@ describe("ordinary session event execution", () => {
         internalEventExecution: {
           ...createEventExecution(),
           deliver: false,
-          privateExecReply: true,
+          privateParentCompletion: true,
+          reportOnExit: true,
         },
       });
       if (runtime === "cli") {
@@ -216,12 +217,9 @@ describe("ordinary session event execution", () => {
         expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
       );
       const turn = runner.mock.calls[0]?.[0];
-      expect(turn?.prompt).toContain("Your final reply stays private");
-      expect(turn?.prompt).toContain("message(action=send");
+      expect(turn?.prompt).toContain("The user is waiting for this command");
+      expect(turn?.prompt).not.toContain("message(action=send");
       expect(turn?.prompt).toContain("reply NO_REPLY only");
-      if (runtime === "cli") {
-        expect(state.runCliAgentMock.mock.calls[0]?.[0].privateExecReply).toBe(true);
-      }
     },
   );
 
@@ -298,7 +296,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
-      expect(prompt).not.toContain("Your final reply stays private");
+      expect(prompt).not.toContain("The user is waiting for this command");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");

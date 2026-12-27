@@ -29,7 +29,6 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
-  isCompletionReportInputProvenance,
   isCronExecutionInputProvenance,
   isSubagentCoordinationInputProvenance,
 } from "../../sessions/input-provenance.js";
@@ -147,6 +146,10 @@ export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
   const assertRequesterCurrent = captureAgentTurnRequesterAuthority(params);
+  const parentHandoff =
+    params.inputProvenance?.kind === "inter_session" &&
+    (params.inputProvenance.sourceTool === "subagent_announce" ||
+      params.inputProvenance.sourceTool === "subagent_settle");
   const privateConversationWork =
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
@@ -339,10 +342,7 @@ export async function prepareAgentRunDispatch(
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
-        privateParentCompletion:
-          params.privateCompletion && isCompletionReportInputProvenance(params.inputProvenance)
-            ? true
-            : undefined,
+        privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
@@ -465,9 +465,7 @@ export async function prepareAgentRunDispatch(
       params.client?.internal?.syntheticClient === true &&
       !modelSelection.configuredAcpTarget &&
       params.subagentCompletions?.length &&
-      params.inputProvenance?.kind === "inter_session" &&
-      (params.inputProvenance.sourceTool === "subagent_announce" ||
-        params.inputProvenance.sourceTool === "subagent_settle")
+      parentHandoff
         ? 3
         : 1;
     for (let attempt = 1; ; attempt += 1) {

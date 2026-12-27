@@ -5,10 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import {
-  createOperationalRunInstanceRef,
-  readRunExecutionGrant,
-} from "../../agents/admitted-run-context.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
@@ -31,7 +28,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { restartHandlers } from "../../gateway/server-methods/restart.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { createGatewayHookDispatcher } from "../../gateway/server/hooks.js";
-import { registerAgentRunContext, clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as restartCoordinator from "../../infra/restart-coordinator.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -238,7 +234,6 @@ it.for([
   "remapped-default",
   "failed-adoption",
   "tool-only-delivery",
-  "private-parent",
   "cli-watchdog-guarded",
 ] as const)(
   "bounds a production background completion by current and retained permissions: %s",
@@ -274,8 +269,7 @@ it.for([
         await setMode(change === "upgrade" ? "read-only" : "full");
       }
       const remapped = change.startsWith("remapped-");
-      const privateParent = change === "private-parent";
-      const toolOnly = change === "tool-only-delivery" || privateParent;
+      const toolOnly = change === "tool-only-delivery";
       const unrelatedConfig = change.startsWith("unrelated-");
       const producerMode = toolOnly
         ? "full"
@@ -285,26 +279,14 @@ it.for([
             ? "guarded"
             : undefined;
       const capture = () => captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-      const parentRun = "private-parent-completion";
-      if (privateParent) {
-        registerAgentRunContext(parentRun, {
-          ...scope,
-          sessionEventDelivery: false,
-          privateParentCompletion: true,
-        });
-        onTestFinished(() => clearAgentRunContext(parentRun));
-      }
       const target =
         remapped || toolOnly
           ? await withGatewayToolCallerIdentity(
               {
                 agentId: "main",
-                sessionKey: privateParent ? scope.sessionKey : "agent:main:background-origin",
-                operationalRunInstance: privateParent
-                  ? createOperationalRunInstanceRef(parentRun)
-                  : undefined,
+                sessionKey: "agent:main:background-origin",
                 sessionEventSettings: { permissionMode: producerMode },
-                ...(toolOnly && !privateParent ? { sessionEventDelivery: false as const } : {}),
+                ...(toolOnly ? { sessionEventDelivery: false as const } : {}),
                 sessionEventToolsAllow: ["read", "write"],
                 receiptAuthority: () => true,
               },
@@ -328,9 +310,6 @@ it.for([
           let restoreDatabase: (() => void) | undefined;
           try {
             observedMode = readRunExecutionGrant(params)?.permissionMode;
-            if (toolOnly) {
-              expect(tools.some((tool) => tool.name === "message")).toBe(false);
-            }
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -421,11 +400,7 @@ it.for([
                 retainedWriteRejected = true;
               }
             }
-            const text = "Completion observed";
-            return {
-              payloads: [{ text }],
-              meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
-            };
+            return { payloads: [{ text: "Completion observed" }], meta: { durationMs: 1 } };
           } finally {
             restoreDatabase?.();
             close();
@@ -509,16 +484,6 @@ it.for([
             delivered: false,
           });
           expect(route).not.toHaveBeenCalled();
-          const turn = runEmbeddedAgentMock.mock.calls[0]?.[0];
-          expect(turn?.prompt.includes("Your final reply stays private")).toBe(privateParent);
-          expect(turn?.prompt.includes("message(action=send")).toBe(privateParent);
-          expect(turn?.sourceReplyDeliveryMode).toBe("automatic");
-          expect(outcome.deliveryAttempted).toBe(false);
-          if (privateParent) {
-            expect(outcome.deliveryError).toContain("kept private");
-          } else {
-            expect(outcome.deliveryError).toBeUndefined();
-          }
         }
       } finally {
         route?.mockRestore();

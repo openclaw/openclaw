@@ -64,6 +64,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
+import { captureExecExitDelivery, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -849,6 +850,75 @@ describe("session event target custody", () => {
     },
   );
 
+  it("keeps private ancestry across recovered exits but never inherits the report request", async ({
+    state: { env },
+    onTestFinished,
+  }) => {
+    const resumed = await captureTarget("main", sessionKey, { env });
+    const runId = "private-chain";
+    registerAgentRunContext(runId, {
+      ...eventScope,
+      privateParentCompletion: true,
+      sessionEventDelivery: false,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const capture = (disabled = false) =>
+      withGatewayToolCallerIdentity(
+        {
+          ...eventScope,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+          sessionEventDelivery: disabled ? false : undefined,
+          receiptAuthority: () => true,
+        },
+        () => captureTarget("main", sessionKey, { env, reportOnExit: true }),
+      );
+    const parent = await capture();
+    const marked = captureExecExitDelivery(parent, route, true, false);
+    const options = {
+      ...eventScope,
+      source: "exec" as const,
+      execResultStored: true,
+      execDelivery: marked,
+    };
+    expect(resolveExecExitDelivery(options, resumed, route)).toMatchObject({
+      parent: true,
+      report: true,
+      restricted: true,
+    });
+    expect(
+      resolveExecExitDelivery({ ...options, execResultStored: false }, parent, route).report,
+    ).toBe(true);
+    for (const change of [
+      { execResultStored: undefined },
+      { deliver: false },
+      { mcpTask: true },
+    ] as const) {
+      expect(resolveExecExitDelivery({ ...options, ...change }, parent, route).report).toBe(false);
+    }
+    for (const execDelivery of [captureExecExitDelivery(parent, route, false, false), undefined]) {
+      expect(resolveExecExitDelivery({ ...options, execDelivery }, parent, route).report).toBe(
+        false,
+      );
+    }
+    expect(resolveExecExitDelivery(options, resumed, undefined).report).toBe(false);
+    expect(resolveExecExitDelivery(options, resumed, { ...route, accountId: "other" }).report).toBe(
+      false,
+    );
+    const disabled = await capture(true);
+    expect(captureExecExitDelivery(disabled, route, true, false)).toEqual({
+      visibility: "private",
+    });
+    const mixed = combineSessionEventTargetsForHost([parent, disabled]);
+    expect(resolveExecExitDelivery(options, mixed, route).report).toBe(false);
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} } },
+      messages: { visibleReplies: "message_tool" },
+    });
+    expect(captureExecExitDelivery(await capture(), route, true, false)).toEqual({
+      visibility: "private",
+    });
+  });
+
   it.for(["subagent", "acp", "dashboard"])(
     "keeps a spawned %s worker's exec wake internal even when it has children",
     async (kind, { state: { env }, onTestFinished }) => {
@@ -860,7 +930,8 @@ describe("session event target custody", () => {
           updatedAt: 1,
           spawnDepth: 1,
           spawnedBy: sessionKey,
-          subagentRole: "leaf",
+          ...(kind === "acp" ? {} : { subagentRole: "leaf" as const }),
+          delivery: normalizeSessionDeliveryState({ context: route }),
         },
       );
       registerAgentRunContext(kind, {
@@ -877,8 +948,9 @@ describe("session event target custody", () => {
           operationalRunInstance: createOperationalRunInstanceRef(kind),
           receiptAuthority: () => true,
         },
-        () => captureTarget("main", childKey, { env }),
+        () => captureTarget("main", childKey, { env, reportOnExit: true }),
       );
+      expect(target.execReportDisabled).toBe(true);
       expect(target.deliver).toBe(false);
       expect(target.privateParentCompletion).toBeUndefined();
     },

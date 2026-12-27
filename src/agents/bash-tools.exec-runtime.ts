@@ -236,6 +236,7 @@ export async function runExecProcess({
   agentId?: string;
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
+  reportOnExit?: boolean;
   timeoutSec: number | null;
   deadlineSource?: "default" | "explicit";
   processContinuationAvailable?: boolean;
@@ -355,6 +356,7 @@ export async function runExecProcess({
     opts.subagentSession === true,
     opts.sessionsYieldAvailable === true,
     opts.runtimePolicySessionKey,
+    opts.reportOnExit,
   );
   if (notificationTarget) {
     await notificationTarget;

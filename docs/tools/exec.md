@@ -79,6 +79,12 @@ GitHub token is not refreshed while it runs. Everywhere else, including sandboxe
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
 
+<ParamField path="reportOnExit" type="boolean" default="false">
+For a background result the user is waiting for, set this on each command that needs a follow-up.
+When the command wakes the parent, its final answer can go to the original conversation even after a private worker handoff.
+The command output stays internal. A changed or missing destination leaves the answer unsent.
+</ParamField>
+
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
 Time limit in seconds. `0` turns it off for this call.
 
