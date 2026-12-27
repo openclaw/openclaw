@@ -356,6 +356,7 @@ exports[`config tier coverage > keeps the curated common leaf set reviewable 1`]
   "tools.media.audio.enabled",
   "tools.media.audio.headers.*",
   "tools.media.audio.language",
+  "tools.media.audio.native",
   "tools.media.audio.preferredModel",
   "tools.media.audio.prompt",
   "tools.media.audio.request.auth.headerName",

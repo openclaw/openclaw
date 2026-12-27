@@ -455,6 +455,7 @@ export async function buildTelegramInboundContextPayload(
       ? {
           ...(entry.mediaPath ? { path: entry.mediaPath, url: entry.mediaPath } : {}),
           ...resolveReplyChainMediaType(entry),
+          replyTarget: entry.messageId !== undefined && entry.messageId === replyTarget?.id,
         }
       : undefined;
   const seenReplyMediaPaths = new Set<string>();
@@ -472,7 +473,7 @@ export async function buildTelegramInboundContextPayload(
         })
       : visibleReplyTarget
         ? replyMedia.length > 0
-          ? replyMedia.map((media) => toInboundMedia(media))
+          ? replyMedia.map((media) => Object.assign(toInboundMedia(media), { replyTarget: true }))
           : visibleReplyTarget.mediaType
             ? [{ kind: visibleReplyTarget.mediaType }]
             : []

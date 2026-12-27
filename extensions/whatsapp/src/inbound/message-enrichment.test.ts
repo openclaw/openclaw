@@ -113,4 +113,30 @@ describe("enrichWhatsAppInboundMessage document media kind", () => {
       server.close();
     }
   }, 30_000);
+
+  it("marks a voice note the message replies to as quoted", async () => {
+    downloadMediaMessage.mockImplementation(() => Readable.from([Buffer.from("OggS")]));
+    const enriched = await enrichWhatsAppInboundMessage({
+      msg: {
+        key: { id: "reply-1", remoteJid: "15550001111@s.whatsapp.net", fromMe: false },
+        message: {
+          extendedTextMessage: {
+            text: "how does this sound?",
+            contextInfo: {
+              stanzaId: "voice-1",
+              participant: "15550002222@s.whatsapp.net",
+              quotedMessage: { audioMessage: { mimetype: "audio/ogg; codecs=opus", ptt: true } },
+            },
+          },
+        },
+      } as WAMessage,
+      sock: { updateMediaMessage: vi.fn(), logger: {} } as never,
+    });
+    expect(enriched).toMatchObject({
+      body: "how does this sound?",
+      mediaKind: "audio",
+      mediaQuoted: true,
+    });
+    expect(enriched?.mediaPath).toBeTruthy();
+  });
 });

@@ -598,4 +598,146 @@ describe("prepareChatSendUserTurn audio", () => {
     await expect(prepared.readInput()).resolves.toMatchObject({ text: "raw message" });
     expect(transcribeAudioAttachments).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { native: "all" as const, kept: true },
+    { native: undefined, kept: false },
+  ])("keeps the transcript of a native upload with native=$native", async ({ native, kept }) => {
+    const ref = {
+      ...voiceRef("voice.mp3"),
+      mimeType: "audio/mpeg",
+      nativeAudio: true as const,
+      audioUpload: true as const,
+    };
+    mockTranscript("see you at eight");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native, echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: [ref],
+        mediaPathOffloads: [
+          {
+            path: ref.path,
+            url: ref.mediaRef,
+            contentType: ref.mimeType,
+            nativeAudio: true,
+            audioUpload: true,
+          },
+        ],
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.text?.includes("see you at eight") ?? false).toBe(kept);
+    expect(input?.media?.[0]).toMatchObject({ nativeAudio: true, audioUpload: true });
+    expect(input?.media?.[0]?.transcribed === true).toBe(kept);
+  });
+
+  it("marks only the native upload that was transcribed", async () => {
+    const refs = ["first.mp3", "second.mp3"].map((id, sourceIndex) =>
+      Object.assign(voiceRef(id), {
+        sourceIndex,
+        mimeType: "audio/mpeg",
+        nativeAudio: true as const,
+        audioUpload: true as const,
+      }),
+    );
+    mockTranscript("only the first");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+          nativeAudio: true as const,
+          audioUpload: true as const,
+        })),
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
+  });
+
+  it("keeps failed native upload selection for text fallback", async () => {
+    const refs = ["first.mp3", "second.mp3"].map((id, sourceIndex) =>
+      Object.assign(voiceRef(id), {
+        sourceIndex,
+        mimeType: "audio/mpeg",
+        nativeAudio: true as const,
+        audioUpload: true as const,
+      }),
+    );
+    transcribeAudioAttachments.mockImplementationOnce(async ({ ctx }) => {
+      ctx.MediaUnderstandingDecisions = [
+        { capability: "audio", outcome: "failed", attachments: [] },
+      ];
+      return undefined;
+    });
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+          nativeAudio: true as const,
+          audioUpload: true as const,
+        })),
+      },
+    });
+    const input = await prepared.readInput();
+    expect(input?.media?.map((fact) => fact.audioSelectionComplete)).toEqual([true, true]);
+    expect(input?.media?.some((fact) => fact.transcribed)).toBe(false);
+  });
+
+  it("retains a failed upload selection without inventing a transcript", async () => {
+    const refs = [Object.assign(voiceRef("first.ogg"), { sourceIndex: 0, mimeType: "audio/ogg" })];
+    const decision = { capability: "audio", outcome: "failed", attachments: [] };
+    transcribeAudioAttachments.mockImplementationOnce(async ({ ctx }) => {
+      ctx.MediaUnderstandingDecisions = [decision];
+      return undefined;
+    });
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+        })),
+      },
+    });
+    await prepared.readInput();
+    expect(prepared.ctx.MediaUnderstandingDecisions).toEqual([decision]);
+    expect(prepared.ctx.Transcript).toBeUndefined();
+    expect(prepared.ctx.media?.[0]?.transcribed).not.toBe(true);
+  });
+
+  it("does not leave an app upload to be transcribed a second time", async () => {
+    const refs = ["first.ogg", "second.ogg"].map((id, sourceIndex) =>
+      Object.assign(voiceRef(id), { sourceIndex, mimeType: "audio/ogg" }),
+    );
+    mockTranscript("only the first");
+    const prepared = prepareVoice({
+      text: "typed",
+      cfg: { tools: { media: { audio: { native: "all", echoTranscript: true } } } },
+      attachments: {
+        offloadedRefs: refs,
+        mediaPathOffloads: refs.map((ref) => ({
+          path: ref.path,
+          url: ref.mediaRef,
+          contentType: ref.mimeType,
+        })),
+      },
+    });
+    await prepared.readInput();
+    expect(prepared.ctx.media?.map((fact) => fact.transcribed === true)).toEqual([true, false]);
+    expect(prepared.ctx.MediaUnderstandingTranscriptText).toContain("only the first");
+  });
 });

@@ -5,6 +5,7 @@ import {
   attachRuntimePromptMediaFacts,
   readPersistedMediaFacts,
   readRuntimePromptMediaFacts,
+  resolveMediaFactKind,
   type MediaFact,
 } from "../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
@@ -33,7 +34,17 @@ type UploadContext = {
   assertCurrent: () => void;
 };
 
-export async function transcribeAudioUploads(uploads: readonly MediaFact[], scope: UploadContext) {
+export async function transcribeAudioUploads(
+  requested: readonly MediaFact[],
+  scope: UploadContext,
+) {
+  // Reply preparation already applied the transcription settings to converted and channel recordings.
+  const uploads = requested.filter(
+    (file) => !file.transcribed && !file.audioTurnOnly && !file.audioSelectionComplete,
+  );
+  if (uploads.length === 0) {
+    return undefined;
+  }
   const { config: cfg, signal, assertCurrent } = scope;
   const audio = cfg?.tools?.media?.audio;
   if (!cfg || audio?.enabled === false || (scope.modelSelectionLocked && !audio)) {
@@ -136,4 +147,34 @@ export async function withAudioUploadPrompt<T extends { prompt: string; media?: 
     prompt: [turn.prompt, ...files].filter(Boolean).join("\n"),
     media: turn.media?.map(asOrdinaryAudioUpload),
   };
+}
+
+/** Gives the current message its converted recordings for this run; the saved message keeps the upload. */
+export function overlayTurnRecordings(
+  messages: AgentMessage[],
+  turn: { idempotencyKey?: string; media?: readonly MediaFact[] },
+): AgentMessage[] {
+  const isAudio = (fact: MediaFact) => resolveMediaFactKind(fact) === "audio";
+  const recordings = turn.media?.filter(isAudio) ?? [];
+  if (!turn.idempotencyKey || !recordings.some((fact) => fact.audioTurnOnly)) {
+    return messages;
+  }
+  const index = messages.findLastIndex(
+    (message) =>
+      message.role === "user" && Reflect.get(message, "idempotencyKey") === turn.idempotencyKey,
+  );
+  const message = messages[index];
+  const saved =
+    message && (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message));
+  if (!message || !saved || saved.filter(isAudio).length !== recordings.length) {
+    return messages;
+  }
+  let next = 0;
+  const media = saved.map((fact) => {
+    const recording = isAudio(fact) ? recordings[next++] : undefined;
+    return recording?.audioTurnOnly && !fact.nativeAudio ? recording : fact;
+  });
+  const result = messages.slice();
+  result[index] = attachRuntimePromptMediaFacts({ ...message }, media);
+  return result;
 }

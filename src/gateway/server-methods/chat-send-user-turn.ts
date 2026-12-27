@@ -13,6 +13,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
 import {
+  asOrdinaryAudioUpload,
   isRecordedAudioFact,
   readPersistedMediaFacts,
   resolveMediaFactKind,
@@ -90,17 +91,23 @@ async function prepareChatUiAudio(params: {
       }
     }
   }
-  const echoOrdinary =
-    echo && sources.some((fact) => !fact.nativeAudio && resolveMediaFactKind(fact) === "audio");
+  const keepUploadTranscript = audio?.native === "all";
+  const needsTranscript = (fact: MediaFact) =>
+    resolveMediaFactKind(fact) === "audio" &&
+    (!fact.nativeAudio || (keepUploadTranscript && fact.audioUpload === true));
+  const echoOrdinary = echo && sources.some(needsTranscript);
   if (!captionTargets.size && !echoOrdinary) {
     return undefined;
   }
   params.assertCurrent();
+  const transcriptCtx: MsgContext = keepUploadTranscript
+    ? { ...params.ctx, media: sources.map(asOrdinaryAudioUpload) }
+    : params.ctx;
   const transcript = await audioPreflightLoader
     .load()
     .then(async (preflight) => {
       const request = {
-        ctx: params.ctx,
+        ctx: transcriptCtx,
         ...(params.cfg
           ? {
               agentDir: resolveAgentDir(params.cfg, params.agentId),
@@ -168,8 +175,42 @@ async function prepareChatUiAudio(params: {
     })
     .catch(() => undefined);
   params.assertCurrent();
+  // Even an empty preflight can finish attachment selection. Do not retry it in the reply.
+  if (keepUploadTranscript && echoOrdinary && transcriptCtx.MediaUnderstandingDecisions) {
+    params.ctx.MediaUnderstandingDecisions = transcriptCtx.MediaUnderstandingDecisions;
+    if (
+      transcriptCtx.MediaUnderstandingDecisions.some((decision) => decision.capability === "audio")
+    ) {
+      for (const fact of [...params.media, ...sources]) {
+        if (fact.audioUpload && fact.nativeAudio) {
+          fact.audioSelectionComplete = true;
+        }
+      }
+    }
+  }
   if (!echoOrdinary || !transcript) {
     return undefined;
+  }
+  if (keepUploadTranscript) {
+    const transcribedPaths = new Set(
+      (transcriptCtx.media ?? []).flatMap((fact) =>
+        fact.transcribed && fact.path ? [fact.path] : [],
+      ),
+    );
+    for (const [index, entry] of params.entries.entries()) {
+      const fact = params.media[index];
+      if (fact?.audioUpload && transcribedPaths.has(entry.path)) {
+        fact.transcribed = true;
+      }
+    }
+    // Reply preparation reads these results, so it does not transcribe the recordings again.
+    const { media: _media, ...transcribedCtx } = transcriptCtx;
+    Object.assign(params.ctx, transcribedCtx);
+    for (const fact of sources) {
+      if (fact.path && transcribedPaths.has(fact.path)) {
+        fact.transcribed = true;
+      }
+    }
   }
   params.ctx.Transcript = transcript;
   return echoFormat.replace("{transcript}", () => transcript);

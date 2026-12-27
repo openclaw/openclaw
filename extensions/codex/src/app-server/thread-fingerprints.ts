@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   resolveCodexThreadFingerprintConfig,
@@ -56,6 +57,11 @@ function fingerprintUserMcpServersAuthorizationHeader(value: unknown): string {
 
 export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
+}
+
+export function fingerprintNativeAudioPolicy(config: OpenClawConfig | undefined): string {
+  const audio = config?.tools?.media?.audio;
+  return JSON.stringify([audio?.native ?? "off", audio?.scope ?? null]);
 }
 
 export function fingerprintCodexThreadConfig(

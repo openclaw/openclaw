@@ -16,6 +16,7 @@ export type PersistedUserTurnMediaInput = Pick<
   | "audioCaption"
   | "nativeAudio"
   | "audioUpload"
+  | "audioTurnOnly"
   | "contentType"
   | "durationMs"
   | "fileName"
@@ -68,7 +69,9 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   mentions?: readonly HumanMention[];
   humanAddressed?: true;
   suggestedBy?: { id: string; name?: string };
-  media?: readonly PersistedUserTurnMediaInput[] | null;
+  media?:
+    | readonly (PersistedUserTurnMediaInput & Pick<MediaFactInput, "audioSelectionComplete">)[]
+    | null;
   mediaImageLayout?: {
     slots: readonly {
       kind: "inline" | "offloaded";

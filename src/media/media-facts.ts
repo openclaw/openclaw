@@ -27,10 +27,14 @@ export type MediaFact = {
   height?: number;
   nativeAudio?: true;
   audioUpload?: true;
+  audioTurnOnly?: true;
+  /** Upload preflight selected the batch already, even if this file has no text. */
+  audioSelectionComplete?: true;
   audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
   source?: "quote";
+  replyTarget?: boolean;
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -242,6 +246,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.height ? { height: fact.height } : {}),
       ...(fact.nativeAudio ? { nativeAudio: true } : {}),
       ...(fact.audioUpload ? { audioUpload: true } : {}),
+      ...(fact.audioTurnOnly ? { audioTurnOnly: true } : {}),
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
@@ -380,10 +385,13 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(height ? { height } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
+    ...(input.audioSelectionComplete === true ? { audioSelectionComplete: true as const } : {}),
+    ...(input.audioTurnOnly === true ? { audioTurnOnly: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
+    ...(typeof input.replyTarget === "boolean" ? { replyTarget: input.replyTarget } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(input.staged === true ? { staged: true } : {}),
     ...(input.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
@@ -396,7 +404,13 @@ export function isRecordedAudioFact(fact: MediaFact): boolean {
 
 export function asOrdinaryAudioUpload(fact: MediaFact): MediaFact {
   return fact.audioUpload
-    ? { ...fact, nativeAudio: undefined, audioUpload: undefined, audioCaption: undefined }
+    ? {
+        ...fact,
+        nativeAudio: undefined,
+        audioUpload: undefined,
+        audioTurnOnly: undefined,
+        audioCaption: undefined,
+      }
     : fact;
 }
 

@@ -590,6 +590,8 @@ type PromptMediaOptions = {
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
+  /** Idempotency key of the message this run answers. */
+  currentTurnKey?: string;
 };
 
 export function buildPromptImageFailureNotice(count: number): string {
@@ -609,16 +611,34 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
+/** Without a matching key, only the latest user message counts as the message this run answers. */
+function findOpenTurnStart(messages: readonly AgentMessage[], currentTurnKey?: string): number {
+  const current = currentTurnKey
+    ? messages.findLastIndex(
+        (message) =>
+          message.role === "user" && Reflect.get(message, "idempotencyKey") === currentTurnKey,
+      )
+    : -1;
+  return current >= 0 ? current : messages.findLastIndex(isMediaUserMessage);
+}
+
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
   budget: { remaining: number },
   current: boolean,
+  inOpenTurn: boolean,
 ): Promise<ModelInputContent> {
+  if (fact.audioTurnOnly && !inOpenTurn) {
+    return { type: "text", text: audioUploadText(fact) ?? "" };
+  }
   if (!options.supportsNativeAudio) {
     const upload = audioUploadText(fact);
     if (upload) {
       return { type: "text", text: upload };
+    }
+    if (fact.audioUpload && fact.transcribed) {
+      return { type: "text", text: "" };
     }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
@@ -667,7 +687,7 @@ export async function materializeCurrentInputAudio(
   options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
 ) {
   const budget = { remaining: MAX_AUDIO_BYTES };
-  const clips: { mimeType: string; data: string }[] = [];
+  const clips: { mimeType: string; data: string; turnOnly?: true }[] = [];
   for (const fact of media) {
     if (!fact.nativeAudio) {
       continue;
@@ -677,9 +697,14 @@ export async function materializeCurrentInputAudio(
       { ...options, model: {}, supportsNativeAudio: true },
       budget,
       true,
+      true,
     );
     if (block.type === "audio") {
-      clips.push({ mimeType: block.mimeType, data: block.data });
+      clips.push({
+        mimeType: block.mimeType,
+        data: block.data,
+        ...(fact.audioTurnOnly ? { turnOnly: true as const } : {}),
+      });
     }
   }
   if (!clips.length) {
@@ -729,6 +754,7 @@ async function materializePromptMediaMessages(
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
   const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
+  const openTurnStart = findOpenTurnStart(messages, options.currentTurnKey);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -806,7 +832,13 @@ async function materializePromptMediaMessages(
           const fact = resolvedMedia[i];
           if (fact?.nativeAudio) {
             recordings.push(
-              await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+              await materializeAudioFact(
+                fact,
+                options,
+                audioBudget,
+                index === activeUserIndex,
+                index >= openTurnStart,
+              ),
             );
           }
         }

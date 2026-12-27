@@ -108,8 +108,15 @@ export function bindHarnessMedia(params: {
       prepareInputAudio = async () => {
         assertCurrent();
         const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");
-        const media = await resolveInputAttachmentMedia();
+        const recorded = await resolveInputAttachmentMedia();
         assertCurrent();
+        // Reply preparation can attach more recordings than the saved message lists.
+        const recordings = (facts: typeof recorded | undefined) =>
+          facts?.filter((fact) => fact.nativeAudio).length ?? 0;
+        const media = [attempt.inputAttachmentMedia, attempt.media].reduce<typeof recorded>(
+          (best, facts) => (facts && recordings(facts) > recordings(best) ? facts : best),
+          recorded,
+        );
         const clips = await prepareHarnessInputAudio({
           ...contextMedia,
           media,

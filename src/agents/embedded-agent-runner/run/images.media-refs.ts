@@ -69,7 +69,8 @@ export function audioUploadText(
   fact: MediaFact,
   transcripts?: ReadonlyMap<string, string>,
 ): string | undefined {
-  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  const ref =
+    fact.nativeAudio && fact.audioUpload && !fact.transcribed && resolveMediaFactLocalRef(fact);
   if (!ref || ref.type !== "media-uri") {
     return undefined;
   }

@@ -57,7 +57,10 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
 } from "./shared-client.js";
 import { createClientHarness } from "./test-support.js";
-import { fingerprintEnvironmentSelection } from "./thread-fingerprints.js";
+import {
+  fingerprintEnvironmentSelection,
+  fingerprintNativeAudioPolicy,
+} from "./thread-fingerprints.js";
 import { registerManagedFeaturePinTests } from "./thread-lifecycle-managed-feature-pins.test-support.js";
 import {
   createUnobservedThreadClient,
@@ -2684,6 +2687,24 @@ describe("Codex app-server thread lifecycle bindings", () => {
     expect(startParams?.modelProvider).toBe("lmstudio");
     expect(binding.threadId).toBe("thread-new");
     expect(binding.modelProvider).toBe("lmstudio");
+  });
+
+  it.each([
+    { name: "keeps", native: "all" as const, threadId: "thread-existing" },
+    { name: "replaces", native: "off" as const, threadId: "thread-new" },
+  ])("$name a thread holding recordings when native audio is $native", async (testCase) => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createParams(sessionFile, workspaceDir);
+    const audio = (native: "all" | "off") => ({ tools: { media: { audio: { native } } } });
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "thread-existing",
+      cwd: workspaceDir,
+      nativeAudioPolicyFingerprint: fingerprintNativeAudioPolicy(audio("all")),
+    });
+    params.config = { ...params.config, ...audio(testCase.native) };
+    const { client } = await createBoundThreadHarness("thread-new");
+    const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
+    expect(binding.threadId).toBe(testCase.threadId);
   });
 
   it("keeps the bound local provider when the bound model id contains a slash", async () => {
