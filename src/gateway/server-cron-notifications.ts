@@ -597,6 +597,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
             conversation: { sessionKey: conversationKey },
+            displayOnly: params.displayOnly,
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,

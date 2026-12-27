@@ -5,7 +5,9 @@ import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
+import * as messageRuntime from "../channels/message/runtime.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import * as deliveryInfo from "../config/sessions/delivery-info.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readCronRunHistoryPageForTests } from "../cron/run-history.test-support.js";
@@ -13,6 +15,10 @@ import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { cronStoreKey } from "../cron/store/key.js";
 import * as fetchGuard from "../infra/net/fetch-guard.js";
+import {
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "../infra/outbound/deliver-types.js";
 import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import {
@@ -58,6 +64,21 @@ async function readProjectedMessages(sessionKey: string) {
     ...(generation ? { storePath: generation.storePath } : {}),
   });
   return projectChatDisplayMessages(entries.map((entry) => entry.message));
+}
+
+async function expectOnlyNextQuestion() {
+  const owner = expectDefined(
+    await sessionNotice.captureSessionGeneration({
+      config: getRuntimeConfigSnapshot()!,
+      agentId: "main",
+      sessionKey: SESSION,
+    }),
+    "owner session",
+  );
+  const next = await SessionManager.openAsync(owner);
+  const question = makeUserMessage("What is on the calendar?", Date.now());
+  await next.appendMessageAsync(question);
+  expect(next.buildSessionContext().messages).toEqual([question]);
 }
 
 async function shownNoticeRoles(
@@ -257,6 +278,7 @@ it.each([
   { route: "webhook", failedPost: true },
   { route: "unavailable", failedPost: false },
   { route: "unavailable", failedPost: true },
+  { route: "last", failedPost: false },
   { route: "disabled", failedPost: false },
   { route: "disabled with Gateway", failedPost: false },
   { route: "below threshold", failedPost: false },
@@ -293,7 +315,7 @@ it.each([
     });
     const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
     const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
-      if (params.mode === "webhook") {
+      if (params.mode === "webhook" || route === "last") {
         return sendGatewayCronFailureAlert({ ...params, deps: {}, resolveCronAgent, logger });
       }
       await params.onDeliverySettled({ delivered: false, status: "not-delivered" });
@@ -324,6 +346,7 @@ it.each([
       channel: { after: 1, channel: "whatsapp", to: "owner" },
       webhook: { after: 1, mode: "webhook", to: webhookUrl },
       unavailable: { after: 1, channel: "whatsapp", to: "owner" },
+      last: { after: 1, channel: "last" },
       disabled: false,
       "disabled with Gateway": false,
       "below threshold": { after: 2 },
@@ -376,6 +399,19 @@ it.each([
         expect(context.cron.getJob(job.id)?.state.lastError).toBe(error);
       };
       const suppressed = belowThreshold || failureAlert[route] === false;
+      if (route === "last") {
+        expect(send).toHaveBeenCalledOnce();
+        await expect(send.mock.results[0]?.value).resolves.toBeUndefined();
+        await waitForGatewayRootWorkIdle({});
+        expect(enqueue).not.toHaveBeenCalled();
+        expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "delivered",
+        );
+        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+        checkHistory();
+        await expectOnlyNextQuestion();
+        return;
+      }
       if (suppressed) {
         await waitForGatewayRootWorkIdle({});
         expect(getActiveGatewayRootWorkCount()).toBe(0);
@@ -399,18 +435,7 @@ it.each([
         expect(handoff).not.toHaveBeenCalled();
         expect(peekSystemEvents(SESSION)).toEqual([]);
         checkHistory();
-        const owner = expectDefined(
-          await sessionNotice.captureSessionGeneration({
-            config: getRuntimeConfigSnapshot()!,
-            agentId: "main",
-            sessionKey: SESSION,
-          }),
-          "owner session",
-        );
-        const next = await SessionManager.openAsync(owner);
-        const question = makeUserMessage("What is on the calendar?", Date.now());
-        await next.appendMessageAsync(question);
-        expect(next.buildSessionContext().messages).toEqual([question]);
+        await expectOnlyNextQuestion();
         return;
       }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
@@ -479,7 +504,7 @@ it.each([
   },
 );
 
-it.each(["rejected", "uncertain"] as const)(
+it.each(["rejected", "uncertain", "not dispatched", "partial", "retained"] as const)(
   "settles owner renewal notices when the first post is %s",
   async (first) => {
     const detail = {
@@ -501,13 +526,41 @@ it.each(["rejected", "uncertain"] as const)(
     });
     await context.cron.update(job.id, { failureAlert: { after: 1 } });
     enqueue.mockImplementation(resolver.enqueueSessionEvent);
-    using post = vi
-      .spyOn(sessionNotice, "postSessionNotice")
-      .mockResolvedValueOnce(
-        first === "rejected"
-          ? { status: "skipped", reason: "session-changed" }
-          : { status: "failed", stage: "delivery", error: "lost response" },
+    using post = vi.spyOn(sessionNotice, "postSessionNotice");
+    using route = vi.spyOn(deliveryInfo, "extractDeliveryInfo");
+    using batch = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+    if (first === "rejected") {
+      post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
+    } else {
+      route.mockResolvedValue({
+        deliveryContext: { channel: "telegram", to: "123" },
+        threadId: undefined,
+      });
+      const refusal = new PlatformMessageNotDispatchedError("not dispatched", {
+        cause: new Error("channel not ready"),
+      });
+      const held = new OutboundDeliveryError("queued", { cause: refusal });
+      held.queueCustody = "held";
+      batch.mockResolvedValue(
+        first === "partial"
+          ? {
+              status: "partial_failed",
+              error: refusal,
+              sentBeforeError: true,
+              results: [],
+              receipt: { platformMessageIds: ["sent"], parts: [], sentAt: 0 },
+            }
+          : {
+              status: "failed",
+              error:
+                first === "retained"
+                  ? held
+                  : first === "uncertain"
+                    ? new Error("lost response")
+                    : refusal,
+            },
       );
+    }
     const run = async () => {
       expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
     };
@@ -515,7 +568,9 @@ it.each(["rejected", "uncertain"] as const)(
     await run();
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
     await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: false });
-    if (first === "uncertain") {
+    expect(batch).toHaveBeenCalledTimes(first === "rejected" ? 0 : 1);
+    route.mockRestore();
+    if (first === "uncertain" || first === "partial" || first === "retained") {
       await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({
         deliveryUnknown: true,
       });

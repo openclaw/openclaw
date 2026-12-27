@@ -3,6 +3,10 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  isDeliveryRecoveryOwnedRetry,
+  isRetryableDeliveryNotSentError,
+} from "../infra/delivery-recovery.shared.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
@@ -95,6 +99,7 @@ export async function postSessionNotice(
     config: OpenClawConfig;
     pluginId: string;
     pluginOwner?: { assertCurrent?: () => void };
+    onRetryableNoSend?: () => void;
     onlyTo?: { channel?: string; to?: string; accountId?: string; threadId?: string | number };
   },
 ): Promise<PostSessionNoticeResult> {
@@ -168,7 +173,8 @@ export async function postSessionNotice(
   if (delivery) {
     assertCurrent();
     try {
-      const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
+      const { sendDurableMessageBatchCore, durableMessageBatchMayHaveReachedRecipient } =
+        await import("../channels/message/runtime.js");
       const send = await sendDurableMessageBatchCore(
         {
           cfg: config,
@@ -193,6 +199,14 @@ export async function postSessionNotice(
         chatRef(generation),
       );
       if (send.status === "failed" || send.status === "partial_failed") {
+        if (
+          params.onRetryableNoSend &&
+          !durableMessageBatchMayHaveReachedRecipient(send) &&
+          isRetryableDeliveryNotSentError(send.error) &&
+          !isDeliveryRecoveryOwnedRetry(send.error)
+        ) {
+          params.onRetryableNoSend();
+        }
         throw send.error;
       }
     } catch (error) {

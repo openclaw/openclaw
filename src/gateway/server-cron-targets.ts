@@ -993,8 +993,12 @@ export function createGatewayCronTargetResolver(
         }
         const { postSessionNotice } = await import("../sessions/session-notice.js");
         assertSessionEventTargetCurrent(expectedTarget);
+        let retryableNoSend = false;
         try {
           const result = await postSessionNotice({
+            onRetryableNoSend: () => {
+              retryableNoSend = true;
+            },
             config: getRuntimeConfig(),
             pluginId: "cron",
             generation: {
@@ -1023,7 +1027,7 @@ export function createGatewayCronTargetResolver(
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
           if (noticeMode === "owner-post") {
-            return { ...postFailed, deliveryUnknown: true as const };
+            return retryableNoSend ? postFailed : { ...postFailed, deliveryUnknown: true as const };
           }
         }
       }

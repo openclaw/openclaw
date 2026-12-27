@@ -214,6 +214,7 @@ async function transportFailureAlert(
       job: params.job,
       routing,
       payload: params.payload,
+      ...(params.noticeMode === "owner-post" ? { displayOnly: true as const } : {}),
       runAtMs: params.runAtMs,
       channel: params.route.channel,
       target: params.route.target,
