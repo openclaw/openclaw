@@ -79,22 +79,20 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   }
   const sandbox = params.shared?.sandbox;
   if (
+    params.create !== false &&
     sandbox &&
     (sandbox.backend === "docker" || sandbox.backend === "podman") &&
     !sandbox.docker.user?.trim()
   ) {
-    const workspace =
-      existing ?? (params.create === false ? undefined : await fs.lstat(params.workspaceDir));
-    if (workspace) {
-      const parent = await fs.stat(params.rootDir);
-      if (
-        sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
-        sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
-      ) {
-        throw new Error(
-          `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set sandbox.docker.user explicitly and give that account access to the workspace.`,
-        );
-      }
+    const workspace = existing ?? (await fs.lstat(params.workspaceDir));
+    const parent = await fs.stat(params.rootDir);
+    if (
+      sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
+      sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+    ) {
+      throw new Error(
+        `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set sandbox.docker.user explicitly and give that account access to the workspace.`,
+      );
     }
   }
   assertCurrent();

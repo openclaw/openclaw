@@ -436,6 +436,35 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           sessionRoot: state.workspaceDir,
         });
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        {
+          const defaults = cfg.agents!.defaults!;
+          const previous = defaults.sandbox!;
+          defaults.sandbox = { ...previous, mode: "all", scope: "shared", workspaceAccess: "ro" };
+          const shared = resolveSandboxWorkspaceLayoutPaths({
+            cfg: resolveSandboxConfigForAgent(cfg, "main"),
+            rawSessionKey: adminKey,
+            agentId: "main",
+            workspaceDir: state.workspaceDir,
+          });
+          await fs.mkdir(shared.sandboxWorkspaceDir, { recursive: true });
+          const stat = fs.stat.bind(fs);
+          using _owner = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+            const result = await stat(...args);
+            if (args[0] === shared.workspaceRoot && result && typeof result.uid === "number") {
+              Reflect.set(result, "uid", result.uid + 1);
+            }
+            return result;
+          });
+          try {
+            await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+            defaults.sandbox.workspaceAccess = "none";
+            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /would change the container user/u,
+            );
+          } finally {
+            defaults.sandbox = previous;
+          }
+        }
         await expectSandboxRequired(adminKey, "host-only.txt", [
           "list",
           "get",
