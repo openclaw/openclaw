@@ -18,6 +18,7 @@ import {
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -73,7 +74,7 @@ describe("gateway compaction hot reload", () => {
         summaryByModel.set(oldCompactionModel.modelId, "STALE_COMPACTION_SUMMARY");
         summaryByModel.set(newCompactionModel.modelId, newSummary);
 
-        const initialConfig = {
+        const initialConfig = withDefaultCatalogRefreshDisabled({
           agents: {
             defaults: {
               workspace: workspaceDir,
@@ -106,7 +107,7 @@ describe("gateway compaction hot reload", () => {
             },
           },
           gateway: { auth: { mode: "token", token } },
-        } satisfies OpenClawConfig;
+        } satisfies OpenClawConfig);
 
         gateway = await startGatewayWithClient({
           cfg: initialConfig,
