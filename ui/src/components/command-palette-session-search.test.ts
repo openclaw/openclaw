@@ -226,3 +226,61 @@ it("keeps the leading excerpt when the snippet does not contain the query", () =
     `${snippet.slice(0, 159)}…`,
   );
 });
+
+function messageDescription(snippet: string, search: string) {
+  const row: GatewaySessionRow = {
+    key: "agent:main:dashboard:distant",
+    kind: "direct",
+    sessionId: "current",
+    updatedAt: 2,
+  };
+  const items = buildCommandPaletteSessionItems({
+    visibleRows: [row],
+    visibleKeys: new Set([row.key]),
+    transcriptResult: {
+      results: [
+        {
+          sessionId: "current",
+          sessionKey: row.key,
+          messageId: "match",
+          role: "assistant",
+          score: 1,
+          snippet,
+          timestamp: 1,
+        },
+      ],
+      sessions: [{ ...row, sessionId: "current", updatedAt: 1 }],
+    },
+    search,
+  });
+  return items.find((item) => item.category === "messages")?.description ?? "";
+}
+
+it("finds an accent-folded match after the leading window", () => {
+  const snippet = `${"alpha ".repeat(30)}café opens at noon${" and closes late".repeat(6)}`;
+  const description = messageDescription(snippet, "cafe");
+  expect(description).toContain("café");
+  expect(description.length).toBeLessThanOrEqual(160);
+  expect(description.startsWith("…")).toBe(true);
+});
+
+it("finds a typo-recovered match after the leading window", () => {
+  const snippet = `${"alpha ".repeat(30)}Lisbon trip${" and follow-up notes".repeat(6)}`;
+  const description = messageDescription(snippet, "Lisobn");
+  expect(description).toContain("Lisbon");
+  expect(description.length).toBeLessThanOrEqual(160);
+});
+
+it("matches the whole word instead of a longer word containing the query", () => {
+  const snippet = `${"alpha ".repeat(30)}scar tissue${" filler words".repeat(5)} car seat${" tail".repeat(6)}`;
+  const description = messageDescription(snippet, "car");
+  expect(description).toContain("car seat");
+  expect(description).not.toContain("scar");
+  expect(description.length).toBeLessThanOrEqual(160);
+});
+
+it("keeps a match that already fits the leading excerpt", () => {
+  const identifier = "x".repeat(159);
+  const snippet = `${identifier}${" trailing context".repeat(4)}`;
+  expect(messageDescription(snippet, identifier)).toBe(`${identifier}…`);
+});

@@ -1,3 +1,4 @@
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
@@ -7,7 +8,6 @@ import {
 } from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
@@ -129,33 +129,42 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
-// Keep the matched word inside the excerpt instead of always cutting the tail
+function locateMessageMatch(text: string, query: string) {
+  const terms = normalizeMessage(query).split(" ").filter(Boolean);
+  if (!terms.length) {
+    return undefined;
+  }
+  for (const match of text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)) {
+    const word = normalizeMessage(match[0]);
+    if (word && terms.some((term) => matchesWord(word, term))) {
+      return { start: match.index, end: match.index + match[0].length };
+    }
+  }
+  return undefined;
+}
+
 function snippetExcerpt(snippet: string, query: string | undefined, maxChars: number): string {
   const text = snippet.replace(/\s+/gu, " ").trim();
   if (text.length <= maxChars) {
     return text;
   }
-  const folded = text.toLowerCase();
-  let hitAt = -1;
-  let hitLength = 0;
-  for (const term of (query ?? "").toLowerCase().split(/\s+/u)) {
-    if (!term) {
-      continue;
-    }
-    const at = folded.indexOf(term);
-    if (at >= 0 && (hitAt < 0 || at < hitAt)) {
-      hitAt = at;
-      hitLength = Math.min(term.length, text.length - at);
-    }
+  const leading = clampText(text, maxChars);
+  const hit = locateMessageMatch(text, query ?? "");
+  if (!hit) {
+    return leading;
   }
-  if (hitAt < 0) {
-    return clampText(text, maxChars);
+  const leadingVisible = text.length <= maxChars ? text.length : leading.length - 1;
+  if (hit.end <= leadingVisible) {
+    return leading;
   }
-  // Reserve one cell for each ellipsis so the excerpt never exceeds maxChars
   const visible = Math.max(0, maxChars - 2);
+  const hitLength = hit.end - hit.start;
   const lead = hitLength < visible ? Math.floor((visible - hitLength) / 3) : 0;
-  const start = Math.max(0, hitAt - lead);
-  const end = Math.min(text.length, start + visible);
+  const start = Math.max(0, hit.start - lead);
+  let end = Math.min(text.length, start + visible);
+  if (start === 0 && end < text.length) {
+    end = Math.min(text.length, maxChars - 1);
+  }
   return `${start > 0 ? "…" : ""}${sliceUtf16Safe(text, start, end)}${end < text.length ? "…" : ""}`;
 }
 
