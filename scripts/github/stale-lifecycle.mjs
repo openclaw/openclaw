@@ -504,12 +504,15 @@ function reviewInInterval(snapshot, status, reviewed, applied) {
   );
 }
 
-function contributorReturn(snapshot, marker, applied, removed = Infinity) {
+function contributorReturn(snapshot, marker, status, applied, removed = Infinity) {
   const confirming = marker.state === "needs-changes" && marker.at > applied;
-  const history = confirming ? marker.reviews : [];
-  const latestWait = confirming
-    ? marker.prior || history.find((review) => review.ready)?.at
-    : marker.at;
+  const outgoing = typedOutgoing(snapshot, marker, status, applied, removed);
+  const history = confirming || outgoing ? marker.reviews : [];
+  const latestWait = outgoing
+    ? marker.prior
+    : confirming
+      ? history.find((review) => review.ready)?.at
+      : marker.at;
   const after = Math.max(applied, latestWait ?? 0);
   const authorReturns = snapshot.timeline
     .filter(
@@ -522,6 +525,8 @@ function contributorReturn(snapshot, marker, applied, removed = Infinity) {
   );
   if (confirming) {
     handbacks.push(marker.at);
+  }
+  if (confirming || outgoing) {
     for (const review of history) {
       if (review.at <= after) {
         break;
@@ -544,7 +549,11 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   const pushes = witnesses.filter(({ source }) => source.startsWith("workflow-run:"));
   if (marker.head !== snapshot.pr.head.sha) {
     const witness = pushes.find(({ at }) => at > Math.max(applied, marker.at));
-    return matchesHandoff(marker, status) && witness ? { released: witness.at } : UNKNOWN_HANDOFF;
+    return matchesHandoff(marker, status) &&
+      reviewInInterval(snapshot, status, marker.at, applied) &&
+      witness
+      ? { released: witness.at }
+      : UNKNOWN_HANDOFF;
   }
   if (
     marker.state !== "needs-changes" ||
@@ -555,6 +564,9 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   }
   if (!marker.priorHeadAt) {
     return marker.previousHeadAt ? UNKNOWN_HANDOFF : null;
+  }
+  if (!reviewInInterval(snapshot, status, marker.priorHeadAt, applied)) {
+    return UNKNOWN_HANDOFF;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
   const witness = pushes.find(
@@ -622,7 +634,7 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
     marker.at <= removed &&
     reviewInInterval(snapshot, status, marker.at, applied);
   if (verified || assignedInInterval(snapshot, marker, status, applied, removed)) {
-    return { released: contributorReturn(snapshot, marker, applied, removed) };
+    return { released: contributorReturn(snapshot, marker, status, applied, removed) };
   }
   return UNKNOWN_HANDOFF;
 }
@@ -652,15 +664,15 @@ function labelHandoff(snapshot, witnesses) {
   if (!marker?.at) {
     return unknown;
   }
-  if (marker.ownership && marker.ownership !== "legacy" && marker.ownership !== status) {
-    return unknown;
-  }
-  const handoffAt = Math.max(since, marker.at);
+  const matching =
+    matchesHandoff(marker, status) && reviewInInterval(snapshot, status, marker.at, since);
+  const outgoing = typedOutgoing(snapshot, marker, status, since);
+  const handoffAt = Math.max(since, !matching && outgoing ? marker.prior : marker.at);
   const push = newHeadRelease(snapshot, marker, status, since, witnesses);
   if (push) {
     return push;
   }
-  if (marker.state === "needs-changes" && !assignedInInterval(snapshot, marker, status, since)) {
+  if (!matching && !assignedInInterval(snapshot, marker, status, since)) {
     return unknown;
   }
   const returned = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
@@ -672,18 +684,19 @@ function labelHandoff(snapshot, witnesses) {
     return unknown;
   }
   if (returned > handoffAt) {
-    return { released: Math.max(released, contributorReturn(snapshot, marker, since)) };
+    return { released: Math.max(released, contributorReturn(snapshot, marker, status, since)) };
   }
   if (marker.state === "needs-changes") {
     return marker.at > since
-      ? { released: Math.max(released, contributorReturn(snapshot, marker, since)) }
+      ? { released: Math.max(released, contributorReturn(snapshot, marker, status, since)) }
       : unknown;
   }
   if (snapshot.changeRequestedAt > handoffAt) {
     return { released: Math.max(released, snapshot.changeRequestedAt) };
   }
-  if (!matchesHandoff(marker, status)) {
-    return unknown;
+  if (!matching) {
+    const handback = outgoing ? contributorReturn(snapshot, marker, status, since) : Infinity;
+    return Number.isFinite(handback) ? { released: Math.max(released, handback) } : unknown;
   }
   return {
     since: currentHeadWait(snapshot, marker, since, status),

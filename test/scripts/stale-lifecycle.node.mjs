@@ -1098,6 +1098,20 @@ describe("Barnacle maintainer handoffs", () => {
     });
   }
 
+  it("keeps a mismatched active status unknown despite author or writer returns", async () => {
+    const h = harness(requestedChanges(RECENT, READY));
+    const author = "status: ⏳ waiting on author";
+    h.state.pr.labels = [DECISION, author];
+    h.state.timeline[0].label.name = DECISION;
+    h.state.timeline.push(statusEvent(author, RECENT));
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+    h.state.pr.labels.pop();
+    h.state.timeline.pop();
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+  });
+
   it("keeps the first author label return before a later status and proof cleanup", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const returned = "2026-10-02T00:00:00Z";
@@ -1128,6 +1142,17 @@ describe("Barnacle maintainer handoffs", () => {
       }
       assert.equal((await scan(due - 1)).reason, "warning-grace");
       assert.equal((await scan(due)).action, "close");
+      const original = marker.body;
+      marker.body = original
+        .replace("verdict:needs-changes", "verdict:needs-human")
+        .replace("state:needs-changes", "state:blocked")
+        .replace(
+          `handoff_reviewed_at=${firstProof} -->`,
+          `handoff_reviewed_at=${firstProof} hold=review_failed findings=0 -->`,
+        );
+      assert.equal((await scan(due - 1)).reason, "warning-grace");
+      assert.equal((await scan(due)).action, "close");
+      marker.body = original;
     }
     assert.deepEqual(h.writes, []);
   });
@@ -1299,6 +1324,12 @@ describe("Barnacle maintainer handoffs", () => {
     run.pull_requests = [{ number: 12 }];
     assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
     run.pull_requests = [];
+    h.state.timeline.push(
+      statusEvent(DECISION, "2026-09-02T00:00:00Z", "unlabeled"),
+      statusEvent(DECISION, "2026-09-03T00:00:00Z"),
+    );
+    assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
+    h.state.timeline.splice(-2);
     h.state.pr.labels = ["stale"];
     h.state.timeline.push(statusEvent(DECISION, new Date(NOW).toISOString(), "unlabeled"));
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
@@ -1319,6 +1350,12 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
     review.body = oldReview + afterPush(first);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    h.state.timeline.push(
+      statusEvent(DECISION, "2026-09-02T00:00:00Z", "unlabeled"),
+      statusEvent(DECISION, "2026-09-03T00:00:00Z"),
+    );
+    assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
+    h.state.timeline.splice(-2);
     const cleanup = h.state.timeline.pop();
     h.state.pr.labels.push(DECISION);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
