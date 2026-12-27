@@ -21,7 +21,10 @@ export type WorkerReply =
   | { kind: "error"; code: WorkerErrorCode };
 
 export class OnnxWorkerError extends Error {
-  constructor(readonly code: WorkerErrorCode) {
+  constructor(
+    readonly code: WorkerErrorCode,
+    readonly accessCode?: "EACCES" | "EPERM",
+  ) {
     super(`ONNX worker: ${code}`);
   }
 }

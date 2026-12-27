@@ -116,21 +116,32 @@ process.on('message', async (request) => {
   };
 }
 
-it("reports a model directory error without publishing the host path", async () => {
-  const { config, workerUrl } = fixture();
-  const model = createLocalEmbeddings(workerUrl, config);
-  const failure = Object.assign(new Error(`mkdir ${config.modelDir}`), { code: "EACCES" });
-  const mock = vi.spyOn(artifacts, "downloadModel").mockRejectedValue(failure);
-  try {
-    const report = Promise.withResolvers<string>();
-    model.start(report.resolve);
-    expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
-    expect(model.status()).toBe("permission");
-  } finally {
-    mock.mockRestore();
-    await model.stop();
-  }
-});
+it.each(["mkdir", "open"])(
+  "reports %s denial without publishing the host path",
+  async (operation) => {
+    const { config, workerUrl } = fixture();
+    const model = createLocalEmbeddings(workerUrl, config);
+    const folder = path.join(config.modelDir, "hs-embed-1");
+    if (operation === "open") {
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "tokenizer.json"), "cached");
+    }
+    const failure = Object.assign(new Error(`${operation} ${folder}`), { code: "EACCES" });
+    const mock =
+      operation === "open"
+        ? vi.spyOn(fs.promises, "open").mockRejectedValueOnce(failure)
+        : vi.spyOn(artifacts, "downloadModel").mockRejectedValue(failure);
+    try {
+      const report = Promise.withResolvers<string>();
+      model.start(report.resolve);
+      expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
+      expect(model.status()).toBe("permission");
+    } finally {
+      mock.mockRestore();
+      await model.stop();
+    }
+  },
+);
 
 it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
   const { config, workerUrl, events } = fixture({ missingRuntime: status === "runtime" });

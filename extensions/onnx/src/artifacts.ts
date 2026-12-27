@@ -53,10 +53,10 @@ async function withModelFile<T>(
     if (error instanceof OnnxWorkerError) {
       throw error;
     }
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
     throw new OnnxWorkerError(
-      error instanceof Error && "code" in error && error.code === "too-large"
-        ? "model-integrity"
-        : "model-missing",
+      code === "too-large" ? "model-integrity" : "model-missing",
+      code === "EACCES" || code === "EPERM" ? code : undefined,
     );
   } finally {
     await handle?.close();

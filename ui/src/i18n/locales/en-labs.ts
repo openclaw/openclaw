@@ -30,7 +30,7 @@ const enLabs = {
       ready: "Model ready.",
       restart: "Restart OpenClaw, then return to Labs and turn on Local embeddings.",
       permission:
-        "Ask the computer’s administrator to give OpenClaw write access to the model folder, then try again.",
+        "Ask the computer’s administrator to give OpenClaw read and write access to the model folder, then try again.",
       damaged:
         "The saved model failed its check. Turn this off, move the model folder aside, then turn it back on.",
       failed:

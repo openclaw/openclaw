@@ -24,7 +24,7 @@ If ONNX is missing or disabled, install or enable it in **Plugins**. If an older
 
 If preparation fails, check disk space, access to Hugging Face and the [ONNX requirements](#setup). Turn the switch off and on again to retry.
 
-If OpenClaw cannot write to the model folder, ask the administrator to check that the account running OpenClaw can create and write to `~/.openclaw/models/onnx/hs-embed-1` or the configured model directory. Once access is restored, turn **Local embeddings** off and on again.
+If OpenClaw cannot access the model, ask the administrator to check that the account running OpenClaw can read the saved files and write to `~/.openclaw/models/onnx/hs-embed-1` or the configured model directory. Once access is restored, turn **Local embeddings** off and on again.
 
 If the saved model fails its check, turn off **Local embeddings**. Move the `hs-embed-1` folder out of `~/.openclaw/models/onnx/` on the computer running OpenClaw. If you changed the state directory or `modelDir`, use your ONNX model directory instead. Keep the old folder for inspection. Turn the switch back on to download and check a fresh copy.
 

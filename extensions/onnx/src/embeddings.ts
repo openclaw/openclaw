@@ -35,12 +35,14 @@ export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
       preparation = prepare(signal).catch((error: unknown) => {
         if (!signal.aborted) {
           const reason =
-            error instanceof Error &&
-            "code" in error &&
-            typeof error.code === "string" &&
-            (error instanceof OnnxWorkerError || Object.hasOwn(constants.errno, error.code))
-              ? error.code
-              : undefined;
+            error instanceof OnnxWorkerError
+              ? (error.accessCode ?? error.code)
+              : error instanceof Error &&
+                  "code" in error &&
+                  typeof error.code === "string" &&
+                  Object.hasOwn(constants.errno, error.code)
+                ? error.code
+                : undefined;
           if (reason === "EACCES" || reason === "EPERM" || reason === "EROFS") {
             state = "permission";
           } else if (reason === "model-integrity") {
