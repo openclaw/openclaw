@@ -535,8 +535,9 @@ describe("memory reindex state", () => {
     );
   });
 
-  it("marks identity dirty when configured sources add sessions", () => {
-    expect(identity({ configuredSources: ["memory", "sessions"] })).toMatchObject({
+  it("can add sessions to notes but cannot reuse notes for a sessions-only index", () => {
+    expect(identity({ configuredSources: ["memory", "sessions"] })).toEqual({ status: "valid" });
+    expect(identity({ configuredSources: ["sessions"] })).toMatchObject({
       status: "mismatched",
       code: "sources",
       owner: "configuration",

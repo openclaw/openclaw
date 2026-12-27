@@ -199,7 +199,6 @@ type MemoryIndexIdentityParams = {
   providerKeyKnown?: boolean;
   configuredSources: MemorySource[];
   configuredScopeHash: string;
-  rememberAcrossConversations?: boolean;
   chunkTokens: number;
   chunkOverlap: number;
   vectorReady: boolean;
@@ -274,11 +273,7 @@ function resolveConfigurationIndexIdentityState(
     }
     return configuredIndexMismatch("provider_settings", "index provider settings changed");
   }
-  const contentIdentity = resolveContentScopeIdentityState(
-    params,
-    meta,
-    params.rememberAcrossConversations || !params.configuredSources.includes("sessions"),
-  );
+  const contentIdentity = resolveContentScopeIdentityState(params, meta, "reuse-notes");
   if (contentIdentity.status !== "valid") {
     return contentIdentity.code === "scope" &&
       meta.scopeHash &&
@@ -332,12 +327,12 @@ export function canRepairIndexConfiguration(
 function resolveContentScopeIdentityState(
   params: Omit<MemoryIndexIdentityParams, "meta">,
   meta: MemoryIndexMeta,
-  allowSessionChange = false,
+  mode: "exact" | "reuse-notes" = "exact",
 ): MemoryIndexIdentityState {
   const saved = normalizeMetaSources(meta);
   const { configuredSources } = params;
   const reuseNotes =
-    allowSessionChange && saved.includes("memory") && configuredSources.includes("memory");
+    mode === "reuse-notes" && saved.includes("memory") && configuredSources.includes("memory");
   if (
     !reuseNotes &&
     (saved.length !== configuredSources.length ||
