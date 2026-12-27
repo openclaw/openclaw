@@ -51,62 +51,66 @@ export function visibleBoardSnapshot(snapshot: BoardSnapshot, plugins?: ControlU
   return visible;
 }
 
+export function widgetVisibilityPending(widget: BoardWidget, plugins?: ControlUiPluginCapability) {
+  return Boolean(
+    plugins?.registryStatus === "pending" &&
+    widget.pluginKind &&
+    !widget.frameUrl &&
+    !/^(session|browser):/u.test(widget.pluginKind) &&
+    plugins.isLoading(pluginIdForWidgetKind(widget.pluginKind)),
+  );
+}
+
 export function subscribeBoardCommands(
   provider: BoardProvider,
   plugins: ControlUiPluginCapability | undefined,
   captureSelection: () => () => boolean,
   handle: (event: BoardCommandEvent) => void,
 ) {
-  let pending: (() => void) | undefined;
-  let presentation: BoardCommandEvent | undefined;
-  const stop = provider.events.subscribe((event) => {
-    const command = event.command;
-    if (pending && command.kind === "set_chat_dock") {
-      presentation = event;
+  const queue: BoardCommandEvent[] = [];
+  let waiting: { current: () => boolean; stop: () => void } | undefined;
+
+  function clear() {
+    waiting?.stop();
+    waiting = undefined;
+    queue.length = 0;
+  }
+
+  function drain() {
+    if (waiting && !waiting.current()) {
+      clear();
       return;
     }
-    pending?.();
-    pending = undefined;
-    presentation = undefined;
-    if (plugins?.registryStatus === "pending" && !isNativeMobileHost()) {
-      const loading = () => {
+    while (queue.length) {
+      const { command } = queue[0]!;
+      if (plugins?.registryStatus === "pending" && !isNativeMobileHost()) {
         const widgets = visibleBoardSnapshot(provider.snapshot$.value, plugins).widgets.filter(
           (widget) => command.kind !== "focus_tab" || widget.tabId === command.tabId,
         );
-        return (
-          widgets.length > 0 &&
-          widgets.every(
-            ({ pluginKind, frameUrl }) =>
-              pluginKind &&
-              !frameUrl &&
-              !/^(session|browser):/u.test(pluginKind) &&
-              plugins.isLoading(pluginIdForWidgetKind(pluginKind)),
-          )
-        );
-      };
-      if (loading()) {
-        const current = captureSelection();
-        pending = plugins.subscribe(() => {
-          if (loading()) {
-            return;
-          }
-          pending?.();
-          pending = undefined;
-          if (current()) {
-            handle(event);
-            if (presentation) {
-              handle(presentation);
-            }
-          }
-          presentation = undefined;
-        });
-        return;
+        if (widgets.length && widgets.every((widget) => widgetVisibilityPending(widget, plugins))) {
+          waiting = {
+            current: captureSelection(),
+            stop: waiting?.stop ?? plugins.subscribe(drain),
+          };
+          return;
+        }
       }
+      handle(queue.shift()!);
     }
-    handle(event);
+    clear();
+  }
+
+  const stop = provider.events.subscribe((event) => {
+    if (waiting && !waiting.current()) {
+      clear();
+    }
+    queue.push(event);
+    if (!waiting) {
+      drain();
+    }
   });
   return () => {
     stop();
-    pending?.();
+    clear();
   };
 }

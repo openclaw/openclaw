@@ -1,6 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { Match, Show, Switch, createMemo, onSettled } from "solid-js";
-import "../components/assistant-panel-solid.tsx";
+import { AssistantPanel } from "../components/assistant-panel-solid.tsx";
 import type { BoardDocumentProps } from "../components/board/board-document.tsx";
 import { registerSessionNavigationEnglish } from "../i18n/locales/en-session-navigation.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
@@ -100,10 +100,10 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                       : null,
                   })}
                   <Show when={isNativeMobileHost()}>
-                    <openclaw-assistant-panel
-                      prop:pageRouteId="dashboard"
-                      prop:pageSessionKey={data().sessionKey}
-                      prop:pageAgentId={data().agentId ?? ""}
+                    <AssistantPanel
+                      pageRouteId="dashboard"
+                      pageSessionKey={data().sessionKey}
+                      pageAgentId={data().agentId ?? ""}
                     />
                   </Show>
                   <Show when={!connected() && props.snapshot.lastError === null}>

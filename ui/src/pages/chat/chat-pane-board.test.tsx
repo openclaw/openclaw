@@ -716,35 +716,87 @@ describe("chat pane board shell", () => {
     await expect(pane.confirmConversationReset()).resolves.toBe(true);
   });
 
+  function loadingBoard(nativeMobileOnly = true) {
+    const pane = createTestPane();
+    const provider = createMockBoardProvider(pane.sessionKey);
+    const { saved, app, otherTabs } = pinMobileBoard(pane, provider);
+    let ready = false;
+    let notify = () => {};
+    const plugins = pane.context.plugins;
+    const registrations = plugins.registrations;
+    Object.assign(plugins, {
+      registryStatus: "pending",
+      registrations: () => (ready && nativeMobileOnly ? registrations("widgets") : []),
+      isLoading: () => !ready,
+      subscribe(listener: () => void) {
+        notify = listener;
+        return () => {};
+      },
+    });
+    pane.boardProvider = provider;
+    getPaneTestRuntime(pane).refreshBoardSubscriptions();
+    pane.onFaceChange = vi.fn();
+    return {
+      pane,
+      provider,
+      saved,
+      app,
+      otherTabs,
+      register() {
+        ready = true;
+        notify();
+        pane.syncRetainedBoardSession(pane.resolveBoardView());
+      },
+    };
+  }
+
+  it.each([true, false])(
+    "waits for the first card's visibility before opening (mobile-only=%s)",
+    (mobileOnly) => {
+      const { pane, saved, app, register } = loadingBoard(mobileOnly);
+      const [tab] = saved.tabs.splice(0);
+      saved.widgets = [];
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+      saved.tabs.push(tab!);
+      saved.widgets = [{ ...app, sizeW: 6, presentation: undefined }];
+      pane.syncRetainedBoardSession(pane.resolveBoardView());
+      expect(pane.onFaceChange).not.toHaveBeenCalled();
+      register();
+      expect(slots(pane).includes("dashboard")).toBe(!mobileOnly);
+    },
+  );
+
+  it("expands the visible chart between pending focus requests for two mobile tabs", () => {
+    const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
+    saved.tabs.push(...otherTabs, {
+      tabId: "phone",
+      title: "Phone",
+      position: 2,
+      chatDock: "right",
+    });
+    saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }), {
+      ...app,
+      name: "phone",
+      tabId: "phone",
+    });
+    provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+    provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
+    provider.emitCommand({ kind: "focus_tab", tabId: "phone" });
+    register();
+    expect(pane.state.sidebarLayout.expanded).toBe(true);
+    expect(pane.resolveBoardView().activeTabId).toBe("research");
+  });
+
   it.each(["native-only", "another panel"])(
     "keeps pending focus from opening Dashboard for %s",
     (scenario) => {
-      const pane = createTestPane();
-      const provider = createMockBoardProvider(pane.sessionKey);
-      pinMobileBoard(pane, provider);
-      let ready = false;
-      let notify = () => {};
-      const plugins = pane.context.plugins;
-      const registrations = plugins.registrations;
-      Object.assign(plugins, {
-        registryStatus: "pending",
-        registrations: () => (ready && scenario === "native-only" ? registrations("widgets") : []),
-        isLoading: () => !ready,
-        subscribe(listener: () => void) {
-          notify = listener;
-          return () => {};
-        },
-      });
-      pane.boardProvider = provider;
-      getPaneTestRuntime(pane).refreshBoardSubscriptions();
-      pane.onFaceChange = vi.fn();
+      const { pane, provider, register } = loadingBoard(scenario === "native-only");
       provider.emitCommand({ kind: "focus_tab", tabId: "main" });
       provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
       if (scenario === "another panel") {
         pane.state.updateSidebarLayout(openSlot(pane.state.sidebarLayout, "workspace"));
       }
-      ready = true;
-      notify();
+      register();
       expect(pane.onFaceChange).not.toHaveBeenCalled();
     },
   );
