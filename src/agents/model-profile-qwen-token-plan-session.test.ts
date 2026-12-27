@@ -940,6 +940,14 @@ it.each([
 
 it.each([
   ["qwen", "qwen4-max", "high", highOnly, clearEffort],
+  ["qwen", "qwen4-max", "high", { thinkingFormat: "qwen", ...highAsOff }, clearEffort],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "high",
+    { thinkingFormat: "qwen-chat-template", ...highAsOff },
+    clearEffort,
+  ],
   ["qwen", "qwen4-max", "high", highOnly, { ...clearEffort, enable_thinking: true }],
   ["qwen", "qwen4-max", "high", highOnly, { enable_thinking: true, ...clearEffort }],
   ["qwen-token-plan", "qwen3.8-max", "high", {}, clearEffort],
@@ -965,7 +973,12 @@ it.each([
       assert(input && typeof input === "object");
       return { ...input };
     });
-    const key = providerId.startsWith("qwen") ? "enable_thinking" : "thinking";
+    const key =
+      "thinkingFormat" in compat && compat.thinkingFormat === "qwen-chat-template"
+        ? "chat_template_kwargs"
+        : providerId.startsWith("qwen")
+          ? "enable_thinking"
+          : "thinking";
     for (const linked of [true, false]) {
       let scalar: unknown = null;
       let switches = 0;

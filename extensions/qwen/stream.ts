@@ -97,7 +97,7 @@ function resolveQwenThinking(
     // an explicit switch when a proxy omits the disabled scalar.
     const disabled = inferredOff && configuredSwitch !== true;
     return format
-      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort }
+      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort, prepareCopiedClear }
       : {
           level: mapped ?? level,
           enabled: enabled && !disabled,
@@ -442,15 +442,20 @@ export function createQwenThinkingWrapper(
               thinking_budget !== undefined ||
               !selection.acceptsEdit?.(reasoning_effort)))
         ) {
+          // The replacement patch already set the explicit switch. Running
+          // it twice lets a switch setter overwrite the validated clear.
+          if (
+            selection.clearsEffort?.(reasoning_effort) &&
+            selection.prepareCopiedClear?.(payload, options)
+          ) {
+            return;
+          }
           restore();
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
       // Switch-only models must omit the scalar, even when a hook copied a null.
-      {
-        preserveCopiedClear:
-          selection.clearsEffort !== undefined || selection.prepareCopiedClear !== undefined,
-      },
+      { preserveCopiedClear: selection.prepareCopiedClear !== undefined },
     );
   };
 }
