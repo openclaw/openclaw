@@ -581,6 +581,7 @@ export function enqueueSessionEventForHost(
         !answered &&
         sourceReplyDelivery !== "pending"
       ) {
+        delivery.answerConfirmed = false;
         delivery.deliveryError ??=
           "Background command update was not confirmed in the original conversation.";
         log.warn(delivery.deliveryError, { occurrenceId });

@@ -88,9 +88,13 @@ export function createSessionEventReplyDelivery(params: {
     get channelRoute() {
       const target = params.target();
       const route = params.route() ?? target?.deliveryContext;
+      if (params.options.execDelivery) {
+        return target && params.options.execDelivery.visibility === "automatic"
+          ? resolveExecExitDelivery(params.options, target, route).destination
+          : undefined;
+      }
       return params.options.deliver === false ||
         target?.deliver === false ||
-        params.options.execDelivery !== undefined ||
         !route?.channel ||
         route.channel === INTERNAL_MESSAGE_CHANNEL
         ? undefined
@@ -101,7 +105,7 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
-      let route = state.channelRoute;
+      let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -114,7 +118,6 @@ export function createSessionEventReplyDelivery(params: {
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
-        route = params.route() ?? target?.deliveryContext;
         if (
           !terminalAnswer ||
           isHostNoticePayload(payload) ||
@@ -123,14 +126,21 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
+        route = resolveExecExitDelivery(
+          params.options,
+          target,
+          params.route() ?? target.deliveryContext,
+        ).destination;
         if (
-          !resolveExecExitDelivery(params.options, target, route).report ||
+          !route ||
           !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
           return;
         }
+      } else {
+        route = state.channelRoute;
       }
       if (!route) {
         if (

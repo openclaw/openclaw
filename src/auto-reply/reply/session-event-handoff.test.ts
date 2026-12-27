@@ -18,6 +18,7 @@ import {
   createCausedAbortError,
 } from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -57,6 +58,7 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -850,6 +852,32 @@ describe("session event target custody", () => {
     },
   );
 
+  it("withholds a marked result when the default account changes", async ({ state: { env } }) => {
+    const plugin = createChannelTestPluginBase({ id: "telegram" });
+    let account = "first";
+    using loaded = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
+      ...plugin,
+      config: { ...plugin.config, defaultAccountId: () => account },
+    });
+    const implicit = { ...route, accountId: undefined };
+    const target = {
+      ...(await captureTarget("main", sessionKey, { env, replyOnExit: true })),
+      deliveryContext: implicit,
+    };
+    const execDelivery = captureExecExitDelivery(target, implicit, true, false);
+    const options = {
+      ...eventScope,
+      source: "exec" as const,
+      execResultStored: true,
+      execDelivery,
+    };
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(true);
+    account = "second";
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+    loaded.mockReturnValue(undefined);
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+  });
+
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
     state: { env },
     onTestFinished,
@@ -1222,6 +1250,7 @@ describe("session event requester origin", () => {
     callerKey?: string;
     origin?: RequesterOrigin;
     runId?: string;
+    marked?: true;
     scheduled?: true;
     inherited?: RequesterOrigin;
     delivery?: DeliveryContext | null;
@@ -1275,6 +1304,7 @@ describe("session event requester origin", () => {
 
   const originCases: Array<[string, OriginOpts, RequesterOrigin | undefined]> = [
     ["visible exec wake keeps origin", { source: "exec" }, alice],
+    ["marked exec wake keeps origin", { source: "exec", marked: true }, alice],
     ["lazy plugin wake keeps origin", { source: "plugin", lazy: true }, alice],
     ["unattested caller keeps origin without eligibility", { unattested: true }, alice],
     [
@@ -1347,9 +1377,21 @@ describe("session event requester origin", () => {
         ? await withCaller(opts, () => enqueueEvent("Wake event", enqueueOpts))
         : enqueueEvent("Wake event", {
             ...enqueueOpts,
-            expectedTarget: await withCaller(opts, () =>
-              captureTarget("main", sessionKey, { env }),
-            ),
+            ...(await withCaller(opts, async () => {
+              const target = await captureTarget("main", sessionKey, {
+                env,
+                replyOnExit: opts.marked,
+              });
+              return {
+                expectedTarget: target,
+                ...(opts.marked
+                  ? {
+                      execResultStored: true,
+                      execDelivery: captureExecExitDelivery(target, route, true, false),
+                    }
+                  : {}),
+              };
+            })),
           });
       await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
         error: expect.stringContaining("Unexpected reply dispatch"),
