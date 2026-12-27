@@ -322,7 +322,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (
         abandoned ||
         (interrupted && entry.admission === "uncertain") ||
-        ((opening || waiter.deadline !== undefined) && isSentTimeout(error))
+        ((opening || (waiter.deadline && !entry.plainFallback)) && isSentTimeout(error))
       ) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
@@ -790,13 +790,13 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (owner && opening) {
       owner.shareUntil = performance.now() + Math.min(remaining, timeoutMs);
     }
-    const initialHistoryResponseWindow = !opening
-      ? true
-      : !Number.isFinite(remaining)
+    const fixed = initialHistory && Number.isFinite(remaining);
+    const initialHistoryResponseWindow = fixed
+      ? start !== undefined && { beforeHelloMs: remaining }
+      : opening
         ? "afterHello"
-        : start
-          ? { beforeHelloMs: remaining }
-          : false;
+        : true;
+    const notify = owner ? start || fixed || (opening && signal) : entry.plainFallback;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
         agentId?: string | null;
@@ -817,7 +817,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         timeoutMs,
         ...((opening || background) && signal ? { signal, retainSentResultOnAbort: true } : {}),
         ...(opening || background ? { background: true } : {}),
-        ...((opening && (start || signal)) || (!owner && entry.plainFallback) ? { onSent } : {}),
+        ...(notify ? { onSent } : {}),
         ...(initialHistory ? { initialHistoryResponseWindow } : {}),
       },
     );
