@@ -1220,6 +1220,9 @@ extension OpenClawChatViewModel {
             preBootstrapBranchState: preBootstrapBranchState)
 
         let request = context.historyRequest
+        #if os(iOS)
+        let openingRecoveryID = self.pendingTransportRecoveryID
+        #endif
         let openingPage = await self.syncActiveSessionSubscription(
             startingWith: context.session.key,
             requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
@@ -1245,7 +1248,9 @@ extension OpenClawChatViewModel {
             return
         }
         #if os(iOS)
-        _ = self.presentationModelCatalogRead(session: context.session)
+        if self.pendingTransportRecoveryID == openingRecoveryID {
+            _ = self.presentationModelCatalogRead(session: context.session)
+        }
         #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }

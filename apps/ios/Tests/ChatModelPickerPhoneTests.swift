@@ -26,6 +26,7 @@ struct ChatModelPickerPhoneTests {
 
     private struct OpeningTransport: OpenClawChatTransport {
         var catalog: CatalogReads?
+        var history: CatalogReads?
         var olderChat = false
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
@@ -33,6 +34,7 @@ struct ChatModelPickerPhoneTests {
         let publish = AsyncTestGate()
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            await self.history?.read()
             if self.olderChat {
                 let history = #"""
                 {"sessionKey":"agent:main:older","messages":[],"sessionInfo":{
@@ -128,6 +130,26 @@ struct ChatModelPickerPhoneTests {
         #expect(model.isWaitingForComposerModelName)
         catalog.finishSecond.open()
         await replacement?.value
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
+    }
+
+    @Test func `a gap during the opening history leaves the model read to recovery`() async {
+        let history = CatalogReads()
+        let transport = OpeningTransport(history: history)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await history.first.wait()
+        let recovery = model.handleTransportEvent(.seqGap)
+        history.finishFirst.open()
+        await transport.checking.wait()
+        #expect(model.presentationModelCatalogRequest == nil)
+        #expect(!model.hasReceivedModelCatalog)
+        history.finishSecond.open()
+        transport.release.open()
+        transport.publish.open()
+        await recovery?.value
         #expect(!model.isWaitingForComposerModelName)
         #expect(model.composerInlineModelLabel == "Nova")
     }
