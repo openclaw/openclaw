@@ -308,7 +308,7 @@ function reviewMarker(snapshot) {
 const ISSUE_ROUTING = new Set([WAITING, ...ISSUE_HANDOFFS, ...REPORTER_STATUSES]);
 const UNKNOWN_HANDOFF = { protection: "unknown-maintainer-handoff" };
 
-function issueOwner(labels, released = 0) {
+function issueOwner(labels, released = 0, reporterAt = 0) {
   const waiting = labels.get(WAITING);
   const routes = ISSUE_HANDOFFS.filter(
     (name) => labels.has(name) && (!released || waiting > released || labels.get(name) > released),
@@ -318,8 +318,8 @@ function issueOwner(labels, released = 0) {
   }
   const since = Math.max(waiting, ...routes.map((name) => labels.get(name)));
   const reporter = REPORTER_STATUSES.filter((name) => labels.has(name));
-  const requested = Math.max(0, ...reporter.map((name) => labels.get(name)));
-  if (!waiting || !since || (reporter.length && (!requested || requested === since))) {
+  const requested = Math.max(reporterAt, ...reporter.map((name) => labels.get(name)));
+  if (!waiting || !since || (reporter.length && !requested) || requested === since) {
     return UNKNOWN_HANDOFF;
   }
   if (requested > since) {
@@ -362,6 +362,7 @@ function issueHandoff(snapshot) {
   const labels = new Map(rewindRouting({ labels: current }, events).map((name) => [name, 0]));
   let owner = issueOwner(labels);
   let released = 0;
+  let reporterAt = 0;
   for (const [at, changes] of Map.groupBy(events, (entry) => time(entry.created_at))) {
     if (!at) {
       return UNKNOWN_HANDOFF;
@@ -370,11 +371,14 @@ function issueHandoff(snapshot) {
       const name = event.label.name.toLowerCase();
       if (event.event === "labeled") {
         labels.set(name, at);
+        if (REPORTER_STATUSES.includes(name)) {
+          reporterAt = at;
+        }
       } else {
         labels.delete(name);
       }
     }
-    const next = issueOwner(labels, released);
+    const next = issueOwner(labels, released, reporterAt);
     if ((owner.task || owner.protection) && !next.task && !next.protection) {
       released = at;
     }
@@ -688,7 +692,9 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   }
   if (
     humanReadyRemoval &&
-    (marker.state === "needs-changes" || marker.ownership === "unassigned") &&
+    (marker.state === "needs-changes" ||
+      marker.ownership === "unassigned" ||
+      (marker.state === "ready" && marker.at < applied)) &&
     marker.head === snapshot.pr.head.sha &&
     (!marker.previousHeadAt || marker.previousHeadAt < applied) &&
     !assignedInInterval(snapshot, marker, status, applied, removed) &&

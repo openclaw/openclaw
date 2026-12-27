@@ -700,6 +700,19 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
     unrelated.body = reviewHistory(WARNING, "passed.") + unrelated.body;
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    const passed = handOff(snapshot(), READY, WARNING).comments.at(-1);
+    h.state.comments[h.state.comments.length - 1] = passed;
+    h.state.timeline.unshift(
+      statusEvent(READY, OLD),
+      statusEvent(READY, "2026-08-02T00:00:00Z", "unlabeled"),
+    );
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline)).reason, "warning-grace");
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    h.state.timeline[2].actor = bot;
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    h.state.timeline[2].actor = human;
+    h.state.comments[h.state.comments.length - 1] = unrelated;
     unrelated.body = unrelated.body.replace("lease_comment_id=88", "lease_comment_id=89");
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     cleared.created_at = null;
@@ -1902,6 +1915,28 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal(evaluateItem(issue, NOW).task, "product decision");
     ask.created_at = issue.timeline[1].created_at;
     assert.equal(evaluateItem(issue, NOW).reason, "unknown-maintainer-handoff");
+    issue.pr.labels.pop();
+    issue.timeline.push(statusEvent("clawsweeper:needs-info", firstProof, "unlabeled"));
+    assert.equal(evaluateItem(issue, NOW).reason, "unknown-maintainer-handoff");
+    const renewed = structuredClone(issue);
+    renewed.timeline.push(
+      statusEvent(WAITING, "2026-10-13T00:00:00Z", "unlabeled"),
+      statusEvent(WAITING, RECENT),
+    );
+    assert.equal(evaluateItem(renewed, NOW).since, Date.parse(RECENT));
+    issue.pr.labels = ["stale"];
+    issue.timeline.push(
+      statusEvent(WAITING, RECENT, "unlabeled"),
+      statusEvent("clawsweeper:needs-product-decision", RECENT, "unlabeled"),
+    );
+    assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
+    issue.timeline.splice(-3);
+    issue.pr.labels = [
+      "stale",
+      WAITING,
+      "clawsweeper:needs-product-decision",
+      "clawsweeper:needs-info",
+    ];
     ask.created_at = RECENT;
     assert.equal(evaluateItem(issue, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
