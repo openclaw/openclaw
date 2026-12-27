@@ -3776,6 +3776,26 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       };
     }),
+    ...[
+      { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, start: "Request co" },
+      {
+        name: "a wrapped HTTP 400's code",
+        notice: wrappedInvalidArgument,
+        start: "INVALID_ARGUME",
+      },
+      { name: "a wrapped HTTP 400's prefix", notice: wrappedInvalidArgument, start: "age" },
+      { name: "exhausted retries", notice: generationExhausted, start: "due to a ge" },
+    ].map(({ name, notice, start }) => {
+      const at = (start === "age" ? 0 : notice.lastIndexOf(start)) + start.length;
+      return {
+        name: `around a one-letter chunk of ${name}`,
+        chunks: [`\n⚠ ${notice.slice(0, at)}`, notice.slice(at, at + 1), notice.slice(at + 1)],
+        message:
+          notice === generationExhausted
+            ? "Output retries exhausted after 4 attempts"
+            : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      };
+    }),
     {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
@@ -3826,6 +3846,57 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect([...new Set(partials)]).toEqual(shown);
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
+  );
+
+  const wrapped503 = "UNAVAILABLE (code 503): Try again later.";
+  it.each([
+    { name: "silence", events: ["NO_REPLY"], failed: true },
+    { name: "nothing", events: [], failed: true },
+    { name: "an answer", events: ["Done."], failed: false },
+    { name: "a tool call and silence", events: ["tool", "NO_REPLY"], failed: false },
+    { name: "a cancellation", events: [], cancelled: true, failed: false },
+  ])(
+    "settles a wrapped 503 when continue returns $name",
+    async (scenario) => {
+      let requests = 0;
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          requests += 1;
+          await params.onPromptStarted?.({ authoritative: true });
+          const first = [
+            `Checking.\n⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP 503): Try again later.: ${wrapped503}`,
+          ];
+          for (const text of requests === 1 ? first : scenario.events) {
+            await params.onOutputEvent?.(
+              text === "tool"
+                ? {
+                    type: "tool_call",
+                    toolCallId: "tool-1",
+                    title: "Read notes.md",
+                    text: "Read notes.md",
+                    status: "completed",
+                  }
+                : { type: "text_delta", stream: "output", text },
+            );
+          }
+          return {
+            sawOutput: true,
+            terminalStatus: requests > 1 && scenario.cancelled ? "cancelled" : "completed",
+          };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const { terminal } = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+      expect(requests).toBe(2);
+      if (scenario.failed) {
+        expect(terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
+        expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+      } else {
+        expect(terminal.kind).not.toBe("failed");
+      }
+    },
+    10_000,
   );
 
   it.each([
