@@ -32,6 +32,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -2088,6 +2089,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
+      const hostCallStart = loopback?.getToolCallCount?.() ?? 0;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
       delete turn.attachments;
@@ -2095,8 +2097,10 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       finishSegment();
       const answered =
-        text.length > requestTextStart ||
+        prepareAgentRunTerminalReply({ rawText: text.slice(requestTextStart) }).terminalReply
+          .disposition === "visible" ||
         toolUpdates.size > requestToolStart ||
+        (loopback?.getToolCallCount?.() ?? 0) > hostCallStart ||
         outcome.terminalStatus === "cancelled" ||
         promptStop.signal.aborted;
       // A silent or empty continuation does not settle the error it was sent for.
