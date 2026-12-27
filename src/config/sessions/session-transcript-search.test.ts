@@ -835,10 +835,15 @@ describe("searchSessionTranscripts", () => {
         role: "user",
         content: [{ type: "text", text: "projectalpha 明天开会 京都駅 明日の切符を予約しました" }],
       }),
-      ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+      ...Array.from({ length: 2 * SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
         messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
           role: "user",
-          content: [{ type: "text", text: index === 0 ? "京都駅で切符を 予約" : `予約 ${index}` }],
+          content: [
+            {
+              type: "text",
+              text: index === SESSION_SEARCH_SCAN_WINDOW ? "京都駅で切符を 予約" : `予約 ${index}`,
+            },
+          ],
         }),
       ),
     ] as unknown as TranscriptEvent[]);
@@ -856,7 +861,10 @@ describe("searchSessionTranscripts", () => {
       expect.objectContaining({ messageId: "best" }),
     ]);
     const refined = search("京都駅 予約", { match: "prefix", sessionKeys, recentWindow });
-    expect(refined.hits.map((hit) => hit.messageId).toSorted()).toEqual(["best", "m0"]);
+    expect(refined.hits.map((hit) => hit.messageId).toSorted()).toEqual([
+      "best",
+      `m${SESSION_SEARCH_SCAN_WINDOW}`,
+    ]);
   });
 
   it("rejects empty and oversized queries", () => {
