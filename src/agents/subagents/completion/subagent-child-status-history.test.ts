@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { bindReplyAdmissionRelease } from "../../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
@@ -7,6 +8,7 @@ import { loadSessionEntryForAdmission } from "../../../config/sessions/session-a
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
@@ -18,11 +20,16 @@ import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import {
+  killAllControlledSubagentRuns,
+  killSessionSubagentRuns,
+} from "../registry/subagent-control-kill.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
 import {
   restoreSavedChildStatuses,
   settleSubagentCompletionInHistory,
+  waitForSubagentHistorySaves,
 } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -168,6 +175,34 @@ it("tells an idle parent's chat that a refused child result missed it, without t
     await expectIdleParentNotice(scope);
   }));
 
+it.each([
+  {
+    name: "a stall",
+    error: "the agent made no progress, so OpenClaw stopped it",
+    status: "killed: the agent made no progress, so OpenClaw stopped it",
+  },
+  { name: "another stop", error: "subagent run terminated", status: "killed" },
+])("saves why a child was stopped for the parent's next turn: $name", ({ error, status }) =>
+  withOpenClawTestState({ label: "child-status-stopped" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = {
+      ...completedChild(scope),
+      endedReason: "subagent-killed" as const,
+    };
+    child.execution = { ...child.execution, outcome: { status: "error", error } };
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    const [saved] = await customRows(scope, "subagent-completion");
+    expect(String(saved?.content).split("\n")).toContainEqual(
+      expect.stringMatching(new RegExp(`run child-run\\): ${status}$`)),
+    );
+  }),
+);
+
 it("saves an expired announce without exposing the task or implying an AI service sign-in failure", () =>
   withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
@@ -222,6 +257,363 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
       expect(saved?.content).toContain("PARSER FIXED");
     }),
 );
+
+it.each(["write", "lookup"] as const)(
+  "makes Stop wait for a save held up in its %s, then leaves the result out",
+  (stage) =>
+    withOpenClawTestState({ label: "child-status-stop" }, async (state) => {
+      const scope = await seedRequester(state);
+      await SessionManager.openAsync(scope);
+      const child = completedChild(scope);
+      child.delivery = { status: "pending" };
+      seedSubagentCompletionOwner({ subagent: child });
+      const saving = createDeferred();
+      const releaseSave = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      const lookup = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+      using observers = new DisposableStack();
+      if (stage === "write") {
+        observers.use(
+          vi
+            .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return append(...args);
+            }),
+        );
+      } else {
+        observers.use(
+          vi
+            .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+            .mockImplementationOnce(async (...args) => {
+              saving.resolve();
+              await releaseSave.promise;
+              return lookup(...args);
+            }),
+        );
+      }
+      const save = settleSubagentCompletionInHistory({ subagent: child });
+      await saving.promise;
+      let stopped = false;
+      const onSaveWait = vi.fn();
+      const stopping = killSessionSubagentRuns({
+        cfg: {},
+        sessionKey: scope.sessionKey,
+        agentId: scope.agentId,
+        onSaveWait,
+      }).finally(() => {
+        stopped = true;
+      });
+      try {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+          { timeout: 30_000 },
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(stopped).toBe(false);
+        expect(onSaveWait).toHaveBeenCalledTimes(stage === "write" ? 1 : 0);
+      } finally {
+        releaseSave.resolve();
+        await Promise.allSettled([save, stopping]);
+      }
+      await expect(save).resolves.toBe(false);
+      await expect(stopping).resolves.toMatchObject({ status: "ok", unaddedResults: 1 });
+      expect(await customRows(scope, "subagent-completion")).toEqual([]);
+    }),
+);
+
+it.each([
+  { stage: "write" as const, nested: false },
+  { stage: "lookup" as const, nested: false },
+  { stage: "write" as const, nested: true },
+])(
+  "makes a retry wait for an in-flight save in its $stage (nested=$nested) without waiting on unrelated chats",
+  ({ stage, nested }) =>
+    withOpenClawTestState({ label: "child-status-stop-retry" }, async (state) => {
+      const scope = await seedRequester(state);
+      const otherScope: RequesterScope = {
+        agentId: "main",
+        sessionId: "other-parent",
+        sessionKey: "agent:main:other",
+        storePath: scope.storePath,
+      };
+      await sessionAccessor.upsertSessionEntryCore(otherScope, {
+        sessionId: otherScope.sessionId,
+        updatedAt: 1,
+      });
+      await SessionManager.openAsync(scope);
+      await SessionManager.openAsync(otherScope);
+      let rootChild: ReturnType<typeof completedChild> | undefined;
+      let saveScope = scope;
+      let child = completedChild(scope);
+      child.delivery = { status: "pending" };
+      if (nested) {
+        rootChild = {
+          ...completedChild(scope),
+          runId: "root-child-run",
+          childSessionKey: "agent:main:subagent:root-child",
+          childSessionIdentity: { sessionId: "root-child-session", lifecycleRevision: "rev-1" },
+          cleanupCompletedAt: 3,
+          delivery: { status: "delivered" },
+        };
+        saveScope = {
+          agentId: "main",
+          sessionId: "root-child-session",
+          sessionKey: rootChild.childSessionKey,
+          storePath: scope.storePath,
+        };
+        await sessionAccessor.upsertSessionEntryCore(saveScope, {
+          sessionId: saveScope.sessionId,
+          lifecycleRevision: "rev-1",
+          updatedAt: 1,
+        });
+        await SessionManager.openAsync(saveScope);
+        child = {
+          ...completedChild(saveScope),
+          runId: "nested-child-run",
+          childSessionKey: "agent:main:subagent:nested-child",
+          requesterTurnRunId: rootChild.runId,
+          completionRequesterSessionId: "root-child-session",
+          completionRequesterLifecycleRevision: "rev-1",
+          delivery: { status: "pending" },
+        };
+        seedSubagentCompletionOwner({ subagent: rootChild });
+      }
+      const otherChild = {
+        ...completedChild(otherScope),
+        runId: "other-child-run",
+        childSessionKey: "agent:main:subagent:other",
+        delivery: { status: "pending" as const },
+      };
+      seedSubagentCompletionOwner({ subagent: child });
+      seedSubagentCompletionOwner({ subagent: otherChild });
+      const saving = createDeferred();
+      const releaseSave = createDeferred();
+      const otherSaving = createDeferred();
+      const releaseOtherSave = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      const lookup = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+      using observers = new DisposableStack();
+      observers.use(
+        vi
+          .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+          .mockImplementation(async (...args) => {
+            if (args[0].sessionKey === otherScope.sessionKey) {
+              otherSaving.resolve();
+              await releaseOtherSave.promise;
+            } else if (stage === "write" && args[0].sessionKey === saveScope.sessionKey) {
+              saving.resolve();
+              await releaseSave.promise;
+            }
+            return append(...args);
+          }),
+      );
+      if (stage === "lookup") {
+        observers.use(
+          vi
+            .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+            .mockImplementation(async (...args) => {
+              if (args[0].sessionKey === saveScope.sessionKey) {
+                saving.resolve();
+                await releaseSave.promise;
+              }
+              return lookup(...args);
+            }),
+        );
+      }
+      const otherSave = settleSubagentCompletionInHistory({ subagent: otherChild });
+      await otherSaving.promise;
+      const save = settleSubagentCompletionInHistory({ subagent: child });
+      await saving.promise;
+      const firstAbort = new AbortController();
+      let firstStop: Promise<unknown> | undefined;
+      const firstAttempt = runSessionMutation({
+        diagnosticLabel: "reset",
+        target: captureSessionTarget({
+          storeScope: scope.storePath,
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          incarnation: scope.sessionId,
+        }),
+        kind: "reset",
+        policy: "preempt",
+        signal: firstAbort.signal,
+        preempt: {
+          activeRun: "abort",
+          waitingInputs: "cancel",
+          cause: "reset",
+          stopChildren: async (applyParentStop, onSaveWait) => {
+            firstStop = killSessionSubagentRuns({
+              cfg: {},
+              sessionKey: scope.sessionKey,
+              agentId: scope.agentId,
+              storePath: scope.storePath,
+              beforeKill: applyParentStop,
+              onSaveWait,
+            });
+            const result = (await firstStop) as Awaited<ReturnType<typeof killSessionSubagentRuns>>;
+            return {
+              stopped: result.killed,
+              failed: result.status === "error" ? result.failed : 0,
+            };
+          },
+        },
+        run: async () => {},
+      });
+      let retryResetStopped = false;
+      let retryStopStopped = false;
+      let saveWaitSettled = false;
+      const retryOnSaveWait = vi.fn((wait: Promise<unknown>) => {
+        void wait.finally(() => {
+          saveWaitSettled = true;
+        });
+      });
+      let retryReset: ReturnType<typeof killSessionSubagentRuns> | undefined;
+      let retryStop: ReturnType<typeof killAllControlledSubagentRuns> | undefined;
+      try {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("not_required"),
+          { timeout: 30_000 },
+        );
+        firstAbort.abort(new Error("first reset aborted"));
+        await expect(firstAttempt).rejects.toThrow("first reset aborted");
+
+        retryReset = killSessionSubagentRuns({
+          cfg: {},
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          onSaveWait: retryOnSaveWait,
+        }).finally(() => {
+          retryResetStopped = true;
+        });
+        retryStop = killAllControlledSubagentRuns({
+          cfg: {},
+          controller: {
+            controllerSessionKey: scope.sessionKey,
+            controllerAgentId: scope.agentId,
+            callerSessionKey: scope.sessionKey,
+            callerIsSubagent: false,
+            controlScope: "children",
+          },
+          runs: [subagentRuns.get((rootChild ?? child).runId)!],
+          suppressTaskDelivery: true,
+        }).finally(() => {
+          retryStopStopped = true;
+        });
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(retryResetStopped).toBe(false);
+        expect(retryStopStopped).toBe(false);
+        expect(retryOnSaveWait).toHaveBeenCalledTimes(stage === "write" ? 1 : 0);
+        expect(saveWaitSettled).toBe(false);
+
+        releaseSave.resolve();
+        await expect(retryReset).resolves.toMatchObject({ status: "ok" });
+        await expect(retryStop).resolves.toMatchObject({ status: "ok" });
+        if (stage === "write") {
+          expect(saveWaitSettled).toBe(true);
+        }
+        await expect(save).resolves.toBe(false);
+        expect(await customRows(saveScope, "subagent-completion")).toEqual([]);
+      } finally {
+        releaseSave.resolve();
+        releaseOtherSave.resolve();
+        await Promise.allSettled([firstAttempt, firstStop, retryReset, retryStop, save, otherSave]);
+      }
+    }),
+);
+
+it("waits for a result that a refused group delivery is still saving", () =>
+  withOpenClawTestState({ label: "child-status-group-save" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    let waited = false;
+    const waiting = waitForSubagentHistorySaves([child.runId]).then(() => {
+      waited = true;
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(waited).toBe(false);
+    releaseSave.resolve();
+    await Promise.all([settling, waiting]);
+  }));
+
+it("makes Stop wait for a paused subagent notice that is still being saved", () =>
+  withOpenClawTestState({ label: "child-status-paused-stop" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    const child = input.subagent;
+    child.pauseReason = "sessions_yield";
+    child.execution.outcome = undefined;
+    child.delivery = { status: "pending" };
+    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
+    seedSubagentCompletionOwner(input);
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    const reported = createDeferred();
+    const onSaveWait = vi.fn(() => reported.resolve());
+    let stopped = false;
+    const stopping = killSessionSubagentRuns({
+      cfg: {},
+      sessionKey: scope.sessionKey,
+      agentId: scope.agentId,
+      storePath: scope.storePath,
+      onSaveWait,
+    }).finally(() => {
+      stopped = true;
+    });
+    try {
+      await Promise.race([reported.promise, stopping]);
+      expect(onSaveWait).toHaveBeenCalledOnce();
+      await Promise.race([
+        stopping,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 1_000);
+        }),
+      ]);
+      expect(stopped).toBe(false);
+    } finally {
+      releaseSave.resolve();
+      await Promise.allSettled([settling, stopping]);
+    }
+    await expect(stopping).resolves.toMatchObject({ status: "ok" });
+  }));
 
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({

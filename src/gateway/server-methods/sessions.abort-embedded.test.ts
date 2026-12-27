@@ -574,6 +574,45 @@ async function seedChild(id: string, turn: string, queued = true, requester = pa
   });
 }
 
+it("clearQueued stops the parent queue while the child is held and before reading its session", async () => {
+  await seedParent();
+  await seedChild("queued-child", "parent");
+  const dispatch = vi.fn(async () => {});
+  enqueueCollector("stop-order", "queued-child", dispatch, "capacity");
+  const context = abortContext();
+  const queued = createActiveRun(parentKey, {
+    ...parentIdentity,
+    queued: true,
+    owner: { connId: "operator" },
+  });
+  rpcSourceTesting.set("queued-parent", queued);
+  const onAbort = vi.fn(() => releaseSwarmRun("capacity"));
+  queued.input.abortSignal.addEventListener("abort", onAbort, { once: true });
+  let parentStoppedAtFirstChildRead: boolean | undefined;
+  const read = sessionEntryRead.withSessionEntryReadOnlyInWorker;
+  const reader = vi
+    .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+    .mockImplementation((scope, assertCurrent, consume) => {
+      if (scope.sessionKey === childKey("queued-child")) {
+        parentStoppedAtFirstChildRead ??= queued.input.abortSignal.aborted;
+      }
+      return read(scope, assertCurrent, consume);
+    });
+  const respond = vi.fn();
+  try {
+    await stopSession(parentKey, respond, context, { clearQueued: true });
+    expectStopResponse(respond, { ok: true, abortedRunId: "queued-parent", status: "aborted" });
+    expect(parentStoppedAtFirstChildRead).toBe(true);
+    expect(onAbort).toHaveReturnedWith(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await getSubagentRunByChildSessionKey(childKey("queued-child"))).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+  } finally {
+    reader.mockRestore();
+  }
+});
+
 it("exact embedded Stop cancels running and queued collectors without dispatching the queued sibling", async () => {
   await seedParent();
   await seedChild("running", "parent", false);

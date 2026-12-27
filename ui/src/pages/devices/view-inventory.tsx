@@ -220,7 +220,7 @@ function backgroundStopRecovery(clientId: string | undefined) {
       return {
         instructions: t("devices.inventory.backgroundStopUpdateCli"),
         docsUrl:
-          "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+          "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
       };
     case GATEWAY_CLIENT_IDS.MACOS_APP:
       return {

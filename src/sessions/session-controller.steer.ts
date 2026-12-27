@@ -152,7 +152,10 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
-      onInputSubmitted: () => injection.submitted(),
+      onInputSubmitted: () => {
+        injection.submitted();
+        params.options.onInputSubmitted?.();
+      },
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
@@ -247,6 +250,7 @@ function queuedSteerRejectionReason(
     case "source_reply_delivery_mode_mismatch":
     case "reply_expectation_mismatch":
     case "task_suggestion_delivery_mode_mismatch":
+    case "typed_input_mismatch":
       return "incompatible";
     default:
       return "unavailable";

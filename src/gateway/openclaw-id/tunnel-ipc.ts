@@ -41,6 +41,7 @@ export const TUNNEL_EXIT_KEY_MISSING = 76;
 export const TUNNEL_EXIT_KEY_MISMATCH = 75;
 
 export const TUNNEL_STAGE_ARG = "--stage";
+export const TUNNEL_CHECK_ARG = "--check";
 
 export type TunnelStageMessage =
   | { type: "stage"; keyPath: string }

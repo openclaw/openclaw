@@ -130,7 +130,7 @@ export function buildUsageAgentMetaFields(params: {
     usage,
     lastCallUsage,
     promptTokens,
-    ...(usage?.cost ? { costUsd: usage.cost.total } : {}),
+    ...(usage?.cost && usage.costStatus !== "partial" ? { costUsd: usage.cost.total } : {}),
   };
 }
 

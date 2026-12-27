@@ -68,6 +68,110 @@ import { testing as registryTesting } from "./subagent-registry.test-helpers.js"
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => captureRuntimeConfigAsyncReader()());
+
+async function stopVisibleChildren(turns: string[], beforeWrite: (runIds: string[]) => void) {
+  const runs = turns.map((requesterTurnRunId, index) =>
+    records.createSubagentRunRecord({
+      runId: `visible-${index}`,
+      childSessionKey: `agent:main:dashboard:child-${index}`,
+      childSessionIdentity: { sessionId: `child-${index}`, lifecycleRevision: "original" },
+      childAgentId: "main",
+      requesterAgentId: "main",
+      requesterTurnRunId,
+      requesterTurnYielded: true,
+      expectsCompletionMessage: true,
+    }),
+  );
+  const rows = new Map(runs.map((run) => [run.runId, run]));
+  await persistence.mutateSubagentRuns([...rows.keys()], () => ({
+    value: undefined,
+    postimages: rows,
+  }));
+  let inFlight = 0;
+  let peak = 0;
+  fixture.worker.mockImplementation((context, operation, options) =>
+    runSubagentStateWorkerOperation(
+      context,
+      (scope) =>
+        operation({
+          execute: (command, commandOptions) => {
+            let tracked = false;
+            if (records.isSubagentRegistryWriteCommand(command)) {
+              beforeWrite(command.input.values.map((row) => row.run_id));
+              peak = Math.max(peak, ++inFlight);
+              tracked = true;
+            }
+            const pending = scope.execute(command, commandOptions);
+            return tracked
+              ? pending.finally(() => {
+                  inFlight--;
+                })
+              : pending;
+          },
+        }),
+      options,
+    ),
+  );
+  const result = await abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: "agent:main:main",
+    agentId: "main",
+    sessionId: "parent",
+    stopSource: "client-session",
+  });
+  return { runs, result, peak, saved: loadSubagentRegistryFromSqlite() };
+}
+
+it("bounds retirement writes and reports one stopped turn across visible children", async () => {
+  const sizes: number[] = [];
+  const { runs, result, peak, saved } = await stopVisibleChildren(
+    Array.from({ length: 512 }, () => "parked"),
+    (ids) => sizes.push(ids.length),
+  );
+  expect(result).toMatchObject({ status: "ok", killed: 0, continuationRetired: true });
+  expect(sizes).toEqual(Array.from({ length: 32 }, () => 16));
+  expect(peak).toBe(1);
+  expect(result?.cancelledRequesters).toEqual([
+    expect.objectContaining({ requesterTurnRunId: "parked" }),
+  ]);
+  for (const { runId } of runs) {
+    expect(saved.get(runId)).toMatchObject({
+      execution: { status: "running" },
+      expectsCompletionMessage: false,
+    });
+  }
+});
+
+it("retires the healthy sibling when a visible child is superseded before batch commit", async () => {
+  const writes: string[][] = [];
+  const { result, saved } = await stopVisibleChildren(["stale", "healthy"], (ids) => {
+    writes.push(ids.toSorted());
+    if (writes.length === 1) {
+      const stale = subagentRuns.get("visible-0")!;
+      subagentRuns.set("successor", { ...stale, runId: "successor", generation: 2 });
+    }
+  });
+  expect(writes[0]).toEqual(["visible-0", "visible-1"]);
+  expect(result).toMatchObject({
+    status: "error",
+    failed: 1,
+    error: expect.stringContaining("ownership changed"),
+    continuationRetired: true,
+    cancelledRequesters: [expect.objectContaining({ requesterTurnRunId: "healthy" })],
+  });
+  expect(writes.slice(1)).toEqual([["visible-1"]]);
+  expect(saved.get("visible-0")).toMatchObject({
+    expectsCompletionMessage: true,
+    completion: { required: true },
+  });
+  expect(saved.get("visible-1")).toMatchObject({
+    execution: { status: "running" },
+    expectsCompletionMessage: false,
+    completion: { required: false },
+    delivery: { status: "not_required" },
+  });
+});
+
 function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   sessions.replaceSessionEntrySync(
     { agentId, sessionKey },

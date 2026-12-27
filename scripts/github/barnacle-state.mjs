@@ -117,6 +117,7 @@ export function admissionKey(item) {
     item.user?.id,
     item.author_association,
     item.head?.sha,
+    item.milestone?.id,
     labelsOf(item).toSorted(),
     (item.assignees ?? []).map((user) => user.id ?? user.login).toSorted(),
   ]);
@@ -539,5 +540,20 @@ export async function snapshotOf(
     historyProtection,
     unstable,
     ...editHistory,
+  };
+}
+
+export async function snapshotAfterComment(comment, ...args) {
+  const first = await snapshotOf(...args);
+  if (!first.unstable) {
+    return first;
+  }
+  const settled = await snapshotOf(...args);
+  return {
+    ...settled,
+    unstable:
+      settled.unstable ||
+      admissionKey(first.pr) !== admissionKey(settled.pr) ||
+      time(settled.pr.updated_at) > time(comment.created_at) + 1000,
   };
 }

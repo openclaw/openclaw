@@ -5,6 +5,19 @@ import type { TelegramPreparedSender } from "./send-prepared.js";
 
 const TELEGRAM_MEDIA_GROUP_LIMIT = 10;
 
+export class MediaRejectedError extends Error {
+  constructor(
+    accepted: readonly string[],
+    readonly rejected: readonly { label: string; mediaUrl: string }[],
+    cause: unknown,
+  ) {
+    super(
+      `Delivered: ${accepted.join(", ") || "nothing"}. Not delivered: ${rejected.map((item) => item.label).join(", ")} (rejected by Telegram).${accepted.length > 0 ? " Don't send the delivered files again." : ""}`,
+      { cause },
+    );
+  }
+}
+
 type MediaBatchPlan<T> = {
   mediaUrls: readonly string[];
   prepare: (mediaUrl: string, index: number) => Promise<T>;

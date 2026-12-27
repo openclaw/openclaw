@@ -8,6 +8,7 @@ import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -400,6 +401,14 @@ export class ShellOwner
   readonly toggleNavigationSurface = this.shellChrome.toggleNavigationSurface;
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
+
+  readonly openAssistantSheet = () => {
+    const trigger = this.navDrawerOpen ? this.navDrawerTrigger : activeElement(this.element);
+    if (this.navDrawerOpen) {
+      this.closeNavDrawer();
+    }
+    return () => this.shellChrome.restoreFocusTo(trigger);
+  };
 
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {

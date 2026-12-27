@@ -55,12 +55,29 @@ async function runModelsListCommand(
     includeDetails: true,
     ...(opts.refresh ? { refresh: true } : {}),
   };
+  let refreshUnfinished = false;
   let result = await readSelectedGatewayModelCatalog(
     cfg,
     params,
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
-  );
+  ).catch(async (error: unknown) => {
+    if (!opts.refresh) {
+      throw error;
+    }
+    const { refresh: _refresh, ...savedParams } = params;
+    const saved = await readSelectedGatewayModelCatalog(
+      cfg,
+      { ...savedParams, preparedOnly: true },
+      undefined,
+      signal,
+    ).catch(() => undefined);
+    if (!saved) {
+      throw error;
+    }
+    refreshUnfinished = true;
+    return saved;
+  });
   let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
@@ -174,6 +191,12 @@ async function runModelsListCommand(
   signal?.throwIfAborted();
   for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
+  }
+  if (opts.refresh && (refreshUnfinished || result.pendingProviders?.length)) {
+    const names = sanitizeTerminalText(result.pendingProviders?.join(", ") ?? "");
+    runtime.error(
+      `Model discovery did not finish${names ? ` for ${names}` : ""}. This list may be incomplete. Run openclaw models list again in a moment.`,
+    );
   }
   if (result.refreshFailed) {
     runtime.error(

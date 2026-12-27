@@ -8,6 +8,7 @@ import {
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
+import type { FailoverError } from "../../failover/error.js";
 import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
@@ -35,6 +36,7 @@ import {
 import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
+  saveWithdrawnMail,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
@@ -54,6 +56,7 @@ type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPrefli
 export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
   requestBoundaryCompacted?: true;
   engineCompactionRequested?: true;
+  boundarySummaryFailure?: FailoverError;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -578,6 +581,17 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                ...(attempt.summaryFallback
+                  ? {
+                      onFallbackRequested: (failure: FailoverError) => {
+                        requestBoundaryCompacted = true;
+                        promptState.boundarySummaryFailure = failure;
+                      },
+                      ...(attempt.summaryFallback.handOff
+                        ? { summaryHandOff: attempt.summaryFallback.handOff }
+                        : {}),
+                    }
+                  : {}),
               }),
             }
           : {}),
@@ -664,7 +678,7 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
-      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
+      withdrawnMail: preparedStreamRuntime.stream.withdrawnMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
@@ -691,9 +705,12 @@ export async function runEmbeddedAttemptPromptPhase(
   }
 
   if (requestBoundaryCompacted) {
-    await withTranscriptWrite(() =>
-      removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
-    );
+    await withTranscriptWrite(async () => {
+      await removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager });
+      if (!runAbortController.signal.aborted) {
+        await saveWithdrawnMail(activeSession, preparedStreamRuntime.stream.withdrawnMail);
+      }
+    });
     promptState.requestBoundaryCompacted = true;
     if (engineCompactionRequested) {
       promptState.engineCompactionRequested = true;

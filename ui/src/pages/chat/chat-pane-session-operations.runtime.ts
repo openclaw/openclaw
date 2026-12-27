@@ -63,6 +63,7 @@ export async function createCapturedChatSession({
   preservesBoard,
   createParams,
   harnessUpdateSummary,
+  newCommandText,
   readCreateAccess,
   confirmReset,
   signal,
@@ -72,6 +73,7 @@ export async function createCapturedChatSession({
   preservesBoard: boolean;
   createParams: Parameters<ApplicationContext["sessions"]["create"]>[0] & { agentId: string };
   harnessUpdateSummary?: string;
+  newCommandText?: string;
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -138,7 +140,25 @@ export async function createCapturedChatSession({
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
-    return resetResult !== "failed";
+    if (resetResult === "failed") {
+      return false;
+    }
+    if (!newCommandText) {
+      return true;
+    }
+    if (
+      signal.aborted ||
+      !isCurrent() ||
+      !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      return false;
+    }
+    state.handleChatDraftChange(newCommandText, []);
+    state.composerDraftChanged?.();
+    if (resetResult === "completed") {
+      await state.handleSendChat();
+    }
+    return true;
   }
   const nextSessionKey = await sessions.create(createParams, {
     signal,
@@ -163,12 +183,13 @@ export async function createCapturedChatSession({
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
-    draft: state.chatMessage,
-    ...(state.chatMentions?.length
+    draft: newCommandText ?? state.chatMessage,
+    ...(!newCommandText && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
+    ...(newCommandText ? { send: true } : {}),
   });
   return true;
 }

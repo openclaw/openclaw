@@ -35,12 +35,14 @@ import {
 } from "../../../media/store.image-derivatives.js";
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
+import { findExternalContentFrames } from "../../../security/external-content.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
 import {
   DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
 } from "../../image-sanitization.js";
+import { projectReadAudio } from "../../read-audio.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
   createSandboxBridgeReadFile,
@@ -110,7 +112,11 @@ function managedInboundMediaId(source: string): string | undefined {
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
-  const pathPrompt = prompt.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
+  let ownText = prompt;
+  for (const { start, end } of findExternalContentFrames(prompt)) {
+    ownText = ownText.slice(0, start) + " ".repeat(end - start) + ownText.slice(end);
+  }
+  const pathPrompt = ownText.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
     " ".repeat(marker.length),
   );
 
@@ -579,6 +585,7 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
+  preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
@@ -715,7 +722,9 @@ async function materializeVideoFact(
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
+  reserveReadAudio?: (budget: { remaining: number }) => void,
 ): Promise<AgentMessage[]> {
+  let beforeHistory = reserveReadAudio;
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
@@ -723,6 +732,10 @@ async function materializePromptMediaMessages(
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
+    if (beforeHistory && !options.preserveAudioHistory && index < activeUserIndex) {
+      beforeHistory(audioBudget);
+      beforeHistory = undefined;
+    }
     const message = messages[index];
     if (message?.role !== "user") {
       continue;
@@ -863,6 +876,7 @@ async function materializePromptMediaMessages(
     }
     hydrated[index] = hydratedMessage;
   }
+  beforeHistory?.(audioBudget);
   return hydrated ?? messages;
 }
 
@@ -876,15 +890,46 @@ export async function hydratePromptMediaMessages(
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
+    readAudioOwner?: AbortSignal;
+    inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
-  const messages = await materializePromptMediaMessages(params.context.messages as AgentMessage[], {
-    ...params,
-    model: { input: ["text", "image"] },
-    provider: true,
-  });
+  const owner = params.supportsNativeAudio && params.readAudioOwner;
+  let insertions: ReturnType<typeof projectReadAudio>;
+  const messages = await materializePromptMediaMessages(
+    params.context.messages as AgentMessage[],
+    {
+      ...params,
+      model: { input: ["text", "image"] },
+      provider: true,
+    },
+    owner
+      ? (budget) => {
+          insertions = projectReadAudio(
+            params.context,
+            owner,
+            budget,
+            params.inputTransforms,
+            params.preserveAudioHistory,
+          );
+        }
+      : undefined,
+  );
   params.signal?.throwIfAborted();
-  return messages === params.context.messages
-    ? (params.context as ProviderContext)
-    : ({ ...params.context, messages } as ProviderContext);
+  const context: ProviderContext =
+    messages === params.context.messages
+      ? params.context
+      : ({ ...params.context, messages } as ProviderContext);
+  if (!insertions) {
+    return context;
+  }
+  const projected: ProviderContext["messages"] = [];
+  for (const [index, message] of context.messages.entries()) {
+    projected.push(message);
+    const recording = insertions.get(index);
+    if (recording) {
+      projected.push(recording);
+    }
+  }
+  return { ...context, messages: projected };
 }

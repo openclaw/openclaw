@@ -197,7 +197,12 @@ it("never overwrites a different derived-file collision", async () => {
     sessionId,
   );
 
-  await expect(cleanup()).rejects.toThrow("remain pending in SQLite");
+  const result = await cleanup();
+  expect(result.appliedSummaries).toEqual([]);
+  expect(result.failure).toMatchObject({
+    lifecycleCommitted: true,
+    message: expect.stringContaining("remain pending in SQLite"),
+  });
 
   expect(fs.readFileSync(archivePath ?? "", "utf8")).toBe("different bytes");
   expect(

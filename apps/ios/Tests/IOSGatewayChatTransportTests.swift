@@ -349,6 +349,10 @@ struct IOSGatewayChatTransportTests {
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
         modelCatalog: (@Sendable () async -> String)? = nil,
+        scopes: [String] = ["operator.write"],
+        extraMethods: [String] = [],
+        config: String? = nil,
+        mainSessionKey: String? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -389,6 +393,7 @@ struct IOSGatewayChatTransportTests {
                             ? "2026-03-19T12:00:00Z" : "2026-03-18T12:00:00Z",
                     ]), as: UTF8.self)
                 case "models.list": await modelCatalog?() ?? #"{"models":[]}"#
+                case "config.get": config ?? "{}"
                 case "agents.list": GatewayWebSocketTestSupport.agentCatalogPayload
                 case "agent.identity.get":
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
@@ -424,6 +429,7 @@ struct IOSGatewayChatTransportTests {
                 if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
                 let hello = GatewayWebSocketTestSupport.connectOkData(
                     id: socket.snapshotConnectRequestID() ?? "connect",
+                    mainSessionKey: mainSessionKey,
                     methods: [
                         "agents.list",
                         "agent.identity.get",
@@ -437,11 +443,11 @@ struct IOSGatewayChatTransportTests {
                         "users.self",
                         "session.reactions.list",
                         "session.reactions.set",
-                    ],
+                    ] + extraMethods + (config == nil ? [] : ["config.get"]),
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
-                    scopes: ["operator.write"])
+                    scopes: scopes)
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
                 var auth = try #require(payload["auth"] as? [String: Any])
@@ -565,35 +571,30 @@ struct IOSGatewayChatTransportTests {
             }
             let reader = model.pullRequestWatch.reader
             for number in [148, 32, 32, 7, 148] {
-                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)?.value
+                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)
             }
             let requests = await recorder.all()
             #expect(requests.map(\.method) == Array(repeating: ["github.detail", "github.preview"], count: 3)
                 .flatMap(\.self))
             #expect(requests.allSatisfy { $0.params["refresh"] == nil })
             let merged = pull(148, state: "merged")
-            let changed = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-18T12:00:00Z")
-            let joined = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
-            await changed?.value
-            await joined?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-19T12:00:00Z")
             let refreshed = await recorder.all().dropFirst(requests.count)
             #expect(refreshed.map(\.method) == ["github.detail", "github.preview"])
-            #expect(refreshed.allSatisfy { $0.params["refresh"]?.value as? Bool == true })
+            #expect(refreshed.first?.params["refresh"]?.value as? Bool == true)
 
-            let stale = reader.load(
+            let settled = await recorder.all().count
+            await reader.load(
                 merged,
                 sessionKey: model.sessionKey,
                 transport: transport,
                 now: .now + .seconds(301))
-            #expect(stale != nil)
-            await stale?.value
-            let outstanding = reader.load(pull(9), sessionKey: model.sessionKey, transport: transport)
+            #expect(await recorder.all().count > settled)
             model.clearSessionOwnedState()
-            await outstanding?.value
             #expect(reader.entries.isEmpty)
-            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
             model.resetSessionPullRequests()
             #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)
@@ -857,11 +858,11 @@ struct IOSGatewayChatTransportTests {
         #expect(IOSGatewayChatTransport.composerAgentID(for: canonical) == "ops")
     }
 
-    @Test func `composer skill projection keeps agent filtering session enableable`() {
-        let skill = SkillStatus(
+    private static func composerSkill(source: String, blockedByAgentFilter: Bool) -> OpenClawChatComposerSkill {
+        IOSGatewayChatTransport.composerSkill(SkillStatus(
             name: "Weather",
             description: "Forecasts",
-            source: "openclaw-managed",
+            source: source,
             filePath: "/tmp/weather/SKILL.md",
             baseDir: "/tmp/weather",
             skillKey: "weather",
@@ -870,18 +871,28 @@ struct IOSGatewayChatTransportTests {
             homepage: nil,
             always: false,
             disabled: false,
-            blockedByAgentFilter: true,
-            eligible: false,
+            blockedByAgentFilter: blockedByAgentFilter,
+            eligible: !blockedByAgentFilter,
             requirements: SkillRequirements(bins: [], env: [], config: []),
             missing: SkillMissing(bins: [], env: [], config: []),
             configChecks: [],
-            install: [])
+            install: []))
+    }
 
-        let projected = IOSGatewayChatTransport.composerSkill(skill)
+    @Test func `composer skill projection keeps agent filtering session enableable`() {
+        let projected = Self.composerSkill(source: "openclaw-managed", blockedByAgentFilter: true)
 
         #expect(projected.baseEnabled)
         #expect(projected.agentFiltered)
         #expect(!projected.blocked)
+    }
+
+    @Test(arguments: [("openclaw-workshop", true), ("openclaw-workspace", false)])
+    func `only a learned skill stays on in a chat that saved it as off`(source: String, isOn: Bool) {
+        let skill = Self.composerSkill(source: source, blockedByAgentFilter: false)
+        let switches = ChatComposerCapabilitySwitches(overrides: .init(skills: ["weather": false]), confirmed: nil)
+
+        #expect(switches.skillEnabled(skill) == isOn)
     }
 
     @Test func `composer tool projection accepts only MCP tools and preserves inherited denial`() throws {
@@ -1128,6 +1139,37 @@ struct IOSGatewayChatTransportTests {
             #expect(catalog.modelMutationAvailable)
             #expect(catalog.effortMutationAvailable)
             #expect(!catalog.verboseMutationAvailable)
+        }
+    }
+
+    @Test(arguments: [
+        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "reviewer", true),
+        ("operator.write", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "reviewer", false),
+        ("operator.admin", [], #"{"runtimeConfig":{}}"#, "reviewer", false),
+        ("operator.admin", ["skills.workshop.archive"], #"{"runtimeConfig":{}}"#, "main", false),
+        (
+            "operator.admin",
+            ["skills.workshop.archive"],
+            #"{"runtimeConfig":{"gateway":{"controlUi":{"enabled":false}}}}"#,
+            "reviewer",
+            false),
+    ])
+    func `archiving a learned skill is suggested only when Workshop can do it`(
+        scope: String,
+        methods: [String],
+        config: String,
+        defaultAgent: String,
+        isAvailable: Bool) async throws
+    {
+        try await self.withSessionTransport(
+            scopes: [scope],
+            extraMethods: methods,
+            config: config,
+            mainSessionKey: "agent:\(defaultAgent):main")
+        { transport, _ in
+            let catalog = await transport.loadComposerCapabilityCatalog(
+                sessionKey: "main", agentID: nil, isLocalDraft: false)
+            #expect(catalog.learnedSkillArchiveAvailable == isAvailable)
         }
     }
 

@@ -663,6 +663,7 @@ extension OpenClawChatViewModel {
             self.replyTarget = nil
             self.runMessageScopesByRunID.removeAll()
             self.provisionalFinalMessagesByID.removeAll()
+            self.sideQuestionIDsByReplyID.removeAll()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
                 self.restoreEditorAttachments(
@@ -670,7 +671,7 @@ extension OpenClawChatViewModel {
                     incomplete: result.editorAttachmentsIncomplete == true)
             }
             self.narration = ChatNarration()
-            self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+            self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             let historyRequest = self.beginHistoryRequest(for: initiatingSession)
             _ = await self.refreshHistoryAfterRun(historyRequest: historyRequest)
             guard self.isCurrentSession(initiatingSession) else {
@@ -915,8 +916,9 @@ extension OpenClawChatViewModel {
             self.replyTarget = nil
             self.runMessageScopesByRunID.removeAll()
             self.provisionalFinalMessagesByID.removeAll()
+            self.sideQuestionIDsByReplyID.removeAll()
             self.narration = ChatNarration()
-            self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+            self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             await self.reconcileSessionBranchChange(
                 switchActivity,
                 confirmedLeafEntryID: normalizedLeafEntryID)

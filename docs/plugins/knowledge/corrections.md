@@ -26,7 +26,24 @@ You can also identify the target with `id`, `expectedRevision`, `expectedHash`,
 `expectedOntologyFingerprint` and an optional `expectedVaultId`. Use only
 one form per request.
 
-Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
+Include a nonblank `reason` and a same-kind `replacement`. Knowledge generates
+a `requestId` and returns it in the receipt. To recover across calls if the reply
+is lost, supply a fresh lowercase UUID up front and reuse it with the same input.
+
+- To correct a claim from a saved document, read the source page with
+  `knowledge_record` and `includeEvidence: true`. If the citation has a `source`
+  ID, send it with the supporting lines in
+  `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
+  Otherwise copy the full citation into `evidence`, including `path` and `sha256`.
+  Omit `excerpt`, `excerptTruncated`, and `verified`. Include `attribution` on a
+  citation if the passage credits a different speaker. Supply the claim’s
+  `attribution` if the citations lack a common one. The title defaults to the claim
+  text. Knowledge keeps `claim_kind` and `assertion_origin` by default.
+  Set `assertion_origin` if the basis changes, for example when a document
+  confirms an earlier inference. Include `due_at` for a deadline.
+  Compact citations keep subject links. With full citations, include `entities`
+  to retain them. Both forms keep `valid_from`, `valid_until` and `expires_at`
+  unless you supply new values or list the fields in `clear`.
 
 - For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge keeps the other fields and
@@ -34,11 +51,21 @@ Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
   full SHA-256 digests.
 - To replace a claim with the current user's words, send
   `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
-  500 characters. It must appear in the current user message. The new claim keeps the original kind and subject links. Use a full
-  replacement for a belief or when the new claim needs other fields, such
-  as a deadline, owner or dependencies.
+  500 characters. It must appear in the current user message. The new claim
+  keeps the original kind, subject links, validity dates and expiry. The
+  original statement keeps its occurrence date, source page, meeting event
+  marker, speaker assessment and links to earlier statements.
+  The verified quote supplies the new evidence. Use a full
+  replacement to change those dates, correct a belief or supply other fields
+  such as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
+
+If a claim replacement would drop saved fields, Knowledge lists them and leaves
+the original current. Retry with the supported values. For example, set
+`due_at` to the new deadline. If the source explicitly removes the deadline,
+omit the date and include `clear: ["due_at"]` in the replacement with the body
+and evidence.
 
 The target must be a valid active (or expired) claim or explicit relationship.
 The replacement cannot depend on the original or its dependents.
@@ -110,9 +137,10 @@ ones. A page hidden by an inactive dependency can still be edited by exact ID.
 
 ## Recovery and safeguards
 
-After a lost response, repeat the exact request, or use `knowledge_resume`. A different
-payload under the same ID is rejected. A conflict blocks reads of the record until it is
-reviewed, and keeps both versions.
+After a lost response, repeat the exact request with the original `requestId`
+or use `knowledge_resume`. If you don’t have the ID, check the record and its
+history first. A different payload under the same ID is rejected. A conflict
+blocks reads of the record until it is reviewed and keeps both versions.
 
 Restoring an old Markdown file cannot bring back a withdrawn or superseded record. That
 protection is stored in `state.sqlite`, so back it up together with the vault.

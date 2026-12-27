@@ -10,6 +10,7 @@ const PROMPT_ONLY_RISKS = new Set<CommandRisk["kind"]>([
 ]);
 export const NON_REUSABLE_RISKS = new Set<CommandRisk["kind"]>([
   "inline-eval",
+  "dynamic-assignment",
   "heredoc",
   "here-string",
 ]);
@@ -60,6 +61,69 @@ export function stepReasons(
   return uniqueStrings(reasons);
 }
 
+export function hasUnquotedShellExpansionSource(value: string, zsh = false): boolean {
+  let quote: "single" | "double" | "ansi" | null = null;
+  let escaped = false;
+  let atWordStart = true;
+  let assignmentLike = false;
+  let previousUnescapedDollar = false;
+  for (const char of value) {
+    if (escaped) {
+      escaped = false;
+      previousUnescapedDollar = false;
+      atWordStart ||= assignmentLike && char === ":";
+      continue;
+    }
+    if (quote !== "single" && char === "\\") {
+      escaped = true;
+      previousUnescapedDollar = false;
+      continue;
+    }
+    if (quote === "single" || quote === "ansi") {
+      if (char === "'") {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "double") {
+      if (char === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === "'") {
+      quote = previousUnescapedDollar ? "ansi" : "single";
+      previousUnescapedDollar = false;
+      continue;
+    }
+    previousUnescapedDollar = char === "$" && !previousUnescapedDollar;
+    if (char === '"') {
+      quote = "double";
+      continue;
+    }
+    if (/\s/u.test(char)) {
+      atWordStart = true;
+      assignmentLike = false;
+      continue;
+    }
+    if (atWordStart && (char === "~" || (zsh && char === "="))) {
+      return true;
+    }
+    if (
+      char === "{" ||
+      char === "*" ||
+      char === "?" ||
+      char === "[" ||
+      (zsh && (char === "#" || char === "^"))
+    ) {
+      return true;
+    }
+    assignmentLike ||= zsh && char === "=";
+    atWordStart = assignmentLike && (char === "=" || char === ":");
+  }
+  return false;
+}
+
 function isShellExpansionDynamicArgument(risk: CommandRisk): boolean {
   return (
     risk.kind === "dynamic-argument" &&
@@ -73,8 +137,13 @@ function riskInsidePromptOnlyStep(risk: CommandRisk, explanation: CommandExplana
   );
 }
 
-export function findUnanalyzableRisk(explanation: CommandExplanation): CommandRisk | null {
-  return explanation.risks.find((entry) => UNANALYZABLE_RISKS.has(entry.kind)) ?? null;
+export function findUnanalyzableRisk(
+  explanation: CommandExplanation,
+  outside?: CommandStep,
+): CommandRisk | undefined {
+  return explanation.risks.find(
+    (entry) => UNANALYZABLE_RISKS.has(entry.kind) && (!outside || !riskInsideStep(entry, outside)),
+  );
 }
 
 export function hasBlockingRisk(

@@ -239,7 +239,9 @@ Before a fallback, OpenClaw retries the same model:
 | `history`      | `true`  | Newly saved failure notices                           |
 | `cronWebhooks` | `true`  | Cron completion and failure webhooks                  |
 
-Credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and file paths are removed for everyone. This matches patterns and is not a privacy guarantee. `messages.groupChat.providerErrorDetails` is an alias for `group`; the new key wins. `history: false` does not change old notices, and `cronWebhooks: false` does not change local cron run history.
+OpenClaw filters credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and paths. Outside groups and channels, it preserves the exact public address `claude.ai/settings/usage`. Patterns can miss private details.
+
+`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
 
 ### Candidate chain rules
 
@@ -263,7 +265,9 @@ A request that is too large looks like Groq's `413 ... on tokens per minute (TPM
 
 ### Safety refusal failover
 
-When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime, when nothing was delivered and no unrepeatable tool ran. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
+When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal with ChatGPT login, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
+
+If tools that change something already finished, the fallback continues from their recorded results and does not run them again. Read-only tools may run again. Progress messages do not prevent this. The turn ends instead if the final answer was already sent, a tool or background command is still running, or a Code Mode program paused during the turn.
 
 These always end the turn:
 

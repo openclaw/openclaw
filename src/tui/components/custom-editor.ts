@@ -1,10 +1,14 @@
 import {
   type AutocompleteItem,
+  CURSOR_MARKER,
   Editor,
+  type EditorTheme,
   getKeybindings,
   isKeyRelease,
   Key,
   matchesKey,
+  type TUI,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { isTuiEmojiCompletion } from "../tui-autocomplete.js";
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
@@ -142,10 +146,11 @@ export class CustomEditor extends Editor {
   onBackspaceEmpty?: () => boolean;
   onRecallQueued?: () => boolean;
   onSendNow?: () => boolean;
+  onOpenSideAnswer?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
-  private pendingCtrlX = false;
+  private pendingCtrlX?: "editor" | "side-answer-only";
   private readonly emojiResolver = createTuiEmojiResolver();
 
   private editorInternals(): EditorRuntimeInternals | undefined {
@@ -222,14 +227,64 @@ export class CustomEditor extends Editor {
     return true;
   }
 
+  constructor(
+    tui: TUI,
+    theme: EditorTheme,
+    private readonly screenReader = false,
+  ) {
+    super(tui, theme, screenReader ? { paddingX: 2 } : undefined);
+  }
+
+  override render(width: number): string[] {
+    const lines = super.render(width);
+    if (!this.screenReader) {
+      return lines;
+    }
+    const suggestionCount = this.editorInternals()?.renderedAutocompleteHeight ?? 0;
+    const bottomBorder = lines.length - suggestionCount - 1;
+    const rows = lines.flatMap((line, index) => {
+      if (index !== 0 && index !== bottomBorder) {
+        return [index === 1 && width >= 5 ? `$ ${line.slice(2)}` : line];
+      }
+      const hidden = /([↑↓])(?: (\d+) more)?/u.exec(line);
+      if (!hidden && !line.endsWith("...")) {
+        return [];
+      }
+      const count = hidden?.[2];
+      const where = index === 0 ? "above" : "below";
+      return wrapTextWithAnsi(
+        count ? `${count} more line${count === "1" ? "" : "s"} ${where}` : `more lines ${where}`,
+        Math.max(1, width),
+      );
+    });
+    if (this.focused && suggestionCount > 0) {
+      const padding = Math.max(0, Math.min(2, Math.floor((width - 1) / 2)));
+      const prefix = " ".repeat(padding) + "→ ";
+      const index = rows.findIndex(
+        (line, rowIndex) => rowIndex >= rows.length - suggestionCount && line.startsWith(prefix),
+      );
+      if (index >= 0) {
+        const plain = rows.map((line) => line.split(CURSOR_MARKER).join(""));
+        plain[index] =
+          `${" ".repeat(prefix.length)}${CURSOR_MARKER}${plain[index]?.slice(prefix.length)}`;
+        return plain;
+      }
+    }
+    return rows;
+  }
+
   override handleInput(data: string): void {
     if (isKeyRelease(data)) {
       return;
     }
 
     if (this.pendingCtrlX) {
-      this.pendingCtrlX = false;
-      if (matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
+      const allowSendNow = this.pendingCtrlX === "editor";
+      this.pendingCtrlX = undefined;
+      if (matchesKey(data, Key.ctrl("o")) && this.onOpenSideAnswer?.()) {
+        return;
+      }
+      if (allowSendNow && matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
         this.onSendNow();
         return;
       }
@@ -302,14 +357,19 @@ export class CustomEditor extends Editor {
       return;
     }
 
-    if (this.onSendNow && !this.isShowingAutocomplete()) {
-      if (matchesKey(data, Key.ctrl("x"))) {
-        this.pendingCtrlX = true;
+    if (matchesKey(data, Key.ctrl("x")) && (this.onOpenSideAnswer || this.onSendNow)) {
+      const completing = this.isShowingAutocomplete();
+      if (this.onOpenSideAnswer || !completing) {
+        this.pendingCtrlX = completing ? "side-answer-only" : "editor";
         return;
       }
-      if (matchesKey(data, Key.ctrl("enter")) && this.onSendNow()) {
-        return;
-      }
+    }
+    if (
+      matchesKey(data, Key.ctrl("enter")) &&
+      !this.isShowingAutocomplete() &&
+      this.onSendNow?.()
+    ) {
+      return;
     }
 
     const altGrPrintable = decodeAltGrPrintable(data);

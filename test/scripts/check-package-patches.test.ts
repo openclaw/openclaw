@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { parse } from "yaml";
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
@@ -127,4 +128,35 @@ it.each([
   rmSync(path.join(dir, file));
 
   expect(collectPackagePatchViolations(dir)).toEqual([]);
+});
+
+it("keeps Dependabot version updates off exactly the patched packages and their exact pins", () => {
+  const readYaml = (file: string) =>
+    parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"));
+  const patched = Object.keys(readYaml("pnpm-workspace.yaml").patchedDependencies).map(
+    (specifier) => specifier.slice(0, specifier.lastIndexOf("@")),
+  );
+  const npm = readYaml(".github/dependabot.yml").updates.find(
+    (update: { "package-ecosystem": string }) => update["package-ecosystem"] === "npm",
+  );
+  const withExactPins = new Map([
+    ["playwright-core", ["playwright-core", "playwright"]],
+    ["vitest", ["vitest", "@vitest/*"]],
+  ]);
+  const byName = (left: Record<string, unknown>, right: Record<string, unknown>) =>
+    String(left["dependency-name"]).localeCompare(String(right["dependency-name"]));
+
+  expect(npm.ignore.toSorted(byName)).toEqual(
+    patched
+      .flatMap((name) => withExactPins.get(name) ?? [name])
+      .map((name) => ({
+        "dependency-name": name,
+        "update-types": [
+          "version-update:semver-major",
+          "version-update:semver-minor",
+          "version-update:semver-patch",
+        ],
+      }))
+      .toSorted(byName),
+  );
 });

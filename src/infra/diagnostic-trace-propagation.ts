@@ -1,13 +1,33 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
+  createDiagnosticTraceContext,
   formatDiagnosticTraceparent,
+  freezeDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  isValidDiagnosticTraceFlags,
+  runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
+type PropagatedTraceContext = DiagnosticTraceContext & { readonly exportEligible?: boolean };
+type ObserverPurpose = "session-observer" | "session-activity-summary";
+
+export function isSessionObserverPurpose(purpose: string | undefined): purpose is ObserverPurpose {
+  return purpose === "session-observer" || purpose === "session-activity-summary";
+}
+
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  startSessionObserver?: (
+    trace: DiagnosticTraceContext,
+    purpose: ObserverPurpose,
+  ) => ((failed: boolean) => void) | undefined;
+  postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
-  resolveTraceContext: (traceContext: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
+  resolveTraceContext: (
+    traceContext: DiagnosticTraceContext,
+    purpose?: "postgres",
+  ) => PropagatedTraceContext | undefined;
 }>;
 
 type RegisteredDiagnosticTracePropagationBridge = DiagnosticTracePropagationBridge<
@@ -33,6 +53,29 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
     activeBridge: undefined,
   }),
 );
+
+export function runWithSessionObserverTrace<T>(
+  purpose: ObserverPurpose,
+  run: () => Promise<T>,
+): Promise<T> {
+  const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
+  return runWithDiagnosticTraceContext(trace, async () => {
+    let end: ((failed: boolean) => void) | undefined;
+    try {
+      end = tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose);
+    } catch {}
+    let failed = true;
+    try {
+      const result = await run();
+      failed = false;
+      return result;
+    } finally {
+      try {
+        end?.(failed);
+      } catch {}
+    }
+  });
+}
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
@@ -91,24 +134,77 @@ export function prepareDiagnosticTracePropagation(
   }
 }
 
+function resolveExportedTraceContext(
+  bridge: RegisteredDiagnosticTracePropagationBridge,
+  traceContext: DiagnosticTraceContext,
+  purpose?: "postgres",
+): PropagatedTraceContext | undefined {
+  try {
+    return bridge.resolveTraceContext(traceContext, purpose);
+  } catch (error) {
+    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
+    return undefined;
+  }
+}
+
+export function runWithExportedDiagnosticTraceContext<T>(
+  trace: DiagnosticTraceContext | undefined,
+  run: () => T,
+): T {
+  const bridge = tracePropagationState.activeBridge;
+  return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
+    ? runWithDiagnosticTraceContext(trace, run)
+    : run();
+}
+
+export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  const active = getActiveDiagnosticTraceContext();
+  if (!bridge || !active) {
+    return undefined;
+  }
+  const exported = resolveExportedTraceContext(bridge, active);
+  return exported && freezeDiagnosticTraceContext(exported);
+}
+
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
+  options?: { requireSampledExport: boolean },
 ): string | undefined {
   if (!traceContext) {
     return undefined;
   }
   const bridge = tracePropagationState.activeBridge;
   if (!bridge) {
-    return formatDiagnosticTraceparent(traceContext);
+    return options?.requireSampledExport ? undefined : formatDiagnosticTraceparent(traceContext);
   }
-  let propagated: DiagnosticTraceContext | undefined;
-  try {
-    propagated = bridge.resolveTraceContext(traceContext);
-  } catch (error) {
-    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
-    return undefined;
+  const propagated = resolveExportedTraceContext(bridge, traceContext);
+  if (options?.requireSampledExport) {
+    const flags = propagated?.traceFlags;
+    if (
+      propagated?.exportEligible !== true ||
+      !isValidDiagnosticTraceFlags(flags) ||
+      (Number.parseInt(flags, 16) & 1) === 0
+    ) {
+      return undefined;
+    }
   }
   return formatDiagnosticTraceparent(propagated);
+}
+
+export type PostgresTrace = { traceparent: string; comment: boolean };
+
+export function capturePostgresTrace(trace: DiagnosticTraceContext): PostgresTrace | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  if (!bridge) {
+    return undefined;
+  }
+  const traceparent = formatDiagnosticTraceparent(
+    resolveExportedTraceContext(bridge, trace, "postgres"),
+  );
+  return traceparent && (Number.parseInt(traceparent.slice(-2), 16) & 1) !== 0
+    ? { traceparent, comment: bridge.postgresTraceComment === true }
+    : undefined;
 }
 
 export function resetDiagnosticTracePropagationForTest(): void {

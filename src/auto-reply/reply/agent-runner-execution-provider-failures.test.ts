@@ -415,6 +415,8 @@ describe("executeAgentTurn: provider failures", () => {
 
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "admission", explicit: "high", expected: ["medium", "high"] },
+    { source: "session", explicit: "high", expected: ["medium", "high"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
     { source: "live-switch", explicit: undefined, expected: ["high", "medium"] },
@@ -467,9 +469,13 @@ describe("executeAgentTurn: provider failures", () => {
         provider,
         model: primary,
         thinkingCatalog,
-        thinkLevel: requestedThinkLevel,
-        thinkingExplicit: explicit !== undefined,
-        thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+        ...(source === "session"
+          ? {}
+          : {
+              thinkLevel: requestedThinkLevel,
+              thinkingExplicit: explicit !== undefined,
+              thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+            }),
       });
       followupRun.run.preparedModelProfile = initial;
       const seen: RunEmbeddedAgentInternalParams[] = [];
@@ -496,14 +502,19 @@ describe("executeAgentTurn: provider failures", () => {
           attempts: [],
         };
       });
-      await executeTestTurn({ followupRun });
+      const session =
+        source === "session"
+          ? { sessionId: "session", updatedAt: 1, thinkingLevel: explicit }
+          : undefined;
+      await executeTestTurn({ followupRun }, { getActiveSessionEntry: () => session });
       expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
-      if (source === "live-switch") {
-        expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
-          explicit !== undefined,
-          explicit !== undefined,
-        ]);
+      if (explicit !== undefined) {
+        expect(seen.map((attempt) => attempt.requestedThinkLevel)).toEqual([explicit, explicit]);
       }
+      expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
+        explicit !== undefined,
+        explicit !== undefined,
+      ]);
       expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
       expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
         initial,

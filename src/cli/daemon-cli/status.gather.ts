@@ -189,6 +189,7 @@ async function gatherDaemonStatusImpl(
     rpc: GatewayRpcOpts;
     dashboardTarget?: { port: number; probeUrl: string };
     probe: boolean;
+    probeForPluginVersionOnly?: boolean;
     requireRpc?: boolean;
     signal?: AbortSignal;
     deep?: boolean;
@@ -303,6 +304,10 @@ async function gatherDaemonStatusImpl(
     useNativeServiceTargetContext &&
     (dashboardTarget ? dashboardMatchesNative && !summary.probeUrlOverride : !hasUrlOverride);
   const shouldInspectLocalGateway = !hasUrlOverride;
+  const canInspectRestartPluginVersions =
+    shouldInspectLocalGateway &&
+    useNativeServiceTargetContext &&
+    Boolean(targetServiceCommand || loaded);
   let duelingScopesWarning: string | null = null;
   if (opts.deep && serviceTargetsProbe && process.platform === "linux") {
     const { findSystemdGatewayInstallation, formatDuelingScopesWarning } =
@@ -416,7 +421,10 @@ async function gatherDaemonStatusImpl(
   }
 
   let publishedCrashes: GatewayCrashHistory["recentCrashes"];
-  const rpc = opts.probe
+  const shouldProbe =
+    opts.probe &&
+    (!opts.probeForPluginVersionOnly || !doctorRead || canInspectRestartPluginVersions);
+  const rpc = shouldProbe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>
         probeGatewayStatus({
           url: probeUrl,
@@ -540,7 +548,7 @@ async function gatherDaemonStatusImpl(
     try {
       if (opts.pluginVersionTarget === "restart") {
         const runningGatewayVersion = gatewayVersion ?? undefined;
-        if (useNativeServiceTargetContext && (targetServiceCommand || loaded)) {
+        if (canInspectRestartPluginVersions) {
           const installRecords = await loadInstallRecords();
           if (hasOfficialPluginVersionCandidates({ installRecords, config: daemonCfg })) {
             if (!targetServiceCommand) {

@@ -605,6 +605,7 @@ async function verifyAndPublishSqliteSnapshot(
           readOnly: true,
         });
         try {
+          configureSqliteSnapshotReadCache(source);
           source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
           try {
             const autoVacuum =

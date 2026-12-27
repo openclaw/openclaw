@@ -1186,6 +1186,26 @@ function Get-OpenClawCommandPath {
     return $null
 }
 
+function Write-ExecutionPolicyHint {
+    $command = Get-Command openclaw -ErrorAction SilentlyContinue
+    if ($command -and $command.CommandType -eq "Alias") {
+        $command = $command.ResolvedCommand
+    }
+    if (-not $command -or $command.CommandType -ne "ExternalScript") {
+        return
+    }
+    if ((Get-ExecutionPolicy) -notin @("Restricted", "AllSigned")) {
+        return
+    }
+    if (-not (Get-Command openclaw.cmd -ErrorAction SilentlyContinue)) {
+        return
+    }
+
+    Write-Host ""
+    Write-Host "[!] Your PowerShell execution policy may block 'openclaw'." -ForegroundColor Yellow
+    Write-Host "If it does, use openclaw.cmd instead, for example: openclaw.cmd dashboard" -ForegroundColor Cyan
+}
+
 function Invoke-OpenClawCommand {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -1197,6 +1217,8 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
+    # Windows PowerShell 5.1 treats redirected native stderr warnings as PowerShell errors.
+    $ErrorActionPreference = "Continue"
     & $commandPath @Arguments
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
@@ -1243,6 +1265,7 @@ function Invoke-InteractiveOpenClawCommand {
 
     $isBatch = [System.IO.Path]::GetExtension($commandPath) -match '^\.(cmd|bat)$'
     $previousShimPath = $env:OPENCLAW_INSTALLER_SETUP_SHIM
+    $process = New-Object System.Diagnostics.Process
     try {
         $launchPath = $commandPath
         $launchArguments = $Arguments
@@ -1256,7 +1279,14 @@ function Invoke-InteractiveOpenClawCommand {
             $env:OPENCLAW_INSTALLER_SETUP_SHIM = $commandPath
             $launchArguments = '/d /v:off /s /c ""%OPENCLAW_INSTALLER_SETUP_SHIM%" ' + ($Arguments -join ' ') + '"'
         }
-        $process = Start-Process -FilePath $launchPath -ArgumentList $launchArguments -NoNewWindow -Wait -PassThru
+        # Keep the handle from process creation so fast exits retain their status.
+        $process.StartInfo.FileName = $launchPath
+        $process.StartInfo.Arguments = $launchArguments -join ' '
+        $process.StartInfo.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        $process.StartInfo.UseShellExecute = $false
+        $null = $process.Start()
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
     } catch {
         Write-OpenClawSetupRecovery -CommandPath $commandPath -Arguments $Arguments
         throw
@@ -1264,9 +1294,10 @@ function Invoke-InteractiveOpenClawCommand {
         if ($isBatch) {
             $env:OPENCLAW_INSTALLER_SETUP_SHIM = $previousShimPath
         }
+        $process.Dispose()
     }
-    if ($process.ExitCode -ne 0) {
-        throw "openclaw $($Arguments -join ' ') failed with exit code $($process.ExitCode)."
+    if ($exitCode -ne 0) {
+        throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
     }
 }
 
@@ -2716,6 +2747,8 @@ function Main {
             Invoke-InteractiveOpenClawCommand onboard
         }
     }
+
+    Write-ExecutionPolicyHint
 
     return $true
 }

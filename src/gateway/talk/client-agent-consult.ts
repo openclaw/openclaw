@@ -544,6 +544,7 @@ export function createTalkClientAgentConsultRunner(params: {
     }
     const result = await controlTalkAgentRun({
       sessionKey: canonicalKey,
+      fromChatWindow: true,
       runTarget: {
         runId: identity.runId,
         signal: ownerSignal,

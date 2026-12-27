@@ -470,6 +470,7 @@ export function buildPluginManifestRecord(params: {
     configSchema: params.configSchema,
     configUiHints: params.manifest.uiHints,
     configGroups: params.manifest.configGroups,
+    ...(params.manifest.contracts ? { artifactContracts: params.manifest.contracts } : {}),
     contracts: mergeManifestContracts(
       params.manifest.contracts,
       officialCatalogManifest?.contracts,

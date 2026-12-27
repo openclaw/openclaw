@@ -119,13 +119,17 @@ function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boo
     }`,
   ];
 
-  const topTypes = Object.entries(snapshot.summary.byType)
+  const types = Object.entries(snapshot.summary.byType);
+  const topTypes = types
     .toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 8)
-    .map(([type, count]) => `${type}=${count}`)
-    .join(", ");
-  if (topTypes) {
-    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes}`);
+    .map(([type, count]) => `${type}=${count}`);
+  if (topTypes.length > 0) {
+    const omitted = types.length - topTypes.length;
+    if (omitted > 0) {
+      topTypes.push(`+${omitted} more`);
+    }
+    lines.push(`${colorize(rich, theme.muted, "Types:")} ${topTypes.join(", ")}`);
   }
 
   const memory = snapshot.summary.memory;
@@ -187,13 +191,13 @@ async function writeSupportExportFromCli(opts: {
     logMaxBytes: parseOptionalPositiveInteger(opts.logBytes, "--log-bytes", "."),
     stabilityBundle: opts.stabilityBundle,
     readStatusSnapshot: async () => {
-      const { gatherDaemonStatus } = await import("../daemon-cli/status.gather.js");
-      return await gatherDaemonStatus({
-        rpc,
-        probe: true,
-        requireRpc: false,
-        deep: false,
-      });
+      const [{ gatherDaemonStatus }, { maskStatusCommandLines }] = await Promise.all([
+        import("../daemon-cli/status.gather.js"),
+        import("../daemon-cli/status.port-format.js"),
+      ]);
+      return maskStatusCommandLines(
+        await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+      );
     },
     readHealthSnapshot: async () => await callGatewayReadOnlyCli("health", rpc),
     readGatewayCapabilities: async () =>

@@ -474,7 +474,7 @@ directory, not a drive root. Your `PATH` does not change.
 | `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged         |
 | `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`               |
 | `-NodeVersion <version>`    | Exact Node version (`x.y.z`) for `-NodeOnly` (default: latest 26) |
-| `-Help`                     | Show usage for downloaded scriptblock invocation                  |
+| `-Help`                     | Show usage                                                        |
 
   </Accordion>
 
@@ -492,7 +492,7 @@ directory, not a drive root. Your `PATH` does not change.
 </AccordionGroup>
 
 <Note>
-Pass options by name. For help, use `-Help` with the scriptblock form, or `-?` with a saved `install.ps1` file.
+Pass options by name. For help, use `-Help`, with either the scriptblock form or a saved `install.ps1` file.
 </Note>
 
 ---

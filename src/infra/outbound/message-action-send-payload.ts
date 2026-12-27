@@ -71,6 +71,7 @@ export function applySendPayloadPartsToActionParams(
   }
   actionParams.asVoice = parts.asVoice || undefined;
   actionParams.audioAsVoice = parts.asVoice || undefined;
+  actionParams.spokenText = parts.payload.spokenText;
   actionParams.asVideoNote = parts.payload.videoAsNote || undefined;
   applySendLocationToActionParams(actionParams, parts.payload.location);
 }

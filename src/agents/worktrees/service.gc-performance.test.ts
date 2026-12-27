@@ -831,6 +831,10 @@ describe("worktree Git maintenance", () => {
       const writes = () =>
         commands.mock.calls.filter(([, args]) => args.includes("openclaw-consolidate")).length;
       vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+      const temp = tempDirs.make("worktree-pack-growth-tmp-");
+      for (const name of ["TMPDIR", "TEMP", "TMP"]) {
+        vi.stubEnv(name, temp);
+      }
       const now = Date.now() - WORKTREE_GC_INTERVAL_MS;
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       const timer = createGatewaySchedulerClock();

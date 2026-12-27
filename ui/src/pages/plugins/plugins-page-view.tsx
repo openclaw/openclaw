@@ -33,10 +33,12 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { observeResize } from "../../lib/reactive/observers.ts";
+import { PluginCatalogFilterMenu } from "./catalog-filter-menu.tsx";
 import { renderPluginCatalogResults as PluginCatalogResults } from "./catalog-results.tsx";
 import "./custom-elements.ts";
 import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
 import { pluginDetailLocation, type InstalledPluginDetailTab } from "./detail-tabs.ts";
+import { clearPluginDiscoveryFilters, selectPluginDiscoveryShelf } from "./discovery-selection.ts";
 import {
   pluginRowKey,
   renderPluginRowMessage as PluginRowMessageView,
@@ -115,10 +117,17 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     return `${location.pathname}${location.search}`;
   };
   let catalogPanel!: HTMLDivElement;
+  let installedOrigin: { id: string; epoch: number } | undefined;
   let returnPosition: { top: number; selection: string } | undefined;
   const catalogSelection = () => {
     const state = discovery();
-    return JSON.stringify([page().gateway.epoch, state.intent, state.category, state.query]);
+    return JSON.stringify([
+      page().gateway.epoch,
+      state.intent,
+      state.category,
+      state.capabilities,
+      state.query,
+    ]);
   };
   function RestoreCatalogScroll() {
     onSettled(() => {
@@ -266,25 +275,40 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   }));
 
   function CatalogInventory() {
+    const origin = installedOrigin;
+    installedOrigin = undefined;
     const catalogRead = createMemo(() => props.page.catalogRead());
     const loading = () => {
       latest(catalogRead);
       return page().routeLoading() || isPending(catalogRead);
     };
-    return <Inventory loading={loading()} />;
+    return (
+      <Inventory
+        loading={loading()}
+        returnPluginId={
+          origin?.epoch === page().gateway.epoch && !page().routeData?.location.hash
+            ? origin.id
+            : undefined
+        }
+      />
+    );
   }
 
-  function Inventory(inventoryProps: { loading: boolean }) {
+  function Inventory(inventoryProps: { loading: boolean; returnPluginId?: string }) {
     return (
       <PluginSettingsInventory
         {...shared()}
         loading={inventoryProps.loading}
+        returnPluginId={inventoryProps.returnPluginId}
         tab={page().settingsTab()}
         query={query()}
         onTabChange={actions.selectSettingsTab}
         onQueryChange={setQuery}
         pluginHref={(pluginId) => pathForPluginSettings(pluginId, page().context.basePath)}
-        onOpenPlugin={(pluginId) => actions.openPluginSettings(pluginId)}
+        onOpenPlugin={(id) => {
+          installedOrigin = { id, epoch: page().gateway.epoch };
+          actions.openPluginSettings(id);
+        }}
       />
     );
   }
@@ -436,6 +460,12 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               page().context.navigate(tab);
             }
           }}
+          filter={() => (
+            <PluginCatalogFilterMenu
+              selection={discovery()}
+              onUpdate={(update) => page().selectDiscovery(update)}
+            />
+          )}
           secondaryAction={{
             label: t("pluginsPage.pluginSettings"),
             icon: <Icon name="settings" />,
@@ -538,10 +568,17 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   installProgress={page().consent.read().installProgress}
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
-                  onIntentChange={(intent) => page().selectDiscovery({ intent, category: null })}
-                  onCategoryChange={(category) =>
-                    page().selectDiscovery({ intent: "all", category })
+                  onIntentChange={(intent) =>
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent, category: null }),
+                    )
                   }
+                  onCategoryChange={(category) =>
+                    page().selectDiscovery((current) =>
+                      selectPluginDiscoveryShelf(current, { intent: "all", category }),
+                    )
+                  }
+                  onClearFilters={() => page().selectDiscovery(clearPluginDiscoveryFilters)}
                   onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
                   onOpenEntry={(id) => {
                     const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;
