@@ -834,6 +834,7 @@ it.each([
   { models: [], refreshFailed: true },
   { models: [], pendingProviders: ["openai"] },
   { models: effortModels, pendingProviders: ["openai"] },
+  { models: effortModels, refreshFailed: true },
 ])("keeps a saved effort while the first catalog answer holds no real row %#", async (answer) => {
   const { control, load, request, publish, stored, save, offered } = setupRemembered({
     ...rememberedAgent,

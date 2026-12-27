@@ -66,10 +66,12 @@ export function isDraftCatalogAnswered(
   if (!metadata.catalog.length && (metadata.refreshFailed || pending.length)) {
     return false;
   }
-  return !(
-    !target?.entry &&
-    target?.provider &&
-    pending.some((provider) => normalizeChatModelProviderId(provider) === target.provider)
+  if (!target || target.entry) {
+    return true;
+  }
+  return (
+    !metadata.refreshFailed &&
+    !pending.some((provider) => normalizeChatModelProviderId(provider) === target.provider)
   );
 }
 
