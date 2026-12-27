@@ -237,7 +237,7 @@ it("commits a mirror batch and its replay in one worker transaction each", async
           }).assertLegacyCurrent,
         ]),
         messages: keys.map(message),
-        onPublishError: assert.fail,
+        onPublishError: (error) => assert.fail(String(error)),
         onCommitted(receipt) {
           receipts.push([receipt.message, receipt.appended, receipt.messageSeq]);
           return { messageId: receipt.messageId, message: receipt.message };
@@ -326,7 +326,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
           createNativeSessionBindingScope(assertCurrent).assertLegacyCurrent,
         ]),
         messages: [{ role: "assistant", content, idempotencyKey: key }],
-        onPublishError: assert.fail,
+        onPublishError: (error) => assert.fail(String(error)),
         onCommitted: ({ message, messageId }) => ({ messageId, message }),
       });
     const contents = (target: typeof first) =>
@@ -352,11 +352,11 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         onJoined?.();
       } finally {
         joined.mockRestore();
+        commits = 0;
         held.resolve();
       }
       await holder;
       await lead;
-      commits = 0;
       return waiting;
     };
     try {
@@ -372,7 +372,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         { status: "fulfilled", value: true },
         { status: "fulfilled", value: false },
       ]);
-      expect(commits).toBe(1);
+      expect(commits).toBe(2);
       expect(updates.slice(-3)).toEqual(["a1", "b1", "c1"]);
 
       let retired = false;
