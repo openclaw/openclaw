@@ -34,14 +34,14 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. On the Gateway host, match any custom `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings. Check that `openclaw --profile default config file` prints the Gateway's config path, then run `openclaw --profile default agents list` to see each agent's configured folder. For a named profile, replace `default` in both commands with its name.
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`.
 
   </Accordion>
 
   <Accordion title="Where should AGENTS.md / SOUL.md / USER.md / MEMORY.md live?">
     In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. If you have an old lowercase `memory.md`, `openclaw doctor --fix` can merge it into `MEMORY.md`.
 
-    The default workspace is `~/.openclaw/workspace`. Onboarding can save a separate path for `main`. That path takes precedence over `agents.defaults.workspace`, even if you have only one agent.
+    On a standard install, the default workspace is `~/.openclaw/workspace`. Onboarding can save that same path in `agents.entries.main.workspace`. When it does, changing `agents.defaults.workspace` leaves `main` in the old folder, even if it's your only agent.
 
     To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, match the Gateway's `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings if customized. Replace `work` with the Gateway's profile name in every command. Use `--profile default` to select the default profile explicitly.
 
