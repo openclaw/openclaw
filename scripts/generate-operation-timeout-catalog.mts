@@ -972,6 +972,7 @@ export function buildTimeoutCatalog(
   }
   const findNumber = numericExports(readSource);
   const entries = new Map<string, Entry>();
+  const schemaKeys = new Set<string>();
   const addFor =
     (file: string): Add =>
     (surface, key, unit, fallback, line) => {
@@ -983,8 +984,17 @@ export function buildTimeoutCatalog(
       ) {
         return;
       }
-      if (surface === "config" && /timeouts$/iu.test(key)) {
-        return;
+      if (surface === "config") {
+        if (/timeouts$/iu.test(key)) {
+          return;
+        }
+        if (
+          file === CORE_SCHEMA ||
+          file === CHANNEL_SCHEMAS ||
+          file.endsWith("/openclaw.plugin.json")
+        ) {
+          schemaKeys.add(key);
+        }
       }
       const id = JSON.stringify([surface, key, unit, fallback]);
       const row = entries.get(id) ?? { surface, key, unit, fallback, locations: [] };
@@ -1042,6 +1052,10 @@ export function buildTimeoutCatalog(
   }
   const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   return Array.from(entries.entries())
+    .filter(
+      ([, row]) =>
+        !coreSchema || row.surface !== "config" || schemaKeys.has(row.key.replaceAll("[]", ".*")),
+    )
     .toSorted(([a], [b]) => cmp(a, b))
     .map(([, { surface, key, unit, fallback: value, locations }]) => ({
       surface,

@@ -33,7 +33,6 @@
     {"surface":"config","key":"agents.entries.*.tools.exec.timeoutSeconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/config/schema.labels.ts:513"]},
     {"surface":"config","key":"agents.entries.*.tools.swarm.waitTimeoutSecondsMax","unit":"s","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
     {"surface":"config","key":"agents.entries.*.tts.timeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
-    {"surface":"config","key":"browser.autoStartTimeoutMs","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/agents/sandbox/browser.ts:278","src/agents/sandbox/browser.ts:419","src/agents/sandbox/browser.ts:514","src/agents/sandbox/browser.ts:523"]},
     {"surface":"config","key":"channels.a2a.replyTimeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/bundled-channel-config-metadata.generated.ts:18"]},
     {"surface":"config","key":"channels.discord.accounts.*.inboundWorker.runTimeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/bundled-channel-config-metadata.generated.ts:27"]},
     {"surface":"config","key":"channels.discord.accounts.*.voice.connectTimeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/bundled-channel-config-metadata.generated.ts:27"]},

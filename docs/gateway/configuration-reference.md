@@ -119,9 +119,11 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 }
 ```
 
-| Key        | Type                                         | Default | What it changes                                                                    |
-| ---------- | -------------------------------------------- | ------- | ---------------------------------------------------------------------------------- |
-| `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Other operations keep their own defaults. |
+| Key        | Type                                         | Default | What it changes                                                             |
+| ---------- | -------------------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Related operations can inherit it. |
+
+When the Dashboard creates an unnamed automation, it also uses `session-title` for optional naming. The example above raises that wait from 5 to 45 seconds. To keep it at 5 seconds, set `"gateway.cron-add-naming": 5000` alongside `"session-title": 45000` in `timeouts`.
 
 Find the key and its default in the [operation timeout catalog (JSON)](https://github.com/openclaw/openclaw/blob/main/docs/reference/operation-timeouts.json). Search by key or by the affected component. Each entry identifies the setting, its unit, and where the default comes from. Some defaults depend on the caller rather than a fixed duration.
 
