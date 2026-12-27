@@ -462,6 +462,9 @@ voice, model, persona, or auto-TTS mode. The agent block deep-merges over
 To pin a per-agent persona, set `agents.entries.*.tts.persona` alongside provider
 config — it overrides the global `tts.persona` for that agent only.
 
+Apps that read a reply aloud through Gateway `tts.speak` get the agent's block
+when they pass the chat's `sessionKey`. Without it, synthesis uses the shared settings.
+
 Settings are merged in this order. The last layer that sets a field wins:
 
 1. `tts`

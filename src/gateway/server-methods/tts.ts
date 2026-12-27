@@ -28,8 +28,15 @@ import {
   synthesizeSpeech,
   textToSpeech,
 } from "../../tts/tts.js";
+import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import {
+  getSessionRowProjection,
+  requireSessionRowProjection,
+} from "../session-row-projection-access.js";
+import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { formatForLog } from "../ws-log.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
+import { isStartableMainSession } from "./session-scoped-read.js";
 import { inferSpeechMimeType } from "./speech-mime.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -164,7 +171,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.UNAVAILABLE, result.error ?? "TTS conversion failed");
     });
   },
-  "tts.speak": async ({ params, respond, context }) => {
+  "tts.speak": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateTtsSpeakParams, "tts.speak", respond)) {
       return;
     }
@@ -175,7 +182,41 @@ export const ttsHandlers: GatewayRequestHandlers = {
     }
     try {
       const cfg = context.getRuntimeConfig();
-      const maxTextLength = resolveTtsConfig(cfg).maxTextLength;
+      let agentId: string | undefined;
+      if (params.sessionKey) {
+        const sessionKey = params.sessionKey;
+        const projection = requireSessionRowProjection(context);
+        const session = await withPreparedSessionResolve(
+          {
+            projection,
+            client,
+            p: { key: sessionKey, allowMissing: true },
+            isCurrent: () => getSessionRowProjection(context) === projection,
+          },
+          (resolved) => {
+            if (!resolved.ok || "agentId" in resolved) {
+              return resolved;
+            }
+            const requested = resolveRequestedSessionAgentId(cfg, sessionKey, undefined, "read");
+            return "missing" in resolved &&
+              requested.ok &&
+              isStartableMainSession({ cfg, client, sessionKey, agentId: requested.agentId })
+              ? requested
+              : undefined;
+          },
+        );
+        if (!session?.ok) {
+          respond(
+            false,
+            undefined,
+            session?.error ??
+              errorShape(ErrorCodes.INVALID_REQUEST, `No session found: ${sessionKey}`),
+          );
+          return;
+        }
+        agentId = session.agentId;
+      }
+      const maxTextLength = resolveTtsConfig(cfg, agentId).maxTextLength;
       if (text.length > maxTextLength) {
         respondError(
           respond,
@@ -185,7 +226,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
         return;
       }
       assertSecretOwnerAvailable("capability", "tts");
-      const result = await synthesizeSpeech({ text, cfg });
+      const result = await synthesizeSpeech({ text, cfg, agentId });
       const provider = normalizeOptionalString(result.provider);
       if (!result.success || !result.audioBuffer || result.audioBuffer.length === 0 || !provider) {
         const primary = result.attempts?.[0];
