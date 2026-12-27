@@ -148,7 +148,17 @@ const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
 const AGY_TRANSPORT_START = `${AGY_EXECUTOR_PREFIX}transport error (`;
 const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
-const UNFINISHED_TAG = /<\/?[\w:]*$/;
+const AGY_TAG_NAMES = [
+  "final",
+  ...["", "antml:", "mm:"].flatMap((prefix) => [`${prefix}thinking`, `${prefix}thought`]),
+  "antthinking",
+];
+const dropUnfinishedTag = (text: string) =>
+  text.replace(/<\/?([\w:]*)$/, (tag, name: string) =>
+    AGY_TAG_NAMES.some((known) => known.startsWith(name.toLowerCase())) ? "" : tag,
+  );
+const QUOTED_AGY_CODE = /\b[A-Z][A-Z_]* \(code \d{3}\): ?\S/;
+const LAST_AGY_CODE = /\b[A-Z][A-Z_]+(?: \([^)]*(?:\).*)?)?$/;
 const SILENT_TAIL = /\s*(?:N|NO|NO_|NO_R|NO_RE|NO_REP|NO_REPL|NO_REPLY(?:[ \t]*\{[^\n]*)?)?\s*$/i;
 const untaggedAgyText = (text: string) =>
   stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
@@ -216,10 +226,12 @@ const continuesAgyError = (segment: string, next: string) => {
     if (!fullMessage || !joined || message === fullMessage || /^\s*\n/.test(next)) {
       return false;
     }
+    if (fullMessage.startsWith(message)) {
+      return fullMessage.startsWith(joined) || joined.startsWith(fullMessage);
+    }
+    // Copies differ only when the second one quotes another error, which ends with its message.
     return (
-      !fullMessage.startsWith(message) ||
-      fullMessage.startsWith(joined) ||
-      joined.startsWith(fullMessage)
+      !QUOTED_AGY_CODE.test(message) && mayBecomeAgyError(LAST_AGY_CODE.exec(joined)?.[0] ?? "-")
     );
   }
   if (AGY_EXHAUSTED_START.startsWith(body)) {
@@ -239,7 +251,7 @@ const dropSilenceAfterAgyError = (text: string, streaming = false) => {
   // Reasoning in the wake-up can hold its own "⚠" line, so try every one.
   for (const { index } of [...text.matchAll(/^⚠/gm)].toReversed()) {
     const untagged = untaggedAgyText(text.slice(index));
-    const tail = streaming ? untagged.replace(UNFINISHED_TAG, "") : untagged;
+    const tail = streaming ? dropUnfinishedTag(untagged) : untagged;
     const silence = SILENT_TAIL.exec(tail)?.[0] ?? "";
     const settled = text.slice(0, index) + tail.slice(0, tail.length - silence.length);
     if (
@@ -2000,9 +2012,7 @@ export async function runAcpHarnessAttempt(params: {
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(
-                antigravity
-                  ? untaggedAgyText(segmentText).replace(UNFINISHED_TAG, "")
-                  : segmentText,
+                antigravity ? dropUnfinishedTag(untaggedAgyText(segmentText)) : segmentText,
               );
             }
             if (!segmentMayBeSilent) {
