@@ -95,9 +95,9 @@ import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionPresentationTitle
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
+import android.content.Intent
 import android.icu.text.BreakIterator
 import android.os.SystemClock
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -264,7 +264,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
@@ -580,6 +582,14 @@ internal fun ChatScreen(
   val scope = rememberCoroutineScope()
   val uriHandler = LocalUriHandler.current
   var sessionLinkJob by remember { mutableStateOf<Job?>(null) }
+  LifecycleEventEffect(Lifecycle.Event.ON_STOP) { sessionLinkJob?.cancel() }
+  val openExternalLink = { uri: String ->
+    try {
+      uriHandler.openUri(uri)
+    } catch (_: IllegalArgumentException) {
+      context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri.toUri()), null))
+    }
+  }
   val gatewayHandoff by viewModel.gatewayConnectionHandoff.collectAsState()
   // Keep stale rendered owners disabled until all presentation flows catch up to the runtime.
   val composerOwnerReady = !gatewayHandoff.pending && viewModel.isCurrentChatComposerOwner(composerOwner)
@@ -1177,18 +1187,9 @@ internal fun ChatScreen(
       sessionLinkJob?.cancel()
       val link = viewModel.parseChatSessionLink(uri)
       if (link == null) {
-        uriHandler.openUri(uri)
+        openExternalLink(uri)
       } else {
-        sessionLinkJob =
-          scope.launch {
-            if (!viewModel.openChatSessionLink(link) && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-              try {
-                uriHandler.openUri(uri)
-              } catch (_: IllegalArgumentException) {
-                Log.w("OpenClawChat", "No app can open the session link")
-              }
-            }
-          }
+        sessionLinkJob = scope.launch { if (!viewModel.openChatSessionLink(link)) openExternalLink(uri) }
       }
     },
     loadImageArtifact = viewModel::loadChatImageArtifact,

@@ -4,9 +4,8 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatRecordedSource
 import ai.openclaw.app.chat.gatewayMountPrefix
 import ai.openclaw.app.chat.isSameGatewayOrigin
-import ai.openclaw.app.chat.parseHttpSessionUrl
+import ai.openclaw.app.chat.parseHttpUrl
 import ai.openclaw.app.takeUtf16Safe
-import okhttp3.HttpUrl
 import org.commonmark.node.Code
 import org.commonmark.node.Document
 import org.commonmark.node.FencedCodeBlock
@@ -40,10 +39,8 @@ private data class SourceCandidates(
   var search: ChatRecordedSource? = null,
 )
 
-internal fun chatSourceUrl(value: String?): HttpUrl? = parseHttpSessionUrl(value)
-
 internal fun chatSourceKey(value: String): String? =
-  chatSourceUrl(value)
+  parseHttpUrl(value)
     ?.newBuilder()
     ?.fragment(null)
     ?.build()
@@ -84,7 +81,7 @@ internal fun extractChatSourcePreviews(
       if (name !in setOf("web_search", "web_fetch") || (tool.name != null && tool.name != name) || (tool.envelopeName != null && tool.envelopeName != name)) continue
       for (source in tool.sources) {
         if (source.toolName != name) continue
-        val url = chatSourceUrl(source.url) ?: continue
+        val url = parseHttpUrl(source.url) ?: continue
         val key = checkNotNull(chatSourceKey(url.toString()))
         val requestedKey = chatSourceKey(source.requestedUrl) ?: continue
         val keys = setOf(key, requestedKey)
@@ -118,7 +115,7 @@ internal fun extractChatSourcePreviews(
     val candidate = sources[key] ?: continue
     if (hasDedicatedSourcePresentation(key, context) || previews.containsKey(key)) continue
     val source = candidate.source
-    val url = chatSourceUrl(source.url) ?: continue
+    val url = parseHttpUrl(source.url) ?: continue
     val pageExcerpt = candidate.page?.prose?.let { sourceExcerpt(it, page = true) }
     previews[key] =
       ChatSourcePreview(
@@ -192,7 +189,7 @@ private fun hasDedicatedSourcePresentation(
   value: String,
   context: ChatSourceLinkContext,
 ): Boolean {
-  val url = chatSourceUrl(value) ?: return false
+  val url = parseHttpUrl(value) ?: return false
   val parts = url.encodedPath.split('/').filter(String::isNotEmpty)
   if (url.scheme == "https" && url.host == "github.com" && url.port == 443 && parts.size >= 4 &&
     parts[2] in setOf("issues", "pull") && Regex("[1-9][0-9]{0,9}").matches(parts[3])

@@ -14,8 +14,10 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
@@ -41,9 +44,10 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -107,6 +111,8 @@ class ChatSessionLinkTapTest {
       override val lifecycle = LifecycleRegistry(this)
     }
   private var chatVisible by mutableStateOf(true)
+  private lateinit var screenJobs: Job
+  private val linkJobs = mutableSetOf<Job>()
   private var previousRuntime: NodeRuntime? = null
   private var restoreAnimatorScale: (() -> Unit)? = null
 
@@ -120,6 +126,7 @@ class ChatSessionLinkTapTest {
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun startConnectedChat(
     config: JsonObject? = JsonObject(emptyMap()),
     mainKey: String = "main",
@@ -137,6 +144,7 @@ class ChatSessionLinkTapTest {
     composeRule.runOnUiThread { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED }
     composeRule.setContent {
       activity = requireNotNull(LocalActivity.current)
+      screenJobs = requireNotNull(rememberCoroutineScope().coroutineContext.job.parent)
       CompositionLocalProvider(LocalLifecycleOwner provides chatLifecycleOwner) {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas)) {
@@ -199,6 +207,7 @@ class ChatSessionLinkTapTest {
       assertBrowserOpened(linkUrl(gateway.baseUrl, target))
     }
     assertTrue(gateway.linkDescribeRequests().isEmpty())
+    assertTrue(gateway.resolveRequests.isEmpty())
     assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
   }
 
@@ -225,6 +234,43 @@ class ChatSessionLinkTapTest {
     assertEquals(1, gateway.describeRequestsFor(MISSING_CHAT).size)
     assertEquals(1, gateway.describeRequestsFor(FAILING_CHAT).size)
     assertTrue("sessions.create" !in gateway.methods)
+  }
+
+  @Test
+  fun droppedConnectionDuringLookupOpensBrowser() {
+    val target = "/chat/main/~key/dashboard/slow"
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, listOf("slow thread" to target)) }
+
+    tapSlowLink(lookup = 1)
+    gateway.dropSlowLookups()
+    awaitLinkJobs()
+
+    assertBrowserOpened(linkUrl(gateway.baseUrl, target))
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+  }
+
+  @Test
+  fun linksWithoutBrowserShowSystemMessage() {
+    val links = listOf("the guide" to "https://example.com/guide", "gone thread" to "/chat/main/~key/dashboard/missing")
+    startConnectedChat { baseUrl -> linkMarkdown(baseUrl, links) }
+    val chooser = ComponentName("android", "SystemChooser")
+    shadowOf(app.packageManager).apply {
+      addActivityIfNotPresent(chooser)
+      addIntentFilterForActivity(chooser, IntentFilter(Intent.ACTION_CHOOSER).apply { addCategory(Intent.CATEGORY_DEFAULT) })
+    }
+    shadowOf(app).checkActivities(true)
+
+    for ((label, target) in links) {
+      tapLink(label)
+      composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(activity).peekNextStartedActivity() != null
+      }
+      val shown = shadowOf(activity).nextStartedActivity
+      assertEquals(Intent.ACTION_CHOOSER, shown.action)
+      assertEquals(linkUrl(gateway.baseUrl, target), shown.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)?.dataString)
+      assertNull(shadowOf(activity).nextStartedActivity)
+    }
   }
 
   @Test
@@ -257,11 +303,21 @@ class ChatSessionLinkTapTest {
     composeRule.waitForIdle()
     tapSlowLink(lookup = 2)
     composeRule.runOnIdle { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.CREATED }
+    composeRule.runOnIdle { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED }
     finishSlowLookups()
     assertNull(shadowOf(activity).nextStartedActivity)
 
-    composeRule.runOnIdle { chatLifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED }
     tapSlowLink(lookup = 3)
+    composeRule.runOnIdle { model.startNewChat() }
+    composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      "sessions.create" in gateway.methods
+    }
+    finishSlowLookups()
+    assertNull(shadowOf(activity).nextStartedActivity)
+    assertEquals(SOURCE_CHAT, model.chatSessionKey.value)
+
+    tapSlowLink(lookup = 4)
     composeRule.runOnIdle { chatVisible = false }
     composeRule.waitForIdle()
     finishSlowLookups()
@@ -364,6 +420,10 @@ class ChatSessionLinkTapTest {
       parse("$gatewayUrl/ui/chat/main/launch-12345678"),
     )
     assertEquals(
+      ChatSessionLink("main", ChatSessionLink.Reference.Key("agent:main:dashboard:launch-plan")),
+      parse("$gatewayUrl/ui/chat/main/~key/dashboard/launch-plan?"),
+    )
+    assertEquals(
       ChatSessionLink(
         "main",
         ChatSessionLink.Reference.Short("agent:main:12345678-90ab-cdef-1234-567890abcdef", "567890abcdef", "12345678-90ab-cdef-1234"),
@@ -401,6 +461,7 @@ class ChatSessionLinkTapTest {
       "$gatewayUrl/ui/chat/research/~key/planning#token=sample",
       "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&face=dashboard",
       "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&catalog=codex",
+      "$gatewayUrl/ui/chat?session=agent%3Aresearch%3Aplanning&%73ession=agent%3Aresearch%3Areview",
       "$gatewayUrl/ui/chat/research/~key",
       "$gatewayUrl/ui/chat//review",
       "$gatewayUrl/ui/chat/research/%ZZ",
@@ -432,23 +493,28 @@ class ChatSessionLinkTapTest {
   }
 
   private fun tapSlowLink(lookup: Int) {
+    val earlierJobs = screenJobs.descendants().toSet()
     tapLink("slow thread")
     composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
       shadowOf(Looper.getMainLooper()).idle()
       gateway.describeRequestsFor(SLOW_CHAT).size == lookup
     }
+    linkJobs += screenJobs.descendants().single { it !is CompletableJob && it !in earlierJobs && it.children.any() }
   }
+
+  private fun Job.descendants(): Sequence<Job> = children.flatMap { sequenceOf(it) + it.descendants() }
 
   private fun finishSlowLookups() {
     gateway.finishSlowLookups()
-    val laterLookup =
-      CoroutineScope(Dispatchers.Main).async {
-        model.openChatSessionLink(ChatSessionLink("main", ChatSessionLink.Reference.Key(MISSING_CHAT)))
-      }
+    awaitLinkJobs()
+  }
+
+  private fun awaitLinkJobs() {
     composeRule.waitUntil(LINK_READY_TIMEOUT_MS) {
       shadowOf(Looper.getMainLooper()).idle()
-      laterLookup.isCompleted
+      linkJobs.all(Job::isCompleted)
     }
+    linkJobs.clear()
     composeRule.waitForIdle()
   }
 
@@ -507,7 +573,12 @@ private class SessionLinkGateway(
     }
 
   fun finishSlowLookups() {
-    slowRequests.forEach { it.reply("""{"session":null}""") }
+    slowRequests.forEach { assertTrue(it.reply("""{"session":null}""")) }
+    slowRequests.clear()
+  }
+
+  fun dropSlowLookups() {
+    slowRequests.forEach { it.socket.close(1012, "Gateway restart") }
     slowRequests.clear()
   }
 
@@ -523,6 +594,7 @@ private class SessionLinkGateway(
         request.reject(ErrorShape("UNAVAILABLE", "Unsupported method $method"))
       }
     }
+    if (method == "sessions.create") return {}
     if (method == "config.get" && config == null) {
       request.reject(ErrorShape("FORBIDDEN", "Config unavailable"))
       return {}

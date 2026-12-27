@@ -29,7 +29,7 @@ internal data class ChatSessionLink(
   }
 }
 
-internal fun parseHttpSessionUrl(value: String?): HttpUrl? =
+internal fun parseHttpUrl(value: String?): HttpUrl? =
   value
     ?.takeIf { it.length <= 2_048 && (it.startsWith("https://", true) || it.startsWith("http://", true)) }
     ?.toHttpUrlOrNull()
@@ -40,7 +40,7 @@ internal fun isSameGatewayOrigin(
   gatewayUrl: String?,
   publicOrigin: String?,
 ): Boolean =
-  listOfNotNull(gatewayUrl, publicOrigin).mapNotNull(::parseHttpSessionUrl).any {
+  listOfNotNull(gatewayUrl, publicOrigin).mapNotNull(::parseHttpUrl).any {
     it.scheme == url.scheme && it.host == url.host && it.port == url.port
   }
 
@@ -56,7 +56,7 @@ internal fun parseChatSessionLink(
   publicOrigin: String? = null,
   mainKey: String = "main",
 ): ChatSessionLink? {
-  val url = parseHttpSessionUrl(raw) ?: return null
+  val url = parseHttpUrl(raw) ?: return null
   if (!isSameGatewayOrigin(url, gatewayUrl, publicOrigin)) return null
   val prefix = gatewayMountPrefix(basePath)
   val encodedPath = url.encodedPath
@@ -64,9 +64,10 @@ internal fun parseChatSessionLink(
   val segments = encodedPath.removePrefix(prefix).removeSuffix("/").split('/')
   if (segments.firstOrNull() != "chat") return null
   val nativeQuery = if (segments.size == 1) setOf("session") else emptySet()
-  if (url.fragment != null || !nativeQuery.containsAll(url.queryParameterNames)) return null
+  val query = if (url.query.isNullOrEmpty()) emptySet() else url.queryParameterNames
+  if (url.fragment != null || !nativeQuery.containsAll(query)) return null
   if (segments.size == 1) {
-    val session = url.queryParameter("session") ?: return null
+    val session = url.queryParameterValues("session").singleOrNull() ?: return null
     return parseChatSessionKeyLink(session)
   }
   val agent = decodeSessionPathSegment(segments[1])?.lowercase(Locale.ROOT) ?: return null
