@@ -163,6 +163,20 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 }
 
 struct ChatViewModelReconnectBurstTests {
+    @Test @MainActor func `a failed foreground catch-up stays pending until history applies`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.needsForegroundCatchUp = true
+        transport.reset(holdingHistory: false, failingHistory: true)
+        await vm.resumeFromForeground().value
+        #expect(vm.needsForegroundCatchUp)
+
+        transport.reset(holdingHistory: false)
+        await vm.resumeFromForeground().value
+        #expect(!vm.needsForegroundCatchUp)
+    }
+
     @Test @MainActor func `repeated healthy polls do not notify health readers`() async {
         let transport = ReconnectBurstTransport()
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
