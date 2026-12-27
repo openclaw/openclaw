@@ -25,7 +25,7 @@ describe("buildHarnessVisibleReplyGuidance", () => {
   );
 
   it.each(["agent:main:main", "agent:main:dashboard:operator"])(
-    "names the targetless send that publishes HTML in a web chat turn (%s)",
+    "names the targetless send for durable progress and HTML in a web chat turn (%s)",
     (agentSessionKey) => {
       const guidance = buildHarnessVisibleReplyGuidance({
         sourceReplyDeliveryMode: "automatic",
@@ -37,6 +37,8 @@ describe("buildHarnessVisibleReplyGuidance", () => {
       expect(guidance).toContain("OpenClaw delivers your final response automatically");
       expect(guidance).not.toContain("target required this turn");
       expect(guidance).toContain("`send` without `target` posts to this session's chat");
+      expect(guidance).toContain("`message(action=send, final=false)` without a target");
+      expect(guidance).toContain("stays in chat history");
       expect(guidance).toContain("`media=<path>`");
     },
   );

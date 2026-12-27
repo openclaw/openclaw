@@ -89,12 +89,18 @@ describe("WebChat message tool internal source reply", () => {
     { sessionKey: "agent:main:webchat:dm:cli", currentChannelProvider: "webchat", delivers: true },
     {
       sessionKey: "agent:main:telegram:direct:123",
+      currentChannelProvider: "webchat",
+      delivers: true,
+      sourceReplyOnly: true,
+    },
+    {
+      sessionKey: "agent:main:telegram:direct:123",
       currentChannelProvider: "telegram",
       delivers: false,
     },
   ])(
-    "keeps targetless WebChat progress internal for $sessionKey",
-    async ({ sessionKey, currentChannelProvider, delivers }) => {
+    "keeps targetless WebChat progress internal for $currentChannelProvider in $sessionKey",
+    async ({ sessionKey, currentChannelProvider, delivers, sourceReplyOnly }) => {
       await withOpenClawTestState(
         { layout: "state-only", prefix: "cli-source-" },
         async (state) => {
@@ -110,13 +116,26 @@ describe("WebChat message tool internal source reply", () => {
           const scope = { agentId: "main", sessionKey, sessionId, storePath };
           await replaceSessionEntry(scope, { sessionId, updatedAt: 2 });
           const tool = createCurrentSourceMessageTool({
+            config: { ui: { prefs: { chatPersistCommentary: false } } },
             agentSessionKey: sessionKey,
             runSessionKey: sessionKey,
             sessionId,
             agentId: "main",
             runId,
             currentChannelProvider,
+            ...(sourceReplyOnly ? { sourceReplyOnly, currentChannelId: sessionKey } : {}),
           });
+          if (sourceReplyOnly) {
+            await expect(
+              tool.execute("external-target", {
+                action: "send",
+                channel: "telegram",
+                target: "123",
+                message: "This must not leave WebChat.",
+                final: false,
+              }),
+            ).rejects.toThrow("cannot target another channel");
+          }
           const send = tool.execute("current-progress", {
             action: "send",
             message: "Still working.",

@@ -20,6 +20,7 @@ import { copyCodeModeControlToolIdentity } from "./code-mode-control-tools.js";
 import { copyCronScheduledToolProjection } from "./exec-tool-target-pinning.js";
 import { resolveCoreToolExecutionLocation } from "./tool-catalog.js";
 import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { bindTurnOnlyToolAuthority, hasTurnOnlyToolAuthority } from "./tool-operation-identity.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { copyToolTerminalPresentation } from "./tool-terminal-presentation.js";
 
@@ -144,6 +145,9 @@ export function copyBeforeToolCallWrapperMetadata(
   const state = ToolActionMetadata.get(source);
   if (state) {
     ToolActionMetadata.set(target, state);
+  }
+  if (hasTurnOnlyToolAuthority(source)) {
+    bindTurnOnlyToolAuthority(target);
   }
   copyAgentToolAvailability(source, target);
   copyAgentToolReplaySafety(source, target);
