@@ -241,10 +241,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           `Sandbox path escapes allowed mounts; cannot list directories: ${target.containerPath}`,
         );
       }
-      if (
-        normalizeContainerPath(target.containerPath) !==
-        normalizeContainerPath(target.mountRootPath)
-      ) {
+      const relativeToMountRoot = path.posix.relative(target.mountRootPath, target.containerPath);
+      if (relativeToMountRoot !== "" && relativeToMountRoot !== ".") {
         const { policyPath } = await this.resolveCanonicalCopyParent(
           target,
           "list directories",

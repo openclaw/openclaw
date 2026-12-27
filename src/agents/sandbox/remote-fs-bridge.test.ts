@@ -272,6 +272,16 @@ describe("remote sandbox fs bridge", () => {
       ).resolves.toBe(path.join(fixture.workspaceDir, "real"));
       await expect(
         fixture.bridge.readAdmittedDirectory!({
+          filePath: `${fixture.workspaceDir}/`,
+          expectedPolicyPath: fixture.workspaceDir,
+        }),
+      ).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "real", isDirectory: true, isFile: false }),
+        ]),
+      );
+      await expect(
+        fixture.bridge.readAdmittedDirectory!({
           filePath: "real",
           expectedPolicyPath: path.join(fixture.workspaceDir, "other"),
         }),
