@@ -688,7 +688,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   }
   if (
     humanReadyRemoval &&
-    marker.state === "needs-changes" &&
+    (marker.state === "needs-changes" || marker.ownership === "unassigned") &&
     marker.head === snapshot.pr.head.sha &&
     !marker.priorHead &&
     !marker.previousHeadAt &&
@@ -1020,15 +1020,6 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   }
   const released = Math.max(ci.released ?? 0, handoff.released ?? 0);
   const activity = activityAt(snapshot, witnesses, released, ignoredComment);
-  const ownClose =
-    warning &&
-    comments.findLast(
-      (comment) =>
-        trustedBarnacle(comment) &&
-        comment.body === closeBody(pr, warning.id, activity) &&
-        time(comment.created_at) >= time(warning.created_at) &&
-        !warningWasEdited(snapshot, comment),
-    );
   const eligibleAt = activity + policy.inactiveDays * DAY;
   if (now < eligibleAt) {
     return result(
@@ -1055,10 +1046,22 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
       eligibleAt: new Date(closeAt).toISOString(),
     });
   }
+  const currentBody = closeBody(pr, warning.id, activity);
+  const legacyBody = head
+    ? null
+    : issueCloseBody(pr, warning.id, humanActivityAt(snapshot, ignoredComment), false);
+  const ownClose = comments.findLast(
+    (comment) =>
+      trustedBarnacle(comment) &&
+      (comment.body === currentBody || (legacyBody && comment.body === legacyBody)) &&
+      time(comment.created_at) >= warningAt &&
+      !warningWasEdited(snapshot, comment),
+  );
   return result("close", "expired-warning", {
     warning: warning.id,
     witness: head ? "warning-head" : "issue-notice",
     closeComment: ownClose?.id,
+    legacyClose: Boolean(ownClose && ownClose.body === legacyBody),
     activityAt: activity,
   });
 }
@@ -1151,7 +1154,8 @@ function sameDecision(left, right) {
     left.head === right.head &&
     left.warning === right.warning &&
     left.lane === right.lane &&
-    left.closeComment === right.closeComment
+    left.closeComment === right.closeComment &&
+    left.legacyClose === right.legacyClose
   );
 }
 
@@ -1239,9 +1243,12 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
         comment_id: commentId,
       });
       if (
+        stored.id !== commentId ||
         !validComment(
           stored,
-          closeBody(fresh.pr, checked.warning, checked.activityAt),
+          checked.legacyClose
+            ? issueCloseBody(fresh.pr, checked.warning, humanActivityAt(fresh), false)
+            : closeBody(fresh.pr, checked.warning, checked.activityAt),
           Boolean(checked.closeComment),
         )
       ) {

@@ -1009,7 +1009,7 @@ CI approval protection works independently once Barnacle is active.
   an uninterrupted ready or proof status on the same head. On the first publisher
   refresh, uninterrupted passing history can establish an earlier ready date.
   A dated human removal ends a legacy ready hold even if an unrelated author
-  review appeared after the manual label. If a label survives a push,
+  review or generic block appeared after the manual label. If a label survives a push,
   ClawSweeper can supply the first typed assignment time
   on the new head. This dates reminders only. When old reviews leave the
   visible history, Barnacle needs the recorded previous head, its matching
@@ -1083,8 +1083,10 @@ New issue close comments state that Barnacle checked for pending maintainer
 work. The audit reconstructs routing at closure for those comments, so later
 label edits do not rewrite history. It checks the exact earlier v2 message
 against the previous human-activity policy, even if the publisher started
-applying handoff labels first. No saved receipt needs rewriting. Other
-ownership checks remain part of live admission.
+applying handoff labels first. If the previous workflow posted a close comment
+but the issue update failed, the retry reuses the exact authenticated comment
+only after current handoff, inactivity and grace checks pass. It verifies the
+same receipt before closing. No saved receipt needs rewriting.
 Separately authorized reason-driven responses, such as invalid or spam, are
 audited against the response owner's exact authenticated receipt instead of an
 inactivity notice. They do not assert that a bug was fixed.

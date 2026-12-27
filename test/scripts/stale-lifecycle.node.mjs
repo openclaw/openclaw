@@ -442,6 +442,35 @@ describe("Barnacle maintainer handoffs", () => {
     const receipt =
       "Closing as not planned after the inactivity notice and full retest/update grace. This is an administrative close; the reported problem has not been confirmed fixed. Please reopen with current reproduction details if it still occurs.\n\n<!-- barnacle-close:v2 item=10 warning=1 activity=2026-07-01T00:00:00.000Z -->\n";
     seed.comments = [comment(1, notice, "2026-09-05T00:00:00Z"), comment(2, receipt, RECENT)];
+    const retry = harness({ ...issueSnapshot({ bug: true }), comments: seed.comments });
+    const resumed = await runStaleLifecycle({ ...retry.options, dryRun: false });
+    assert.deepEqual(retry.writes, ["close"]);
+    assert.equal(resumed.closed, 1);
+    assert.deepEqual(retry.state.comments, seed.comments);
+    for (const change of ["id", "body", "hold", "replaced"]) {
+      const pending = harness({ ...issueSnapshot({ bug: true }), comments: seed.comments });
+      const issues = pending.options.github.rest.issues;
+      const readback = issues.getComment;
+      issues.getComment = async (params) => {
+        assert.equal(params.comment_id, 2);
+        const response = await readback(params);
+        if (change === "id") {
+          response.data.id = 3;
+        } else if (change === "body") {
+          response.data.body = closeBody(pending.state.pr, 1, Date.parse(OLD));
+        } else if (change === "hold") {
+          handOff(pending.state, WAITING, RECENT);
+        } else {
+          pending.state.comments[1].body = closeBody(pending.state.pr, 1, Date.parse(OLD));
+        }
+        return response;
+      };
+      await assert.rejects(
+        runStaleLifecycle({ ...pending.options, dryRun: false }),
+        /readback mismatch|changed-before-close/,
+      );
+      assert.deepEqual(pending.writes, []);
+    }
     seed.pr.labels.push(WAITING, "clawsweeper:needs-product-decision");
     seed.timeline = [
       statusEvent(WAITING, "2026-07-20T00:00:00Z"),
@@ -658,6 +687,16 @@ describe("Barnacle maintainer handoffs", () => {
     unrelated.body = authorVerdict(firstProof, "");
     h.state.comments.push(unrelated);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    unrelated.body = unrelated.body
+      .replace("verdict:needs-changes", "verdict:needs-human")
+      .replace("state:needs-changes", "state:blocked")
+      .replace(
+        " -->\n<!-- clawsweeper-review-state:",
+        " hold=blocked findings=1 -->\n<!-- clawsweeper-review-state:",
+      );
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline)).reason, "warning-grace");
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
     unrelated.body = unrelated.body.replace("lease_comment_id=88", "lease_comment_id=89");
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");

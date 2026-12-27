@@ -12,6 +12,7 @@ export interface StaleDecision {
   witness?: string;
   eligibleAt?: string;
   closeComment?: number;
+  legacyClose?: boolean;
   commentId?: number;
 }
 export function evaluateItem(
