@@ -112,7 +112,7 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
     return "Command did not run: approval request failed.";
   }
   if (reason.includes("ssh-access-changed")) {
-    return "Command did not run: the SSH machine or this agent's access to it changed before the command started. An operator can check the machine and allowMachines settings.";
+    return "Command did not run: an operator updated the SSH machine or this agent's access to it while the command waited. Check the machine and allowMachines settings.";
   }
   return "Command did not run.";
 }

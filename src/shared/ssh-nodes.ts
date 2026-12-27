@@ -25,11 +25,18 @@ export function matchesDeniedSshNode(
   denied: readonly NodeMatchCandidate[],
   query: string,
 ): boolean {
-  return denied.some((node) => {
+  const resolve = (nodes: NodeMatchCandidate[]) => {
     try {
-      return resolveNodeIdFromCandidates([...visible, node], query) === node.nodeId;
+      return resolveNodeIdFromCandidates(nodes, query);
     } catch {
+      return undefined;
+    }
+  };
+  return denied.some((node) => {
+    if (!resolve([node])) {
       return false;
     }
+    const winner = resolve([...visible, node]);
+    return winner ? winner === node.nodeId : resolve([...visible])?.startsWith("ssh:") === true;
   });
 }

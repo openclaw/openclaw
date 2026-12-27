@@ -239,6 +239,13 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
         )
       : props.inventory;
   });
+  const denied = createMemo(() => props.inventory.filter((node) => !inventory().includes(node)));
+  const defaultUnavailable = () => {
+    const binding = props.defaultBinding;
+    return binding?.startsWith("ssh:")
+      ? !targets().some((node) => node.id === binding)
+      : Boolean(binding && matchesDeniedSshNode(inventory(), denied(), binding));
+  };
   const targets = createMemo(() =>
     props.agent?.allowedSsh ? resolveNodeTargets(inventory(), ["system.run"]) : props.nodes,
   );
@@ -247,8 +254,7 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        const denied = props.inventory.filter((node) => !inventory().includes(node));
-        if (!matchesDeniedSshNode(inventory(), denied, value)) {
+        if (!matchesDeniedSshNode(inventory(), denied(), value)) {
           resolvedId = resolveNodeIdFromCandidates(inventory(), value);
         }
       } catch {}
@@ -287,11 +293,9 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
           label: isDefault()
             ? t("devices.binding.anyNode")
             : t("devices.binding.useDefaultValue", {
-                node:
-                  props.defaultBinding?.startsWith("ssh:") &&
-                  !targets().some((node) => node.id === props.defaultBinding)
-                    ? t("devices.binding.unavailable")
-                    : (props.defaultBinding ?? t("devices.binding.anyNode")),
+                node: defaultUnavailable()
+                  ? t("devices.binding.unavailable")
+                  : (props.defaultBinding ?? t("devices.binding.anyNode")),
               }),
         },
         ...options().map((node) => ({

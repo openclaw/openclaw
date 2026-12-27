@@ -165,7 +165,7 @@ export async function resolveAgentNode(
   const catalog = await readNodeCatalog(opts);
   const nodes = visibleNodes(catalog, ssh);
   const denied = catalog.filter((node) => node.nodeId.startsWith("ssh:") && !nodes.includes(node));
-  if (matchesDeniedSshNode(nodes, denied, query)) {
+  if (ssh && matchesDeniedSshNode(nodes, denied, query)) {
     throw new Error("unknown node");
   }
   return resolveNodeFromNodeList(nodes, query);

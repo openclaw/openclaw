@@ -393,6 +393,20 @@ describe("devices execution settings", () => {
     expect(selected?.disabled).toBe(true);
   });
 
+  it("shows a denied SSH default set by name as unavailable", () => {
+    const label = (allowMachines?: string[]) => {
+      const configForm = {
+        ...agentsConfig({ main: { tools: { exec: { allowMachines } } } }),
+        tools: { exec: { node: "Lab" } },
+      };
+      const nodes = [{ nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] }];
+      const section = getSection(renderDevicesContainer({ nodes, configForm }), "Device binding");
+      return rowSelect(section, "main").options[0]?.textContent;
+    };
+    expect(label()).not.toContain("Lab");
+    expect(label(["*"])).toContain("Lab");
+  });
+
   it("reports node bindings and translates each unbound sentinel", () => {
     const onBindDefault = vi.fn();
     const onBindAgent = vi.fn();
