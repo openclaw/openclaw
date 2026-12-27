@@ -7,6 +7,7 @@ import {
 import { findModel } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";
+import { createLocalEmbeddings } from "./src/embeddings.js";
 import { InferenceWorkerClient } from "./src/worker-client.js";
 
 function selectedModels(config: OpenClawConfig): string[] {
@@ -44,6 +45,23 @@ export default definePluginEntry({
     api.registerDecisionProvider(
       createPreparedOnnxProvider(client, (message) => api.logger.warn(message)),
     );
+    const embeddings = createLocalEmbeddings(workerUrl, config);
+    api.registerGatewayMethod(
+      "onnx.embeddings.status",
+      ({ respond }) => respond(true, { state: embeddings.status() }),
+      { scope: "operator.admin" },
+    );
+    api.registerService({
+      id: "onnx-embeddings",
+      reload: { configPrefixes: ["agents.defaults.experimental.localEmbeddings"] },
+      start(context) {
+        if (context.config.agents?.defaults?.experimental?.localEmbeddings) {
+          embeddings.start((error) => context.serviceHealth?.reportFailure(error));
+        }
+      },
+      stop: embeddings.stop,
+    });
+    api.lifecycle.onDispose?.(embeddings.stop);
     api.registerService({
       id: "onnx-worker",
       async start(context) {

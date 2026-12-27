@@ -27,7 +27,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 **Settings → Labs** saves changes to Gateway config without a restart.
 
-Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
+Labs includes Audio recordings, Speech bubbles, Decision assistance, [Local embeddings](/plugins/onnx#local-embeddings), Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
 - **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents use `read` to send accessible WAV or MP3 recordings by path to the selected audio-capable model. File drops and playback work either way.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.

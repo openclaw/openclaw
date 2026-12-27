@@ -96,6 +96,14 @@ export class InferenceWorkerClient {
     return reply.results;
   }
 
+  async embed(texts: string[], signal: AbortSignal) {
+    if (!texts.length || texts.length > 32 || texts.some((text) => text.length > 32_768)) {
+      throw new OnnxWorkerError("unsupported-input");
+    }
+    const reply = await this.enqueue({ kind: "embed", texts }, signal);
+    return reply.vectors;
+  }
+
   async warm(models: string[], signal: AbortSignal): Promise<void> {
     await this.enqueue({ kind: "warm", models }, signal);
   }
@@ -115,6 +123,10 @@ export class InferenceWorkerClient {
     return this.stopping;
   }
 
+  private enqueue(
+    request: Extract<Operation, { kind: "embed" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<OperationReply, { kind: "vectors" }>>;
   private enqueue(
     request: Extract<Operation, { kind: "classify" }>,
     signal: AbortSignal,

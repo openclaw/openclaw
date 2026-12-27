@@ -9,11 +9,18 @@ read_when:
 # Local ONNX decision models
 
 The installable **ONNX** plugin runs classifiers on the Gateway host's CPU. It
-does not send state or questions to a remote service. Models download only when
-you run the download command.
+does not send state or questions to a remote service. Download classifiers with the command below.
 
 See [Decision models](/concepts/decision-models) for the model role, rubric
 examples, and provider-neutral plugin API.
+
+## Local embeddings
+
+Turn on **Settings → Labs → Local embeddings** to prepare a model for comparing text by meaning. OpenClaw installs or enables ONNX and downloads [hs-embed-1](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) on the computer running OpenClaw. The model and tokenizer need about 187 MB in addition to the plugin.
+
+**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The model leaves memory when idle. Turning the switch off stops preparation and keeps downloaded files for reuse. The plugin stays available for decision models.
+
+If preparation fails, check disk space, access to Hugging Face and the [ONNX requirements](#setup). Turn the switch off and on again to retry.
 
 <a id="current-development-checkout" />
 <a id="packaged-installation" />

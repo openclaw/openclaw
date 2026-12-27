@@ -51,13 +51,20 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown> = {}) {
+async function mountPage(sourceConfig: Record<string, unknown> = {}, request = vi.fn()) {
   const runtimeConfig = createRuntimeConfig(sourceConfig);
   const connected = createApplicationGatewaySnapshot({
-    client: {} as GatewayBrowserClient,
+    client: { request } as unknown as GatewayBrowserClient,
     phase: "connected",
   });
   const { gateway, publish } = createApplicationGateway(connected);
+  Object.assign(runtimeConfig, {
+    runExternalMutation: async (task: (client: GatewayBrowserClient) => Promise<unknown>) => ({
+      ok: true,
+      value: await task(connected.client!),
+      refresh: { ok: true },
+    }),
+  });
   const router = createRouter({
     routes: [
       definePage({ id: "labs", path: "/labs", component: () => ({}) }),
@@ -71,7 +78,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}) {
     router,
   } as unknown as ApplicationContext;
   const provider = createSolidApplicationContextProvider(context);
-  const { container: page } = mountSolid(
+  const { container: page, unmount } = mountSolid(
     () => {
       onSettled(() => () => router.stop());
       return <LabsPage />;
@@ -79,7 +86,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}) {
     { wrapper: provider.wrapper },
   );
   await waitForSolid(() => expect(page.querySelector(".settings-page")).not.toBeNull());
-  return { page, runtimeConfig, connected, publish, router };
+  return { page, runtimeConfig, connected, publish, router, unmount };
 }
 
 function labRow(page: HTMLElement, title: string) {
@@ -159,6 +166,63 @@ describe("LabsPage", () => {
       runtimeConfig,
       experimental({ composerPredictions: { enabled: true } }),
       "composerPredictions",
+    );
+  });
+
+  it("enables local embeddings only after the official plugin is installed", async () => {
+    const install = deferred<{ plugin: { enabled: boolean }; restartRequired: boolean }>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [] })
+      .mockReturnValueOnce(install.promise)
+      .mockResolvedValueOnce({ state: "off" });
+    const { page, runtimeConfig, unmount } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("plugins.install", {
+        source: "official",
+        pluginId: "onnx",
+        enable: true,
+      }),
+    );
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    unmount();
+    install.resolve({ plugin: { enabled: true }, restartRequired: false });
+    await expectPatch(
+      runtimeConfig,
+      { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+      "localEmbeddings",
+    );
+  });
+
+  it("leaves the setting off when an older plugin lacks embeddings", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: true }] })
+      .mockRejectedValueOnce(new Error("Unknown method"));
+    const { page, runtimeConfig } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() => expect(page.textContent).toContain("Check that ONNX"));
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the switch usable when preparation fails and clears the preference on disable", async () => {
+    const request = vi.fn().mockResolvedValue({ state: "failed" });
+    const { page, runtimeConfig } = await mountPage(
+      {
+        agents: { defaults: { experimental: { localEmbeddings: true } } },
+      },
+      request,
+    );
+    await waitForSolid(() => expect(page.textContent).toContain("Couldn’t prepare the model"));
+    expect(request).toHaveBeenCalledTimes(1);
+    changeToggle(labToggle(page, "Local embeddings"), false);
+    await expectPatch(
+      runtimeConfig,
+      {
+        agents: { defaults: { experimental: { localEmbeddings: null } } },
+      },
+      "localEmbeddings",
     );
   });
 
