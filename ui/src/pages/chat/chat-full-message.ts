@@ -3,7 +3,6 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
 import { resolveAssistantReplyPhase } from "./chat-assistant-reply.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import { isChatHistoryDenied } from "./chat-history-retry.ts";
@@ -90,18 +89,11 @@ export async function loadAnchoredMessage(
         prefix = rows.slice(0, -1);
       }
     } catch (error) {
-      if (
-        !current() ||
-        isChatHistoryDenied(error) ||
-        (error instanceof GatewayProtocolRequestError &&
-          (isGatewaySessionTargetChangedError(error, "chat.history") ||
-            error.message === "sessionId does not belong to sessionKey")) ||
-        !(
-          error instanceof GatewayProtocolRequestTimeoutError ||
-          (error instanceof GatewayProtocolRequestError &&
-            ["UNAVAILABLE", "INVALID_REQUEST", "NOT_FOUND"].includes(error.gatewayCode))
-        )
-      ) {
+      const unavailable =
+        error instanceof GatewayProtocolRequestTimeoutError
+          ? error.method === "chat.history"
+          : error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE";
+      if (!current() || isChatHistoryDenied(error) || !unavailable) {
         return null;
       }
     }

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { prepareChatHistoryResponsePage } from "../../../../../src/gateway/chat-history-response-page.js";
@@ -372,19 +373,25 @@ describe("chat transcript full-message recovery", () => {
         expect(await fallback(history(partial), message)).toEqual([parts[0], tail]);
         state.chatDisplayedLeafEntryId = "fallback";
         expect(await fallback(history([]))).toEqual(combined);
-        const invalid = new GatewayRequestError({ code: "INVALID_REQUEST" });
-        expect(await fallback(invalid)).toEqual(combined);
+        const unavailable = new GatewayRequestError({ code: "UNAVAILABLE" });
+        expect(await fallback(unavailable)).toEqual(combined);
+        const timeout = (method: string) =>
+          new GatewayProtocolRequestTimeoutError({ method, timeoutMs: 1000, requestSent: true });
+        const invalid = (reason?: string) =>
+          new GatewayRequestError({ code: "INVALID_REQUEST", message: reason });
         for (const denied of [
+          invalid(`Session "${target.sessionKey}" was not found.`),
+          invalid("sessionId does not belong to sessionKey"),
+          invalid(),
+          timeout("chat.message.get"),
+          new GatewayRequestError({ code: "NOT_FOUND" }),
           { ...history([]), windowReset: true },
           { sessionId: "wrong", messages: [] },
           new GatewayRequestError({ code: "FORBIDDEN" }),
-          new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "sessionId does not belong to sessionKey",
-          }),
         ]) {
-          expect(await read(denied)).toBeNull();
+          const result = await read(denied);
           expect(request).toHaveBeenCalledTimes(1);
+          expect(result).toBeNull();
         }
         chatHistoryRequests(state).windowReset = { isCurrent: () => true };
         expect(await read(history(parts))).toBeNull();
