@@ -16,6 +16,19 @@ const enLabs = {
       unavailable: "Couldn’t load this setting. Reconnect or refresh to try again.",
       refresh: "Refresh configuration",
     },
+    localEmbeddings: {
+      title: "Local embeddings",
+      unavailable: "Check that ONNX is installed, up to date and enabled in Plugins.",
+      description:
+        "Install the ONNX plugin and download a 187 MB model on the computer running OpenClaw.",
+      preparing: "Preparing the model…",
+      ready: "Model ready.",
+      restart: "Restart OpenClaw, then return to Labs and turn on Local embeddings.",
+      damaged:
+        "The saved model failed its check. Turn this off, move the model folder aside, then turn it back on.",
+      failed:
+        "Couldn’t prepare the model. Check the connection and disk space, then turn this off and on again.",
+    },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",
       description:

@@ -96,6 +96,11 @@ export class InferenceWorkerClient {
     return reply.results;
   }
 
+  async embed(text: string, signal: AbortSignal) {
+    const reply = await this.enqueue({ kind: "embed", text }, signal);
+    return reply.vector;
+  }
+
   async warm(models: string[], signal: AbortSignal): Promise<void> {
     await this.enqueue({ kind: "warm", models }, signal);
   }
@@ -115,6 +120,10 @@ export class InferenceWorkerClient {
     return this.stopping;
   }
 
+  private enqueue(
+    request: Extract<Operation, { kind: "embed" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<OperationReply, { kind: "vector" }>>;
   private enqueue(
     request: Extract<Operation, { kind: "classify" }>,
     signal: AbortSignal,

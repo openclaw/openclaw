@@ -67,6 +67,13 @@ process.on("message", onMessage);
 
 async function handle(request: Exclude<WorkerRequest, { kind: "init" }>): Promise<void> {
   try {
+    if (request.kind === "embed") {
+      const { embed } = await import("./encoder.js").catch(() => {
+        throw new OnnxWorkerError("dependency-unavailable");
+      });
+      send({ kind: "vector", vector: await embed(config, request.text) });
+      return;
+    }
     if (!cache) {
       let implementation;
       try {

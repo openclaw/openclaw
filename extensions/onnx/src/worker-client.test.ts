@@ -9,7 +9,9 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import * as artifacts from "./artifacts.js";
 import { createOnnxProvider } from "./decisions.js";
+import { createLocalEmbeddings } from "./embeddings.js";
 import { InferenceWorkerClient } from "./worker-client.js";
 
 const clients: InferenceWorkerClient[] = [];
@@ -51,6 +53,7 @@ process.on('message', async (request) => {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
     record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    if (request.kind === 'embed') process.send({ kind: 'vector', vector: Array(384).fill(1) });
     if (request.kind === 'warm') process.send({ kind: 'warmed' });
     return;
   }
@@ -94,6 +97,8 @@ process.on('message', async (request) => {
     client.classify("test-model", input(text), abortSignal);
   return {
     client,
+    config,
+    workerUrl: pathToFileURL(entry),
     classify,
     events,
     waitFor,
@@ -108,6 +113,26 @@ process.on('message', async (request) => {
     release: () => fs.writeFileSync(path.join(dir, "release"), ""),
   };
 }
+
+it("reports ready only after a local embedding and worker shutdown", async () => {
+  const { config, workerUrl, events } = fixture();
+  const model = createLocalEmbeddings(workerUrl, config);
+  const download = Promise.withResolvers<void>();
+  const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
+  try {
+    model.start(vi.fn());
+    expect(model.status()).toBe("preparing");
+    download.resolve();
+    await vi.waitFor(() => expect(model.status()).toBe("ready"), { timeout: 10_000 });
+    expectDead(events("embed")[0]!.pid);
+    await model.stop();
+    expect(model.status()).toBe("off");
+  } finally {
+    mock.mockRestore();
+    download.resolve();
+    await model.stop();
+  }
+});
 
 it.each([false, true])("selects standalone ONNX mode (embedded: %s)", async (embedded) => {
   vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
