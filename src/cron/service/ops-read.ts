@@ -14,7 +14,7 @@ import { readCronScratchSnapshotByKey } from "../scratch-read.js";
 import { writeCronJobScratchByKey } from "../scratch-store.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
-import { resolveCronCreatorReauthorization } from "../tools-allow.js";
+import { type CronCreatorChannelCheck, resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronJob } from "../types.js";
 import {
   findJobOrThrow,
@@ -28,7 +28,7 @@ import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
 import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
-import { captureCronJobMutationSource, confirmCronScriptRooms, ensureLoaded } from "./store.js";
+import { captureCronJobMutationSource, confirmCronCreatorChannels, ensureLoaded } from "./store.js";
 
 async function readSnapshot(
   state: CronServiceState,
@@ -42,19 +42,19 @@ async function readSnapshot(
   }
   const sqlitePath = resolveOpenClawStateSqlitePath();
   const storedJobs = state.store?.jobs ?? [];
-  const roomCandidates = new Map<string, string>();
+  const channelChecks = new Map<string, CronCreatorChannelCheck>();
   let reauthorizationRequired = 0;
   for (const job of storedJobs) {
     const required = resolveCronCreatorReauthorization(job);
     if (required) {
       reauthorizationRequired++;
       if (typeof required === "object") {
-        roomCandidates.set(job.id, required.scriptRoomSessionKey);
+        channelChecks.set(job.id, required);
       }
     }
   }
   return (state.readSnapshot = {
-    roomCandidates,
+    channelChecks,
     storeRevision,
     source,
     lists: [],
@@ -74,11 +74,11 @@ async function readSnapshot(
 
 export async function status(state: CronServiceState) {
   return await locked(state, async () => {
-    const { status: summary, roomCandidates } = await readSnapshot(state);
-    if (!roomCandidates.size) {
+    const { status: summary, channelChecks } = await readSnapshot(state);
+    if (!channelChecks.size) {
       return summary;
     }
-    const confirmed = await confirmCronScriptRooms(state, roomCandidates);
+    const confirmed = await confirmCronCreatorChannels(state, channelChecks);
     return Object.freeze({
       ...summary,
       reauthorizationRequired: summary.reauthorizationRequired - confirmed.size,
@@ -288,17 +288,17 @@ export async function listPage(
             sortBy,
             sortDir,
           );
-          const roomCandidates = new Map<string, string>();
-          if (read.roomCandidates.size) {
+          const channelChecks = new Map<string, CronCreatorChannelCheck>();
+          if (read.channelChecks.size) {
             for (const job of jobs) {
-              const key = read.roomCandidates.get(job.id);
-              if (key) {
-                roomCandidates.set(job.id, key);
+              const check = read.channelChecks.get(job.id);
+              if (check) {
+                channelChecks.set(job.id, check);
               }
             }
           }
           snapshot = {
-            roomCandidates,
+            channelChecks,
             filteredJobs: filtered,
             sortBy,
             sortDir,
@@ -313,10 +313,10 @@ export async function listPage(
           }
         }
         // Session changes don't advance the cron revision. Bind all visible
-        // pages to the same room decisions, including off-page rows.
-        const { jobs: sortedJobs, roomCandidates } = snapshot;
-        const confirmed = roomCandidates.size
-          ? await confirmCronScriptRooms(state, roomCandidates)
+        // pages to the same channel decisions, including off-page rows.
+        const { jobs: sortedJobs, channelChecks } = snapshot;
+        const confirmed = channelChecks.size
+          ? await confirmCronCreatorChannels(state, channelChecks)
           : undefined;
         const snapshotRevision = confirmed?.size
           ? sha256StableValue([snapshot.snapshotRevision, ...confirmed.keys()]).digest
@@ -331,8 +331,11 @@ export async function listPage(
           jobs,
           ...(confirmed?.size
             ? {
-                scriptRoomJobIds: new Set(
-                  jobs.filter((job) => confirmed.has(job.id)).map((job) => job.id),
+                confirmedChannels: new Map(
+                  jobs.flatMap(({ id }) => {
+                    const check = confirmed.get(id);
+                    return check ? [[id, check] as const] : [];
+                  }),
                 ),
               }
             : {}),

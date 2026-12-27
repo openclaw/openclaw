@@ -46,7 +46,7 @@ import {
   assertValidCronSessionTarget,
 } from "./cron-input-validation.js";
 import {
-  readCommittedCronScriptRoom,
+  readCommittedCronCreatorChannels,
   respondInvalidCronParams,
   respondRefusedCronAgent,
 } from "./cron-job-access.js";
@@ -393,7 +393,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     {
       ...cronAddResultReadView({
         result,
-        scriptRoomSessionKey: await readCommittedCronScriptRoom(context, job),
+        confirmedChannels: await readCommittedCronCreatorChannels(context, job),
         deliveryPreview:
           "job" in result && !result.created
             ? await resolveCronDeliveryPreview({ ...previewContext, job })

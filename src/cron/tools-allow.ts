@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
@@ -7,6 +8,7 @@ import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
 } from "./scheduled-tool-policy.js";
+import { resolveCronContinuationSessionKey } from "./session-target.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
 type CronToolRuntimeSpec = Pick<CronJob, "payload" | "trigger">;
@@ -62,7 +64,14 @@ export function cronScriptReferencesMcp(script: string): boolean {
   return /\bMCP\b/.test(script);
 }
 
+export type CronCreatorChannelCheck = {
+  scriptOwnerKey?: string;
+  turnTarget?: { agentId?: string; sessionKey?: string };
+};
+
 type CronCreatorReauthorizationJob = {
+  agentId?: string;
+  sessionTarget?: CronJob["sessionTarget"];
   openClawIdSuspension?: CronStoredJob["openClawIdSuspension"];
   delivery?: CronJob["delivery"];
   payload?: { kind?: unknown; toolsAllow?: string[] | undefined; script?: unknown };
@@ -90,7 +99,7 @@ function cronScriptUsesAccount(job: CronCreatorReauthorizationJob): boolean {
 
 export function resolveCronCreatorReauthorization(
   job: CronCreatorReauthorizationJob,
-): boolean | { scriptRoomSessionKey: string } {
+): boolean | CronCreatorChannelCheck {
   if (job.openClawIdSuspension) {
     return true;
   }
@@ -114,23 +123,36 @@ export function resolveCronCreatorReauthorization(
   if (caller.channel || resolveSessionKeyConversationScope(policy.ownerSessionKey)) {
     return false;
   }
-  // Only a local agent turn can borrow the delivery channel. Scripts run
-  // before that route is resolved, but can inherit a fork's recorded room.
-  if (
-    job.payload.kind === "agentTurn" &&
-    (!caller.local || (job.delivery && !shouldResolveCronChatTarget(job.delivery)))
-  ) {
-    return true;
+  // Scripts need their own room before the turn starts. A local turn can
+  // inherit the destination conversation even with announcements off.
+  const check: CronCreatorChannelCheck = {};
+  if (job.payload.kind === "agentTurn") {
+    if (!caller.local) {
+      return true;
+    }
+    const chatRoute = job.delivery
+      ? shouldResolveCronChatTarget(job.delivery)
+      : job.sessionTarget !== "main";
+    if (!chatRoute) {
+      const sessionKey = resolveCronContinuationSessionKey(job);
+      if (!sessionKey && job.sessionTarget !== "main") {
+        return true;
+      }
+      check.turnTarget = { agentId: job.agentId, sessionKey };
+    }
   }
-  return cronScriptUsesAccount(job) ? { scriptRoomSessionKey: policy.ownerSessionKey } : false;
+  if (cronScriptUsesAccount(job)) {
+    check.scriptOwnerKey = policy.ownerSessionKey;
+  }
+  return check.scriptOwnerKey || check.turnTarget ? check : false;
 }
 
 export function cronJobNeedsCreatorReauthorization(params: {
   job: CronCreatorReauthorizationJob;
-  scriptRoomSessionKey?: string;
+  confirmedChannels?: CronCreatorChannelCheck;
 }): boolean {
   const required = resolveCronCreatorReauthorization(params.job);
   return typeof required === "boolean"
     ? required
-    : required.scriptRoomSessionKey !== params.scriptRoomSessionKey;
+    : !isDeepStrictEqual(required, params.confirmedChannels);
 }

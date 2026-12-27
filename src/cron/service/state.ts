@@ -23,6 +23,7 @@ import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronJobScratchState } from "../scratch-contract.js";
 import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
   CronWebhookDeliveryOutcome,
@@ -376,10 +377,10 @@ export type CronServiceState = {
     source: CronJob[] | undefined;
     rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
-    roomCandidates: ReadonlyMap<string, string>;
+    channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
     lists: {
       filteredJobs: CronJob[];
-      roomCandidates: ReadonlyMap<string, string>;
+      channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
       sortBy: CronJobsSortBy;
       sortDir: CronSortDir;
       jobs: CronJob[];

@@ -40,6 +40,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   readScheduledMemoryParent,
   readScheduledToolTargets,
@@ -84,6 +85,7 @@ const DEVICE = createControlUiDevice();
 it.each([
   { timing: "recurring", retained: false },
   { timing: "recurring in-session", retained: false },
+  { timing: "local in-session", retained: false },
   { timing: "recurring", retained: true },
   { timing: "one-time", retained: false },
   { timing: "rescheduled one-time", retained: false },
@@ -93,17 +95,22 @@ it.each([
   async ({ timing, retained }) => {
     const reschedule = timing === "rescheduled one-time";
     const timed = timing === "one-time" || reschedule;
-    const inSession = timing === "recurring in-session";
+    const local = timing === "local in-session";
+    const inSession = timing === "recurring in-session" || local;
     const model = inSession ? vi.fn() : runEmbeddedAgentMock;
     if (inSession) {
       runEmbeddedAgentMock.mockImplementation((params: RunEmbeddedAgentParams) =>
-        withAuthorityTools(params, async () => {
-          model();
-          await params.onExecutionStarted?.();
-          params.onExecutionPhase?.({ phase: "model_call_started" });
-          await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-          return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
-        }),
+        withAuthorityTools(
+          params,
+          async () => {
+            model();
+            await params.onExecutionStarted?.();
+            params.onExecutionPhase?.({ phase: "model_call_started" });
+            await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+            return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+          },
+          { messageProvider: params.messageProvider ?? params.messageChannel },
+        ),
       );
     }
     const config = await prepareAuthorityConfig({
@@ -134,6 +141,11 @@ it.each([
           sessionId: "daily",
           updatedAt: Date.now(),
           lifecycleRevision: "daily",
+          delivery: local
+            ? normalizeSessionDeliveryState({
+                context: { channel: "telegram", accountId: "work", to: "123" },
+              })
+            : undefined,
           createdActor: { type: "human", source: "profile", id: profileId },
         },
       );
@@ -156,6 +168,9 @@ it.each([
     const saved = await creatorCron.add(
       { ...definition, owner },
       {
+        toolsAllowProvenance: local
+          ? { version: 1, source: "final-executable-surface", callerOrigin: { kind: "local" } }
+          : undefined,
         scheduledToolPolicy: {
           version: 1,
           mode: "account",
@@ -177,7 +192,11 @@ it.each([
     await creatorCron.waitForIdle();
     const stored = expectDefined((await read())[0], "saved automation");
     expect(Boolean(stored.operatorSource)).toBe(retained);
-    expect(cronJobNeedsCreatorReauthorization({ job: stored })).toBe(true);
+    if (local) {
+      getChannelPluginMock.mockReturnValue({ config: { listAccountIds: () => ["work"] } });
+    } else {
+      expect(cronJobNeedsCreatorReauthorization({ job: stored })).toBe(true);
+    }
     const clock = createGatewaySchedulerClock(Date.now());
     const { cron, state } = createOperatorContinuationService({
       config,
@@ -199,8 +218,52 @@ it.each([
       clock.setTime(due);
       await onTimer(state);
       await cron.waitForIdle();
-      const blocked = expectDefined((await read())[0], "blocked automation");
-      expect(blocked.state.lastError).toContain("no recorded creator channel");
+      const firstRun = expectDefined((await read())[0], "first scheduled run");
+      if (local) {
+        expect(firstRun.state.lastRunStatus, firstRun.state.lastError).toBe("ok");
+        expect(model).toHaveBeenCalledOnce();
+        const check = async (required: boolean) => {
+          const detail = await callCron(context, "cron.get", { id: saved.id });
+          expect
+            .soft(detail.mock.calls[0]?.[1])
+            .toMatchObject({ reauthorizationRequired: required });
+          expect.soft((await cron.status()).reauthorizationRequired).toBe(Number(required));
+          const list = await callCron(context, "cron.list", {
+            includeDisabled: true,
+            includeDeliveryPreviews: false,
+          });
+          expect
+            .soft(list.mock.calls[0]?.[1])
+            .toMatchObject({ jobs: [{ id: saved.id, reauthorizationRequired: required }] });
+        };
+        const enable = (enabled: boolean) =>
+          callCron(
+            context,
+            "cron.update",
+            { id: saved.id, patch: { enabled } },
+            { client, hasCurrentClientAuthority: () => true },
+          );
+        expect((await enable(false)).mock.calls[0]?.[0]).toBe(true);
+        await check(false);
+        expect((await enable(true)).mock.calls[0]?.[0]).toBe(true);
+        expect((await enable(false)).mock.calls[0]?.[0]).toBe(true);
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: conversationKey, storePath: target.storePath },
+          {
+            sessionId: "daily",
+            updatedAt: Date.now(),
+            lifecycleRevision: "daily",
+            createdActor: { type: "human", source: "profile", id: profileId },
+          },
+        );
+        await check(true);
+        const before = await read();
+        const refused = await enable(true);
+        expect(refused.mock.calls[0]?.[2]?.message).toContain("needs its creator channel");
+        expect(await read()).toEqual(before);
+        return;
+      }
+      expect(firstRun.state.lastError).toContain("no recorded creator channel");
       expect(model).not.toHaveBeenCalled();
       if (inSession) {
         const detail = { kind: "missing-creator-channel", requiresGatewayAuthorization: retained };
@@ -214,11 +277,11 @@ it.each([
           failureNotificationDetail: detail,
         });
       }
-      expect(blocked.enabled).toBe(!timed);
-      expect(blocked.state.nextRunAtMs).toBe(timed ? undefined : due + everyMs);
+      expect(firstRun.enabled).toBe(!timed);
+      expect(firstRun.state.nextRunAtMs).toBe(timed ? undefined : due + everyMs);
       const retryAt = due + 60_000;
       if (timed) {
-        expect(blocked.state.oneShotEnded).toBe(true);
+        expect(firstRun.state.oneShotEnded).toBe(true);
         clock.setTime(retryAt);
       }
 
@@ -300,7 +363,7 @@ it.each([
           return;
         }
         await expect(renewal).rejects.toThrow(/original Gateway authorization/);
-        expect((await read())[0]).toEqual(blocked);
+        expect((await read())[0]).toEqual(firstRun);
         const paused = await callCron(
           context,
           "cron.update",

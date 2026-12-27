@@ -5,6 +5,7 @@ import {
   GatewayErrorDetailCodes,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
+  type CronCreatorChannelCheck,
   resolveCronCreatorReauthorization,
   cronJobUsesToolRuntime,
 } from "../../cron/tools-allow.js";
@@ -190,7 +191,7 @@ type ScopedCronMethod =
   | "cron.remove"
   | "cron.run";
 
-export async function readCommittedCronScriptRoom(
+export async function readCommittedCronCreatorChannels(
   context: GatewayRequestHandlerOptions["context"],
   job: CronJob,
 ) {
@@ -198,15 +199,12 @@ export async function readCommittedCronScriptRoom(
   if (typeof required === "boolean") {
     return undefined;
   }
-  const { scriptRoomSessionKey } = required;
   try {
-    return (await context.cron.readScriptRoom(scriptRoomSessionKey))
-      ? scriptRoomSessionKey
-      : undefined;
+    return await context.cron.readCreatorChannels(job.id, required);
   } catch (error) {
     // The definition is already committed. A failed presentation read must
     // not tell the caller to retry a successful add or edit.
-    context.logGateway.warn("cron: cannot confirm script room after saving job", {
+    context.logGateway.warn("cron: cannot confirm creator channels after saving job", {
       jobId: job.id,
       error,
     });
@@ -226,7 +224,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       jobId: string;
       callerScope: CronCallerScope | undefined;
       job: CronJob;
-      scriptRoomSessionKey?: string;
+      confirmedChannels?: CronCreatorChannelCheck;
     },
   ) => ReturnType<GatewayRequestHandler>,
   scope: {
@@ -282,15 +280,13 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       return { human, jobId, callerScope, job };
     };
     let current = accessible(prepareVisibility ? context.cron.getJob(jobId) : loaded);
-    let scriptRoomSessionKey: string | undefined;
+    let confirmedChannels: CronCreatorChannelCheck | undefined;
     if (current && method === "cron.get") {
       const required = resolveCronCreatorReauthorization(current.job);
       if (typeof required === "object") {
-        // A private room lookup belongs to a visible job. Recheck the caller
-        // and the job after the asynchronous session read.
-        if (await context.cron.readScriptRoom(required.scriptRoomSessionKey)) {
-          scriptRoomSessionKey = required.scriptRoomSessionKey;
-        }
+        // Limit session reads to visible jobs, then check access again before
+        // showing the result. A changed requirement cannot reuse this read.
+        confirmedChannels = await context.cron.readCreatorChannels(jobId, required);
         assertCronReadCurrent(options);
         current = accessible(context.cron.getJob(jobId));
       }
@@ -299,6 +295,6 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       respondCronJobNotFound(respond, jobId, scope);
       return;
     }
-    return await run(options, { ...current, scriptRoomSessionKey });
+    return await run(options, { ...current, confirmedChannels });
   });
 }

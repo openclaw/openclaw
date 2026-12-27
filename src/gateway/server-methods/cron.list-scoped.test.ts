@@ -198,10 +198,10 @@ describe("cron.list scoped SQLite snapshots", () => {
             expect.objectContaining({ id: "empty", reauthorizationRequired: true }),
           ]);
           expect(first.snapshotRevision).toBe(second.snapshotRevision);
-          expect(first).not.toHaveProperty("scriptRoomJobIds");
-          expect(second).not.toHaveProperty("scriptRoomJobIds");
-          expect(full).not.toHaveProperty("scriptRoomJobIds");
-          expect(compact).not.toHaveProperty("scriptRoomJobIds");
+          expect(first).not.toHaveProperty("confirmedChannels");
+          expect(second).not.toHaveProperty("confirmedChannels");
+          expect(full).not.toHaveProperty("confirmedChannels");
+          expect(compact).not.toHaveProperty("confirmedChannels");
           expect(compact.snapshotRevision).toBe(full.snapshotRevision);
           expect.soft(status.reauthorizationRequired).toBe(hasRoom ? 1 : 2);
           for (const id of ["room", "empty"]) {
@@ -219,7 +219,7 @@ describe("cron.list scoped SQLite snapshots", () => {
           expect(JSON.stringify([full, compact])).not.toContain("fork-session");
           return first.snapshotRevision;
         };
-        const inspect = vi.spyOn(cron, "readScriptRoom");
+        const inspect = vi.spyOn(cron, "readCreatorChannels");
         const denied = await callCron(
           context,
           "cron.get",

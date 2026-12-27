@@ -1,3 +1,4 @@
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { CronJob, CronRunStatus } from "../types.js";
 
 export type CronJobsSortBy = "nextRunAtMs" | "updatedAtMs" | "name";
@@ -21,7 +22,7 @@ export type CronListPageOptions = {
 export type CronListPageResult<TJobs extends readonly CronJob[] = CronJob[]> = {
   jobs: TJobs;
   /** Internal facts for projecting this page. Never include these in the wire response. */
-  scriptRoomJobIds?: ReadonlySet<string>;
+  confirmedChannels?: ReadonlyMap<string, CronCreatorChannelCheck>;
   snapshotRevision: string;
   total: number;
   offset: number;

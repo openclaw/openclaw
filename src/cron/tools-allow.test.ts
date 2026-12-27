@@ -51,11 +51,40 @@ describe("cron job creator reauthorization detection", () => {
     };
     expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
     expect(
-      cronJobNeedsCreatorReauthorization({ job, scriptRoomSessionKey: job.owner.sessionKey }),
+      cronJobNeedsCreatorReauthorization({
+        job,
+        confirmedChannels: { scriptOwnerKey: job.owner.sessionKey },
+      }),
     ).toBe(false);
     expect(
       cronJobNeedsCreatorReauthorization({
         job: { ...job, payload: { ...job.payload, toolsAllow: [] } },
+      }),
+    ).toBe(false);
+  });
+
+  it("checks a local condition and its quiet target conversation independently", () => {
+    const job = {
+      ...base,
+      toolsAllowProvenance: { callerOrigin: { kind: "local" as const } },
+      agentId: "main",
+      sessionTarget: "session:agent:main:daily" as const,
+      delivery: { mode: "none" as const },
+      trigger: { script: "return {fire:true}" },
+    };
+    const scriptOwnerKey = job.owner.sessionKey;
+    const turnTarget = { agentId: "main", sessionKey: "agent:main:daily" };
+    for (const confirmedChannels of [
+      { scriptOwnerKey },
+      { turnTarget },
+      { scriptOwnerKey, turnTarget: { ...turnTarget, sessionKey: "agent:main:other" } },
+    ]) {
+      expect(cronJobNeedsCreatorReauthorization({ job, confirmedChannels })).toBe(true);
+    }
+    expect(
+      cronJobNeedsCreatorReauthorization({
+        job,
+        confirmedChannels: { scriptOwnerKey, turnTarget },
       }),
     ).toBe(false);
   });

@@ -36,6 +36,7 @@ import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { cronCreatorChannelRequiredError, planCronJobMutation } from "./job-mutations.js";
 import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
@@ -297,8 +298,8 @@ export function mutateCronJobsInWorker(
   const mutationSnapshot = {
     ...scheduler?.config,
     nowMs: input.snapshot.nowMs,
-    requireScriptRoom(jobId: string, sessionKey: string) {
-      if (input.snapshot.scriptRooms?.get(jobId) !== sessionKey) {
+    requireCreatorChannels(jobId: string, check: CronCreatorChannelCheck) {
+      if (!isDeepStrictEqual(input.snapshot.confirmedChannels?.get(jobId), check)) {
         throw cronCreatorChannelRequiredError();
       }
     },

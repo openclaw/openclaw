@@ -9,6 +9,8 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { readSessionConversationScope } from "../../sessions/session-conversation-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
@@ -36,6 +38,7 @@ import { CronRunReceiptRevisionError } from "../store/run-receipt-store.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
 import {
   createCronStandingGrantAdmission,
@@ -374,28 +377,52 @@ export function captureCronJobMutationSource(state: CronServiceState) {
   };
 }
 
-// Status, list and edit must agree on the room a script will inherit. Read
-// just the candidate keys, once per agent, before publishing a view or plan.
-export async function readCronScriptRooms(
+// Session facts can change without a cron edit. Read each candidate once per
+// agent before the worker commits or the Gateway publishes a job view.
+export async function confirmCronCreatorChannels(
   state: CronServiceState,
-  sessionKeys: Iterable<string>,
+  candidates: ReadonlyMap<string, CronCreatorChannelCheck>,
   source = captureCronJobMutationSource(state),
-): Promise<Set<string>> {
-  const { env, resolveSessionStorePath, sessionStorePath } = state.deps;
-  const grouped = new Map<string, string[]>();
-  for (const key of new Set(sessionKeys)) {
-    const agentId = resolveAgentIdFromSessionKey(key, source.defaultAgentId);
-    const keys = grouped.get(agentId);
-    if (keys) {
-      keys.push(key);
-    } else {
-      grouped.set(agentId, [key]);
+) {
+  const { env, resolveSessionStorePath, sessionStorePath, resolveSessionEventTarget } = state.deps;
+  type Facts = { room: boolean; channel: boolean };
+  const grouped = new Map<string, Map<string, Facts>>();
+  const select = (
+    key: string,
+    agentId = resolveAgentIdFromSessionKey(key, source.defaultAgentId),
+  ) => {
+    let entries = grouped.get(agentId);
+    if (!entries) {
+      entries = new Map();
+      grouped.set(agentId, entries);
     }
+    let facts = entries.get(key);
+    if (!facts) {
+      facts = { room: false, channel: false };
+      entries.set(key, facts);
+    }
+    return facts;
+  };
+  const pending: { id: string; check: CronCreatorChannelCheck; script?: Facts; turn?: Facts }[] =
+    [];
+  for (const [id, check] of candidates) {
+    const target =
+      check.turnTarget &&
+      (resolveSessionEventTarget ? resolveSessionEventTarget(check.turnTarget) : check.turnTarget);
+    if (check.turnTarget && !target?.sessionKey) {
+      continue;
+    }
+    pending.push({
+      id,
+      check,
+      script: check.scriptOwnerKey ? select(check.scriptOwnerKey) : undefined,
+      turn: target?.sessionKey ? select(target.sessionKey, target.agentId) : undefined,
+    });
   }
-  const requests = Array.from(grouped, ([agentId, keys]) => ({
+  const requests = Array.from(grouped, ([agentId, entries]) => ({
     agentId,
     env,
-    sessionKeys: keys,
+    sessionKeys: [...entries.keys()],
     storePath:
       resolveSessionStorePath?.(agentId) ??
       sessionStorePath ??
@@ -407,33 +434,27 @@ export async function readCronScriptRooms(
     requests,
     (reads) => {
       source.assertCurrent();
-      const rooms = new Set<string>();
-      for (const { result } of reads) {
+      for (const { result, database } of reads) {
+        const entries = grouped.get(database.agentId);
         for (const { entry, sessionKey } of result.entries) {
-          if (readSessionConversationScope(entry.forkSource?.conversationScope)) {
-            rooms.add(sessionKey);
+          const facts = entries?.get(sessionKey);
+          if (facts) {
+            facts.room = Boolean(readSessionConversationScope(entry.forkSource?.conversationScope));
+            const channel = deliveryContextFromSession(entry)?.channel;
+            facts.channel = Boolean(channel && !isInternalMessageChannel(channel));
           }
         }
       }
-      return rooms;
+      const confirmed = new Map<string, CronCreatorChannelCheck>();
+      for (const { id, check, script, turn } of pending) {
+        if ((!script || script.room) && (!turn || turn.channel)) {
+          confirmed.set(id, check);
+        }
+      }
+      return confirmed;
     },
     { ordered: true },
   );
-}
-
-export async function confirmCronScriptRooms(
-  state: CronServiceState,
-  candidates: ReadonlyMap<string, string>,
-  source?: ReturnType<typeof captureCronJobMutationSource>,
-) {
-  const rooms = await readCronScriptRooms(state, candidates.values(), source);
-  const confirmed = new Map<string, string>();
-  for (const [id, key] of candidates) {
-    if (rooms.has(key)) {
-      confirmed.set(id, key);
-    }
-  }
-  return confirmed;
 }
 
 export async function prepareCronJobMutation(
@@ -445,24 +466,24 @@ export async function prepareCronJobMutation(
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
   source.assertCurrent();
-  const roomCandidates = new Map<string, string>();
+  const channelChecks = new Map<string, CronCreatorChannelCheck>();
   const plan = planCronJobMutation(
     state.store!,
     mutation,
     {
       ...snapshot.scheduler?.config,
       nowMs: snapshot.nowMs,
-      requireScriptRoom: (id, key) => {
-        roomCandidates.set(id, key);
+      requireCreatorChannels: (id, check) => {
+        channelChecks.set(id, check);
       },
     },
     prepareDelivery,
   );
-  if (roomCandidates.size) {
-    // Only a bulk restore can skip an individual missing room. Its worker
-    // rechecks each reviewed revision before consuming that job's owner key.
-    snapshot.scriptRooms = await confirmCronScriptRooms(state, roomCandidates, source);
-    if (mutation.kind !== "reauthorize-openclaw-id" && !snapshot.scriptRooms.size) {
+  if (channelChecks.size) {
+    // A bulk restore skips individual failures. The worker checks the reviewed
+    // revision and the exact channel requirements of each job again.
+    snapshot.confirmedChannels = await confirmCronCreatorChannels(state, channelChecks, source);
+    if (mutation.kind !== "reauthorize-openclaw-id" && !snapshot.confirmedChannels.size) {
       throw cronCreatorChannelRequiredError();
     }
   }
