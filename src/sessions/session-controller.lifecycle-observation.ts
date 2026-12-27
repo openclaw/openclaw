@@ -1,13 +1,18 @@
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { sourceSettlements } from "./session-controller.context.js";
-import type { SessionEffectRef, SessionEffectInterrupt } from "./session-controller.contracts.js";
+import {
+  operationDefersImplicitReset,
+  type SessionEffectRef,
+  type SessionEffectInterrupt,
+} from "./session-controller.contracts.js";
 import {
   selectedClaims,
   selectedEffects,
   selectedOperations,
   allEffects,
 } from "./session-controller.lifecycle-projections.js";
+import { getSessionControllerOperation } from "./session-controller.state.js";
 import { targetFrom, type TargetInput, type SessionTarget } from "./session-controller.target.js";
 
 export async function waitUnlessAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -61,6 +66,25 @@ export function captureSessionControllerSettlement(params: TargetInput): Promise
   void settled.catch(() => {});
   return settled;
 }
+export function shouldDeferImplicitReset(
+  target: SessionTarget,
+  staleSessionId: string | undefined,
+): boolean {
+  const active = getSessionControllerOperation(target.sessionKey, target);
+  if (!staleSessionId) {
+    return false;
+  }
+  if (active && operationDefersImplicitReset(active, staleSessionId)) {
+    return true;
+  }
+  for (const operation of selectedOperations([target])) {
+    if (operation !== active && operationDefersImplicitReset(operation, staleSessionId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSessionControllerWorkActive(
   scope: string,
   identities: Iterable<string | undefined>,
