@@ -84,6 +84,7 @@ import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligi
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
+import { isExecCompletionInputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -825,6 +826,8 @@ export async function resolveGatewayScopedTools(
           : undefined,
         ownerOnlyDenied: new Set(ownerOnlyGatewayDeny),
         hostSystemTurn: isHostSystemTurn(params),
+        completionTurn:
+          completionHandoff || isExecCompletionInputProvenance(params.inputProvenance),
       })
     : { tools: turnTools, exportedTools: turnTools };
   const inheritableTools = exportedTools.filter(

@@ -131,8 +131,10 @@ describe("resolveTurnToolSurface on a system turn", () => {
     const { tools } = surface(false);
 
     await expectOwnerGated(tools, "automations", "gateway");
-    const result = await run(tools, "automations", { action: "get", jobId: "job-1" });
-    expect(result.details).toMatchObject({ gated: true });
+    for (const action of ["get", "remove"]) {
+      const result = await run(tools, "automations", { action, jobId: "job-1" });
+      expect(result.details).toMatchObject({ gated: true });
+    }
   });
 });
 

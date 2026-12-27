@@ -32,7 +32,13 @@ export function resolveTurnToolSurface(params: {
   ownerOnlyDenied: ReadonlySet<string>;
   ownerToolCurrentAssertion?: (toolName: string) => (() => void) | undefined;
   hostSystemTurn?: boolean;
+  /** The agent's own background command or subagent reported back. */
+  completionTurn?: boolean;
 }) {
+  const scopedActions = [
+    ...(params.hostSystemTurn || params.completionTurn ? CRON_SCOPED_READ_ACTIONS : []),
+    ...(params.completionTurn ? ["remove"] : []),
+  ];
   const turnAuthorizedNames = new Set(
     params.turnTools
       .filter((tool) => !params.ownerOnlyDenied.has(tool.name))
@@ -72,9 +78,9 @@ export function resolveTurnToolSurface(params: {
     }
     const ownerOnly = params.ownerOnlyDenied.has(tool.name);
     const turnTool = turnPolicyTools.get(tool.name);
-    const scopedReads =
+    const scopedAccess =
       ownerOnly &&
-      params.hostSystemTurn === true &&
+      scopedActions.length > 0 &&
       turnTool !== undefined &&
       isAutomationsToolName(tool.name) &&
       (!turnTool.prepareArguments || turnTool.prepareArguments === prepareCronToolArguments) &&
@@ -95,8 +101,8 @@ export function resolveTurnToolSurface(params: {
               `${tool.name} is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry ${tool.name}.`)
           : missingClientCaps?.length
             ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
-            : scopedReads
-              ? `On this system-started turn, ${tool.name} runs only the ${CRON_SCOPED_READ_ACTIONS.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
+            : scopedAccess
+              ? `On this system-started turn, ${tool.name} runs only these actions: ${scopedActions.join(", ")}. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
               : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
                   tool.requiredClientCaps?.length
                     ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`
@@ -104,10 +110,10 @@ export function resolveTurnToolSurface(params: {
                 }`,
       );
     const target =
-      scopedReads && turnTool
+      scopedAccess && turnTool
         ? markAgentToolExecutionUnavailable({
             ...gated,
-            execute: splitScopedReadExecutor(turnTool, gated),
+            execute: splitScopedExecutor(turnTool, gated, scopedActions),
           })
         : gated;
     const runPolicy =
@@ -135,11 +141,17 @@ function admitToolOperations(tool: AnyAgentTool, admitted: AnyAgentTool): AnyAge
     : undefined;
 }
 
-function splitScopedReadExecutor(tool: AnyAgentTool, gated: AnyAgentTool): AnyAgentTool["execute"] {
+function splitScopedExecutor(
+  tool: AnyAgentTool,
+  gated: AnyAgentTool,
+  actions: readonly string[],
+): AnyAgentTool["execute"] {
   return async (toolCallId, args, ...rest) => {
     const action = isRecord(args) ? readToolStringParam(args, "action") : undefined;
-    return action !== undefined && CRON_SCOPED_READ_ACTIONS.includes(action)
-      ? await tool.execute(toolCallId, args, ...rest)
-      : await gated.execute(toolCallId, args, ...rest);
+    if (!isRecord(args) || !action || !actions.includes(action)) {
+      return await gated.execute(toolCallId, args, ...rest);
+    }
+    const scopedArgs = action === "remove" ? { ...args, agentCreatedOnly: true } : args;
+    return await tool.execute(toolCallId, scopedArgs, ...rest);
   };
 }

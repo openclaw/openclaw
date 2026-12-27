@@ -5,7 +5,10 @@ import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { readSessionForkSource } from "../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  readSessionForkSource,
+} from "../sessions/input-provenance.js";
 import { createExactToolMatcher, exactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
@@ -677,6 +680,7 @@ export function* assembleOpenClawCodingTools(
     ownerOnlyDenied: new Set(ownerOnlyCoreToolDenylist),
     ownerToolCurrentAssertion: sessionToolAccess.ownerToolCurrentAssertion,
     hostSystemTurn: isHostSystemTurn(options ?? {}),
+    completionTurn: handoff || isExecCompletionInputProvenance(options?.inputProvenance),
   });
   assertMemoryFlushPersistenceToolAvailable(authorizedTools, options?.memoryFlushTools);
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);

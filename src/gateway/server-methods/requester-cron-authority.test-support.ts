@@ -5,9 +5,11 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as runContext from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import * as cliGrants from "../../agents/cli-runner/mcp-grant-context.js";
+import { createCompletionHandoff } from "../../agents/command/attempt-execution.announce.test-support.js";
 import * as cronAuthority from "../../agents/cron-creator-authority-context.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import type { EmbeddedRunTrigger } from "../../agents/run-trigger.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import type { PreparedSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
@@ -226,7 +228,8 @@ export async function createCreatorTransportTools(params: {
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   sandbox?: SandboxContext;
   turnSourceChannel?: string;
-  trigger?: string;
+  child?: string;
+  trigger?: EmbeddedRunTrigger;
   inputProvenance?: InputProvenance;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   signal?: AbortSignal;
@@ -247,6 +250,8 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        trigger: params.trigger,
+        inputProvenance: params.inputProvenance,
         ...(params.sessionPermissionPolicy
           ? {
               sessionEntry: {
@@ -345,6 +350,13 @@ export async function createCreatorTransportTools(params: {
   );
   const creatorTools: cronTools.CronCreatorToolAllowlistEntry[] = [];
   const creatorCapture: cronTools.CronToolsAllowCaptureRef = {};
+  const provider = "openai";
+  const model = "gpt-5.4";
+  const target = { targetSessionKey: SESSION, targetSessionId: SESSION_ID, provider, model };
+  const sourceSessionKey = params.child;
+  const handoff = sourceSessionKey
+    ? createCompletionHandoff({ ...target, sourceSessionKey, sourceSessionId: "child" })
+    : undefined;
   const tools = await gatewayCaller.withGatewayToolCallerIdentity(callerIdentity, () =>
     createOpenClawCodingTools({
       config,
@@ -352,6 +364,7 @@ export async function createCreatorTransportTools(params: {
       ...toolContext,
       trigger: params.trigger,
       inputProvenance: params.inputProvenance,
+      ...(handoff && { ...handoff, modelProvider: provider, modelId: model }),
       sessionPermissionPolicy: params.sessionPermissionPolicy,
       sandbox: params.sandbox,
       cronCreatorToolAllowlistRef: creatorTools,

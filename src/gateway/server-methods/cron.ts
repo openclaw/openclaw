@@ -925,6 +925,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           callerScope,
           jobId,
           allowCurrentJob: usesCurrentJobCapability,
+          agentCreatedOnly: params.agentCreatedOnly,
           expectedConfigRevision,
         });
         const identity = client?.internal?.agentRuntimeIdentity;

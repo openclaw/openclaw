@@ -688,6 +688,7 @@ export const CronUpdateParamsSchema = cronIdOrJobIdParams({
 });
 
 export const CronRemoveParamsSchema = cronIdOrJobIdParams({
+  agentCreatedOnly: Type.Optional(Type.Literal(true)),
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });
 

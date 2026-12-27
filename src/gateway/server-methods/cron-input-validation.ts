@@ -350,8 +350,7 @@ export async function captureCronCreatorSession(
   const legacyActor = actor ? { ...actor, ...(actorId ? { id: actorId } : {}) } : undefined;
   const createdActor = callerScope
     ? attributeDelegatedSessionCreator(
-        legacyActor ??
-          (callerScope.creatorProfileId ? { type: "agent", id: callerScope.agentId } : undefined),
+        legacyActor ?? { type: "agent", id: callerScope.agentId },
         callerScope.creatorProfileId,
         callerScope.agentId,
       )
