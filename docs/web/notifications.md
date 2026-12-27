@@ -137,7 +137,7 @@ When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-rem
 | Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
 
 - Browser alerts go only to browsers that are OpenClaw ID owner devices. A browser paired directly with the Gateway shows these alerts only in the **Notifications** panel.
-- When the owner's own kit is used, the alert goes only to browsers and chat apps, not the **Notifications** panel. The Gateway keeps it until a browser or chat app accepts it. If you use neither, you get no alert, so check **Access → Your devices** for devices you don't recognize.
+- On v2, when the owner's own kit is used, the alert goes only to browsers and chat apps, not the **Notifications** panel. The Gateway keeps it until a browser or chat app accepts it. If you use neither, you get no alert, so check **Access → Your devices** for devices you don't recognize.
 - Chat apps need your profile linked to the OpenClaw ID owner account (**Settings → Profile → Identity**).
 - The agent filter does not apply to these alerts. Quiet hours do.
 - Approve or deny on an owner device in the Control UI.
