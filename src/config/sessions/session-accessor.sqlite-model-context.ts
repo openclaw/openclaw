@@ -98,6 +98,7 @@ import {
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
+  usedHistoryTail?: true;
   prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
   header: TranscriptEvent;
   entries: ContextEntry[];
@@ -427,11 +428,12 @@ export function readSessionTranscriptModelContext(
   }
   const result = withTranscriptContextSnapshot(
     scope,
-    ({ header, entries, readModelEntries, readModelEntrySizes, version, prepared }) => {
-      return projectSessionModelContext(
-        { header, entries, readModelEntries, readModelEntrySizes, version, prepared },
-        limits,
-      );
+    (snapshot) => {
+      const context = projectSessionModelContext(snapshot, limits);
+      if (snapshot.usedHistoryTail) {
+        context.usedHistoryTail = true;
+      }
+      return context;
     },
     { kind, through, limits },
   );
@@ -783,6 +785,7 @@ function withTranscriptContextSnapshot<T>(
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
           return read({
+            ...(tail ? { usedHistoryTail: true as const } : {}),
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,

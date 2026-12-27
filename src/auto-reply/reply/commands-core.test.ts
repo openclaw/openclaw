@@ -9,8 +9,7 @@ import type {
 const hookRunnerMocks = vi.hoisted(() => ({
   hasHooks: vi.fn<HookRunner["hasHooks"]>(),
   runBeforeReset: vi.fn<HookRunner["runBeforeReset"]>(),
-  readAgentHookHistoryTail:
-    vi.fn<() => Promise<{ messages: unknown[]; totalMessages: number }>>(),
+  readAgentHookHistoryTail: vi.fn<() => Promise<{ messages: unknown[]; totalMessages: number }>>(),
 }));
 
 vi.mock("../../gateway/agent-hook-history-reader.js", async (importOriginal) => ({
@@ -136,7 +135,6 @@ describe("emitResetCommandHooks", () => {
     expect(event.reason).toBe("new");
     expect(ctx.sessionId).toBe("prev-session");
   });
-
 });
 
 const loadCommandHandlersMock = vi.hoisted((): ReturnType<typeof vi.fn<() => CommandHandler[]>> =>

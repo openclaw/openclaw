@@ -222,7 +222,11 @@ async function readCompactionHookHistory(
   }
   let history: { messages?: unknown[]; messageCount: number };
   try {
-    const tail = await readAgentHookHistoryTail(params.ctx.historyTarget, params.signal, maxMessages);
+    const tail = await readAgentHookHistoryTail(
+      params.ctx.historyTarget,
+      params.signal,
+      maxMessages,
+    );
     history = { messages: tail.messages, messageCount: tail.totalMessages };
   } catch (error) {
     log.warn(`compaction hook history read failed: ${String(error)}`);

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
@@ -10,6 +11,7 @@ import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { persistCodexContextCompactionActivity } from "./context-compaction-activity.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
@@ -26,7 +28,10 @@ import {
   runCodexAppServerAttempt,
   writeCodexAppServerBinding,
 } from "./run-attempt.context-engine.test-support.js";
-import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
+import {
+  readCodexAppServerBinding,
+  testCodexAppServerBindingStore,
+} from "./session-binding.test-helpers.js";
 import {
   attachSqliteSessionTarget,
   appendSqliteHistoryMessage,
@@ -322,9 +327,8 @@ it.each([
     expect(
       harness.requests.slice(offset).filter(({ method }) => method === "turn/start"),
     ).toHaveLength(1);
-    expect(harness.requests.slice(offset).some(({ method }) => method === "thread/start")).toBe(
-      false,
-    );
+    const failed = harness.requests.slice(offset);
+    expect(failed.some(({ method }) => method === "thread/start")).toBe(false);
     expect((await fs.readFile(params.sessionFile, "utf8")).startsWith(transcriptBefore)).toBe(true);
     await expect(readCodexAppServerBinding(params.sessionFile)).resolves.toBeUndefined();
     const next = await runTurn(
@@ -570,6 +574,35 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
 
+it("reuses ordinary history on replacement when only one compaction exists", async () => {
+  const { params } = hostSeedParams();
+  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed: undefined };
+  await attachSqliteSessionTarget(params, path.join(tempDir, "single.sqlite"), params.sessionId);
+  await appendSqliteHistoryMessage(params, userMessage("ORIGINAL_GOAL", 1));
+  const harness = selectedHarness();
+  await runTurn(params, harness, "first");
+  await persistCodexContextCompactionActivity({
+    sessionTarget: params.sessionTarget,
+    threadId: "thread-selected-1",
+    turnId: "turn-1",
+    itemId: "first",
+    timestamp: 3,
+  });
+  await runTurn(params, harness, "compacted");
+  const binding = await readCodexAppServerBinding(params.sessionFile);
+  await writeCodexAppServerBinding(params.sessionFile, {
+    ...binding!,
+    networkProxyConfigFingerprint: "retired-proxy",
+  });
+  fullRead.fails = true;
+  try {
+    const sent = await runTurn(params, harness, "replace", "thread-selected-2");
+    expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
+  } finally {
+    fullRead.fails = false;
+  }
+});
+
 it.each([
   { setup: "default", hostSeed: false, why: "for new tools", by: "tools", readFails: false },
   { setup: "host-seeded", hostSeed: true, why: "for new tools", by: "tools", readFails: false },
@@ -671,24 +704,44 @@ it.each([
   replacing = true;
   params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
   if (readFails) {
-    fullRead.fails = true;
-    await expect(
-      runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
-    ).rejects.toThrow("FULL_READ_FAILED");
-    fullRead.fails = false;
-    expect((await readCodexAppServerBinding(params.sessionFile))?.threadId).toBe(
-      "thread-selected-1",
-    );
+    const binding = await readCodexAppServerBinding(params.sessionFile);
+    assert(binding);
+    const identity = {
+      kind: "session" as const,
+      agentId: "main",
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+    };
+    const owner = createCodexNativeSubagentHistoryOwner({
+      sessionId: params.sessionId,
+      parentThreadId: binding.threadId,
+      binding,
+    });
+    assert(owner);
+    const receipt = {
+      parentTurnId: "parent-turn",
+      callId: "call-one",
+      childThreadId: "child-thread",
+      submissionId: "child-turn-b",
+      predecessorRunId: "codex-thread:child-thread:turn:child-turn-a",
+      predecessorNativeTurnId: "child-turn-a",
+    };
+    const store = testCodexAppServerBindingStore;
+    const assertCurrent = () => expect(store.read(identity)?.threadId).toBe(binding.threadId);
+    const mutation = { kind: "record-native-subagent-submission", owner, receipt } as const;
+    await expect(store.mutate(identity, mutation, assertCurrent)).resolves.toBe(true);
     const offset = harness.requests.length;
-    const next = runCodexAppServerAttempt({ ...params, runId: "codex-after-failure" });
-    await next.waitForTurnAccepted();
-    const sent = harness.requests.slice(offset);
-    const turn = sent.find(({ method }) => method === "turn/start");
-    const threadId = isJsonObject(turn?.params) ? turn.params.threadId : undefined;
-    await harness.completeTurn("completed", typeof threadId === "string" ? threadId : "");
-    await next;
-    expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
-    return;
+    fullRead.fails = true;
+    try {
+      await expect(
+        runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
+      ).rejects.toThrow("FULL_READ_FAILED");
+    } finally {
+      fullRead.fails = false;
+    }
+    expect(await store.readNativeSubagentSubmissions(identity, owner)).toEqual([receipt]);
+    const failed = harness.requests.slice(offset);
+    expect(failed.some(({ method }) => method === "thread/start")).toBe(false);
   }
   const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
   const threadStart = replaced.find(({ method }) => method === "thread/start");

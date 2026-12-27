@@ -430,7 +430,11 @@ describe("compaction hooks without caller messages", () => {
         }),
     );
     const before = vi.fn();
-    installHooks({ hookName: "before_compaction", handler: before, conversationAccessAllowed: true });
+    installHooks({
+      hookName: "before_compaction",
+      handler: before,
+      conversationAccessAllowed: true,
+    });
     const owner = new AbortController();
     let active = true;
     const run = runAgentHarnessBeforeCompactionHook({
@@ -439,7 +443,9 @@ describe("compaction hooks without caller messages", () => {
       signal: owner.signal,
       isActive: () => active,
     });
-    await vi.waitFor(() => expect(historyTail).toHaveBeenCalledWith(historyTarget, owner.signal, undefined));
+    await vi.waitFor(() =>
+      expect(historyTail).toHaveBeenCalledWith(historyTarget, owner.signal, undefined),
+    );
     active = false;
     release();
     await run;

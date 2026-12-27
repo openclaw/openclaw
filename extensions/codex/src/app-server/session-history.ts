@@ -22,6 +22,7 @@ import {
 } from "./session-history-read.js";
 
 export type CodexMirroredSessionHistoryTarget = {
+  onHistoryTail?: () => void;
   agentId?: string;
   sessionFile: string;
   sessionId: string;
@@ -109,6 +110,7 @@ export async function readCodexMirroredSessionHistoryMessages(
         admission,
         signal,
         limits: { ...resolveAgentHarnessHistoryLimits(), startAtSecondNewest },
+        onHistoryTail: target.onHistoryTail,
       },
       mode,
       (messages, header) =>

@@ -1,7 +1,5 @@
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import {
-  isSessionTranscriptProjectionUnavailableError,
-  recoverSessionTranscriptProjection,
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
@@ -10,6 +8,7 @@ import {
   normalizeVisibleMessageLimit,
 } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
+import { isRebuildingSessionTranscript } from "../config/sessions/session-transcript-projection-unavailable.js";
 import {
   agentHookHistorySourceField,
   MAX_AGENT_HOOK_HISTORY_MESSAGES,
@@ -57,16 +56,10 @@ function createAgentHookHistorySource(
           signal,
         );
       const page = await read().catch(async (error: unknown) => {
-        if (
-          !isSessionTranscriptProjectionUnavailableError(error) ||
-          error.reason !== "rebuilding" ||
-          error.sessionId !== scope.sessionId
-        ) {
+        if (!isRebuildingSessionTranscript(error, scope)) {
           throw error;
         }
-        await recoverSessionTranscriptProjection(scope, signal ?? new AbortController().signal, () =>
-          signal?.throwIfAborted(),
-        );
+        await waitForSessionTranscriptProjection(scope, signal);
         return await read();
       });
       const contiguous = page.events.slice(
@@ -123,7 +116,7 @@ export async function readAgentHookHistoryTail(
 ): Promise<{ messages: unknown[]; totalMessages: number }> {
   const resolved = resolveTarget(target);
   if (!resolved) {
-    return { messages: [], totalMessages: 0 };
+    return { messages: [], totalMessages: -1 };
   }
   const page = await createAgentHookHistorySource(resolved, signal).readPage({
     maxMessages,
