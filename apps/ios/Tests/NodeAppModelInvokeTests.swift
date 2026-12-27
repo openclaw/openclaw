@@ -1330,7 +1330,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let model = NodeAppModel(restoringSavedGatewayRoute: true)
         defer { model.voiceWake.stop() }
         #expect(model.chatSessionKey == "agent:research:main")
-        #expect(model.newChatRequestID == 0)
         #expect(model.connectedGatewayID == stableID)
         #expect(model.selectedAgentId == "research")
         let cache = try #require(await model.prepareChatOfflineStore())
@@ -1385,7 +1384,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         defer { model.voiceWake.stop() }
         model.focusChatSession(alphaChat)
         #expect(model.chatSessionKey == alphaChat)
-        model.retireSelectedAgentIfRemoved(from: [AgentSummary(
+        model.applyGatewayAgentRoster([AgentSummary(
             id: "beta", name: "Beta", identity: nil, workspace: nil, workspacegit: nil,
             model: nil, agentruntime: nil)])
         #expect(model.selectedAgentId == nil)
@@ -1403,6 +1402,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     {
         let appModel = NodeAppModel()
         appModel.enterScreenshotFixtureMode()
+        let agents = appModel.gatewayAgents
+        appModel.gatewayAgents = []
         appModel.gatewayDefaultAgentId = nil
         let url = try #require(URL(string: "wss://draft.example.test"))
         let (first, second) = try makeGatewayPair(
@@ -1419,6 +1420,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         original.input = "Keep this draft while the default agent resolves"
 
         appModel.gatewayDefaultAgentId = "main"
+        appModel.gatewayAgents = agents
         if changesAccount { appModel.activeGatewayConnectConfig = second }
         #expect(appModel.chatViewModelOwnerID == gatewayOwner)
         #expect(appModel.chatSessionKey == sessionKey)
@@ -1635,6 +1637,50 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let appModel = NodeAppModel()
         #expect(appModel.chatSessionKey == "main")
         #expect(appModel.chatDeliveryAgentId == nil)
+    }
+
+    @Test @MainActor func `restricted home is scoped to the only selectable agent`() {
+        let model = NodeAppModel()
+        model.gatewayDefaultAgentId = "agent-a"
+        model.gatewayAgents = [
+            AgentSummary(id: "system", kind: .system),
+            AgentSummary(id: "agent-b", name: "Agent B"),
+        ]
+
+        #expect(model.chatDeliveryAgentId == "agent-b")
+        #expect(model.mainSessionKey == "agent:agent-b:main")
+        #expect(model.gatewayDefaultAgentId == "agent-a")
+
+        model.openChat(sessionKey: "agent:agent-a:shared")
+        #expect(model.chatDeliveryAgentId == "agent-a")
+        model.openChat(sessionKey: "main")
+        #expect(model.chatDeliveryAgentId == "agent-a")
+    }
+
+    @Test @MainActor func `valid explicit selection takes precedence over the allowed canonical default`() {
+        let model = NodeAppModel()
+        model.gatewayDefaultAgentId = "agent-a"
+        model.gatewayAgents = [AgentSummary(id: "agent-b"), AgentSummary(id: "agent-a")]
+        #expect(model.chatDeliveryAgentId == "agent-a")
+        #expect(model.mainSessionKey == "main")
+
+        model.setSelectedAgentId("agent-b")
+        #expect(model.chatDeliveryAgentId == "agent-b")
+        #expect(model.mainSessionKey == "agent:agent-b:main")
+    }
+
+    @Test @MainActor func `loaded empty roster does not reuse startup agent metadata`() {
+        let model = NodeAppModel()
+        model.gatewayDefaultAgentId = "agent-a"
+        model.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(ownerID: model.chatViewModelOwnerID, agents: [
+            .init(agentID: "agent-a", rosterName: nil, identityName: nil, emoji: nil, isDefault: true, avatar: nil),
+        ])
+        #expect(model.chatDeliveryAgentId == "agent-a")
+        #expect(model.displayAgents.map(\.id) == ["agent-a"])
+
+        model.gatewayAgents = []
+        #expect(model.chatDeliveryAgentId == nil)
+        #expect(model.displayAgents.isEmpty)
     }
 
     @Test @MainActor func `chat delivery owner and refresh identity follow gateway ownership`() {

@@ -32,6 +32,8 @@ public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
     private let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
+    private let startQuotedNewChat: (@MainActor (OpenClawChatReplyTarget) -> Bool)?
+    private let canStartQuotedNewChat: Bool
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
     @Environment(\.openClawChatUsesFloatingComposer) private var usesFloatingComposer
@@ -124,6 +126,8 @@ public struct OpenClawChatView: View {
     public init(
         viewModel: OpenClawChatViewModel,
         resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)? = nil,
+        startQuotedNewChat: (@MainActor (OpenClawChatReplyTarget) -> Bool)? = nil,
+        canStartQuotedNewChat: Bool = true,
         loadsOnAppear: Bool = true,
         drawsBackground: Bool = true,
         showsSessionSwitcher: Bool = false,
@@ -156,6 +160,8 @@ public struct OpenClawChatView: View {
     {
         self.viewModel = viewModel
         self.resolveComposerModel = resolveComposerModel
+        self.startQuotedNewChat = startQuotedNewChat
+        self.canStartQuotedNewChat = canStartQuotedNewChat
         self.loadsOnAppear = loadsOnAppear
         self.drawsBackground = drawsBackground
         self.showsSessionSwitcher = showsSessionSwitcher
@@ -245,7 +251,10 @@ public struct OpenClawChatView: View {
             }
         }
         .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { content in
-            ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message))
+            ChatSelectableTextSheet(
+                text: content.text,
+                canStartNewChat: self.canStartQuotedNewChat,
+                onSelect: self.excerptAction(for: content.message))
         }
         #endif
         .environment(self.viewModel)
@@ -2070,9 +2079,15 @@ extension OpenClawChatView {
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
-            if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
+            switch destination {
+            case .newChat:
+                guard self.canStartQuotedNewChat else { return }
+                let started = self.startQuotedNewChat?(target) ?? self.viewModel.startNewChatDraft(quoting: target)
+                guard started else { return }
+            case .currentChat:
+                self.viewModel.replyTarget = target
+            }
             self.selectedText = nil
-            self.viewModel.replyTarget = target
             self.focusAfterTextSelection = true
         }
     }

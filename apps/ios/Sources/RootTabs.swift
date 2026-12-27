@@ -46,7 +46,6 @@ struct RootTabs: View {
         let isSceneActive: Bool
         let isRecording: Bool
         let isAttachmentOwnerPinned: Bool
-        let newChatRequestID: Int
         let authority: GatewayConnectConfig.ControlUIInputs?
     }
 
@@ -189,11 +188,6 @@ struct RootTabs: View {
                 await self.appModel.restoreChatSessionRoutingIdentityIfNeeded()
                 guard !Task.isCancelled else { return }
                 self.appModel.chatPresentation.sync(appModel: self.appModel)
-                if let viewModel = self.appModel.chatPresentation.viewModel,
-                   self.appModel.consumeNewChatRequest(self.appModel.newChatRequestID)
-                {
-                    viewModel.startNewChatDraft(focusComposer: UIDevice.current.userInterfaceIdiom == .phone)
-                }
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
@@ -208,7 +202,6 @@ struct RootTabs: View {
             isSceneActive: self.scenePhase == .active,
             isRecording: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment,
             isAttachmentOwnerPinned: self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true,
-            newChatRequestID: self.appModel.newChatRequestID,
             authority: self.appModel.activeGatewayConnectConfig?.controlUIInputs)
     }
 
@@ -913,8 +906,9 @@ extension RootTabs {
         case let .settings(route, query):
             self.showSettings(path: [route], toolQuery: query)
         case .newChat:
-            self.appModel.requestNewChat()
-            self.selectSidebarDestination(.chat)
+            if self.appModel.requestNewChat() {
+                self.selectSidebarDestination(.chat)
+            }
         case let .session(session):
             self.selectSidebarSession(session)
         }
