@@ -4164,6 +4164,64 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
   });
 
+  it.each(["steer", "tool", "host tool"] as const)(
+    "does not call a failed turn replay-safe after a %s",
+    async (action) => {
+      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+      await captureActiveRun((registered) => {
+        handle = registered;
+      });
+      const runtime = Object.assign(toolsRuntime(), {
+        getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+          request.assertActive?.();
+        }),
+      });
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      if (action === "host tool") {
+        toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
+      }
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          if (action === "steer") {
+            await handle?.messageInjectionV2?.queueMessageAsync?.(
+              "Also check the tests",
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            );
+          } else if (action === "tool") {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Write notes.md",
+              text: "Write notes.md",
+              status: "completed",
+            });
+          }
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n",
+          });
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const result = await runToolsTurn(withTools(), runtime);
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+      const { replaySafe, hadPotentialSideEffects } = result.replayMetadata;
+      expect(replaySafe && !hadPotentialSideEffects).toBe(false);
+      if (action === "steer") {
+        expect(runtime.steerTurn).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it("leaves warning text alone for agents that are not Antigravity", async () => {
     const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
     expect(result.terminal).toEqual({ kind: "ok" });
