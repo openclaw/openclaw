@@ -14,7 +14,7 @@ import {
   resolveUserPath,
 } from "../infra/home-dir.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
-import { resolveNewStateDir, resolveStateDir } from "./state-dir.js";
+import { getScopedStateDirectory, resolveNewStateDir, resolveStateDir } from "./state-dir.js";
 import type { OpenClawConfig } from "./types.js";
 export { resolveLegacyStateDirs, resolveNewStateDir, resolveStateDir } from "./state-dir.js";
 
@@ -217,7 +217,8 @@ export function pinRuntimePaths(env: NodeJS.ProcessEnv = process.env): {
 export function captureRuntimeStateEnvironment(): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR?.trim() || STATE_DIR,
+    OPENCLAW_STATE_DIR:
+      getScopedStateDirectory() ?? (process.env.OPENCLAW_STATE_DIR?.trim() || STATE_DIR),
   };
 }
 

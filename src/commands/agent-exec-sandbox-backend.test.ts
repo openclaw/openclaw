@@ -2,14 +2,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getSandboxBackendFactory, registerSandboxBackend } from "../agents/sandbox/backend.js";
 import { resolveStateDir } from "../config/paths.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { createOwnershipRecord } from "../plugins/registry-ownership.test-support.js";
+import { createRuntimeTestRegistry } from "../plugins/registry-runtime.test-helpers.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { runWithGatewayDetachedWorkAdmission } from "../process/gateway-work-admission.js";
 import { runAgentExecWithMock } from "./agent-exec.test-helpers.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
@@ -36,20 +39,24 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
     const hookState: string[] = [];
     const hookStarted = createDeferred();
     const finishHook = createDeferred();
-    const cleanup = () => {
-      hookState.push(resolveStateDir());
-      hookStarted.resolve();
-      return mode === "hook-timeout" ? finishHook.promise : undefined;
-    };
+    const resumedState = createDeferred<string>();
     acquired.mockImplementation(async () => {
       registerSandboxBackend(id, { factory, capabilities: { runtimeLifetime: "command" } });
-      const registry = createEmptyPluginRegistry();
-      registry.runtimeLifecycles.push({
-        pluginId: id,
-        source: "fixture",
-        lifecycle: { id: "fixture", cleanup },
+      const builder = createRuntimeTestRegistry(createPluginRuntime());
+      onTestFinished(async () => void (await disposePluginRegistryInstances(builder.registry)));
+      const api = builder.createApi(createOwnershipRecord(id), { config: {} });
+      api.lifecycle.registerRuntimeLifecycle({
+        id: "fixture",
+        async cleanup() {
+          hookState.push(api.runtime.state.resolveStateDir());
+          hookStarted.resolve();
+          if (mode === "hook-timeout") {
+            await finishHook.promise;
+            resumedState.resolve(api.runtime.state.resolveStateDir());
+          }
+        },
       });
-      return { registry, release };
+      return { registry: builder.registry, release };
     });
     const allowRead = createDeferred();
     const entered = createDeferred();
@@ -121,6 +128,9 @@ it.each(["normal", "interrupted", "unsettled", "hook-timeout"] as const)(
           },
         });
         expect((await fs.stat(runState)).isDirectory()).toBe(true);
+        expect(resolveStateDir()).toBe(operator);
+        finishHook.resolve();
+        await expect(resumedState.promise).resolves.toBe(runState);
       } else if (mode !== "normal") {
         if (mode === "unsettled") {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

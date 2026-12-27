@@ -5,6 +5,7 @@ import { resolveLegacyOAuthPath } from "../agents/auth-profiles/legacy-source-di
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   allowsProcessHomeSessionScan,
+  captureRuntimeStateEnvironment,
   CONFIG_PATH,
   DEFAULT_GATEWAY_PORT,
   isDefaultInstallIdentity,
@@ -21,6 +22,7 @@ import {
   resolveStateDir,
   STATE_DIR,
 } from "./paths.js";
+import { withStateDirectory } from "./state-dir.js";
 
 const accountHome = "/home/test";
 const defaultPaths = {
@@ -51,6 +53,23 @@ async function writeConfig(home: string, directory = ".openclaw", filename = "op
 }
 
 describe("default state directory", () => {
+  it("keeps concurrent state owners and explicit environments distinct", async () => {
+    const ambient = resolveStateDir();
+    const explicit = { OPENCLAW_STATE_DIR: path.resolve("explicit-state") };
+    const directories = ["one", "two"].map((name) => path.resolve("disposable-state", name));
+    await Promise.all(
+      directories.map((dir) =>
+        withStateDirectory(dir, async () => {
+          await Promise.resolve();
+          expect(resolveStateDir()).toBe(dir);
+          expect(captureRuntimeStateEnvironment().OPENCLAW_STATE_DIR).toBe(dir);
+          expect(resolveStateDir(explicit)).toBe(explicit.OPENCLAW_STATE_DIR);
+        }),
+      ),
+    );
+    expect(resolveStateDir()).toBe(ambient);
+  });
+
   it("matches filesystem aliases of the default state directory", async () => {
     await withHome(async (root) => {
       const home = path.join(root, "home");

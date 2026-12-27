@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import { resolveStateDir } from "../config/state-dir.js";
+import { getScopedStateDirectory, resolveStateDir } from "../config/state-dir.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { getGatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
@@ -94,7 +94,7 @@ export function captureOpenClawStateReadWorkerContextWithAdmission(
   const source = options.env ?? process.env;
   const env = process.platform === "win32" ? cloneEnvWithPlatformSemantics(source) : source;
   const environment: OpenClawStateWorkerContext["environment"] = {
-    OPENCLAW_STATE_DIR: resolveStateDir(env),
+    OPENCLAW_STATE_DIR: getScopedStateDirectory(source) ?? resolveStateDir(env),
     ...(isGatewayExternallySupervised(env) ? { OPENCLAW_SUPERVISOR_MODE: "external" } : {}),
   };
   return {

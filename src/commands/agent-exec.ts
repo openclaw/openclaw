@@ -291,6 +291,7 @@ export async function agentExecCommand(
           config: runConfig,
           workspaceDir: cwd,
           backend,
+          stateDir,
           sessionId,
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,

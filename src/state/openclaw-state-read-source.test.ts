@@ -2,6 +2,7 @@
 import { emptyReply, mock, queueTask, source } from "./openclaw-state-read-worker.test-harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
+import { withStateDirectory } from "../config/state-dir.js";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -20,9 +21,30 @@ import {
   captureOpenClawStateReadSource,
   retireIdleOpenClawStateReadWorkers,
 } from "./openclaw-state-read-worker.js";
-import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateWorkerContext,
+  prepareOpenClawStateReadSource,
+} from "./openclaw-state-worker-context.js";
 
 const backupRead = { type: "backup.runs" } as const;
+
+it("captures the invocation's state for workers and honors explicit sources", () => {
+  const owned = source();
+  const explicit = source();
+  withStateDirectory(owned.root, () => {
+    for (const [options, expected] of [
+      [{ path: owned.pathname }, owned.root],
+      [explicit.options, explicit.root],
+    ] as const) {
+      expect(captureOpenClawStateWorkerContext(options).environment.OPENCLAW_STATE_DIR).toBe(
+        expected,
+      );
+      expect(
+        prepareOpenClawStateReadSource(options).workerContext().environment.OPENCLAW_STATE_DIR,
+      ).toBe(expected);
+    }
+  });
+});
 
 it("captures borrowed session selectors before snapshot preparation and queued dispatch", async () => {
   const { options } = source();

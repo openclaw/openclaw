@@ -5,6 +5,7 @@ import {
   withOneShotSandboxBackendFactories,
 } from "../agents/sandbox/backend.js";
 import { waitForLocalBackgroundWork } from "../cli/local-state-owner.js";
+import { withStateDirectory } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -26,6 +27,7 @@ export async function withAgentExecSandboxBackend<T>(
     config: OpenClawConfig;
     workspaceDir: string;
     backend: string;
+    stateDir: string;
     sessionId: string;
     temporaryState: boolean;
     signal: AbortSignal;
@@ -103,7 +105,9 @@ export async function withAgentExecSandboxBackend<T>(
       }
     } finally {
       if (settled) {
-        await lifetime.disposeAsync().catch(params.onCleanupError);
+        await withStateDirectory(params.stateDir, () => lifetime.disposeAsync()).catch(
+          params.onCleanupError,
+        );
       }
     }
   });
