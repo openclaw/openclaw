@@ -910,6 +910,7 @@ async function prepareCliRunContextWithinReadFence(
           bootstrapFilesProvideAccess: false,
           bootstrapContextRunKind: params.bootstrapContextRunKind,
           trigger: params.trigger,
+          inputProvenance: params.inputProvenance,
           sessionKey: params.sessionKey,
           isPrimaryRun: isPrimaryBootstrapRun(params.sessionKey),
           isCanonicalWorkspace: canonicalWorkspace === workspaceDir,

@@ -96,8 +96,10 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
     await prepareGatewayReplyRuntimeForTest();
     let prompt: string | undefined;
+    let provenance: unknown;
     gatewayReplyMock.mockImplementationOnce(async (ctx) => {
       prompt = ctx.BodyForAgent ?? ctx.Body;
+      provenance = ctx.InputProvenance;
       throw new Error("Model unavailable");
     });
     const sessionKey = created.payload!.sessionKey;
@@ -105,6 +107,8 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     expect(start.ok).toBe(false);
     expect(prompt).toContain("Hey, I’m Ada, your OpenClaw agent.");
     expect(prompt).not.toContain("Molty");
+    // Bootstrap routing keys on this to keep BOOTSTRAP.md out of the welcome turn.
+    expect(provenance).toMatchObject({ kind: "internal_system", sourceTool: "first_run_welcome" });
     const history = await rpcReq<{ messages: Array<{ role: string }> }>(ws, "chat.history", {
       sessionKey,
     });

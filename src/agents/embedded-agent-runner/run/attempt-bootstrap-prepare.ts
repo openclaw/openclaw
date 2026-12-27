@@ -83,6 +83,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     resolveWorkspaceBootstrapRouting({
       bootstrapContextRunKind: attempt.bootstrapContextRunKind,
       trigger: attempt.trigger,
+      inputProvenance: attempt.inputProvenance,
       sessionKey: attempt.sessionKey,
       isCanonicalWorkspace: attempt.isCanonicalWorkspace,
       isWorkspaceBootstrapPending,

@@ -12,6 +12,7 @@ import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sq
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { FIRST_RUN_WELCOME_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
 import {
   firstRunWelcomeCopy,
@@ -200,7 +201,10 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
           idempotencyKey: runId,
           deliver: false,
           suppressCommandInterpretation: true,
-          systemInputProvenance: { kind: "internal_system", sourceTool: "first_run_welcome" },
+          systemInputProvenance: {
+            kind: "internal_system",
+            sourceTool: FIRST_RUN_WELCOME_SOURCE_TOOL,
+          },
         },
         respond: (...args) => {
           response ??= args;
