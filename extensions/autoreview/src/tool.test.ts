@@ -586,22 +586,26 @@ const gitPreflightDiagnostic =
   "autoreview incomplete: Git preflight failed (executable or environment missing or untrusted); executable: /private/fixture/git\n" +
   rejectedFinding;
 
+function exitBeforeFirstPosixPass(terminal: { code: number; stdout: string; stderr: string }) {
+  const run = context.sandbox!.run;
+  context.sandbox!.run = async (options) => {
+    if (options.argv[3] === "autoreview-capture") {
+      return terminal;
+    }
+    if (options.argv[0] !== "/bin/sh") {
+      options.signal?.throwIfAborted();
+      return rejectOnAbort(options.signal);
+    }
+    return run(options);
+  };
+}
+
 it.each(["python", "native"] as const)(
   "reports the %s exit before the first pass without copying helper text",
   async (guest) => {
     guestKind = guest;
     const terminal = json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic);
-    const run = context.sandbox!.run;
-    context.sandbox!.run = async (options) => {
-      if (options.argv[3] === "autoreview-capture") {
-        return terminal;
-      }
-      if (options.argv[0] !== "/bin/sh") {
-      options.signal?.throwIfAborted();
-      return rejectOnAbort(options.signal);
-      }
-      return run(options);
-    };
+    exitBeforeFirstPosixPass(terminal);
     const failure = await execute({}).catch((error: unknown) => error);
     assert(failure instanceof Error);
     expect(failure.message).toBe(
@@ -613,6 +617,33 @@ it.each(["python", "native"] as const)(
     expect(command).not.toHaveBeenCalled();
   },
 );
+
+const cleanTerminal = {
+  code: 0,
+  report: { findings: [], review_status: "scoped-clean", overall_correctness: "patch is correct" },
+  status: { report_produced: true, status: "scoped-clean", exit_code: 0 },
+};
+
+it.each(["python", "native", "windows"] as const)(
+  "requires completed reviewer work before returning a %s verdict",
+  async (guest) => {
+    if (guest === "windows") {
+      windowsExchange([cleanTerminal], 0);
+    } else {
+      guestKind = guest;
+      exitBeforeFirstPosixPass(json(cleanTerminal, 0));
+    }
+    await expect(execute({})).rejects.toThrow(/before all reviewer passes completed/u);
+    expect(command).not.toHaveBeenCalled();
+    expect(admitted).not.toHaveBeenCalled();
+  },
+);
+
+it("requires every planned reviewer pass before returning the Windows verdict", async () => {
+  windowsExchange([{ ...request, passes: 2 }, cleanTerminal], 0);
+  await expect(execute({})).rejects.toThrow(/before all reviewer passes completed/u);
+  expect(command).toHaveBeenCalledOnce();
+});
 
 it("withholds a Git preflight marker after the reviewer ran", async () => {
   posixTerminal(json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic));
