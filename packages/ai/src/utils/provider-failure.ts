@@ -105,7 +105,11 @@ export function stripRetryTiming(candidate: string): string {
 
 type ErrorDetailPurpose = "display" | "rejection";
 
-type RejectedAttempt = (diagnostic: ErrorPayload, namesField: boolean) => boolean;
+type RejectedAttempt = (
+  diagnostic: ErrorPayload,
+  namesField: boolean,
+  source: "payload" | "attempt",
+) => boolean;
 
 export function parseApiErrorInfo(
   raw?: string,
@@ -197,12 +201,8 @@ export function apiErrorInfo(
   // field and rejected input together, giving explicit details precedence.
   const diagnostic = selectedAttempt && selectedAttempt.details == null ? selectedAttempt : payload;
   const nestedError = asOptionalRecord(diagnostic.error);
-  const rejectsField = (record: ErrorPayload) => {
-    const namesField = Boolean(
-      readStringField(record, "param") || readStringField(selectedAttempt, "param"),
-    );
-    return rejectedAttempt ? rejectedAttempt(record, namesField) : namesField;
-  };
+  const namesField = (record: ErrorPayload | undefined) =>
+    Boolean(readStringField(record, "param") || readStringField(selectedAttempt, "param"));
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
@@ -221,8 +221,14 @@ export function apiErrorInfo(
     // Use that fact for classification without pairing a nested parameter
     // with the wrapper's headline when negotiating a retry.
     ...(purpose === "rejection" && {
-      hasRejectionField:
-        rejectsField(diagnostic) || (nestedError !== undefined && rejectsField(nestedError)),
+      // The predicate walks the selected diagnostic once, including its nested error.
+      hasRejectionField: rejectedAttempt
+        ? rejectedAttempt(
+            diagnostic,
+            namesField(diagnostic),
+            selectedAttempt ? "attempt" : "payload",
+          )
+        : namesField(diagnostic) || namesField(nestedError),
     }),
     ...(param === undefined ? {} : { param }),
     message: nested

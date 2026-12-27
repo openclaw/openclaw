@@ -352,52 +352,75 @@ export function withoutRejectedInput(
 const REJECTED_PARAMETER =
   /\b(?:(?:unknown|unsupported) parameter\b|invalid parameter:\s*(?:\\?["'`])?\w)/iu;
 
-// A rejection may sit under error.body.detail. Keep those diagnostic
-// paths, but do not let an unrelated trace confirm a field rejection.
-const REJECTION_DETAIL_KEYS = [...FAILOVER_DETAIL_KEYS, "received"];
-function rejectsField(
-  diagnostic: Record<string, unknown>,
-  namesField: boolean,
-  depth = 0,
-): boolean {
-  const body = JSON.stringify(diagnostic, REJECTION_DETAIL_KEYS);
-  const cleaned = withoutRejectedInput(body);
-  if ((namesField && cleaned !== body) || REJECTED_PARAMETER.test(cleaned)) {
-    return true;
-  }
-  if (cleaned === body || depth >= MAX_PROVIDER_ERROR_DEPTH) {
-    return false;
-  }
-  // A proxy can serialize the upstream failure inside its diagnostic. Select
-  // the inner attempt again so a superseded parameter cannot block recovery.
-  return ["message", "error", "detail", "body"].some((key) => {
-    const value = diagnostic[key];
-    if (typeof value !== "string" || !value.includes("{")) {
-      return false;
-    }
-    const text = extractErrorHttpStatus(value, "rejection")?.rest ?? value;
-    const inner = readValidationContent(text, "detail");
-    return parseApiErrorInfo(inner, "rejection", (record, field) =>
-      rejectsField(record, field, depth + 1),
-    )?.hasRejectionField;
-  });
-}
-
 function rejectedInputKind(raw: string, text: string) {
-  const selected = parseApiErrorInfo(raw, "rejection", rejectsField);
-  const selectedMessage = selected?.message && withoutRejectedInput(selected.message);
-  // The final attempt can carry its HTTP status only in its diagnostic.
+  const prose: string[] = [];
+  let innerStatus: number | undefined;
+
+  function rejectsField(
+    diagnostic: Record<string, unknown>,
+    namesField: boolean,
+    depth = 0,
+  ): boolean {
+    if (namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic)) {
+      return true;
+    }
+    // A field can apply to error.body.detail, but never to a trace or a
+    // superseded attempt inside a serialized upstream response.
+    return ["message", "error", "detail", "body"].some((key) => {
+      const value = diagnostic[key];
+      if (isRecord(value)) {
+        return (
+          depth < MAX_PROVIDER_ERROR_DEPTH &&
+          rejectsField(value, namesField || hasNonEmptyString(value.param), depth + 1)
+        );
+      }
+      if (typeof value !== "string") {
+        return false;
+      }
+      if (value.includes("{")) {
+        if (depth >= MAX_PROVIDER_ERROR_DEPTH) {
+          return false;
+        }
+        const content = extractErrorHttpStatus(value, "rejection")?.rest ?? value;
+        const inner = parseApiErrorInfo(
+          readValidationContent(content, "detail"),
+          "rejection",
+          // Serializing a detail does not start a new attempt. Selecting a
+          // proxy attempt does, so it must supply its own field.
+          (record, field, source) =>
+            rejectsField(record, field || (source === "payload" && namesField), depth + 1),
+        );
+        if (inner) {
+          // Keep only the selected attempt. Testing the whole string again
+          // would let an old 422 suppress recovery from a final 503.
+          innerStatus ??= nonValidationStatus(inner.upstreamStatus, inner.message);
+          return inner.hasRejectionField;
+        }
+      }
+      const cleaned = withoutRejectedInput(value);
+      prose.push(cleaned);
+      return (namesField && cleaned !== value) || REJECTED_PARAMETER.test(cleaned);
+    });
+  }
+
+  const selected = parseApiErrorInfo(raw, "rejection", (record, field) =>
+    rejectsField(record, field),
+  );
+  if (!selected) {
+    prose.push(text);
+  }
   const status =
-    nonValidationStatus(selected?.upstreamStatus, selectedMessage) ?? selected?.upstreamStatus;
-  // Detail and body can hold the only diagnostic. A status-only attempt
-  // must not inherit a superseded field from the surrounding history.
-  const message = selectedMessage ?? (status === undefined ? text : "");
-  if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(message))) {
+    nonValidationStatus(selected?.upstreamStatus, selected?.message) ??
+    innerStatus ??
+    selected?.upstreamStatus;
+  if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(text))) {
     return { kind: "field", status } as const;
   }
   const specific =
-    classifyFailoverReasonFromCode(selected?.code) === "format" || REJECTED_LABEL.test(message);
-  const generic = REQUEST_LABEL.test(message) || (status !== undefined && status >= 500);
+    classifyFailoverReasonFromCode(selected?.code) === "format" ||
+    prose.some((s) => REJECTED_LABEL.test(s));
+  const generic =
+    prose.some((s) => REQUEST_LABEL.test(s)) || (status !== undefined && status >= 500);
   return { kind: !specific && generic ? "request" : "value", status } as const;
 }
 

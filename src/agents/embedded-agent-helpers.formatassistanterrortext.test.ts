@@ -963,6 +963,53 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it("keeps a field across an encoded detail only within the same attempt", () => {
+    const detail = 'Invalid request: "HTTP 503". Supported values are: low.';
+    for (const [body, retry] of [
+      [{ detail }, false],
+      [{ attempts: [{ status: 503, details: { detail } }] }, true],
+    ] as const) {
+      const error = new APIError(
+        503,
+        { type: "invalid_request_error", param: "mode", body: JSON.stringify(body) },
+        undefined,
+        new Headers(),
+      );
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+    }
+  });
+
+  it.each(["message", "error", "detail", "body"])(
+    "selects the final attempt before matching a wrapper parameter in %s",
+    (key) => {
+      const outage = { status: 503, details: { message: "upstream returned an empty response" } };
+      const rejection = {
+        status: 422,
+        details: { param: "mode", message: 'Invalid value: "ultra"' },
+      };
+      for (const [attempts, retry] of [
+        [[rejection, outage], true],
+        [[outage, rejection], false],
+      ] as const) {
+        const diagnostic = { param: "model", [key]: JSON.stringify({ attempts }) };
+        const error = new APIError(503, diagnostic, undefined, new Headers());
+        for (const signal of [
+          { status: 503, message: JSON.stringify(diagnostic) },
+          buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(error))),
+        ]) {
+          const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+          expect(classification).toMatchObject({ reason: retry ? "server_error" : "format" });
+          expect(shouldRetryFailoverSignal({ signal, classification })).toBe(retry);
+        }
+      }
+    },
+  );
+
   it.each([undefined, "invalid_request_error"])(
     "does not borrow an earlier rejection for a field on a later 503 (%s)",
     (errorType) => {
