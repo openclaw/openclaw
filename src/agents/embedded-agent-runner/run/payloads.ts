@@ -45,6 +45,7 @@ import type {
 } from "../../embedded-agent-messaging.types.js";
 import { withAssistantReplySource } from "../../embedded-agent-reply-source.js";
 import type { EmbeddedAgentSubscribeState } from "../../embedded-agent-subscribe.handlers.types.js";
+import { isPlainToolNote } from "../../embedded-agent-subscribe.run-state.js";
 import type { ToolResultFormat } from "../../embedded-agent-subscribe.shared-types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import {
@@ -110,6 +111,7 @@ export function buildEmbeddedRunPayloads(params: {
   cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
+  toolMetas?: EmbeddedRunAttemptResult["toolMetas"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
   assistantMessageIndex?: number;
   assistantTranscriptOwned?: boolean;
@@ -170,6 +172,7 @@ export function buildEmbeddedRunPayloads(params: {
     keptAnswer,
     sourceReplyDeliveryState,
     rateLimitRetriesExhausted,
+    omitAnswer,
   }: Pick<
     typeof params,
     | "assistantTexts"
@@ -179,7 +182,7 @@ export function buildEmbeddedRunPayloads(params: {
     | "keptAnswer"
     | "sourceReplyDeliveryState"
     | "rateLimitRetriesExhausted"
-  >) => {
+  > & { omitAnswer?: boolean }) => {
     const completedSourceReplyViaMessageTool =
       sourceReplyDeliveryState !== undefined
         ? sourceReplyDeliveryState === "delivered"
@@ -336,7 +339,12 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push({ text: reasoningText, isReasoning: true });
     }
     hasUserFacingReply ||= Boolean(errorText);
-    if (!suppressAssistantArtifacts && !runAborted && !lastAssistantNeedsErrorSurface) {
+    if (
+      !omitAnswer &&
+      !suppressAssistantArtifacts &&
+      !runAborted &&
+      !lastAssistantNeedsErrorSurface
+    ) {
       const fallbackAnswerText = assistantForPayload
         ? extractAssistantVisibleText(assistantForPayload)
         : "";
@@ -484,6 +492,7 @@ export function buildEmbeddedRunPayloads(params: {
       assistantMessageIndex: segment.messageEnd,
       keptAnswer: segment.keptAnswer,
       sourceReplyDeliveryState: segment.sourceReplyDeliveryState,
+      omitAnswer: isPlainToolNote(segment, params.toolMetas ?? []),
     });
     for (const reply of replyItems.slice(replyStart)) {
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });

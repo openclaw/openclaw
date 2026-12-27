@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import type { AssistantMessage } from "../llm/types.js";
 import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import {
@@ -79,8 +80,9 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     result: unknown = { content: [{ type: "text", text: "Read complete." }] },
     isError = false,
     toolCallId = toolName,
+    executionStarted = true,
   ) => {
-    emitToolRun({ emit, toolName, toolCallId, args: {}, result, isError });
+    emitToolRun({ emit, toolName, toolCallId, args: {}, result, isError, executionStarted });
   };
   const events = (stream: string) =>
     onAgentEvent.mock.calls
@@ -134,6 +136,7 @@ function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
   return buildEmbeddedRunPayloads({
     assistantTexts: subscription.assistantTexts,
     answerSegments: subscription.answerSegments,
+    toolMetas: subscription.toolMetas,
     assistantMessageIndex: subscription.getLastAssistantTextMessageIndex(),
     lastAssistant: currentAssistant,
     currentAssistant: currentAssistant ?? null,
@@ -331,7 +334,7 @@ it.each(["read", "skipped"] as const)(
       skipped,
     );
     h.message(progress);
-    h.tool("read", result, skipped);
+    h.tool("read", result, skipped, "read", !skipped);
     if (!skipped) {
       h.rawMessage(result);
     }
@@ -351,6 +354,80 @@ it.each(["read", "skipped"] as const)(
     expect(h.subscription.answerSegments).toHaveLength(1);
   },
 );
+
+it.each([
+  { name: "note", text: "A1", earlier: [] },
+  { name: "note after an interrupted tool", text: "A1", interrupted: true, earlier: [] },
+  {
+    name: "attachment",
+    text: "A1\nMEDIA:/tmp/report.pdf",
+    earlier: [{ text: "A1", mediaUrls: ["/tmp/report.pdf"] }],
+  },
+])("handles a steered pre-tool $name", async ({ text, interrupted = false, earlier }) => {
+  const h = setup({ deferred: true });
+  const progress = assistantMessage([{ type: "text", text }, readCall()], "toolUse");
+  const final = answer("A3");
+  const result = readResult(
+    interrupted ? "Interrupted by a new message." : "Read complete.",
+    interrupted,
+  );
+  h.message(progress);
+  h.tool("read", result, interrupted);
+  h.rawMessage(result);
+  h.turn(progress, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([progress, final]);
+  const expected = [...earlier, { text: "A3" }];
+  expect(payloads(h.subscription)).toMatchObject(expected);
+  expect(h.replies()).toMatchObject(expected);
+});
+
+it("keeps a steered pre-tool answer in a final envelope", async () => {
+  const h = setup({ deferred: true });
+  const envelope = assistantMessage(
+    [{ type: "text", text: "<final>Your report is ready.</final>" }, readCall()],
+    "toolUse",
+  );
+  const final = answer("A3");
+  const result = readResult("Read complete.");
+  h.message(envelope);
+  h.tool("read", result);
+  h.rawMessage(result);
+  h.turn(envelope, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([envelope, final]);
+  const expected = ["Your report is ready.", "A3"];
+  expect(payloads(h.subscription).map((payload) => payload.text)).toEqual(expected);
+  expect(h.replies().map((payload) => payload.text)).toEqual(expected);
+});
+
+it("keeps steered pre-tool tagged speech unchanged", async () => {
+  const h = setup({ deferred: true });
+  const progress = answer("A1 [[tts:text]]Spoken A1[[/tts:text]]", "toolUse");
+  progress.content.push(readCall());
+  const final = answer("A3");
+  const result = readResult("Read complete.");
+  h.message(progress);
+  applyAssistantDeliveryDirectives(progress);
+  h.tool("read", result);
+  h.rawMessage(result);
+  h.turn(progress, [result]);
+  h.rawMessage(user("Next question"));
+  h.message(final);
+  h.turn(final);
+  await h.finish([progress, final]);
+  const facts = (replies: { text?: string }[]) =>
+    replies.map((payload) => [payload.text, getReplyPayloadMetadata(payload)?.tts?.text]);
+  expect(facts(payloads(h.subscription))).toEqual([
+    ["A1", "Spoken A1"],
+    ["A3", undefined],
+  ]);
+  expect(h.replies()).toHaveLength(2);
+});
 
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {
   const h = setup({ deferred: true, blockReplyBreak: "text_end" });

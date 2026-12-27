@@ -351,6 +351,7 @@ export type EmbeddedRunAttemptResult = {
     meta?: string;
     replaySafe?: boolean;
     isError?: boolean;
+    executionStarted?: false;
     terminate?: boolean;
     asyncStarted?: boolean;
     asyncTaskRunId?: string;

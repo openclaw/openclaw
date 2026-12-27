@@ -186,6 +186,114 @@ describe("buildEmbeddedRunPayloads tool-error warnings", () => {
     ).toEqual([true, undefined]);
   });
 
+  const note = "Checking the first file.";
+  const ran = { toolName: "read", toolCallId: "read-1" };
+  it.each([
+    { name: "tool succeeded", toolMetas: [ran], earlier: [] },
+    { name: "tool interrupted", toolMetas: [{ ...ran, isError: true }], earlier: [] },
+    {
+      name: "attachment",
+      text: `${note}\nMEDIA:/tmp/report.pdf`,
+      toolMetas: [ran],
+      earlier: [{ text: note, mediaUrls: ["/tmp/report.pdf"] }],
+    },
+    {
+      name: "rejected attachment",
+      text: `${note}\nMEDIA:http://example.com/a.png`,
+      toolMetas: [ran],
+      earlier: [{ text: expect.stringMatching(/Checking.*not attached/is) }],
+    },
+    {
+      name: "tool skipped",
+      toolMetas: [{ ...ran, isError: true, executionStarted: false as const }],
+      earlier: [{ text: note }],
+    },
+    { name: "tool never ran", toolMetas: [], earlier: [{ text: note }] },
+    {
+      name: "tool ended the turn",
+      toolMetas: [{ ...ran, terminate: true }],
+      earlier: [{ text: note }],
+    },
+    {
+      name: "text marked final",
+      textSignature: JSON.stringify({ v: 1, id: "item", phase: "final_answer" }),
+      toolMetas: [ran],
+      earlier: [{ text: note }],
+    },
+    {
+      name: "text in a final envelope",
+      text: `<think>Decide.</think><final>${note}</final>`,
+      toolMetas: [ran],
+      earlier: [{ text: note }],
+    },
+    { name: "a lone final marker", text: `${note} <final/>`, toolMetas: [ran], earlier: [] },
+    {
+      name: "a quoted final tag",
+      text: `${note} \`<final>x</final>\``,
+      toolMetas: [ran],
+      earlier: [],
+    },
+  ])(
+    "drops only a plain note from a steered tool call ($name)",
+    ({ text = note, textSignature, toolMetas, earlier }) => {
+      const beforeTool = makeAgentAssistantMessage({
+        stopReason: "toolUse",
+        content: [
+          { type: "text", text, ...(textSignature ? { textSignature } : {}) },
+          { type: "toolCall", id: "read-1", name: "read", arguments: {} },
+        ],
+      });
+      const final = makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Both files are fine." }],
+      });
+      const payloads = buildPayloads({
+        assistantTexts: [text, "Both files are fine."],
+        answerSegments: [
+          { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
+        ],
+        toolMetas,
+        lastAssistant: final,
+        currentAssistant: final,
+        assistantMessageIndex: 2,
+      });
+      expect(payloads).toMatchObject([...earlier, { text: "Both files are fine." }]);
+    },
+  );
+
+  it.each([
+    { name: "tagged speech", delivery: { tts: { tagged: true as const, text: "Spoken answer." } } },
+    { name: "a voice flag", delivery: { audioAsVoice: true as const } },
+    { name: "a stored attachment", delivery: { mediaUrls: ["/tmp/report.pdf"] } },
+  ])("leaves a steered tool call with $name unchanged", ({ delivery }) => {
+    const beforeTool: AssistantMessage = {
+      ...makeAgentAssistantMessage({
+        stopReason: "toolUse",
+        content: [
+          { type: "text", text: note },
+          { type: "toolCall", id: "read-1", name: "read", arguments: {} },
+        ],
+      }),
+      openclawDelivery: delivery,
+    };
+    const final = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Both files are fine." }],
+    });
+    const build = (toolMetas: { toolName: string; toolCallId: string }[]) =>
+      buildPayloads({
+        assistantTexts: [note, "Both files are fine."],
+        answerSegments: [
+          { textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: beforeTool },
+        ],
+        toolMetas,
+        lastAssistant: final,
+        currentAssistant: final,
+        assistantMessageIndex: 2,
+      });
+    const payloads = build([ran]);
+    expect(payloads).toMatchObject([{ text: note }, { text: "Both files are fine." }]);
+    expect(payloads).toEqual(build([]));
+  });
+
   it.each([
     ...["text", "input_text", "output_text"].map(
       (type) =>
