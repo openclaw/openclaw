@@ -33,6 +33,7 @@ import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
+import { resolveMemorySearchConfig } from "../../agents/memory-search.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -669,6 +670,38 @@ export async function buildProbeTargets(params: {
   return { targets, results };
 }
 
+async function createEmbeddingCheck(params: {
+  config: OpenClawConfig;
+  agentDir: string;
+  model: { provider: string; model: string };
+  outputDimensionality?: number;
+  timeoutMs: number;
+  abortSignal?: AbortSignal;
+}): Promise<number[][]> {
+  const { createEmbeddingProvider } =
+    await import("../../plugin-sdk/memory-core-bundled-runtime.js");
+  const created = await createEmbeddingProvider({
+    config: params.config,
+    agentDir: params.agentDir,
+    provider: params.model.provider,
+    model: params.model.model,
+    fallback: "none",
+    outputDimensionality: params.outputDimensionality,
+  });
+  if (!created.provider) {
+    throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
+  }
+  const timeout = AbortSignal.timeout(params.timeoutMs);
+  try {
+    return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+      inputType: "query",
+      signal: params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout,
+    });
+  } finally {
+    await Promise.resolve(created.provider.close?.()).catch(() => {});
+  }
+}
+
 type AuthProbeStateOwnership = {
   mode: "exclusive";
 };
@@ -733,6 +766,14 @@ export async function runAuthProbes(
       if (params.stateOwnership) {
         await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
       }
+
+      const memorySearch = resolveMemorySearchConfig(cfg, agentId);
+      const chatModels = buildProbeCandidateMap(params.modelCandidates);
+      const isEmbeddingModel = (model: { provider: string; model: string }) =>
+        Boolean(memorySearch?.model) &&
+        normalizeProviderId(memorySearch?.provider ?? "") === model.provider &&
+        memorySearch?.model === model.model &&
+        chatModels.get(model.provider) !== model.model;
 
       await fs.mkdir(workspaceDir, { recursive: true });
 
@@ -807,35 +848,54 @@ export async function runAuthProbes(
                   throw new Error("Could not prepare isolated auth check profile");
                 }
               }
-              const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-              const completionResult = await work.run(() =>
-                runIsolatedCompletion({
-                  config: probeConfig,
-                  agentId,
-                  agentDir: isolatedAgentDir ?? agentDir,
-                  workspaceDir,
-                  provider: model.provider,
-                  model: model.model,
-                  authProfileId: isolatedProfileId ?? target.profileId,
-                  accountProbe: target.recovery,
-                  ...(isolatedAgentDir
-                    ? { preparedModelRuntimeMode: "isolated-read-only" as const }
-                    : {}),
-                  agentHarnessRuntimeOverride: "openclaw",
-                  systemPrompt: "",
-                  prompt: CONNECTION_CHECK_PROMPT,
-                  timeoutMs,
-                  abortSignal: probeAbortSignal,
-                  thinkLevel: "off",
-                  ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
-                  outputTextPolicy: "strict-visible",
-                  onRequestComplete: (durationMs) => {
-                    latencyMs = Math.round(durationMs);
-                  },
-                }),
-              );
-              if (!completionResult.text.trim()) {
-                return buildResult("format", "The provider returned no visible text.");
+              if (isEmbeddingModel(model)) {
+                const checkStartedAt = monotonicNow();
+                const embedding = await work.run(() =>
+                  createEmbeddingCheck({
+                    config: probeConfig,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    model,
+                    outputDimensionality: memorySearch?.outputDimensionality,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                  }),
+                );
+                latencyMs = Math.round(monotonicNow() - checkStartedAt);
+                if (!embedding[0]?.length) {
+                  return buildResult("format", "The provider returned no embedding.");
+                }
+              } else {
+                const { runIsolatedCompletion } =
+                  await import("../../agents/isolated-completion.js");
+                const completionResult = await work.run(() =>
+                  runIsolatedCompletion({
+                    config: probeConfig,
+                    agentId,
+                    agentDir: isolatedAgentDir ?? agentDir,
+                    workspaceDir,
+                    provider: model.provider,
+                    model: model.model,
+                    authProfileId: isolatedProfileId ?? target.profileId,
+                    accountProbe: target.recovery,
+                    ...(isolatedAgentDir
+                      ? { preparedModelRuntimeMode: "isolated-read-only" as const }
+                      : {}),
+                    agentHarnessRuntimeOverride: "openclaw",
+                    systemPrompt: "",
+                    prompt: CONNECTION_CHECK_PROMPT,
+                    timeoutMs,
+                    abortSignal: probeAbortSignal,
+                    thinkLevel: "off",
+                    ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
+                    outputTextPolicy: "strict-visible",
+                    onRequestComplete: (durationMs) => {
+                      latencyMs = Math.round(durationMs);
+                    },
+                  }),
+                );
+                if (!completionResult.text.trim()) {
+                  return buildResult("format", "The provider returned no visible text.");
+                }
               }
               if (target.onVerified) {
                 if (!(await target.onVerified())) {

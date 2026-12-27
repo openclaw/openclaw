@@ -1,5 +1,7 @@
+import { once } from "node:events";
 import fsSync from "node:fs";
 import fsPromises from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -101,6 +103,57 @@ it("reports failover reasons through probe results", async () => {
     mocks.runner.mockRejectedValueOnce({ name: "FailoverError", reason, message: "probe failed" });
     const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
     expect(report.results).toMatchObject([{ status: expected, error: "probe failed" }]);
+  }
+});
+
+it("checks the memory embedding model with an embeddings request instead of chat", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  try {
+    const cfg: OpenClawConfig = {
+      models: {
+        providers: {
+          embedding: {
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            api: "openai-completions",
+            apiKey: "synthetic-embedding-key",
+            models: [modelDefinition("bge-m3")],
+          },
+        },
+      },
+      memory: { search: { provider: "embedding", model: "bge-m3" } },
+    };
+    const check = async (modelCandidates: string[]) =>
+      (
+        await probe.runAuthProbes({
+          ...probeInput(cfg, { provider: "embedding", includeDirectKeys: true }),
+          providers: ["embedding"],
+          modelCandidates,
+        })
+      ).results;
+
+    expect(await check(["openai/gpt-5.5"])).toMatchObject([
+      { model: "embedding/bge-m3", status: "ok" },
+    ]);
+    expect(requests).toEqual(["POST /v1/embeddings"]);
+    expect(mocks.runner).not.toHaveBeenCalled();
+
+    expect(await check(["embedding/bge-m3"])).toMatchObject([
+      { model: "embedding/bge-m3", status: "ok" },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(mocks.runner).toHaveBeenCalledOnce();
+  } finally {
+    server.close();
   }
 });
 
