@@ -43,6 +43,7 @@ export type ProviderRetryState = RunModelWorkState & {
   outputLimitRetryCount: number;
   idleRetryCount: number;
   rateLimitSeen: boolean;
+  rateLimitProfileRotations: number;
   sharedTpmFallback: boolean;
   transientRetryWindowStartMs: number | null;
   transientRetryResumedAtMs: number | null;
@@ -55,6 +56,7 @@ export function createProviderRetryState(): ProviderRetryState {
     outputLimitRetryCount: 0,
     idleRetryCount: 0,
     rateLimitSeen: false,
+    rateLimitProfileRotations: 0,
     sharedTpmFallback: false,
     transientRetryWindowStartMs: null,
     transientRetryResumedAtMs: null,

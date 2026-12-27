@@ -176,9 +176,9 @@ model breakdown shows each model's share of usage, not separate limits.
 
 One monthly token allowance covers all plan models and other connected eligible
 apps, with a discount for cache hits. It is separate from your Gemini app, AI
-Studio, and Antigravity limits. When it runs out, OpenClaw shows Google's
-refresh countdown when available (for example "It refreshes in 12 days, 4
-hours.") and does not retry. You can
+Studio, and Antigravity limits. When one account runs out, OpenClaw can try
+[another eligible account](/concepts/model-failover) without repeating finished tools.
+If the limit stops the reply, OpenClaw shows Google's refresh countdown when available. You can
 [claim the monthly Gemini API credits included with Ultra](https://aistudio.google.com/docs/google-ai-plans#claim-api-credits).
 
 ### Temporary request failures

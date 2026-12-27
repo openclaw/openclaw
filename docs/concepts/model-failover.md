@@ -151,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Some providers, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan), do not switch from plan billing to API-key billing by themselves. A plan limit or sign-in failure stops the turn. To allow the switch, list both accounts in an explicit order such as `auth.order.google`. All Google AI Ultra plan models share one monthly allowance.
+[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. If one account runs out, OpenClaw can try another eligible plan account. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 
 ## Cooldowns
 

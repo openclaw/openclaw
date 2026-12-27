@@ -67,6 +67,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "revision"
     | "provider-error"
     | "account-limit"
+    | "both-limited"
     | "fallback";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
@@ -78,16 +79,23 @@ async function runWithPublicationDuringPreparation(params: {
     }
     const sessionId = "superseded-preparation";
     const fallback = params.publishDuringInPlaceRetry === "fallback";
-    const usageLimit = fallback || params.publishDuringInPlaceRetry === "account-limit";
-    await upsertAuthProfileAsync({
-      profileId,
-      credential: { type: "api_key", provider: "openai", key: "synthetic-profile-key" }, // pragma: allowlist secret
-      agentDir: state.agentDir(),
-    });
+    const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
+    const usageLimit =
+      fallback || bothLimited || params.publishDuringInPlaceRetry === "account-limit";
+    const names = ["first"];
     if (usageLimit) {
+      names.push("second");
+    }
+    if (bothLimited) {
+      names.push("third");
+    }
+    const accounts = new Map<string, string>();
+    for (const name of names) {
+      const key = `synthetic-${name}-key`;
+      accounts.set(`Bearer ${key}`, name);
       await upsertAuthProfileAsync({
-        profileId: "openai:second",
-        credential: { type: "api_key", provider: "openai", key: "synthetic-second-key" }, // pragma: allowlist secret
+        profileId: name === "first" ? profileId : `openai:${name}`,
+        credential: { type: "api_key", provider: "openai", key },
         agentDir: state.agentDir(),
       });
     }
@@ -162,21 +170,15 @@ async function runWithPublicationDuringPreparation(params: {
       buildModelFetch: () => async (input, init) => {
         const request = new Request(input, init);
         if (usageLimit) {
-          const authorization = request.headers.get("authorization");
-          requestAccounts.push(
-            authorization === "Bearer synthetic-profile-key"
-              ? "first"
-              : authorization === "Bearer synthetic-second-key"
-                ? "second"
-                : "unexpected",
-          );
+          const authorization = request.headers.get("authorization") ?? "";
+          requestAccounts.push(accounts.get(authorization) ?? "unexpected");
         }
         const payload: unknown = await request.json();
         assert(isRecord(payload));
         requests.push(payload);
         const turn = requests.length;
         const retryScript = usageLimit || params.publishDuringInPlaceRetry === "settled-tool";
-        if (usageLimit && turn === 2) {
+        if ((usageLimit && turn === 2) || (bothLimited && turn === 3)) {
           const message = fallback
             ? "Organization-wide usage limit reached"
             : "Monthly usage limit reached";
@@ -287,13 +289,13 @@ async function runWithPublicationDuringPreparation(params: {
           (error: unknown) => ({ result: undefined, error }),
         );
       let outcome = await run(input);
-      if (fallback) {
+      if (fallback || bothLimited) {
         expect(outcome.error).toMatchObject({ reason: "rate_limit" });
         expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
         outcome = await run({
           ...input,
           model: backupModel,
-          authProfileId: "openai:second",
+          authProfileId: bothLimited ? "openai:third" : "openai:second",
           isFinalFallbackAttempt: true,
           suppressNextUserMessagePersistence: true,
         });
@@ -407,9 +409,13 @@ it("reprepares a superseded in-place retry without replaying its settled tool", 
   expect(preparations).toBe(2);
 }, 120_000);
 
-it.each(["account-limit", "fallback"] as const)(
-  "continues a settled tool across a catalog refresh during %s",
-  async (scenario) => {
+it.each([
+  { scenario: "account-limit", models: [model, model, model] },
+  { scenario: "fallback", models: [model, model, backupModel] },
+  { scenario: "both-limited", models: [model, model, model, backupModel] },
+] as const)(
+  "continues a settled tool across a catalog refresh during $scenario",
+  async ({ scenario, models }) => {
     const { result, error, requests, requestAccounts, toolRuns, attemptBootstraps } =
       await runWithPublicationDuringPreparation({
         republishEveryPreparation: false,
@@ -417,17 +423,14 @@ it.each(["account-limit", "fallback"] as const)(
       });
     expect(error).toBeUndefined();
     expect(result?.meta.error).toBeUndefined();
-    expect(attemptBootstraps).toBe(3);
-    expect(requestAccounts).toEqual(["first", "first", "second"]);
-    expect(requests.map((request) => request.model)).toEqual([
-      model,
-      model,
-      scenario === "fallback" ? backupModel : model,
-    ]);
+    expect(attemptBootstraps).toBe(models.length);
+    expect(requestAccounts).toEqual(["first", "first", "second", "third"].slice(0, models.length));
+    expect(requests.map((request) => request.model)).toEqual(models);
     expect(toolRuns).toBe(1);
-    expect(JSON.stringify(requests[2])).toContain("synthetic tool result");
+    const lastRequest = requests.at(-1);
+    expect(JSON.stringify(lastRequest)).toContain("synthetic tool result");
     expect(
-      userTexts(requests[2]).filter((text) => text.includes("Children finished.")),
+      userTexts(lastRequest).filter((text) => text.includes("Children finished.")),
     ).toHaveLength(1);
     expect(result?.payloads).toEqual([expect.objectContaining({ text: "Children reported." })]);
   },

@@ -417,6 +417,21 @@ it("waits for the provider floor before exhausting recovery and rotating credent
   expect(advance).toHaveBeenCalledTimes(1);
 });
 
+it("keeps the spent account rotation across a runtime refresh", async () => {
+  const advance = vi.fn(async () => true);
+  const options = {
+    retryState: createProviderRetryState(),
+    runtime: { advanceAttemptAuthProfile: advance },
+    fallbackConfigured: true,
+  };
+  controller = createRetryController(options);
+  await expect(rotate()).resolves.toBe(true);
+  controller = createRetryController(options);
+  expect(controller.rateLimitProfileRotations).toBe(1);
+  await expect(rotate()).rejects.toMatchObject({ reason: "rate_limit", status: 429 });
+  expect(advance).toHaveBeenCalledOnce();
+});
+
 it("drops the shared TPM deadline but not the spent retry when a refresh removes fallback", async () => {
   const advanceTime = clock();
   const retryState = createProviderRetryState();

@@ -143,7 +143,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
   const { provider, modelId } = preparedRuntime;
   const advanceAttemptAuthProfile = preparedRuntime.advanceAttemptAuthProfile;
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
-  let rateLimitProfileRotations = 0;
   const retries = input.retryState ?? createProviderRetryState();
   const modelWorkState = params.modelWorkState ?? retries;
   const hasFallback = fallbackConfigured && params.isFinalFallbackAttempt !== true;
@@ -250,7 +249,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   };
 
   const rateLimitProfileRotationExhausted = () =>
-    fallbackConfigured && rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS;
+    fallbackConfigured && retries.rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS;
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
     if (retries.sharedTpmFallback) {
       return false;
@@ -258,7 +257,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     if (rateLimitProfileRotationExhausted()) {
       const status = resolveFailoverStatus("rate_limit");
       log.warn(
-        `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
+        `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${retries.rateLimitProfileRotations} rotations; escalating to model fallback`,
       );
       context.logFallbackDecision("fallback_model", { status });
       throw new FailoverError(
@@ -278,7 +277,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     }
     const rotated = await preparedRuntime.advanceAttemptAuthProfile();
     if (rotated) {
-      rateLimitProfileRotations += 1;
+      retries.rateLimitProfileRotations += 1;
     }
     return rotated;
   };
@@ -336,7 +335,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     overloadProfileRotationLimit: MAX_OVERLOAD_PROFILE_ROTATIONS,
     rateLimitProfileRotationExhausted,
     get rateLimitProfileRotations() {
-      return rateLimitProfileRotations;
+      return retries.rateLimitProfileRotations;
     },
     get transientRetryCount() {
       return retries.transientRetryCount;
