@@ -114,7 +114,6 @@ it.runIf(process.env.OPENCLAW_E2E_MXC === "1")(
     }
     const sandbox = await openTurn();
     try {
-      // Measure the registration stage on warmed fixture trees before any factory consumes a root.
       const start = performance.now();
       const installations = await attestInstalledSkills(sandbox, skillsSnapshot);
       const elapsedMs = performance.now() - start;
