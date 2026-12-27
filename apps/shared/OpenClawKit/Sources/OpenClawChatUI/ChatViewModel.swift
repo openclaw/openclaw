@@ -93,7 +93,7 @@ public final class OpenClawChatViewModel {
     var modelCatalogInvalidated = false
     #if os(iOS)
     var refreshingConfirmedModel = false
-    var isRefreshingModelPolicy = false
+    var isAwaitingModelCatalog = false
     #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?

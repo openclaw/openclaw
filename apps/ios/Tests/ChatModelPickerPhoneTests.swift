@@ -5,8 +5,27 @@ import Testing
 
 @MainActor
 struct ChatModelPickerPhoneTests {
+    private actor CatalogReads {
+        nonisolated let first = AsyncTestGate()
+        nonisolated let second = AsyncTestGate()
+        nonisolated let finishFirst = AsyncTestGate()
+        nonisolated let finishSecond = AsyncTestGate()
+        private var started = false
+
+        func read() async {
+            if self.started {
+                self.second.open()
+                await self.finishSecond.wait()
+            } else {
+                self.started = true
+                self.first.open()
+                await self.finishFirst.wait()
+            }
+        }
+    }
+
     private struct OpeningTransport: OpenClawChatTransport {
-        var catalog: AsyncTestGate?
+        var catalog: CatalogReads?
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
         let listing = AsyncTestGate()
@@ -23,7 +42,7 @@ struct ChatModelPickerPhoneTests {
         }
 
         func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
-            await self.catalog?.wait()
+            await self.catalog?.read()
             return [
                 .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
                 .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
@@ -56,20 +75,24 @@ struct ChatModelPickerPhoneTests {
         }
     }
 
-    @Test func `a policy refresh keeps the model pending after startup`() async {
-        let catalog = AsyncTestGate()
+    @Test(arguments: [OpenClawChatTransportEvent.modelSelectionChanged, .chatMetadataChanged()])
+    func `a replacement catalog keeps the model pending after startup`(_ event: OpenClawChatTransportEvent) async {
+        let catalog = CatalogReads()
         let transport = OpeningTransport(catalog: catalog)
         let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
         defer { model.detachTransport() }
         model.load()
         await transport.checking.wait()
-        let replacement = model.handleTransportEvent(.modelSelectionChanged)
+        await catalog.first.wait()
+        let replacement = model.handleTransportEvent(event)
+        await catalog.second.wait()
+        catalog.finishFirst.open()
         transport.release.open()
         transport.publish.open()
         await model.bootstrapTask?.value
         #expect(!model.isLoading)
         #expect(model.isWaitingForComposerModelName)
-        catalog.open()
+        catalog.finishSecond.open()
         await replacement?.value
         #expect(!model.isWaitingForComposerModelName)
         #expect(model.composerInlineModelLabel == "Nova")

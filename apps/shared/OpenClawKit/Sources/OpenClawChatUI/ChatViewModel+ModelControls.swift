@@ -27,7 +27,7 @@ extension OpenClawChatViewModel {
     func invalidateModelChoices(forPolicyChange: Bool = false) {
         #if os(iOS)
         self.refreshingConfirmedModel = false
-        self.isRefreshingModelPolicy = forPolicyChange
+        self.isAwaitingModelCatalog = forPolicyChange
         #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
@@ -77,9 +77,12 @@ extension OpenClawChatViewModel {
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
         #if os(iOS)
+        if self.isLoading, !self.hasReceivedModelCatalog, requestID == self.nextModelCatalogRequestID {
+            self.isAwaitingModelCatalog = true
+        }
         defer {
-            if self.isRefreshingModelPolicy, requestID == self.nextModelCatalogRequestID {
-                self.isRefreshingModelPolicy = false
+            if self.isAwaitingModelCatalog, requestID == self.nextModelCatalogRequestID {
+                self.isAwaitingModelCatalog = false
             }
         }
         #endif
@@ -452,12 +455,11 @@ extension OpenClawChatViewModel {
 
     #if os(iOS)
     var isWaitingForComposerModelName: Bool {
-        if self.isRefreshingModelPolicy { return true }
+        if self.isAwaitingModelCatalog { return true }
         guard self.isLoading else { return false }
         guard self.hasCurrentSessionMetadata || self.refreshingConfirmedModel else { return true }
         return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
-            (self.presentationModelCatalogRequest != nil || self
-                .selectedModelChoice(for: self.currentSessionEntry()) == nil)
+            self.selectedModelChoice(for: self.currentSessionEntry()) == nil
     }
     #endif
 
