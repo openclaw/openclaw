@@ -420,12 +420,11 @@ export async function handleControlUiAssistantMediaRequest(
           )
         : path.basename(media.reference.path);
     const mediaKind = kindFromMime(contentType);
-    // Local assistant-media previews retain their original animation bytes.
-    if (
-      media.reference.kind === "inbound" &&
-      mediaKind === "image" &&
-      url.searchParams.get("variant") === "thumbnail"
-    ) {
+    // An inbound thumbnail must never fall through to the original byte stream.
+    if (media.reference.kind === "inbound" && url.searchParams.get("variant") === "thumbnail") {
+      if (mediaKind !== "image") {
+        throw new Error("Inbound thumbnail unavailable for non-image media");
+      }
       const { readImageThumbnailFromFile } = await import("./managed-image-thumbnail-cache.js");
       const thumbnail = await readImageThumbnailFromFile(
         opened,

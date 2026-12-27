@@ -99,9 +99,24 @@ test("serves local assistant media through scoped tickets over the gateway HTTP 
         byteLength: 0,
         headers: { "content-length": "0" },
       });
-      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script href="payload.js"/></svg>';
       const inboundDir = path.join(stateDir, "media", "inbound");
       await fs.mkdir(inboundDir, { recursive: true });
+
+      const pdf = "%PDF-1.7\nsynthetic document\n%%EOF\n";
+      await fs.writeFile(path.join(inboundDir, "document.pdf"), pdf);
+      const pdfSource = "media://inbound/document.pdf";
+      const pdfMetadata = await readHttp(url({ meta: "1", source: pdfSource }), authorized);
+      const { mediaTicket } = pdfMetadata.json() as { mediaTicket: string };
+      expect(
+        await readHttp(url({ source: pdfSource, mediaTicket, variant: "thumbnail", width: "480" })),
+      ).toMatchObject({ status: 404, text: "Not Found" });
+      expect(await read({}, pdfSource, mediaTicket)).toMatchObject({
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+        text: pdf,
+      });
+
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script href="payload.js"/></svg>';
       await fs.writeFile(path.join(inboundDir, "preview.svg"), svg);
       for (const source of [await write("preview.svg", svg), "media://inbound/preview.svg"]) {
         const svgMetadata = await readHttp(url({ meta: "1", source }), authorized);
