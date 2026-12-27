@@ -1109,8 +1109,11 @@ fn reply_recovery_candidate(
         if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
             let mut recovered_message = (*message).clone();
-            recovered_message["quickChatSourceReply"] =
-                Value::Bool(is_source_reply_history_message(message, key));
+            if is_source_reply_history_message(message, key) {
+                recovered_message["quickChatSourceReply"] = Value::Bool(true);
+            } else if let Some(row) = recovered_message.as_object_mut() {
+                row.remove("quickChatSourceReply");
+            }
             recovered.push(recovered_message);
         }
     }
@@ -3526,8 +3529,8 @@ mod tests {
             );
             assert_eq!(recovered[0]["content"], "Commentary", "{case}");
             assert_eq!(
-                recovered[1]["quickChatSourceReply"],
-                case.starts_with("message-tool"),
+                recovered[1]["quickChatSourceReply"].as_bool(),
+                case.starts_with("message-tool").then_some(true),
                 "{case}"
             );
             let content = &recovered[1]["content"];
