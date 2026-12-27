@@ -5,7 +5,7 @@ import {
   type DiagnosticPhaseDetails,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
-import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { runWithMainThreadTaskStep } from "../infra/main-thread-stall.js";
 import { roundDiagnosticMetric as roundMetric } from "./diagnostic-metric.js";
 
 const RECENT_PHASE_CAPACITY = 40;
@@ -32,6 +32,10 @@ export function getCurrentDiagnosticPhase(): string | undefined {
   return activePhaseStack.at(-1)?.name;
 }
 
+export function listActiveDiagnosticPhases(): string[] {
+  return activePhaseStack.map(({ name, details }) => String(details?.traceName ?? name));
+}
+
 export function getRecentDiagnosticPhases(completedAfter: number): DiagnosticPhaseSnapshot[] {
   return recentPhases
     .filter((phase) => phase.endedAt !== undefined && phase.endedAt >= completedAfter)
@@ -49,7 +53,6 @@ function recordDiagnosticPhase(snapshot: DiagnosticPhaseSnapshot): void {
   });
 }
 
-/** Runs work inside a measured diagnostic phase with wall-clock and CPU metrics. */
 export async function withDiagnosticPhase<T>(
   name: string,
   run: () => Promise<T> | T,
@@ -64,9 +67,8 @@ export async function withDiagnosticPhase<T>(
   };
   activePhaseStack.push(active);
   try {
-    return await runWithMainThreadTask(name, run);
+    return await runWithMainThreadTaskStep(name, run);
   } finally {
-    // Remove by identity so nested or overlapping phases do not corrupt the active stack.
     const endedAt = Date.now();
     const durationMs = roundMetric(performance.now() - active.startedWallMs, 1);
     const cpu = process.cpuUsage(active.cpuStarted);

@@ -23,8 +23,6 @@ export function stillOwnsCanonicalLocation(
   }
   const sourceHasDraft = new URLSearchParams(source.search).has("draft");
   const currentHasDraft = new URLSearchParams(current.search).has("draft");
-  // Only the source route's own one-shot draft may disappear without
-  // transferring canonicalization ownership to a newer navigation.
   return (
     consumedSourceDraft &&
     sourceHasDraft &&

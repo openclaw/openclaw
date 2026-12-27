@@ -18,8 +18,6 @@ function wholeDevice(device: string): string {
   let directory = fs.realpathSync(`/sys/dev/block/${device}`);
   try {
     fs.readFileSync(path.join(directory, "partition"), "utf8");
-    // blkcg rejects partition device numbers. Keep md/dm disks at their logical
-    // layer; descending into slaves would charge RAID IO at a different boundary.
     directory = path.dirname(directory);
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
@@ -34,7 +32,6 @@ function btrfsDevices(source: string): string[] {
   if (!stat.isBlockDevice()) {
     throw new Error("Btrfs state mount source is not a block device");
   }
-  // Linux dev_t encoding; btrfs mountinfo's device can be a synthetic 0:* value.
   const major = ((stat.rdev >> 8n) & 0xfffn) | ((stat.rdev >> 32n) & 0xfffff000n);
   const minor = (stat.rdev & 0xffn) | ((stat.rdev >> 12n) & 0xffffff00n);
   const sourceDevice = `${major}:${minor}`;
@@ -53,7 +50,6 @@ function btrfsDevices(source: string): string[] {
   throw new Error("Cannot identify every backing device of the btrfs state mount");
 }
 
-/** Resolve the opened state directory's mount, including bind and stacked mounts. */
 export function resolveExecIoDevices(stateDir: string): string[] {
   const fd = fs.openSync(stateDir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
   try {

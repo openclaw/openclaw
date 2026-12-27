@@ -119,6 +119,38 @@ it("returns null for invalid refs", () => {
 });
 
 it.each([
+  ["listed key", "openai/openai/gpt-5.5", ["openai/openai/gpt-5.5"], "openai/openai/gpt-5.5"],
+  [
+    "qualified ref",
+    "openai/openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5"],
+    "openai/openai/gpt-5.5",
+  ],
+  [
+    "exact ID before a longer ID",
+    "openai/openai/gpt-5.5",
+    ["openai/openai/gpt-5.5", "openai/gpt-5.5"],
+    "openai/gpt-5.5",
+  ],
+] as const)(
+  "preserves the configured proxy model selected by its %s",
+  (_name, raw, ids, expectedId) => {
+    const cfg = config({ model: { primary: raw } }, undefined, {
+      openai: {
+        api: "openai-responses",
+        baseUrl: "https://proxy.example/v1",
+        models: ids.map((id) => ({ id })),
+      },
+    });
+    const expected = ref("openai", expectedId);
+    expect(resolveModelRefFromString({ cfg, raw, defaultProvider: "openai" })?.ref).toEqual(
+      expected,
+    );
+    expect(resolveConfiguredRefForTest(cfg)).toEqual(expected);
+  },
+);
+
+it.each([
   [
     "splits legacy combined refs",
     { overrideModel: "ollama-beelink2/qwen2.5-coder:7b" },
@@ -732,4 +764,53 @@ it("excludes typed-only rows from conversational selection while retaining dual-
   const authored = allowed(config({ models: { "fixture/typed": {}, "fixture/new": {} } }), [typed]);
   expect(authored.allowedCatalog).toEqual([row("fixture", "new")]);
   expect(authored.allows(ref("fixture", "typed"))).toBe(false);
+});
+
+it.each([false, true])(
+  "keeps aliases and catalog keys for distinct self-prefixed models (reverse %s)",
+  (reverse) => {
+    const ids = ["vision", "lab/vision"];
+    const models = reverse ? ids.toReversed() : ids;
+    const cfg = config(
+      {
+        models: aliases(
+          Object.fromEntries(
+            models.map((id) => ["lab/" + id, id === "vision" ? "plain" : "literal"]),
+          ),
+        ),
+      },
+      undefined,
+      providerModels({ lab: models }),
+    );
+    const index = buildModelAliasIndex({ cfg, defaultProvider: "other" });
+    const catalog = allowed(
+      cfg,
+      models.map((id) => row("lab", id)),
+    );
+    for (const [id, alias] of [
+      ["vision", "plain"],
+      ["lab/vision", "literal"],
+    ] as const) {
+      const key = "lab/" + id;
+      expect(index.byKey.get(key)).toEqual([alias]);
+      for (const raw of [alias, "lab/" + alias, key]) {
+        expect(
+          resolveModelRefFromString({ cfg, defaultProvider: "other", aliasIndex: index, raw })?.ref,
+        ).toEqual(ref("lab", id));
+      }
+      expect(catalog.allows(ref("lab", id))).toBe(true);
+      expect(catalog.allowedCatalog.find((entry) => entry.id === id)?.alias).toBe(alias);
+    }
+  },
+);
+it("disables an agent alias only for the selected literal model", () => {
+  const cfg = config(
+    { models: aliases({ "lab/lab/vision": "literal", "lab/vision": "plain" }) },
+    { worker: { models: aliases({ "lab/lab/vision": "" }) } },
+    providerModels({ lab: ["lab/vision", "vision"] }),
+  );
+  const index = buildModelAliasIndex({ cfg, agentId: "worker", defaultProvider: "other" });
+  expect(index.disabledKeys?.has("lab/lab/vision")).toBe(true);
+  expect(index.byAlias.has("literal")).toBe(false);
+  expect(index.byAlias.get("plain")?.ref).toEqual(ref("lab", "vision"));
 });

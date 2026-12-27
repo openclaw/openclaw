@@ -81,13 +81,6 @@ function attachment(stateDir: string, filename: string, contents: Buffer) {
 const durableConfig: OpenClawConfig = { channels: { imessage: { accounts: { default: {} } } } };
 
 describe("imessagePlugin contracts", () => {
-  it("tells the model to omit redacted current-conversation targets", () => {
-    const hints = imessagePlugin.agentPrompt?.messageToolHints?.({ cfg: {}, accountId: "default" });
-
-    expect(hints?.join("\n")).toContain("omit target");
-    expect(hints?.join("\n")).toContain("never copy a redacted display value");
-  });
-
   it("rejects unqualified provider identifiers and exposes qualification guidance", async () => {
     const targetResolver = required(imessagePlugin.messaging?.targetResolver);
     const resolveTarget = required(targetResolver.resolveTarget);

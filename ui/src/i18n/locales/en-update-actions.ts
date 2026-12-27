@@ -1,17 +1,17 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
+import { enUpdateToast } from "./en-update-toast.ts";
 import { en } from "./en.ts";
 
-// These actions are lazy; terminal guidance stays in en.ts so a retired chunk
-// cannot leave an update failure without its host-side recovery command.
+const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
+
 const enUpdateActions = {
   updates: {
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
-    refreshUnreachable: "Couldn't reach the server",
+    refreshUnreachable: "Couldn’t reload this page",
     refreshBlocked: "Finish pending work first",
     campaign: en.updates.campaign,
-    // A campaign without a target restarts the Gateway to finish an earlier update's plugins.
-    // Only lazy update views format it, so this copy stays out of the boot catalog.
     finishing: {
       countdown: "Restarting in {time} to finish plugin updates",
       waitingForIdle: "Waiting for active work · restarting in {time} to finish plugin updates",
@@ -23,35 +23,75 @@ const enUpdateActions = {
     run: {
       title: "Update progress",
       toast: {
-        preparing: "Preparing OpenClaw update…",
-        processing: "Updating OpenClaw…",
-        succeeded: "OpenClaw updated",
-        failed: "OpenClaw update failed",
-        skipped: "OpenClaw update skipped",
-        "rolled-back": "OpenClaw update rolled back",
+        ...toastRun.toast,
         details: "View update details",
       },
       phases: "Update phases",
       steps: "Installation steps",
       details: "Step details",
       noDetails: "No step details recorded yet.",
+      runningNoOutput: "Still running. This step has not recorded any output.",
+      runningNoOutputFor: "Running for {time}. This step has not recorded any output.",
       verification: "Verification checks",
       recordedVerification: "Verification at the time of the update",
       servingTarget: "The Gateway is now serving the update target.",
       report: "Update report",
-      restarting: "Gateway restarting…",
-      reconnecting: "Reconnecting automatically. Update progress is saved on the gateway.",
-      progress: "{completed} of {total} phases complete",
-      phase: {
-        requested: "Requested",
-        staging: "Staging",
-        validating: "Validating",
-        repairing: "Repairing",
-        activating: "Activating",
-        restarting: "Restarting",
-        verifying: "Verifying",
-        finished: "Finished",
+      restartFailed: "Gateway restart failed",
+      stopped: {
+        requested: "OpenClaw couldn’t start the update.",
+        staging: "The update stopped while preparing the installation.",
+        validating: "The update stopped during validation.",
+        repairing: "OpenClaw couldn’t repair the installation.",
+        activating: "The update stopped during activation.",
+        restarting: "The Gateway couldn’t restart.",
+        verifying: "OpenClaw couldn’t verify the updated Gateway.",
       },
+      repairFailed: "OpenClaw couldn’t finish the repair.",
+      restored: "OpenClaw restored the previous version.",
+      restoreFailed: "OpenClaw couldn’t restore the previous version.",
+      unverified: "OpenClaw couldn’t confirm that the Gateway was healthy after the update.",
+      serviceDown: "The Gateway wasn’t running after this attempt.",
+      checkDatabase: "The database compatibility check didn’t pass.",
+      reviewRequirements: "Review the database requirements in the update details before retrying.",
+      pendingUpdate: "An earlier update hasn’t finished.",
+      waitForUpdate:
+        "Wait for the earlier update to finish before retrying. If the Gateway is stopped with an update pending, start it to finish the update.",
+      pinnedRelease: "The systemd service starts a specific release directly.",
+      maintenanceFailed: "Plugin maintenance also failed.",
+      runningAfterRollback: "OpenClaw v{version} was running after rollback.",
+      recordedServing: "OpenClaw v{version} was running after this attempt.",
+      inspect: "Open Step details to review the update output.",
+      checkService: "Check the Gateway status before retrying.",
+      disk: "Free up space, then retry.",
+      retainedState: "The installed Gateway resumed using the retained state.",
+      stopBeforeRepair:
+        "Maintenance is unfinished. Keep the recovery snapshots. Stop the Gateway through its service owner, then run {command}.",
+      keepSnapshots:
+        "Keep the recovery snapshots. Don’t restart the Gateway or roll back manually. Review the recorded precautions in the update details before taking further action.",
+      startGateway: "Run {command} to start the Gateway.",
+      activatePlugins: "Run {command} to activate the updated plugins.",
+      finishRepair: "Keep the recovery backups and run {command} to finish maintenance.",
+      repairBeforeRetry: "Run {command} before retrying the update.",
+      missingTool:
+        "Check which command failed in the update details, then make sure the Gateway can run it.",
+      node: "Check the Node.js version used by the Gateway against the new release’s requirements.",
+      ocm: "Check this update through OCM.",
+      followUp: "A follow-up step failed. See Step details.",
+      reason: "Recorded reason",
+      recordedAction: "Additional output",
+      rollback: "Rollback",
+      recovery: "Recovery",
+      warning: "Warning",
+      nodeSecurityWarning: "Node.js security warning",
+      nodeSecurityRecommendation:
+        "Node.js {version} is below the recommended security patch level. Upgrade to {recommended} or later on the same release line.",
+      nodeSecurityDetails: "Review the Node.js security recommendation in the update details.",
+      restarting: "Gateway restarting…",
+      restartScheduled: "Restart scheduled · the Gateway is still running",
+      waitingToRestart: "Waiting to restart",
+      reconnecting: toastRun.reconnecting,
+      progress: "{completed} of {total} phases complete",
+      phase: toastRun.phase,
       step: {
         completed: "Complete",
         in_progress: "In progress",
@@ -80,9 +120,12 @@ const enUpdateActions = {
         prepareUpdater: "Preparing the updater",
         snapshot: "Saving the recovery backup",
         fetch: "Downloading update revisions",
+        checkout: "Checking out the selected revision",
+        download: "Preparing the OpenClaw package",
         install: "Installing dependencies",
         update: "Installing OpenClaw",
         build: "Building OpenClaw",
+        buildIroh: "Building the OpenClaw ID transport",
         buildUi: "Building the web app",
         doctor: "Checking configuration and data",
       },
@@ -117,20 +160,20 @@ const enUpdateActions = {
       finishingTitle: "Finishing update",
       availableBadge: "Available",
       availableSummary: "A newer revision is ready.",
-      blockedTitle: "Update blocked",
+      blockedTitle: "Update needs attention",
       blockedSummary:
         "Couldn’t apply the selected revision to this checkout. Review the update details.",
-      blockedWaiting: "Blocked · waiting for active work · {target}",
+      blockedWaiting: "Scheduled update pending · {target}",
     },
     dialog: {
-      reconnecting: "Reconnecting…",
+      reconnecting: toastDialog.reconnecting,
       restarting:
         "The Gateway is restarting. This page disconnects and reconnects on its own. If it stays disconnected, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair.",
       checkStatus: "Check status",
       checkingStatus: "Checking status…",
       statusRefreshed: "Status refreshed.",
       statusNotRefreshed: "Couldn’t refresh update status. Check your connection and try again.",
-      checkStatusDisconnected: "Reconnect to the Gateway to check status or retry the update.",
+      checkStatusDisconnected: "The Gateway is disconnected.",
       retryUpdate: "Retry update",
       starting: "Starting update…",
       notStarted:
@@ -141,7 +184,8 @@ const enUpdateActions = {
     page: en.updates.page,
     error: en.updates.error,
     checkError: en.updates.checkError,
-    status: en.updates.status,
+    runStatusReadError: en.updates.runStatusReadError,
+    skippedGuidance: en.updates.skippedGuidance,
     outcomeUnknown: en.updates.outcomeUnknown,
     triage: {
       hostHint: en.updates.triage.hostHint,
@@ -158,8 +202,7 @@ const enUpdateActions = {
       submit: "Report failure",
       cancel: "Cancel",
     },
-    failureReasons: en.updates.failureReasons,
-    failedAtStep: en.updates.failedAtStep,
+    failureReasons: enUpdateToast.updates.failureReasons,
   },
   chat: {
     updating: "Updating…",
@@ -172,45 +215,6 @@ const enUpdateActions = {
   },
 } satisfies TranslationMap;
 
-export const registerUpdateActionsEnglish = Object.assign(
-  () => {
-    const {
-      run,
-      target,
-      sidebar,
-      confirm,
-      dialog,
-      triage,
-      report,
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    } = enUpdateActions.updates;
-    const { phase, ...runLabels } = run;
-    Object.assign(en.updates, {
-      adminRequired,
-      adminRequiredTooltip,
-      refreshUnreachable,
-      refreshBlocked,
-      holdOneHour,
-      reviewUpdate,
-      finishing,
-    });
-    Object.assign(en.updates.run, runLabels);
-    Object.assign(en.updates.run.phase, phase);
-    Object.assign(en.updates.target, target);
-    Object.assign(en.updates.sidebar, sidebar);
-    Object.assign(en.updates.confirm, confirm);
-    Object.assign(en.updates.dialog, dialog);
-    Object.assign(en.updates.triage, triage);
-    Object.assign(en.updates.report, report);
-    const { sidebar: chatSidebar, ...chat } = enUpdateActions.chat;
-    Object.assign(en.chat, chat);
-    Object.assign(en.chat.sidebar, chatSidebar);
-  },
-  { catalog: enUpdateActions },
-);
+export const registerUpdateActionsEnglish = Object.assign(() => mergeCatalog(en, enUpdateActions), {
+  catalog: enUpdateActions,
+});

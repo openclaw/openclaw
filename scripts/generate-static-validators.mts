@@ -7,8 +7,14 @@ import {
   question,
   VendorResult,
 } from "../extensions/typesafe/src/schema-definition.js";
+import {
+  AutomationLastMeaningfulResultSchema,
+  AutomationResultSchema,
+} from "../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../packages/gateway-protocol/src/schema/sessions-row.js";
 import { ThemeJsonSchema } from "../src/agents/modes/interactive/theme/theme-schema.js";
 import { ModelRegistryConfigSchema } from "../src/agents/sessions/model-registry-schema-definition.js";
+import { AutomationChecksSchema } from "../src/cron/automation-checks-schema.js";
 import { PresenceLocationResultSchema } from "../src/gateway/server-methods/presence-location-schema.js";
 import {
   ComputerActParamsSchema,
@@ -30,8 +36,34 @@ const targets: Array<{
   declarationImports?: readonly string[];
   lintRules?: readonly string[];
   additionalLintRules?: readonly string[];
+  shareSchemaFunctions?: boolean;
   entries: Array<{ name: string; schema: XSchema; type: string }>;
 }> = [
+  {
+    outputBase: "src/cron/persisted-validators.generated",
+    entries: [
+      {
+        name: "isAutomationCheckList",
+        schema: AutomationChecksSchema,
+        type: 'import("./automation-checks-schema.js").AutomationChecks',
+      },
+      {
+        name: "isAutomationResult",
+        schema: AutomationResultSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/cron-automation-result.js").AutomationResult',
+      },
+      {
+        name: "isAutomationLastMeaningfulResult",
+        schema: AutomationLastMeaningfulResultSchema,
+        type: 'NonNullable<import("./types.js").CronJobState["lastMeaningfulResult"]>',
+      },
+      {
+        name: "isCronCyberAccessProgram",
+        schema: CyberAccessProgramSchema,
+        type: 'import("../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram',
+      },
+    ],
+  },
   {
     outputBase: "src/agents/sessions/model-registry-validator.generated",
     entries: [
@@ -55,6 +87,7 @@ const targets: Array<{
   },
   {
     outputBase: "src/plugins/computer-use-validators.generated",
+    shareSchemaFunctions: true,
     additionalLintRules: [
       "eslint/no-underscore-dangle",
       "eslint/curly",
@@ -93,15 +126,10 @@ const targets: Array<{
         schema: ScreenSnapshotResultSchema,
         type: 'import("./computer-use-schemas.js").ScreenSnapshotResult',
       },
-    ],
-  },
-  {
-    outputBase: "src/worker/node-computer-validator.generated",
-    entries: [
       {
         name: "isNodeWorkerComputerInput",
         schema: NodeWorkerComputerInputSchema,
-        type: 'import("./node-computer-schemas.js").NodeWorkerComputerInput',
+        type: 'import("../worker/node-computer-schemas.js").NodeWorkerComputerInput',
       },
     ],
   },
@@ -151,8 +179,13 @@ for (const {
   entries,
   lintRules,
   additionalLintRules,
+  shareSchemaFunctions,
 } of targets) {
-  const runtime = await compileStandaloneValidators(entries, { resolveDir: repoRoot });
+  const runtime = await compileStandaloneValidators(entries, {
+    resolveDir: repoRoot,
+    shareSchemaFunctions,
+    hoistSchemaFunctions: shareSchemaFunctions,
+  });
   const declaration = [
     ...declarationImports,
     ...entries.map(

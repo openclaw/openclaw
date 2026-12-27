@@ -1,6 +1,6 @@
 import path from "node:path";
 import { onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as delivery from "../config/sessions/conversation-delivery-store.js";
 import * as registry from "../config/sessions/conversation-registry.js";
 import * as sqlite from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -35,7 +35,6 @@ export async function queueConversationDeliveryForTest(
   await markDurableDeliveryQueued(completion, queueId, undefined, undefined, undefined, target);
 }
 
-// Inspect committed state without joining the writer deliberately held by these tests.
 export function readConversationDeliveryStateForTest(
   scope: delivery.ConversationDeliveryStoreScope,
   operationId: string,
@@ -55,21 +54,19 @@ export function readConversationDeliveryStateForTest(
 }
 
 export function holdConversationWriterForTest(scope: registry.PreparedConversationRegistryScope) {
-  const entered = createDeferred();
-  const released = createDeferred();
+  const gate = createEnteredGate();
   const finished = runOpenClawAgentWriteAdmission(
     { agentId: scope.databaseAgentId, path: scope.storePath, env: scope.env },
     () => {
-      entered.resolve();
-      return released.promise;
+      return gate.hold();
     },
   );
   const release = async () => {
-    released.resolve();
+    gate.release();
     await finished;
   };
   onTestFinished(release);
-  return { entered: Promise.race([entered.promise, finished]), release };
+  return { entered: Promise.race([gate.entered, finished]), release };
 }
 
 export async function createConversationDeliveryTestStore(agentId = "main") {

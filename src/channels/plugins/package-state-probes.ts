@@ -92,8 +92,6 @@ function listBuiltBundledPackageStateModules(params: {
   specifier: string;
 }): ChannelPackageStateModuleLocation[] {
   if (isBundledSourceOverlayPluginRoot(params.rootDir)) {
-    // Source overlays intentionally shadow built artifacts; probing dist would
-    // mix old built code with the active source overlay.
     return [];
   }
   const sourceRoot = resolveSourceBundledPluginRoot(params.rootDir);
@@ -121,8 +119,6 @@ function listChannelPackageStateModuleLocations(params: {
     modulePath: resolveExistingPluginModulePath(params.entry.rootDir, params.specifier),
     rootDir: params.entry.rootDir,
   };
-  // Prefer built bundled artifacts when present so probes match shipped runtime
-  // behavior, then fall back to source for local development.
   const built = listBuiltBundledPackageStateModules({
     rootDir: params.entry.rootDir,
     specifier: params.specifier,
@@ -147,8 +143,6 @@ function resolveChannelPackageStateMetadata(
   const allOf = normalizeTrimmedStringList(envMetadata?.allOf);
   const anyOf = normalizeTrimmedStringList(envMetadata?.anyOf);
   const env = allOf.length > 0 || anyOf.length > 0 ? { allOf, anyOf } : undefined;
-  // A checker can be module-backed or env-backed. Ignore empty metadata so
-  // catalog entries without usable probes do not appear as state-capable.
   if ((!specifier || (!exportName && !exportNameAsync)) && !env) {
     return null;
   }
@@ -198,8 +192,6 @@ function resolveChannelPackageStateChecker(
     return ({ env }) => {
       const allOf = metadata.env?.allOf ?? [];
       const anyOf = metadata.env?.anyOf ?? [];
-      // `allOf` expresses required credentials; `anyOf` expresses alternatives
-      // where at least one non-empty value proves package state.
       return (
         allOf.every((key) => hasNonEmptyEnvValue(env, key)) &&
         (anyOf.length === 0 || anyOf.some((key) => hasNonEmptyEnvValue(env, key)))
@@ -289,7 +281,6 @@ export function hasBundledChannelPackageState(params: {
   });
 }
 
-/** Evaluates the exact channel package owner already selected and trusted by its caller. */
 export function hasChannelPackageState(params: {
   entry: PluginChannelCatalogEntry;
   metadataKey: ChannelPackageStateMetadataKey;
@@ -320,7 +311,6 @@ export async function hasBundledChannelPackageStateAsync(
   return entry ? hasChannelPackageStateAsync({ ...params, entry }) : false;
 }
 
-/** Evaluates package state through its awaited checker when the owner provides one. */
 async function hasChannelPackageStateAsync(
   params: Parameters<typeof hasChannelPackageState>[0],
 ): Promise<boolean> {

@@ -1,4 +1,3 @@
-/** Tests command-scoped secret resolution from active runtime snapshots. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

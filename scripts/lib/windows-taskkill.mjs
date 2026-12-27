@@ -1,4 +1,3 @@
-// Resolves Windows system binaries without trusting PATH.
 import {
   resolveWindowsPowerShellPath,
   resolveWindowsSystem32Path,

@@ -1,4 +1,3 @@
-// Core facade for shared OpenAI-compatible video request helpers.
 import {
   buildOpenAiCompatibleVideoRequestBody,
   coerceOpenAiCompatibleVideoText,
@@ -12,7 +11,6 @@ import type { VideoDescriptionRequest } from "./types.js";
 
 export * from "../../packages/media-understanding-common/src/openai-compatible-video.js";
 
-/** Describe a video through an OpenAI-compatible chat-completions endpoint. */
 export async function describeOpenAiCompatibleVideo(
   params: VideoDescriptionRequest & {
     defaultBaseUrl: string;

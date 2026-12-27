@@ -1,4 +1,3 @@
-// Export HTML template copy tests cover generated-output root safety.
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";

@@ -80,8 +80,6 @@ export async function proveHotReloadTerminalDeferredRestart({
         res.once("close", () => {
           closedBeforeRelease ||= !released;
         });
-        // Keep real inference active until terminal admission is checked; a timer
-        // must not drain the restart blocker ahead of the proof.
         await release.promise;
       }
       res.writeHead(upstream.status, {
@@ -175,8 +173,6 @@ export async function proveHotReloadTerminalDeferredRestart({
             ? true
             : undefined,
         );
-        // A committed hot write reports the outstanding restart instead of a
-        // success receipt. Require that exact outcome, not a rejected candidate.
         await assert.rejects(patch({ gateway: { terminal: { enabled: true } } }), {
           code: "UNAVAILABLE",
           message:

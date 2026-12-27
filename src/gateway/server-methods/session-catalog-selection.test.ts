@@ -6,7 +6,10 @@ import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
-import { createSessionCatalogRequestEntrySnapshot } from "./session-catalog-entry-snapshot.js";
+import {
+  createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
+} from "./session-catalog-entry-snapshot.js";
 import {
   disposeSessionReadContexts,
   initializeSessionReadContext,
@@ -87,7 +90,11 @@ it("selects delivery aliases across agents without narrowing provider planning",
     cfg,
     fallbackAgentId: "main",
     projection,
-    sessionKeys: hosts.flatMap((host) => host.sessions.map((session) => session.sessionKey)),
+    selection: selectSessionCatalogEntryKeys(
+      cfg,
+      "main",
+      hosts.flatMap((host) => host.sessions.map((session) => session.sessionKey)),
+    ),
   });
   expect(hosts.map((host) => delivery.projectHostSessions(host, instances))).toEqual(hosts);
   expect(

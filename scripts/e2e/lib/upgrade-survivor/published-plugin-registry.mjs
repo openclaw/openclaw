@@ -20,8 +20,6 @@ for (const record of Object.values(readPluginInstallRecords())) {
   const candidate = manifest.packages.find(
     (entry) => entry.name === record.resolvedName && entry.version === record.resolvedVersion,
   );
-  // Older versions remain upstream. A baseline fixture may also have already
-  // installed candidate bytes; only published/candidate collisions need overrides.
   if (!candidate || record.integrity === integrity(path.join(registryDir, candidate.tarball))) {
     continue;
   }

@@ -1,7 +1,3 @@
-/**
- * Parser for Docker-style host:container[:options] bind specs.
- */
-/** Splits a bind spec while preserving Windows drive-letter prefixes in host paths. */
 export function splitSandboxBindSpec(
   spec: string,
   options?: { allowWindowsContainerPath?: boolean },
@@ -31,6 +27,5 @@ export function splitSandboxBindSpec(
 
 function getBindSeparatorIndex(spec: string): number {
   const hasDriveLetterPrefix = /^[A-Za-z]:[\\/]/.test(spec);
-  // A leading drive colon belongs to the path, not the bind separator.
   return spec.indexOf(":", hasDriveLetterPrefix ? 2 : 0);
 }

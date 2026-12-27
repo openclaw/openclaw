@@ -110,7 +110,6 @@ it.each([
     expect(observed.after).toEqual(observed.before);
   }
   if (operation === "damage") {
-    // The identity remains readable; drainage must force full schema admission.
     await drainAgentDatabaseResources({ path: databasePath }, async () => {});
   }
   if (error) {

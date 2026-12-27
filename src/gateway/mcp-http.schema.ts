@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { SESSIONS_HISTORY_MAX_BYTES } from "../agents/tools/sessions-history-limits.js";
 import { logWarn } from "../logger.js";
 import {
   intersectPropertySchemas,
@@ -15,6 +16,10 @@ import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const MCP_LOOPBACK_LOG_PREFIX = "mcp-loopback";
 
+type McpToolSchemaMeta = {
+  "anthropic/maxResultSizeChars": number;
+};
+
 export type McpLoopbackTool = Awaited<
   ReturnType<typeof resolveGatewayScopedTools>
 >["tools"][number];
@@ -23,6 +28,7 @@ export type McpToolSchemaEntry = {
   name: string;
   description: string | undefined;
   inputSchema: Record<string, unknown>;
+  _meta?: McpToolSchemaMeta;
 };
 
 export function readMcpLoopbackToolName(tool: McpLoopbackTool): string | undefined {
@@ -91,8 +97,6 @@ function mergeVariantsIntoProperties(
         if (isDeepStrictEqual(existing, schema, { skipPrototype: true })) {
           continue;
         }
-        // A prior const merge becomes an enum. Treat both as one literal family
-        // so later union variants cannot silently disappear based on ordering.
         const mergedLiterals = mergeLiteralSchemas(existing, schema);
         if (mergedLiterals) {
           mergedProps[key] = mergedLiterals;
@@ -361,8 +365,6 @@ function isPropertySchema(value: unknown): value is boolean | Record<string, unk
   return typeof value === "boolean" || isRecord(value);
 }
 
-// Deduplicate by tool, field, and reason across per-session schema cache misses.
-// Tool metadata stays stable until restart or explicit reload.
 const emittedSchemaWarnings = new Set<string>();
 
 function warnSchemaOnce(message: string) {
@@ -407,10 +409,16 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
     if (unionError) {
       throw new Error(`${MCP_LOOPBACK_LOG_PREFIX}: ${unionError}`);
     }
-    return {
+    const entry: McpToolSchemaEntry = {
       name,
       description: typeof tool.description === "string" ? tool.description : undefined,
       inputSchema: raw,
     };
+    if (name === "sessions_history") {
+      entry._meta = {
+        "anthropic/maxResultSizeChars": SESSIONS_HISTORY_MAX_BYTES,
+      };
+    }
+    return entry;
   });
 }

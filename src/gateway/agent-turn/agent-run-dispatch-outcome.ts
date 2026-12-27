@@ -16,7 +16,6 @@ export function projectWithdrawnAgentInput(
     return payload;
   }
   const effectiveStopReason = stopReason ?? payload.stopReason;
-  // Failed preparation also cancels unconsumed input during cleanup; retain its actual failure.
   if (
     payload.status === "error" &&
     effectiveStopReason !== "rpc" &&
@@ -58,7 +57,6 @@ function isGatewayAbortSignalReason(reason: unknown): boolean {
 
 export function isGatewayAgentAbortRejection(error: unknown, signal: AbortSignal): boolean {
   if (!signal.aborted) {
-    // The run can cancel its own controller without aborting the Gateway observer.
     return (
       isAgentRunDirectAbortReason(error) ||
       resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart"
@@ -70,7 +68,6 @@ export function isGatewayAgentAbortRejection(error: unknown, signal: AbortSignal
   if (signal.reason === "timeout" || readErrorName(signal.reason) === "TimeoutError") {
     return true;
   }
-  // Public Stop routes retain these controller reasons even if the provider fails later.
   if (signal.reason === "rpc" || signal.reason === "stop") {
     return true;
   }
@@ -88,8 +85,6 @@ export function resolveGatewayAgentAbortStopReason(
   return stopReason === "restart" || stopReason === "timeout" ? stopReason : "rpc";
 }
 
-// `agent` clients already consume cancellation as timeout; keep that wire
-// contract while task/session projections use the canonical cancellation class.
 export const RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION = {
   success: "ok",
   timeout: "timeout",
@@ -100,8 +95,6 @@ export const RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION = {
 export function projectRejectedGatewayStatus(
   outcome: AgentRunTerminalOutcome,
 ): "error" | "timeout" {
-  // The shipped wire keeps raw provider/AbortError rejections as errors. Only
-  // owner-recorded cancellation/timeout metadata promotes a rejection to timeout.
   return outcome.reason === "cancelled" ||
     outcome.reason === "superseded" ||
     outcome.stopReason === "timeout"

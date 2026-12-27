@@ -10,6 +10,7 @@ export function prepareConfiguredModelFacts(
   return {
     inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}, {
       providerMetadataOwners: pluginMetadataSnapshot.owners,
+      useListing: config.models?.mode !== "replace",
     }),
     configuredCatalogEntries: buildConfiguredModelCatalog({
       cfg: config,

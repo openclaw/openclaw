@@ -1,8 +1,6 @@
 import { defineStableChannelIngressIdentity } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Twitch sets the `user-id` tag on each message it delivers over the OAuth-authenticated chat
-// connection; clients cannot set it.
 export const twitchUserIdentity = defineStableChannelIngressIdentity({
   key: "sender-id",
   authentication: "verified",
@@ -10,7 +8,6 @@ export const twitchUserIdentity = defineStableChannelIngressIdentity({
 });
 
 export const twitchRoleIdentity = defineStableChannelIngressIdentity({
-  // Roles authorize the sender; only the native user ID identifies the participant.
   key: "sender-id",
   authentication: "verified",
   normalizeEntry: () => null,

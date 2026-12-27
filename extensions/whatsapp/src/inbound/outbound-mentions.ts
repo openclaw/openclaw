@@ -117,7 +117,6 @@ function collectItalicDelimiters(text: string, codeRanges: CodeRegion[]): Set<nu
   const delimiters = new Set<number>();
   let open: number | undefined;
   const word = /[\p{L}\p{M}\p{N}\p{Pc}@]/u;
-  // Inspect adjacent code points without consuming them. Only paired formatting can bound a mention.
   for (const match of text.matchAll(/\\.|(?<=(.?))_(?=(.?))|\n[ \t\r]*\n/gu)) {
     if (match[0].startsWith("\n")) {
       open = undefined;

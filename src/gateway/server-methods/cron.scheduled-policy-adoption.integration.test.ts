@@ -61,6 +61,14 @@ import { callCron, createHistoryJob, createReadService } from "./cron-read.test-
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
 import type { GatewayClient } from "./types.js";
 
+// Keep Vitest's cold tool and executor transforms outside the trigger deadline.
+// The real tool construction, policy checks and script still run inside it.
+await Promise.all([
+  import("../../agents/core-coding-tools.js"),
+  import("../../agents/openclaw-tools.js"),
+  import("../../agents/code-mode-node.js"),
+]);
+
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
@@ -300,6 +308,9 @@ it.each([
 it.each(["telegram", "discord", "slack"] as const)(
   "records a %s owner's origin when creating a job within the visible tool cap",
   async (channel) => {
+    // Use the fixture's channel registry without scanning unrelated bundled
+    // providers during tool construction inside the trigger deadline.
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     await persistAuthProfileBatch({
       stateDir: expectDefined(stateDir, "test state"),
       profiles: [
@@ -394,6 +405,7 @@ it.each(["telegram", "discord", "slack"] as const)(
         agentId: "main",
         sessionKey: parentSessionKey,
         context,
+        purpose: "notice",
       });
       const prepared = await prepareSessionEventTargetForHost(target);
       const event = buildSessionEventContext({
@@ -464,7 +476,6 @@ it.each(["telegram", "discord", "slack"] as const)(
           abortSignal: new AbortController().signal,
           deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent: () => {} },
         });
-      // Execute from the reloaded job, with no manual provenance reconstruction.
       try {
         const result = await evaluate();
         expect(result, JSON.stringify(result)).toMatchObject({ kind: "evaluated", fire: false });
@@ -598,7 +609,6 @@ it.each([
         scheduledToolPolicy: accountPolicy,
       });
       if (definition === "erased policy") {
-        // Canonical legacy state retained the tool cap without a scheduled policy.
         delete dormant.scheduledToolPolicy;
         await saveCronStore(storePath, store);
         expect((await readJob()).scheduledToolPolicy).toBeUndefined();

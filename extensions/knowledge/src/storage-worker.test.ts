@@ -39,8 +39,6 @@ async function startWithAuthority(assertInvocationCurrent: () => void) {
   return { root, service, tool, save };
 }
 
-// Storage runs in a worker; authority checks it makes mid-operation are answered
-// by the main thread. Revoking there must stop the write before it publishes.
 it("authority revoked during a worker operation fails the write and publishes nothing", async () => {
   let checks = 0,
     allowed = Infinity;
@@ -53,8 +51,6 @@ it("authority revoked during a worker operation fails the write and publishes no
   await save("Warm up");
   const perSave = checks;
   expect(perSave > 2, "the worker re-checks authority during a write").toBeTruthy();
-  // Allow only the main thread's checks before dispatch (pin, open, lane start,
-  // client dispatch); the first worker-side check revokes.
   checks = 0;
   allowed = 4;
   await expect(save("Revoked mid-write")).rejects.toThrow(/invocation revoked/);
@@ -68,8 +64,6 @@ it("authority revoked during a worker operation fails the write and publishes no
   expect((await service.lookup({ query: "Warm up" }, tool)).total).toBe(1);
 });
 
-// Host tool authority is scoped to each call's async context. The worker starts on
-// the first call and stays warm; later calls must not be checked as that first call.
 it("worker authority checks use each call's context, not the call that started the worker", async () => {
   const turn = new AsyncLocalStorage<string>();
   const retired = new Set<string>();

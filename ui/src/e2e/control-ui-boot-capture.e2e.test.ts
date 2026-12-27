@@ -5,7 +5,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const origin = "http://boot-capture.test";
 const suite = createControlUiE2eSuite({
   name: "Control UI boot capture",
-  // Every document/module response belongs to this test's route fixture.
   startServer: async () => ({ baseUrl: origin, close: async () => {} }),
 });
 
@@ -63,7 +62,6 @@ suite.define(() => {
         }
         await page.waitForFunction(() => document.body.textContent === "ready");
         await page.waitForFunction(() => localStorage.getItem("boot-marker") === "ready");
-        // Match the generator: allow ordinary/deadline work after ready, including reload.
         await page.waitForTimeout(3_000);
       }
       expect(errors).toEqual([]);

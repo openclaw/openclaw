@@ -1,4 +1,3 @@
-// Keep environment lifecycle and desktop presentation's public schema allowlist together.
 export {
   EnvironmentStatusSchema,
   WorkerEnvironmentStateSchema,

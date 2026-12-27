@@ -90,6 +90,8 @@ function selectPlugin(params: Parameters<typeof buildPlugin>[0] = {}) {
 const botAccount = { accountId: "default", botToken: "xoxb-bot" };
 const accountRequired =
   "--account requires a specific --channel. Run openclaw channels list to choose one.";
+const agentRequired =
+  "--agent requires a specific --channel. Run openclaw channels list to choose one.";
 const targetRequired =
   "--target requires a specific --channel. Run openclaw channels list to choose one.";
 const pending = () => Promise.withResolvers<never>().promise;
@@ -145,6 +147,8 @@ describe("channelsCapabilitiesCommand", () => {
   it.each([
     ["account without channel", { account: "ghost", json: true }, accountRequired, 0],
     ["account with all", { channel: "all", account: "ghost" }, accountRequired, 0],
+    ["agent without channel", { agent: "ops", json: true }, agentRequired, 0],
+    ["agent with all", { channel: "all", agent: "ops" }, agentRequired, 0],
     ["target without channel", { target: "channel:1", json: true }, targetRequired, 0],
     ["target with all", { channel: "all", target: "channel:1" }, targetRequired, 0],
     ["account before target", { account: "ghost", target: "channel:1" }, accountRequired, 0],
@@ -210,6 +214,43 @@ describe("channelsCapabilitiesCommand", () => {
     expect(buildCapabilitiesDiagnostics).toHaveBeenCalledWith(
       expect.objectContaining({ timeoutMs: 30_000 }),
     );
+  });
+
+  it.each([
+    [false, true, "not configured, enabled"],
+    [true, false, "configured, disabled"],
+  ] as const)(
+    "skips probe formatting for configured=%s enabled=%s",
+    async (configured, enabled, status) => {
+      const plugin = selectPlugin({
+        status: {
+          probeAccount: async () => ({ ok: true }),
+          formatCapabilitiesProbe: () => [{ text: "Check: ok" }],
+        },
+      });
+      plugin.config.isConfigured = () => configured;
+      plugin.config.isEnabled = () => enabled;
+
+      await channelsCapabilitiesCommand({ channel: "slack" }, runtime);
+
+      expectReport(`Status: ${status}`);
+    },
+  );
+
+  it.each([
+    ["probeAccount returns undefined", { probeAccount: async () => undefined }],
+    ["probeAccount is omitted", {}],
+  ] as const)("formats active accounts when %s", async (_label, status) => {
+    selectPlugin({
+      status: {
+        ...status,
+        formatCapabilitiesProbe: () => [{ text: "Check: local configuration verified" }],
+      },
+    });
+
+    await channelsCapabilitiesCommand({ channel: "slack" }, runtime);
+
+    expectReport("Check: local configuration verified");
   });
 
   it("probes prepared accounts and reports their names", async () => {
@@ -359,6 +400,7 @@ describe("channelsCapabilitiesCommand", () => {
       rawChannel: "slack",
       agentId: "ops",
       allowInstall: true,
+      json: false,
     });
     expect(installArgs.cfg).toEqual(sourceConfig);
 
@@ -385,4 +427,40 @@ describe("channelsCapabilitiesCommand", () => {
     );
     expectReport("Probe: linked", "Team: team");
   });
+
+  it.each([
+    { label: "JSON", options: { channel: "telegram", json: true }, expectedJson: true },
+    { label: "headless", options: { channel: "telegram" }, expectedJson: false },
+  ])(
+    "keeps missing explicit channel installation out of $label output",
+    async ({ options, expectedJson }) => {
+      mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+        cfg: { channels: {} },
+        channelId: "telegram",
+        catalogEntry: { id: "telegram" },
+        plugin: undefined,
+        configChanged: false,
+      });
+      const message =
+        'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+      const failure = channelsCapabilitiesCommand(options, runtime);
+
+      await expect(failure).rejects.toBeInstanceOf(ExpectedCliError);
+      await expect(failure).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+      expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawChannel: "telegram",
+          allowInstall: true,
+          json: expectedJson,
+        }),
+      );
+      expect(logs).toStrictEqual([]);
+      expect(errors).toStrictEqual([]);
+      expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    },
+  );
 });

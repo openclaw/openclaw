@@ -8,7 +8,6 @@ export type FixtureAcquisitionRollback = (
   cleanup: () => Promise<void>,
 ) => Promise<never>;
 
-/** Own whole fixture bodies; an explicit root scopes deliberate retention without changing env. */
 export function createFixtureLifetime(ownerRoot?: string) {
   const roots = new Set<string>();
   const claims = new Map<string, () => void>();
@@ -24,8 +23,6 @@ export function createFixtureLifetime(ownerRoot?: string) {
   }
 
   function admit<T>(body: Promise<T> | (() => Promise<T>), cleanup = false): Promise<T> {
-    // Register before scheduling callbacks, and observe late rejection even
-    // when Vitest has already rejected its separate timeout/cancellation promise.
     register();
     const completion = typeof body === "function" ? Promise.resolve().then(body) : body;
     work.push({ completion, cleanup });
@@ -35,11 +32,7 @@ export function createFixtureLifetime(ownerRoot?: string) {
 
   async function drain() {
     const failures: unknown[] = [];
-    // Removal yields too: work admitted during it still owns this same claim.
-    // Drain those bodies and roots before publishing any completion receipt.
     do {
-      // Bodies can register their final command/cleanup while unwinding. Drain
-      // those too; a rejected command alone does not certify process-group death.
       while (work.length || acquiredCleanups.length) {
         const batch = work.splice(0);
         const results = await Promise.allSettled(batch.map((item) => item.completion));
@@ -56,16 +49,12 @@ export function createFixtureLifetime(ownerRoot?: string) {
       if (failures.length) {
         const ownedRoots = [...roots];
         roots.clear();
-        // Abandon the local handles, never the pending receipts. Later cleanup,
-        // reuse, or module reset cannot certify an earlier failed drain.
         claims.clear();
         throw new AggregateError(
           failures,
           `Fixture cleanup unverified; retained ${ownedRoots.join(", ")}`,
         );
       }
-      // Recursive removal can take seconds on Darwin. Keep sibling command deadlines,
-      // output drainage, and reaping live while releasing these already-joined inputs.
       const removals = await Promise.allSettled(
         [...roots].map(async (root) => {
           await fs.promises.rm(root, {
@@ -139,7 +128,6 @@ export function createFixtureLifetime(ownerRoot?: string) {
           throw cause;
         }
       });
-      // The owner needs settlement, not a retained fulfilled resource value.
       void admit(acquisition.then(() => undefined));
       return acquisition;
     },
@@ -150,8 +138,6 @@ export function createFixtureLifetime(ownerRoot?: string) {
       return makeTempDir(roots, prefix, root);
     },
     cleanup() {
-      // Timeout teardown can meet an already requested drain. Both callers must
-      // join that same work before either is allowed to remove its inputs.
       return (pendingCleanup ??= drain().finally(() => {
         pendingCleanup = undefined;
       }));

@@ -22,7 +22,6 @@ export type Snapshot = {
 };
 export type PendingStart = { key: string; question: string; incarnation: string };
 
-/** This cache belongs to one view lifetime, never the global session roster. */
 export function createResearchClient(
   host: ControlUiHost,
   scope: Scope,
@@ -48,7 +47,6 @@ export function createResearchClient(
   let retainedPending: PendingStart | undefined;
   let recoveryStorage: ControlUiRecoveryStorageV1 | undefined;
   let recoveryLoaded = false;
-  // These pre-account keys have no provable owner. Delete them; never migrate their text.
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
       const key = sessionStorage.key(index);
@@ -56,9 +54,7 @@ export function createResearchClient(
         sessionStorage.removeItem(key);
       }
     }
-  } catch {
-    /* Storage availability is checked before admitting a start. */
-  }
+  } catch {}
   const requireRecoveryStorage = () => {
     recoveryStorage ??= host.recoveryStorage ?? undefined;
     if (!recoveryStorage) {
@@ -279,7 +275,6 @@ export function createResearchClient(
         publish({ actionError: "Could not retain a request key. No work was started." });
         return;
       }
-      // An uncertain acceptance must be retried with the exact original request.
       if (pending!.question !== question!.trim()) {
         publish({ actionError: "Resolve the pending start before changing the question." });
         return;
@@ -309,7 +304,6 @@ export function createResearchClient(
       if (action === "start") {
         savePending();
       }
-      // An acknowledgement supersedes reads started before it settled.
       generation++;
       select(reply.job.jobId);
       publish({ selected: reply.job.jobId, job: reply.job });
@@ -369,7 +363,6 @@ export function createResearchClient(
   const stopEvent = host.onEvent("plugin.deep-research.changed", () => {
     void refresh();
   });
-  // Reset/access changes do not require a research write; reauthorize on native session invalidations.
   const stopSessions = host.onEvent("sessions.changed", () => {
     void refresh();
   });

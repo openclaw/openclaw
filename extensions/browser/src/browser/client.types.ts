@@ -93,12 +93,6 @@ export type BrowserStatus = {
   running: boolean;
   cdpReady?: boolean;
   cdpHttp?: boolean;
-  /**
-   * For Chrome MCP existing-session profiles, true only if a page-level tool
-   * round-trip (`list_pages`) completes; for managed CDP profiles, mirrors
-   * `cdpReady`. Distinguishes "transport handshake passed" from "page tools
-   * are actually usable".
-   */
   pageReady?: boolean;
   pid: number | null;
   cdpPort: number | null;
@@ -114,32 +108,20 @@ export type BrowserStatus = {
   noSandbox?: boolean;
   executablePath?: string | null;
   attachOnly: boolean;
-  /**
-   * Cached process-lifetime diagnostics for a locally launched managed browser.
-   * Passive status calls never launch a browser to populate this field.
-   */
   graphics?: BrowserGraphicsDiagnostics | null;
 };
 
-/** Browser tab record exposed by tab listing and tab mutation endpoints. */
 export type BrowserTab = {
-  /** Best handle for agents to pass back as targetId: label, then tabId, then raw targetId. */
   suggestedTargetId?: string;
   targetId: string;
-  /** Stable, human-friendly tab handle for this profile runtime (for example t1). */
   tabId?: string;
-  /** Runtime-scoped native Chrome tab id exposed only by the browser-extension driver. */
   webExtensionTabId?: number;
-  /** Optional user-assigned tab label. */
   label?: string;
   title: string;
   url: string;
-  /** Listing-time observation; unavailable URLs stay redacted, not implicitly trusted. */
   urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
   wsUrl?: string;
-  /** Internal CDP lookup pin paired with wsUrl; omitted from model-facing summaries. */
   wsLookup?: BrowserCdpLookup;
-  /** True if Chrome last reported that this tab crashed. */
   crashed?: true;
   type?: string;
 };
@@ -148,7 +130,6 @@ export type BrowserTabsResult =
   | { running: true; tabs: BrowserTab[] }
   | { running: false; tabs: [] };
 
-/** Internal tab-open result. Browser tools must remove internal metadata before model output. */
 export type BrowserOpenResult = BrowserTab & {
   ownership?: BrowserTabOwnership;
   resolvedProfile?: string;

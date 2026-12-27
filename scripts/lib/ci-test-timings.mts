@@ -1,4 +1,3 @@
-// Committed CI measurements are advisory weights, never a test inventory.
 import fs from "node:fs";
 import {
   ciTestTimingsSchema,
@@ -21,13 +20,9 @@ function readTestTimings(): CiTestTimings | null {
   if (process.env.OPENCLAW_CI_TEST_TIMINGS === "0") {
     return null;
   }
-  // Builtin export synchronization can replace the reader in a long-lived process.
-  // Cache one parse per reader so a replacement cannot inherit stale bytes.
   if (cachedTimings === undefined || cachedReadFileSync !== fs.readFileSync) {
     cachedReadFileSync = fs.readFileSync;
     try {
-      // Every independent shard must read the same checkout bytes, not a
-      // restored cache or downloaded artifact that may differ between jobs.
       cachedTimings = ciTestTimingsSchema.parse(
         JSON.parse(
           fs.readFileSync(new URL("../../config/ci-test-timings.json", import.meta.url), "utf8"),
@@ -53,7 +48,6 @@ function selectedTimingPrefix(): string {
   if (policy !== "bun-all" && policy !== "dual-all") {
     return "";
   }
-  // The complete dual-all Node pass deliberately shares ordinary Node history.
   if (policy === "dual-all" && runtime === "node") {
     return "";
   }
@@ -70,8 +64,6 @@ function runtimeSeconds(
     return cached.get(prefix)!;
   }
   const entries = Object.entries(timings);
-  // Cold policies retain historical scheduling estimates until matching runtime
-  // samples arrive. These are never promoted to qualified runtime observations.
   const selected = Object.fromEntries([
     ...entries.filter(([key]) => !/^(?:bun-all|bun-native|node-subset|dual-all|bun):/u.test(key)),
     ...entries
@@ -152,7 +144,6 @@ export function resolveRuntimePlacementSeconds(
     ) {
       continue;
     }
-    // A newer exact measurement can be faster than an older contained workload.
     if (observation.includePatterns.length === files.size) {
       return observation.seconds;
     }

@@ -22,7 +22,6 @@ export function memoryWatchFixture(reset: () => void, label: string) {
     vi.useFakeTimers();
   });
   afterEach(async () => {
-    // Unblock discovery/retirement before joining workers and removing their state.
     releases.splice(0).forEach((release) => release());
     for (const close of cleanup.splice(0)) {
       await close();

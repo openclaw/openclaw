@@ -59,8 +59,12 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                     // nor a matching terminal arriving before the ACK may lose the reply.
                     try socket.emitReceiveSuccess(.data(Self.finalEvent(
                         runID: "foreign-run", text: "Unrelated reply", sequence: 1)))
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "event", "event": "chat", "seq": 2,
+                        "payload": ["runId": runID, "state": "final", "phase": 3, "message": "Invalid reply"],
+                    ])))
                     try socket.emitReceiveSuccess(.data(Self.finalEvent(
-                        runID: runID, text: "The list is fixed.", sequence: 2)))
+                        runID: runID, text: "The list is fixed.", sequence: 3)))
                 }
                 payload = ["runId": runID, "status": "started"]
                 let response = try Self.response(id: id, payload: payload)

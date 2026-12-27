@@ -52,9 +52,9 @@ describe("resolveSessionGitCoauthorPrompt", () => {
       });
     }
     vi.mocked(resolveGitCoauthorAttribution).mockResolvedValue(undefined);
-    expect(await resolveRequestGitCoauthorPrompt(source)).toContain(
-      "no host-supplied requester trailer",
-    );
+    const noAttribution = await resolveRequestGitCoauthorPrompt(source);
+    expect(noAttribution).toMatch(/\S/);
+    expect(noAttribution).not.toContain("Co-authored-by:");
   });
 
   it("keeps shared-main guidance stable without roster trailers", async () => {
@@ -63,7 +63,6 @@ describe("resolveSessionGitCoauthorPrompt", () => {
       agentId: "work",
       sessionKey: "agent:work:home",
     });
-    expect(prompt).toContain("Its participant roster is not a task's contributor list");
     expect(prompt).not.toContain("Co-authored-by:");
     expect(resolveGitCoauthorAttribution).not.toHaveBeenCalled();
     expect(

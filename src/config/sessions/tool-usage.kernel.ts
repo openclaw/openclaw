@@ -104,7 +104,6 @@ function writeState(db: EngineConnection, state: AgentToolUsageState, now: numbe
   writeEntry(db, key, state, now);
 }
 
-/** Undefined means first-seen tracking has not started for this agent. */
 function readAgentToolFirstSeenInDatabase(
   db: EngineConnection,
 ): Record<string, number> | undefined {
@@ -133,11 +132,6 @@ function readAgentToolFirstSeenInDatabase(
   return firstSeen;
 }
 
-/**
- * Records when this agent first offered each tool, keeping earlier records.
- * Tools present when tracking starts get 0, so only later arrivals count as new.
- * Reset keeps these times.
- */
 export function recordAgentToolFirstSeenInDatabase(
   db: EngineConnection,
   input: { sightings: Readonly<Record<string, number>>; now: number },
@@ -277,7 +271,6 @@ function mergeRows(db: EngineConnection, rows: readonly ToolUsageRow[], now: num
     const old = current.get(row.toolId);
     current.set(row.toolId, old ? mergeToolUsage(old, row) : row);
   }
-  // Keep parameter count bounded on both engines; each turn ordinarily fits one statement.
   const values = [...current.values()].map((row) => ({
     tool_id: row.toolId,
     score: row.score,
@@ -389,7 +382,6 @@ export function commitAgentToolUsageImportInDatabase(
   });
 }
 
-/** Agent retirement has already closed pending database admissions. */
 export function deleteAgentToolUsageInDatabase(db: EngineConnection): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
     const sql = getNodeSqliteKysely<DB>(db);

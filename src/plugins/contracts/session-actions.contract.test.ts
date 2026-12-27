@@ -137,7 +137,7 @@ function registerActionFixture(params: {
     record: createPluginRecord({ id: params.id, name: params.name ?? params.id }),
     register: params.register,
   });
-  return { config, registry };
+  return { registry };
 }
 
 function installAction(
@@ -183,8 +183,6 @@ function eventEmitter(api: Pick<OpenClawPluginApi, "agent"> | undefined, runId: 
 }
 
 describe("plugin session actions", () => {
-  // The Gateway installs the profile catalog before admitting requests; this
-  // harness supplies its shared-Gateway fact as a Gateway with several people.
   beforeEach(() => {
     vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockReturnValue(true);
   });

@@ -36,7 +36,6 @@ export function prepareMemorySessionMutationFacts(
   }
   const read = {
     storageTarget: { agentId, canonicalKey, storePath: memory.location.path },
-    // The actor installs creation and its sharing facts together before acknowledgement.
     bindCreation() {},
     prepareRead() {
       return undefined;

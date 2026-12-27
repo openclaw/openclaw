@@ -40,7 +40,6 @@ describe.skipIf(process.platform === "win32")("executor admission on a release l
         target: path.relative(releases.globalRoot, candidate),
         assertCurrent: fence.assertCurrent,
       });
-      // Post-core work runs from the activated root, which is the link.
       await withUpdateCommandExecutorChild(fence, releases.slot, async (_grant, bindChild) => {
         const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
           stdio: ["pipe", "ignore", "ignore"],
@@ -69,7 +68,6 @@ describe.skipIf(process.platform === "win32")("executor admission on a release l
 
     await withUpdateCommandExecutor(randomUUID(), async (executor) => {
       const fence = await executor.enter(releases.slot);
-      // An update that replaces the selected release in place reserves it by its real path.
       reserveUpdateCommandExecutorSlot(fence, selected);
       outcome.releaseLease = store.read(selected).kind;
       try {

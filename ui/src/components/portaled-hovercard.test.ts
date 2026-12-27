@@ -9,6 +9,7 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function fixture(shadow = false) {
@@ -31,22 +32,11 @@ function fixture(shadow = false) {
 function keydown(target: EventTarget, key: string, cancelable = true) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable });
   target.dispatchEvent(event);
-  return event;
 }
 
 it("allocates presentation observation only once a hovercard has an active trigger", async () => {
   vi.useFakeTimers();
-  const NativeMutationObserver = MutationObserver;
-  const created: MutationObserver[] = [];
-  vi.stubGlobal(
-    "MutationObserver",
-    class extends NativeMutationObserver {
-      constructor(callback: MutationCallback) {
-        super(callback);
-        created.push(this);
-      }
-    },
-  );
+  const created = vi.spyOn(globalThis, "MutationObserver").mock.instances;
   const controllers = Array.from({ length: 100 }, () => createPortaledHovercardOwner(vi.fn()));
   expect(created).toHaveLength(0);
   const trigger = document.body.appendChild(document.createElement("a"));
@@ -76,7 +66,6 @@ it("keeps a Solid card open while its links hold focus and closes after focus le
   const controls = controlsForHovercard(card);
   onTestFinished(controls.registerSource(() => [first]));
   onTestFinished(controls.registerSource(() => [second]));
-  // The application delegates these events before the portal installs native listeners.
   delegateEvents(["focusin", "focusout"]);
   mountSolid(() => content, { container: card });
   const showPopover = card.showPopover.bind(card);

@@ -33,7 +33,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function seedRun(db: EngineConnection, version = "2026.9.2", id = runId) {
+function seedRun(db: EngineConnection, version: string, id: string) {
   db.prepare(`
     INSERT INTO update_runs (
       run_id, created_at_ms, updated_at_ms, trigger, phase, status,

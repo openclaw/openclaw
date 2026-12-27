@@ -52,8 +52,6 @@ function assertSqliteVecAvailable(db: DatabaseSync, source: string): void {
 }
 
 export function loadSqliteVecExtensionFromPath(db: DatabaseSync, extensionPath: string): void {
-  // Import can outlive disposal. Node 24.15 cannot safely enable loading on a
-  // closed handle, so revalidate before the synchronous native-load section.
   if (!db.isOpen) {
     throw new Error("SQLite database is closed; reacquire before loading sqlite-vec");
   }
@@ -83,11 +81,6 @@ export async function loadSqliteVecExtension(params: {
       loadSqliteVecExtensionFromPath(params.db, extensionPath);
       return { ok: true, extensionPath };
     } catch (err) {
-      // Optional-dep installs sometimes land only the platform-specific variant
-      // (e.g. sqlite-vec-linux-x64) without the meta sqlite-vec package. Load
-      // the loadable extension straight from the variant when we can find it.
-      // Bundled runtimes can also fail the meta-package import while the native
-      // variant is still present, so try the concrete extension before failing.
       const variant = resolveSqliteVecPlatformVariant();
       if (!variant) {
         if (!isMissingSqliteVecPackageError(err)) {

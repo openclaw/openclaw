@@ -70,6 +70,7 @@ export type SessionMemberAdd = {
 };
 export type SessionMemberSetAccess = {
   identityId: string;
+  revokedProfileId?: string;
   access: NonNullable<SessionMember["access"]>;
   expectedSessionId?: string;
   expectedEntry?: SessionSharingExpectedEntry;
@@ -101,7 +102,6 @@ export type SessionInvolvementMutation = {
     | {
         kind: "mention";
         source: NonNullable<SessionProfileInvolvement["lastMention"]>;
-        /** Only the committed human-input owner supplies a revalidated sharing grant. */
         invitation?: {
           addedBy: string;
           profileIds: readonly string[];
@@ -163,6 +163,7 @@ export type SessionSharingWorkerOperations = {
       expected?: Pick<SessionMember, "addedBy" | "addedAt">;
       expectedSessionId?: string;
       expectedEntry?: SessionSharingExpectedEntry;
+      revokedProfileId?: string;
     };
     output: { value: SessionMember | null } & MembershipPublication;
   };
@@ -185,6 +186,5 @@ export type SessionSharingCommitReceipt = {
     "category.prepare"
   >]["output"];
   publication: SqliteCommitReceipt<readonly SessionCollaborationFact[]>;
-  /** Private producer postimages; never included in session row notifications. */
   entryMetadata?: readonly SessionEntryMetadataReceipt[];
 };

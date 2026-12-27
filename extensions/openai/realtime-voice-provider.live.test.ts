@@ -1,4 +1,3 @@
-// OpenAI tests cover the native realtime voice bridge against the live API.
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createRealtimeVoiceSessionHarness,

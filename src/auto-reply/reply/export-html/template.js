@@ -1,4 +1,3 @@
-// Interactive transcript export template used by auto-reply HTML reports.
 (function () {
   "use strict";
 
@@ -19,7 +18,6 @@
     warning,
   } = data;
 
-  // Check for injected params (when loaded in iframe via srcdoc) or use window.location
   const injectedParams = document.querySelector('meta[name="openclaw-url-params"]');
   const searchString = injectedParams
     ? injectedParams.content
@@ -43,7 +41,6 @@
     }
   }
 
-  // Labels are stored in 'label' entries that reference their target via targetId
   const labelMap = new Map();
   for (const entry of entries) {
     if (entry.type === "label" && entry.targetId && entry.label) {
@@ -96,11 +93,6 @@
 
   const { roots: tree, nodeMap: treeNodeMap } = buildTree();
 
-  /**
-   * Find the newest leaf node reachable from a given node.
-   * This allows clicking any node in a branch to show the full branch.
-   * Children are sorted by timestamp, so the newest is always last.
-   */
   function findNewestLeaf(nodeId) {
     const node = treeNodeMap.get(nodeId);
     if (!node) {
@@ -114,10 +106,8 @@
     return current.entry.id;
   }
 
-  /** Lay out ordered children into caller-owned records without replacing their node identity. */
   function layoutTree(roots, getChildren, getLayoutTarget) {
     const multipleRoots = roots.length > 1;
-    // Stack: [node, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild]
     const stack = [];
     for (let i = roots.length - 1; i >= 0; i--) {
       const isLast = i === roots.length - 1;
@@ -149,7 +139,6 @@
 
       const children = getChildren(node);
       const multipleChildren = children.length > 1;
-      // Indent branches and their first generation; single-child chains stay flat.
       const childIndent = multipleChildren || (justBranched && indent > 0) ? indent + 1 : indent;
 
       const connectorDisplayed = showConnector && !isVirtualRootChild;
@@ -174,10 +163,8 @@
     }
   }
 
-  /** Flatten the full tree with the active branch first at each level. */
   function flattenTree(roots, activePathIds) {
     const result = [];
-    // The active path already includes every ancestor of the selected leaf.
     const activeFirst = (a, b) =>
       Number(activePathIds.has(b.entry.id)) - Number(activePathIds.has(a.entry.id));
     layoutTree(
@@ -298,7 +285,6 @@
       const label = flatNode.node.label;
       const isCurrentLeaf = entry.id === currentLeafId;
 
-      // All is the raw archive index; hidden input never becomes a conversation card.
       if (isHiddenEntry(entry) && filterMode !== "all") {
         return false;
       }
@@ -307,7 +293,6 @@
         return true;
       }
 
-      // Hide assistant messages with only tool calls (no text) unless error/aborted
       if (entry.type === "message" && entry.message.role === "assistant") {
         const msg = entry.message;
         const isErrorOrAborted =
@@ -360,12 +345,6 @@
     return filtered;
   }
 
-  /**
-   * Recompute indentation/connectors for the filtered view
-   *
-   * Filtering can hide intermediate entries; descendants attach to the nearest visible ancestor.
-   * Reuse the shared layout without rewriting the original tree or filtered record identities.
-   */
   function recalculateVisualStructure(filteredNodes, allFlatNodes) {
     if (filteredNodes.length === 0) {
       return;
@@ -404,7 +383,6 @@
 
     const filteredNodeMap = new Map(filteredNodes.map((node) => [node.node.entry.id, node]));
 
-    // Filtering preserves the full traversal's order; update the original last-ID records.
     layoutTree(
       visibleRootIds,
       (nodeId) => visibleChildren.get(nodeId) || [],
@@ -485,7 +463,6 @@
     return escapeHtml(text).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
   }
 
-  // Validate image fields before interpolating data URLs.
   const SAFE_IMAGE_MIME_RE = /^image\/(png|jpeg|gif|webp|svg\+xml|bmp|tiff|avif)$/i;
   const SAFE_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
@@ -620,7 +597,6 @@
     const filtered = filterNodes(flatNodes, currentLeafId);
     const container = document.getElementById("tree-container");
 
-    // Full render only on first call or when filter/search changes
     if (!treeRendered) {
       container.innerHTML = "";
 
@@ -655,7 +631,6 @@
         div.appendChild(prefixSpan);
         div.appendChild(marker);
         div.appendChild(content);
-        // Navigate to the newest leaf through this node, but scroll to the clicked node
         div.addEventListener("click", () => {
           const targetLeafId = findNewestLeaf(entry.id);
           navigateTo(targetLeafId, "target", entry.id);
@@ -685,7 +660,6 @@
     document.getElementById("tree-status").textContent =
       `${filtered.length} / ${flatNodes.length} entries`;
 
-    // Scroll active node into view after layout
     setTimeout(() => {
       const activeNode = container.querySelector(".tree-node.active");
       if (activeNode) {
@@ -728,7 +702,6 @@
     return text.replace(/\t/g, "   ");
   }
 
-  /** Safely coerce value to string for display. Returns null if invalid type. */
   function str(value) {
     if (typeof value === "string") {
       return value;
@@ -959,16 +932,10 @@
     URL.revokeObjectURL(url);
   };
 
-  /**
-   * Build a shareable URL for a specific message.
-   * URL format: base?gistId&leafId=<leafId>&targetId=<entryId>
-   */
   function buildShareUrl(entryId) {
-    // The iframe's srcdoc location cannot identify the share target.
     const baseUrlMeta = document.querySelector('meta[name="openclaw-share-base-url"]');
 
     const url = new URL(window.location.href);
-    // Find the gist ID (first query param without value, e.g., ?abc123)
     const gistId = Array.from(url.searchParams.keys()).find((k) => !url.searchParams.get(k));
 
     const params = new URLSearchParams();
@@ -991,10 +958,8 @@
         success = true;
       }
     } catch {
-      // Clipboard API failed, try fallback
     }
 
-    // Fallback for HTTP or when Clipboard API is unavailable
     if (!success) {
       try {
         const textarea = document.createElement("textarea");
@@ -1357,7 +1322,6 @@
       });
     });
 
-    // Use setTimeout(0) to ensure DOM is fully laid out before scrolling
     setTimeout(() => {
       const content = document.getElementById("content");
       if (scrollMode === "bottom") {
@@ -1376,7 +1340,6 @@
     }, 0);
   }
 
-  // Escape HTML tags in text (but not code blocks)
   function escapeHtmlTags(text) {
     return text.replace(/<(?=[a-zA-Z/])/g, "&lt;");
   }
@@ -1474,14 +1437,12 @@
         const highlighted = highlightCode(code, lang && hljs.getLanguage(lang) ? lang : undefined);
         return `<pre><code class="hljs">${highlighted}</code></pre>`;
       },
-      // Marked passes raw-block text through. Keep it literal and let Marked render ordinary text.
       text(token) {
         return token.escaped && !token.tokens ? escapeHtmlTags(escapeHtml(token.text)) : false;
       },
       codespan(token) {
         return `<code>${escapeHtml(token.text)}</code>`;
       },
-      // Raw HTML blocks/inline HTML: escape to prevent script execution.
       html(token) {
         return escapeHtml(token.text);
       },
@@ -1571,7 +1532,6 @@
       navigateTo(leafId, "none");
     }
   } else if (hasLeafControl) {
-    // A null leaf selected by a control record is an intentional empty branch.
     navigateTo(null, "none");
   } else if (entries.length > 0) {
     navigateTo(entries[entries.length - 1].id, "none");

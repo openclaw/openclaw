@@ -58,7 +58,7 @@ class ChatScreenTest {
   }
 
   @Test
-  fun progressCardCompletionControlsTheAttachedPanelState() {
+  fun progressCardCompletionAndPausedPresentationFollowCurrentWork() {
     val note = ChatProgressCard(revision = 1, updatedAt = 1L, markdown = "note", steps = emptyList())
     val completed = note.copy(steps = listOf(ChatPlanStep("Done", ChatPlanStepStatus.Completed)))
     val paused = note.copy(steps = listOf(ChatPlanStep("Waiting", ChatPlanStepStatus.InProgress)))
@@ -67,6 +67,18 @@ class ChatScreenTest {
     assertTrue(progressCardIsComplete(note, hasActiveRun = false))
     assertTrue(progressCardIsComplete(completed, hasActiveRun = true))
     assertFalse(progressCardIsComplete(paused, hasActiveRun = false))
+
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = null))
+    assertFalse(progressCardIsPaused(note, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(completed, activeRunCount = 0, session = null))
+    val pending = note.copy(steps = listOf(ChatPlanStep("Later", ChatPlanStepStatus.Pending)))
+    assertFalse(progressCardIsPaused(pending, activeRunCount = 0, session = null))
+
+    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 0, session = session))
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = session.copy(hasActiveSubagentRun = false)))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = session.copy(hasActiveSubagentRun = false)))
   }
 
   @Test

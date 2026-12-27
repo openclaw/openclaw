@@ -394,10 +394,7 @@ const REOBSERVE_OUTCOMES = new Set([
   "package_changed",
 ]);
 
-export function createMobileUiTool(options?: {
-  /** Stable run scope used to deduplicate a replayed model tool call on the node. */
-  idempotencyScope?: string;
-}): AnyAgentTool {
+export function createMobileUiTool(options?: { idempotencyScope?: string }): AnyAgentTool {
   const observations = new Map<string, MobileUiSnapshot>();
   const serialize = createAsyncLock();
 
@@ -450,9 +447,6 @@ export function createMobileUiTool(options?: {
             "snapshotId must match the latest observation for this device; observe again before acting",
           );
         }
-        // Node-local enablement plus per-act confirmation is the reliable boundary for state changes.
-        // Labels may be localized, iconographic, or coordinate-blind; keyword matches only enrich
-        // this message and must never decide whether confirmation is required.
         const confirmation = stateChangingConfirmation(observed, mobileAction);
         if (confirmation && input.confirmed !== true) {
           return jsonResult({
@@ -469,8 +463,6 @@ export function createMobileUiTool(options?: {
             : mobileAction.type === "swipe"
               ? mobileAction.durationMs + 10_000
               : undefined;
-        // Once dispatch begins, the pre-action snapshot can no longer authorize
-        // another action, even if the result or follow-up observation is lost.
         observations.delete(node.nodeId);
         const outcome = await invokeAgentNodeCommand({
           gatewayOpts:

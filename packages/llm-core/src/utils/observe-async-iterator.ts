@@ -1,12 +1,5 @@
 type CloseReason = "return" | "throw" | "observer";
 
-/**
- * Observe without a forwarding generator's per-event promises. Serial reads use
- * one stable continuation; overlapping operations retain generator FIFO/context.
- * The default close uses AsyncIteratorClose: source errors do not close, while
- * consumer/observer throws call return() and take precedence over cleanup errors.
- * onClose can retain a caller-owned cleanup policy; onFinally runs once after start.
- */
 export function observeAsyncIterator<T>(options: {
   iterator: () => AsyncIterator<T>;
   onStart?: () => void;
@@ -18,7 +11,6 @@ export function observeAsyncIterator<T>(options: {
     reason: CloseReason,
   ) => Promise<unknown> | void;
   onFinally?: () => void;
-  /** Eagerly acquired iterators may need cleanup even before the first read. */
   onUnopenedReturn?: (value: unknown) => Promise<IteratorResult<T>>;
 }): Required<AsyncIterableIterator<T>> {
   let source: AsyncIterator<T> | undefined;
@@ -39,7 +31,6 @@ export function observeAsyncIterator<T>(options: {
       reading = true;
       return (active = operation());
     }
-    // Package declarations target ES2023, which lacks Promise.withResolvers.
     let resolve!: (result: IteratorResult<T>) => void;
     let reject!: (error: unknown) => void;
     const promise = new Promise<IteratorResult<T>>((resolvePending, rejectPending) => {
@@ -52,8 +43,6 @@ export function observeAsyncIterator<T>(options: {
   function settled() {
     const pending = queue.shift();
     if (pending) {
-      // Resume in the active operation's context, after its outward promise has
-      // settled (including adoption of an asynchronous cleanup/rejection).
       const advance = () => {
         active = pending.promise;
         void pending.operation().then(pending.resolve, pending.reject);
@@ -114,7 +103,6 @@ export function observeAsyncIterator<T>(options: {
     }
     let value: T;
     try {
-      // Iterator result accessors belong to the source, not the observer body.
       value = result.value;
     } catch (error) {
       return rejectRead(error);

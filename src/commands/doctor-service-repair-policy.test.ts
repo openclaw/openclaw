@@ -4,6 +4,10 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import {
   confirmDoctorServiceRepair,
+  hasOperatorDisabledGateway,
+  isServiceRepairExternallyManaged,
+  isServiceRepairDeferred,
+  resolveServiceRepairPolicy,
   shouldManageGatewayService,
 } from "./doctor-service-repair-policy.js";
 
@@ -12,6 +16,12 @@ const mocks = vi.hoisted(() => ({
   isContainer: vi.fn(() => false),
   isLoaded: vi.fn(async () => false),
   service: vi.fn(),
+  task: vi.fn<(typeof import("../daemon/schtasks-state-probe.js"))["probeScheduledTaskState"]>(),
+}));
+
+vi.mock("../daemon/schtasks-state-probe.js", async (original) => ({
+  ...(await original<typeof import("../daemon/schtasks-state-probe.js")>()),
+  probeScheduledTaskState: mocks.task,
 }));
 
 type Scenario = {
@@ -37,6 +47,19 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([1, 4])(
+  "recognizes disabled task policy independently of native state %s",
+  async (state) => {
+    mockProcessPlatform("win32");
+    mocks.task.mockReturnValue({ status: "found", state, enabled: false });
+    await expect(hasOperatorDisabledGateway({})).resolves.toBe(true);
+    mocks.task.mockReturnValue({ status: "found", state, enabled: true });
+    await expect(hasOperatorDisabledGateway({})).resolves.toBe(false);
+    mocks.task.mockReturnValue({ status: "missing" });
+    await expect(hasOperatorDisabledGateway({})).resolves.toBe(false);
+  },
+);
 
 const supervisor = { OPENCLAW_SUPERVISOR_MODE: "external" };
 const kubernetes = { KUBERNETES_SERVICE_HOST: "10.96.0.1", KUBERNETES_SERVICE_PORT: "443" };
@@ -88,4 +111,14 @@ it.each([
   );
 
   expect(confirm).not.toHaveBeenCalled();
+});
+
+it("distinguishes updater deferral without changing Gateway suppression", () => {
+  const env = { OPENCLAW_UPDATE_IN_PROGRESS: "1", OPENCLAW_SERVICE_REPAIR_POLICY: "external" };
+  expect(resolveServiceRepairPolicy(env)).toBe("update");
+  expect(isServiceRepairDeferred(resolveServiceRepairPolicy(env))).toBe(true);
+  expect(isServiceRepairExternallyManaged(undefined, env)).toBe(true);
+  expect(resolveServiceRepairPolicy({ ...env, OPENCLAW_SUPERVISOR_MODE: "external" })).toBe(
+    "external",
+  );
 });

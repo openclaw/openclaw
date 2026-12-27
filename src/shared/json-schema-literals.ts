@@ -13,7 +13,6 @@ const SCHEMA_ANNOTATION_KEYS = new Set([
   "writeOnly",
 ]);
 
-/** Keeps only the keys that document a property, dropping every constraint. */
 export function schemaAnnotationsOnly(schema: unknown): Record<string, unknown> {
   if (!isRecord(schema)) {
     return {};
@@ -33,7 +32,6 @@ export function schemaValidationKeywordsOnly(schema: unknown): Record<string, un
   );
 }
 
-/** Const and enum constrain the same value, so retain their intersection. */
 export function readLiteralSchemaValues(schema: Record<string, unknown>): unknown[] | undefined {
   const enumValues = Array.isArray(schema.enum) ? schema.enum : undefined;
   if (Object.hasOwn(schema, "const")) {
@@ -55,7 +53,6 @@ function readLiteralValidationConstraints(
   );
 }
 
-/** Pools property literals only when every non-annotation constraint agrees. */
 export function mergeLiteralSchemas(
   existing: Record<string, unknown>,
   incoming: Record<string, unknown>,

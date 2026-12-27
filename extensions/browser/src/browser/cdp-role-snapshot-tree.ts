@@ -34,7 +34,6 @@ export type RoleTreeNode = {
   transparent?: boolean;
 };
 
-/** Ignored nodes and unnamed generic wrappers carry no role structure of their own. */
 function isWrapperNode(raw: RawAXNode, role: string, name: string): boolean {
   const normalizedRole = role.toLowerCase();
   return (
@@ -148,10 +147,21 @@ function cursorSuffix(info?: CursorInteractiveInfo): string {
   return parts.length ? ` [${parts.join(", ")}]` : "";
 }
 
-export function renderRoleTree(
+export type RoleRow = { node: RoleTreeNode; indent: string };
+
+export function renderRoleRow({ node, indent }: RoleRow): string {
+  const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
+  const ref = node.ref ? ` [ref=${node.ref}]` : "";
+  const nth = node.nth !== undefined && node.nth > 0 ? ` [nth=${node.nth}]` : "";
+  const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
+  const url = node.url ? ` [url=${node.url}]` : "";
+  return `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`;
+}
+
+export function collectRoleRows(
   tree: RoleTreeNode[],
   index: number,
-  output: string[],
+  output: RoleRow[],
   options: RoleSnapshotOptions,
   state: { truncated: boolean; recordIframePositions?: boolean; flattenInteractive?: boolean },
   depth = 0,
@@ -167,23 +177,14 @@ export function renderRoleTree(
   }
   if (shouldIncludeRoleNode(node, options)) {
     const indent = "  ".repeat(state.flattenInteractive && options.interactive ? 0 : level);
-    const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
-    const ref = node.ref ? ` [ref=${node.ref}]` : "";
-    const nth = node.nth !== undefined && node.nth > 0 ? ` [nth=${node.nth}]` : "";
-    const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
-    const url = node.url ? ` [url=${node.url}]` : "";
     if (state.recordIframePositions && node.ref && node.frameId) {
-      // A repeated AX child still expands after its first rendered occurrence.
       node.iframeLineIndex ??= output.length;
     }
-    output.push(
-      `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`,
-    );
+    output.push({ node, indent });
   }
-  // Wrappers never count toward maxDepth; unscoped trees still render and indent them.
   const childDepth = depth + (isWrapperNode(node.raw, node.role, node.name) ? 0 : 1);
   const childLevel = level + (node.transparent ? 0 : 1);
   for (const child of node.children) {
-    renderRoleTree(tree, child, output, options, state, childDepth, childLevel);
+    collectRoleRows(tree, child, output, options, state, childDepth, childLevel);
   }
 }

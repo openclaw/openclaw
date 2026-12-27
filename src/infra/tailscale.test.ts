@@ -26,7 +26,9 @@ vi.mock("node:timers/promises", { spy: true });
 const tailscaleBin = "tailscale";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function useTailscaleSudoFixture(mode: "password" | "conflict" | "authentication") {
+function useTailscaleSudoFixture(
+  mode: "password" | "conflict" | "authentication" | "must-be-root",
+) {
   const fixture = fileURLToPath(
     new URL("../../test/fixtures/tailscale-sudo-fixture.mjs", import.meta.url),
   );
@@ -172,8 +174,6 @@ describe("tailscale helpers", () => {
   describe("waitForTailscaleBackendReady", () => {
     const status = (BackendState: string) => ({ ...jsonReply({ BackendState }), stderr: "" });
 
-    // Connect-failure wording as emitted by the tailscale CLI (cmd/tailscale/cli/diag.go),
-    // which differs by platform and by whether a tailscaled process was found.
     it("waits while the daemon is not accepting connections yet", async () => {
       const stderr =
         "failed to connect to local tailscaled process; is the Tailscale service running?";
@@ -477,6 +477,7 @@ describe("tailscale helpers", () => {
         /sudo: a password is required[\s\S]*sudo tailscale set --operator=\$USER/,
       ],
       ["conflict", 18789, "ownership OpenClaw cannot prove; it was not modified"],
+      ["must-be-root", 18791, /sudo: a password is required[\s\S]*path or Unix socket handlers/],
     ] as const)("preserves %s diagnostics", async (mode, port, diagnostic) => {
       useTailscaleSudoFixture(mode);
       await expect(claimTailscaleRoute("serve", port, port, vi.fn())).rejects.toThrow(diagnostic);
@@ -527,7 +528,6 @@ describe("tailscale helpers", () => {
         await expect(claim).rejects.toThrow("Funnel is not enabled on your tailnet.");
         expect(fires).toBe(1);
       } finally {
-        // Leave the native deadline armed if fixture readiness fails; await real worker cleanup.
         await completion;
         timerSpy.mockRestore();
       }

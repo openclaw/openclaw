@@ -16,7 +16,7 @@ scenario:
     - The stopped turn ends with the user-visible tool_repeat_limit message.
   docsRefs:
     - docs/tools/loop-detection.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - packages/agent-core/src/tool-repeat-guard.ts
     - packages/agent-core/src/agent-loop.ts

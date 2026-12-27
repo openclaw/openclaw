@@ -1,4 +1,3 @@
-// Emits redacted plugin lifecycle security diagnostics for SIEM consumers.
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 
 export type PluginSecuritySourceFamily =

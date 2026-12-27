@@ -5,6 +5,7 @@ import type { BrowserBatchAbort, BrowserBatchActionResult } from "./client-actio
 import type { BrowserActRequest } from "./client-actions.types.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
+import { filterObservedBrowserState } from "./pw-observation-policy.js";
 import { pageTargetInfo } from "./pw-session-connection.js";
 import {
   beginActionDownloadCaptureOnPage,
@@ -49,6 +50,7 @@ async function executeSingleAction(
   const effectiveTargetId = action.targetId ?? opts.targetId;
   const interaction = {
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: effectiveTargetId,
     ...interactionNavigationPolicy(opts),
     signal: opts.signal,
@@ -91,6 +93,7 @@ async function executeSingleAction(
     case "resize":
       return await resizeViewportViaPlaywright({
         cdpUrl: opts.cdpUrl,
+        cdpPolicy: opts.cdpPolicy,
         targetId: effectiveTargetId,
         width: action.width,
         height: action.height,
@@ -110,6 +113,7 @@ async function executeSingleAction(
     case "close":
       return await closePageViaPlaywright({
         cdpUrl: opts.cdpUrl,
+        cdpPolicy: opts.cdpPolicy,
         targetId: effectiveTargetId,
         assertCurrent: opts.assertCurrent,
       });
@@ -119,8 +123,6 @@ async function executeSingleAction(
         ...interaction,
         evaluateEnabled: opts.evaluateEnabled,
       });
-      // A nested batch is one parent action; surface its first failure so each
-      // level applies its own stopOnError without discarding the child outcome.
       const failure = batch.results.find((result) => !result.ok);
       if (failure) {
         throw new Error(failure.error);
@@ -183,10 +185,6 @@ export async function executeActViaPlaywright(
   );
 }
 
-/**
- * Owns one page operation's download policy, dialog interruption and policy-denial
- * quarantine. Act calls and operator input bursts share it.
- */
 export async function runActionExecution<T extends Record<string, unknown>>(
   opts: GuardedInteractionOptions,
   usesNavigationRequestGuard: boolean,
@@ -198,15 +196,13 @@ export async function runActionExecution<T extends Record<string, unknown>>(
   const navigationPolicy = interactionNavigationPolicy(opts);
   const page = await getPageForTargetId({
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
-    ssrfPolicy: opts.ssrfPolicy,
   });
   const withOperationTarget = async <P extends Record<string, unknown>>(payload: P) => {
     const targetId = (await pageTargetInfo(page).catch(() => null))?.targetId;
     return { ...payload, ...(targetId ? { targetId } : {}) };
   };
-  // Any DOM action can synchronously trigger a download. Capturing all actions
-  // keeps reporting and final-URL policy aligned with the actual file write.
   const downloadCapture = beginActionDownloadCaptureOnPage(page, {
     beforeSave: async (download) => {
       if (!download.url) {
@@ -218,8 +214,6 @@ export async function runActionExecution<T extends Record<string, unknown>>(
       });
     },
   });
-  // Guarded interactions already hold a 250 ms event window while policy is
-  // active. Policy-free internal callers need that window from download capture.
   const downloadGraceMs =
     usesNavigationRequestGuard && !hasInteractionNavigationPolicy(navigationPolicy)
       ? BROWSER_ACTION_NAVIGATION_GRACE_MS
@@ -234,6 +228,7 @@ export async function runActionExecution<T extends Record<string, unknown>>(
   });
   const execution = {
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ...navigationPolicy,
     signal: dialogAbort.signal,
@@ -255,14 +250,15 @@ export async function runActionExecution<T extends Record<string, unknown>>(
           : downloadGraceMs;
       await drainDownloads(failureGraceMs);
     } catch (downloadErr) {
-      // A download policy/save failure is the action's network-to-file result;
-      // preserve it even when the initiating interaction also failed.
       failure = downloadErr;
     }
     if (isBrowserObservedDialogBlockedError(failure)) {
       return await withOperationTarget({
         blockedByDialog: true as const,
-        browserState: failure.browserState,
+        browserState: await filterObservedBrowserState(failure.browserState, {
+          ...navigationPolicy,
+          signal: opts.signal,
+        }),
       });
     }
     if (
@@ -316,9 +312,6 @@ async function batchViaPlaywright(
     return finishAborted("navigation", afterAction, url, skipped);
   };
 
-  // Snapshot refs are document-scoped, so any committed main-frame navigation
-  // ends the batch. A commit after the next action dispatch is inherently unguardable;
-  // callers that expect navigation can use separate act calls as the escape hatch.
   page.on("framenavigated", onFrameNavigated);
   try {
     for (const [index, action] of opts.actions.entries()) {

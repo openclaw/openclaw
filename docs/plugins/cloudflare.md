@@ -10,9 +10,8 @@ read_when:
 # Cloudflare
 
 The bundled Cloudflare plugin provides `r2` storage locations through Cloudflare's
-S3-compatible API. OpenClaw handles location identity and encryption; the plugin
-transfers objects to your bucket. Configuring a location does not schedule backups
-or move existing data.
+S3-compatible API. OpenClaw encrypts the objects; the plugin transfers them to your
+bucket. Configuring a location does not schedule backups or move existing data.
 
 ## Create a bucket and credentials
 
@@ -26,7 +25,7 @@ or move existing data.
 5. Save the **Access Key ID** and **Secret Access Key** in your secret manager.
    Cloudflare shows the secret access key only once.
 
-Use the R2 S3 credentials from this flow. See Cloudflare's
+See Cloudflare's
 [bucket creation guide](https://developers.cloudflare.com/r2/buckets/create-buckets/)
 and [R2 token guide](https://developers.cloudflare.com/r2/api/tokens/).
 
@@ -92,13 +91,14 @@ openclaw storage test offsite
 openclaw storage list --json
 ```
 
-Initialization writes the location marker at
-`openclaw/openclaw-storage.json` for the example above. The displayed target is
-`r2://openclaw-artifacts/openclaw`. A successful test confirms that it wrote, read,
-verified, and deleted its check object; add `--json` for `state: "ok"`.
-Keep the marker and encryption passphrase: losing either can make encrypted
-objects unreadable. R2 health checks verify bucket access without reporting free
-or total space.
+Initialization writes a location marker, `openclaw/openclaw-storage.json` in this
+example. A successful test wrote, read, verified, and deleted its check object; add
+`--json` for `state: "ok"`.
+
+<Warning>
+Keep the marker and encryption passphrase. Losing either can make encrypted objects
+unreadable.
+</Warning>
 
 ## Settings
 
@@ -114,21 +114,15 @@ All fields below belong to `storage.locations.<name>.settings`.
 | `secretAccessKey` | Yes      | SecretRef for the R2 secret access key.                                                                                                                                                        |
 | `sessionToken`    | No       | SecretRef for the session token when using R2 temporary credentials.                                                                                                                           |
 
-The plugin uses region `auto`. It chooses
-`https://<accountId>.r2.cloudflarestorage.com` by default,
-`https://<accountId>.eu.r2.cloudflarestorage.com` for `"eu"`, or
-`https://<accountId>.fedramp.r2.cloudflarestorage.com` for `"fedramp"`.
-No custom endpoint is required. A prefix is a namespace within the bucket, not a
-separate permission boundary; the token remains scoped to the bucket.
+The plugin uses region `auto` and picks the endpoint from `accountId` and
+`jurisdiction`; you do not set one. A prefix is a namespace, not a permission boundary:
+the token can access the whole bucket.
 
 ## Troubleshooting
 
-Downloads use sequential 64 MiB ranges and resume from the last received byte
-after a connection reset, timeout, or retryable server error, with up to eight
-retries per range. Each range must match the original object's ETag. If the object
-changes during a download, restart the command to read the new object. Failed
-downloads report the byte count and next offset; restarting a command starts a
-new download rather than reusing a previous scratch file.
+Downloads resume after a connection reset, timeout, or retryable server error, with up
+to eight retries per 64 MiB range. If the object changes during a download, restart the
+command. A restarted command downloads from the beginning.
 
 For a 401 or 403 error, check that the R2 token has **Object Read & Write** on the
 configured bucket and that both SecretRefs resolve in the process running the

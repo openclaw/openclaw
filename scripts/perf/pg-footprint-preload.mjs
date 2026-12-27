@@ -1,4 +1,3 @@
-// Synthetic Gateway instrumentation: no query bindings, result rows, or task payloads.
 import { createHash } from "node:crypto";
 import { channel as diagnosticChannel } from "node:diagnostics_channel";
 import { appendFileSync, readFileSync, watch } from "node:fs";
@@ -33,14 +32,12 @@ diagnosticChannel("openclaw.postgres.pool.self-root").subscribe(({ owner }) => {
   record({ type: "pool-self-root", owner, phase: phase() });
 });
 
-// Count setup and direct requests without reading payload values or changing envelopes.
 const ownValue = (value, key) =>
   value && typeof value === "object"
     ? Object.getOwnPropertyDescriptor(value, key)?.value
     : undefined;
 const bridgePorts = new WeakSet();
 const bridgeOperations = new Set(["connect", "close", "release", "recovery-generation", "query"]);
-// Capture the native method; Reflect.apply below preserves each port's receiver.
 // oxlint-disable-next-line typescript/unbound-method
 const nativePortPostMessage = MessagePort.prototype.postMessage;
 MessagePort.prototype.postMessage = function (message, ...args) {
@@ -132,7 +129,6 @@ workers.Worker = class extends NativeWorker {
         Array.isArray(ownValue(data, "peers")),
     });
     const emit = this.emit;
-    // Owners can remove their listeners after a reply, before native exit arrives.
     this.emit = function (event, ...args) {
       if (event === "exit") {
         record({ type: "exit", workerId, code: args[0], phase: phase() });
@@ -143,7 +139,6 @@ workers.Worker = class extends NativeWorker {
 };
 syncBuiltinESMExports();
 
-// Import the driver only where production already loads it; other isolates stay untouched.
 const script = process.argv[1];
 if (/[/\\]postgres-sync[/\\]bridge\.worker\.[cm]?[jt]s$/.test(script ?? "")) {
   const pg = createRequire(import.meta.url)("pg");
@@ -198,7 +193,6 @@ bus.addEventListener("message", ({ data }) => {
 });
 if (threadId === 0) {
   let previous;
-  // Native resource children have their own IPC protocol and BroadcastChannel domain.
   watch(path.join(output, "sample-request"), { persistent: false }, () => {
     const label = readFileSync(path.join(output, "sample-request"), "utf8").trim();
     if (!label || label === previous) {
@@ -206,7 +200,6 @@ if (threadId === 0) {
     }
     previous = label;
     sample(label);
-    // Node BroadcastChannel has no targetOrigin argument.
     // oxlint-disable-next-line unicorn/require-post-message-target-origin
     bus.postMessage({ type: "sample", sample: label });
   });

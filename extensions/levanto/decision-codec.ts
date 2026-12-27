@@ -19,7 +19,7 @@ import type {
 function render(value: JsonValue): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
-function content(state: DecisionBatchV2["state"]): SageContent {
+function content(state: DecisionBatchV2["state"]): SageContent | undefined {
   switch (state.type) {
     case "text":
       return state.text;
@@ -36,8 +36,9 @@ function content(state: DecisionBatchV2["state"]): SageContent {
         kind: "list",
         value: state.items.map((item) => ({ id: item.id, content: render(item.content) })),
       };
+    default:
+      return undefined;
   }
-  throw new Error("Unsupported Sage content");
 }
 function question(id: string, q: DecisionQuestionV2): SageQuestion {
   const instructions = q.instructions == null ? id : render(q.instructions);
@@ -140,8 +141,10 @@ export function encodeSageDecisionInput(batch: DecisionBatchV2) {
     return undefined;
   }
   const nativeContent = content(batch.state);
+  if (nativeContent === undefined) {
+    return undefined;
+  }
   const questions = Object.entries(batch.questions).map(([id, q]) => question(id, q));
-  // Enforce vendor limits absent from the admitted Decision contract.
   for (const q of questions) {
     if (
       (q.kind === "scale" && q.levels.length > 26) ||
@@ -205,7 +208,6 @@ export function decodeSageDecisionResult(
           },
         }
       : {}),
-    // Call-level accounting and partial error text stay on an object, never array.meta.
     metadata: { native: response },
   };
   return validateDecisionResultV2(batch, result, capabilities)

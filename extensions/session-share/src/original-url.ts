@@ -1,6 +1,5 @@
 import { parseControlUiSessionPath } from "openclaw/plugin-sdk/session-discussion";
 
-/** Only the receiver may select a source origin; never infer it from a node address. */
 export function sessionShareControlUiOrigin(value: unknown): string | undefined {
   if (typeof value !== "string" || !/^https?:\/\/[^/]+\/?$/.test(value) || /[\s\\?#]/.test(value)) {
     return undefined;
@@ -34,7 +33,6 @@ export function sessionShareOriginalUrl(
     return undefined;
   }
   const path = `${basePath.replace(/\/$/, "")}${originalPath}`;
-  // URL parsing must not rewrite the approved prefix or a source path's dot segments.
   const url = new URL(`${origin}${path}`);
   return url.origin === origin && url.pathname === path ? url.href : undefined;
 }

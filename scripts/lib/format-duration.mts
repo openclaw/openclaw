@@ -5,7 +5,6 @@ import {
   type DurationPart,
 } from "../../src/infra/format-time/format-duration-internal.ts";
 
-/** Formats non-negative, pre-rounded script timings with fractional seconds. */
 export function formatDurationElapsed(
   ms: number,
   options: { secondsDecimalDigits?: 1 | 2; unitCount?: 1 | 2; showYears?: boolean } = {},
@@ -34,7 +33,6 @@ export function formatDurationElapsed(
   });
   const decimals = options.secondsDecimalDigits ?? 1;
   const scale = 10 ** decimals;
-  // Avoid dropping a displayed decimal when binary division lands just below it.
   const seconds = Math.floor(((ms / durationUnitMs.second) % 60) * scale + 0.000_000_1) / scale;
   const unitCount = options.unitCount ?? Infinity;
   const units = wholeParts.slice(0, unitCount);

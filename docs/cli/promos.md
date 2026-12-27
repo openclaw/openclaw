@@ -8,17 +8,8 @@ title: "Promos"
 
 # `openclaw promos`
 
-Discover and claim promotional model offers published on ClawHub. Claiming a
-promotion configures the provider (auth and plugin, when needed) and registers
-the promotion's models — without re-running onboarding and without changing
-your default model unless you say so.
-
-Related:
-
-- Default model and fallbacks: [Models](/cli/models)
-- Provider auth setup: [Getting started](/start/getting-started)
-
-## Commands
+Find and claim promotional model offers from ClawHub. Claiming an offer sets up the provider and adds its
+models. Your default model changes only if you agree.
 
 ```bash
 openclaw promos list
@@ -28,47 +19,24 @@ openclaw promos claim <slug> --api-key <key> --set-default
 
 ## `openclaw promos list`
 
-Lists promotions that are currently live, with their models, the suggested
-default, time remaining, and the exact claim command. `--json` prints the raw
-payload.
-
-## `openclaw promos claim <slug>`
-
-Claims a live promotion:
-
-1. Fetches the promotion from ClawHub and verifies it is inside its window.
-2. Validates the promotion's provider, auth choice, and declared plugin packages
-   against your installed OpenClaw version. Unknown ids or package mismatches are
-   refused — a promotion can never make the CLI run anything it does not already
-   know how to do.
-3. Reuses your existing provider credentials when you have them. Otherwise it
-   walks the provider's normal auth flow (printing the promotion's signup URL
-   for a free key first). `--api-key <key>` completes API-key auth without
-   prompts, matching the `openclaw onboard` non-interactive flags; to keep the
-   key off the command line, export the provider's environment variable
-   instead (for example `OPENROUTER_API_KEY`) — existing env credentials are
-   detected automatically and no flag is needed.
-4. Registers the promotion's models with their aliases. Existing aliases are
-   never overwritten.
-5. Offers to set the promotion's suggested model as your default —
-   `--set-default` skips the question; otherwise nothing about your defaults
-   changes.
-
-When the promotion's window ends, the provider stops serving the free models;
-your configuration and credentials are untouched. Switch back anytime with
-`openclaw models set <model>`.
+Shows current offers with their models, time remaining, and claim command. `--json` prints the raw data.
 
 <a id="passive-discovery-in-models-list" />
 
-## Model inventory and offers
+`openclaw models list` does not show offers.
 
-Run `openclaw promos list` to discover current offers and their claim commands.
-Ordinary `openclaw models list` reads the model catalog without refreshing the
-promotions feed, adding promotion notices, or changing notification state.
-Existing claimed-model configuration and credentials remain available.
+## `openclaw promos claim <slug>`
 
-Claiming revalidates the offer against the live ClawHub API, so a withdrawn offer
-is refused even when an older cached copy still shows it.
+The command checks that the offer is still live and works with your OpenClaw version. It uses your existing
+provider credentials, or signs you in and shows where to get a free key. Existing model aliases are kept.
+
+| Flag              | Effect                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <key>` | Provide the key without a prompt. To keep it out of your shell history, set the provider's variable, such as `OPENROUTER_API_KEY`. |
+| `--set-default`   | Make the offer's suggested model your default without asking.                                                                      |
+
+When the offer ends, the provider stops serving the free models. Your settings and credentials stay. Switch
+models with `openclaw models set <model>`.
 
 ## Related
 

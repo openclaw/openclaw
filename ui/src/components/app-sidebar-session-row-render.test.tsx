@@ -48,7 +48,6 @@ function createHost(mode: "chip" | "roster" = "roster", snapshot?: Partial<Sideb
   const props = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
   props.sidebarAgentsMode = mode;
   const host = new AppSidebarOwner(context, props);
-  // The full sidebar mounts this owner; row-only fixtures keep the supplied catalog summary.
   host.sessionPullRequests = {
     summary: (_sessionKey, _worktreeId, initial) => initial,
     count: () => undefined,
@@ -115,6 +114,58 @@ function mountObservedHost(
   mountSolid(() => view(observed.host), { container });
   return observed.update;
 }
+
+it("keeps ordinary child-load retries for folded children when expanded", async () => {
+  const key = "agent:main:thread";
+  const folded = "agent:main:subagent:research";
+  const child = {
+    ...projectSidebarSession({ key: "agent:main:notes", label: "Research notes" }),
+    isChild: true,
+  };
+  const { host, container, current, setCurrent } = mountRow(
+    { key },
+    {
+      children: [child],
+      childSessionKeys: [child.key],
+      childLoadParentKeys: [key, folded],
+    },
+  );
+  host.sessionData.childSessionErrorsByParent = new Map([
+    [key, "Could not load child chats"],
+    [folded, "Could not load child chats"],
+  ]);
+  const retry = vi.spyOn(host.sessionData, "retryChildSessions").mockImplementation(() => {});
+  const button = (parentKey: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-retry-child-sessions="${parentKey}"]`);
+  await waitForSolid(() => expect(button(key)).toBeNull());
+  expect(button(folded)).toBeNull();
+  host.sessionProjection.children.toggle(key);
+  setCurrent({ ...current() });
+  await waitForSolid(() => expect(button(folded)).not.toBeNull());
+  expect(button(key)).not.toBeNull();
+  button(folded)!.click();
+  expect(retry).toHaveBeenCalledWith(folded);
+});
+
+it("reports a collapsed failed child load only when it could hide a visible child", async () => {
+  const key = "agent:main:thread";
+  const { host, container } = createHost("chip");
+  host.sessionData.childSessionErrorsByParent = new Map([[key, "Could not load child chats"]]);
+  // Every child is a folded subagent, so the row has nothing to disclose.
+  const folded = {
+    ...projectSidebarSession({ key }),
+    children: [],
+    childSessionKeys: [],
+    childLoadParentKeys: [key],
+  };
+  const [current, setCurrent] = createSignal<ReturnType<typeof projectSidebarSession>>(folded);
+  mountSolid(() => <SessionTree host={host} session={current()} />, { container });
+  const error = () => container.querySelector(`[data-child-session-error="${key}"]`);
+  await waitForSolid(() => expect(container.querySelector(".sidebar-session-tree")).not.toBeNull());
+  expect(error()).toBeNull();
+  setCurrent({ ...folded, involvementParentKeys: [key] });
+  await waitForSolid(() => expect(error()).not.toBeNull());
+});
 
 it("paints the restored roster and workspace before live data arrives", async () => {
   const { host, dom } = await createCachedHost();
@@ -199,8 +250,10 @@ it("keeps cached agent rows while the live roster settles", async () => {
     [...host.querySelectorAll(".sidebar-agent-roster__row[data-agent-id]")].map((row) =>
       row.getAttribute("data-agent-id"),
     );
+  const sessionRows = () =>
+    host.querySelectorAll(`[data-agent-group="main"] [data-session-key="${key}"]`);
   await waitForSolid(() => expect(agentIds()).toEqual(["main"]));
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
   const samples: Array<Array<string | null>> = [];
   const sample = () => samples.push(agentIds());
   const observer = new MutationObserver(sample);
@@ -224,7 +277,7 @@ it("keeps cached agent rows while the live roster settles", async () => {
   for (const agents of samples) {
     expect(agents).toEqual(["main"]);
   }
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
 });
 
 it("keeps a session with only background processes idle", () => {
@@ -255,7 +308,6 @@ it.each([undefined, 1])(
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Active run");
 
-    // Preserve the existing queued-parent signal while its subagents are running.
     setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "queued" });
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Subagents working");
@@ -263,8 +315,8 @@ it.each([undefined, 1])(
   },
 );
 
-it("keeps hidden child activity off the idle parent row", () => {
-  const { dom } = mountRow(
+it("adds a ring for accepted child waits, not just busy visible descendants", () => {
+  const { dom, session, setCurrent } = mountRow(
     { icon: "book", unread: true },
     {
       runningChildCount: 1,
@@ -276,6 +328,23 @@ it("keeps hidden child activity off the idle parent row", () => {
   expect(dom.query(".sidebar-child-session-toggle .session-run-spinner")).toBeNull();
   expect(dom.all('[aria-label="Unread"]')).toHaveLength(1);
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
+
+  const ring = () => dom.query(".sidebar-session-indicator .session-glyph__ring");
+  setCurrent({ ...session, yieldWaitReasons: ["children", "background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for subagents");
+  expect(dom.all(".sidebar-session-indicator .session-glyph__ring")).toHaveLength(1);
+  setCurrent({ ...session, yieldWaitReasons: ["background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for a background command");
+  setCurrent({ ...session, yieldWaitReasons: ["message"] });
+  flush();
+  expect(ring()).toBeNull();
+  expect(dom.query('[aria-label="Waiting for a message"]')).not.toBeNull();
+  setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "running" });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Active run");
+  expect(dom.query('[aria-label="Waiting for a message"]')).toBeNull();
 });
 
 it.each(["owner", "icon"] as const)(
@@ -296,6 +365,8 @@ it.each(["owner", "icon"] as const)(
     const initialGraphic = graphic?.style.maskImage;
     const archive = dom.query("[data-sidebar-session-archive]")!;
     const archiveIcon = archive.querySelector("svg");
+    const pin = dom.query<HTMLButtonElement>("[data-sidebar-session-pin]")!;
+    expect(pin.disabled).toBe(false);
     const row = dom.query(".sidebar-recent-session")!;
     const observer = new MutationObserver(() => {});
     observer.observe(content, { childList: true });
@@ -321,6 +392,7 @@ it.each(["owner", "icon"] as const)(
       owner: { actor: { type: "human", id: "ada", label: "Ada renamed" } },
     });
     flush();
+    expect(pin.disabled).toBe(true);
     expect(archive.getAttribute("aria-label")).toBe("Restore session: Research");
     expect(archive.querySelector("svg")).toBe(archiveIcon);
     expect(content.firstElementChild).toBe(artwork);
@@ -371,7 +443,6 @@ it("renders the saved chip identity before agent discovery without reviving anot
     );
     expect(card!.querySelector("[data-avatar='⚓']")).not.toBeNull();
   });
-  // The visible name already labels the trigger; no hover tooltip repeats it.
   expect(dom.query("openclaw-tooltip")).toBeNull();
   host.sessionKey = "agent:other:thread";
   context.agentSelection.set("other");
@@ -398,7 +469,7 @@ it("keeps the rendered preview slot after caching without restoring live run aut
   }));
   host.sidebarSnapshot = parseSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [cached] });
   expect(host.sidebarSnapshot).not.toBeNull();
-  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!, session.key);
+  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!);
   setCurrent(restored);
   update();
   expect(dom.text(".sidebar-recent-session__subtitle")).toBe("The report is ready for review.");
@@ -410,6 +481,27 @@ it("keeps the rendered preview slot after caching without restoring live run aut
   expect(
     dom.all("[data-sidebar-session-pin]:enabled, [data-sidebar-session-archive]:enabled"),
   ).toHaveLength(0);
+});
+
+it.each([
+  { name: "a cached preview", savedPreview: "Saved preview" },
+  { name: "a cached row without a preview", savedPreview: undefined },
+])("replaces $name with the live preview when the session list arrives", ({ savedPreview }) => {
+  const { host, container, dom } = createHost("chip");
+  host.sessionsShowPreview = true;
+  const key = "agent:main:thread";
+  const saved = projectSidebarSession({ key, lastMessagePreview: savedPreview });
+  const [cached] = snapshotSessions([saved], (row) => ({
+    snapshotSubtitle: resolveSidebarSessionRowSubtitle(host, row),
+  }));
+  const [current, setCurrent] = createSignal(restoreSnapshotSession(cached!));
+  const update = mountObservedHost(host, container, (observedHost) => (
+    <SessionTree host={observedHost} session={current()} />
+  ));
+  expect(dom.query(".sidebar-recent-session__subtitle")?.textContent?.trim()).toBe(savedPreview);
+  setCurrent(projectSidebarSession({ key, lastMessagePreview: "Live preview" }));
+  update();
+  expect(dom.text(".sidebar-recent-session__subtitle")).toBe("Live preview");
 });
 
 it.each([
@@ -452,16 +544,13 @@ it.each([
     });
     const open = vi.fn();
     host.onOpenNewSession = open;
-    const row = restoreSnapshotSession(
-      {
-        key: "agent:main:cached",
-        label: "Cached session",
-        pinned: false,
-        isChild: false,
-        children: [],
-      },
-      "",
-    );
+    const row = restoreSnapshotSession({
+      key: "agent:main:cached",
+      label: "Cached session",
+      pinned: false,
+      isChild: false,
+      children: [],
+    });
     mountObservedHost(host, container, (observedHost) => (
       <>
         <SidebarNewSessionAction host={observedHost} class="sidebar-new-session" />
@@ -501,7 +590,7 @@ it("keeps a restored pin's badges after roster handoff until its own descriptor 
     },
   };
   host.restoreSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [saved] });
-  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved, saved.key));
+  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved));
   const update = mountObservedHost(host, container, (observedHost) => (
     <SessionTree host={observedHost} session={current()} />
   ));

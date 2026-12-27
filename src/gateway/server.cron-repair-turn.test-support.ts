@@ -8,10 +8,6 @@ import { gatewayReplyMock } from "./test-helpers.runtime-state.js";
 
 type RepairTurnContext = Parameters<typeof gatewayReplyMock>[0];
 
-/**
- * Runs the next scheduler repair through real session-event admission and reply
- * dispatch; only the model call is synthetic. `respond` decides the turn's result.
- */
 export function installCronRepairTurn(
   respond: (params: RunEmbeddedAgentParams) => Promise<string | { error: string }>,
 ): { context: () => RepairTurnContext | undefined } {
@@ -29,7 +25,6 @@ export function installCronRepairTurn(
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     const reply = await respond(params);
     if (typeof reply !== "string") {
-      // A runtime failure the reply runtime reports as an error payload (timeout, provider).
       return { payloads: [{ text: reply.error, isError: true }], meta: { durationMs: 1 } };
     }
     return {

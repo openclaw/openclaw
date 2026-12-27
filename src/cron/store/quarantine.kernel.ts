@@ -51,7 +51,6 @@ export function prepareCronQuarantineRegistration(params: {
   return { storeKey, records };
 }
 
-/** The caller owns the complete synchronous transaction, including other Cron changes. */
 export function registerCronQuarantineInDatabase(
   database: EngineConnection,
   input: CronQuarantineRegistration,
@@ -61,12 +60,10 @@ export function registerCronQuarantineInDatabase(
   }
   createSqliteAuditRecordKernel<CronQuarantinedJob>(database, {
     scope: cronQuarantineScope(input.storeKey),
-    // Quarantine contains recoverable operator jobs, not disposable audit history.
     maxEntries: Number.MAX_SAFE_INTEGER,
   }).registerLegacyMany(input.records);
 }
 
-/** Deletes quarantine rows inside the caller-owned SQLite transaction. */
 export function deleteCronQuarantinedJobsFromDatabase(params: {
   database: EngineConnection;
   storePath: string;

@@ -1,4 +1,3 @@
-/** Resolves full provider auth state for callers that need mode and profile provenance. */
 export type ProviderAuthResolver = (
   provider: string,
   options?: {

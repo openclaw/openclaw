@@ -3,6 +3,9 @@
   "categories": ["channels"],
   "name": "SMS",
   "description": "Twilio SMS/MMS channel plugin for OpenClaw messages.",
+  "homepage": "https://www.twilio.com/en-us/messaging/channels/sms",
+  "privacyPolicyUrl": "https://www.twilio.com/en-us/legal/privacy",
+  "termsOfServiceUrl": "https://www.twilio.com/en-us/legal/tos",
   "activation": {
     "onStartup": false
   },

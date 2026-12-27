@@ -199,7 +199,6 @@ it("binds semantic preservation to original backups across a partial migration a
       await maintenance!.run(async () => {
         const scope = getOpenClawDatabaseMaintenanceScope()!;
         const capture = async (runId: string) => {
-          // Registry assertions reopen this handle; drain its WAL maintenance before raw capture.
           await closeOpenClawStateDatabaseAsync();
           const captured = await captureUpdateRecoveryBaseline({
             runId,
@@ -297,7 +296,6 @@ it("binds semantic preservation to original backups across a partial migration a
         await expect(
           inspect(candidate, { ...original, manifestSha256: candidate.manifestSha256 }),
         ).rejects.toThrow(/manifest changed/);
-        // Loss in a newly sealed candidate must still fail against the first originals.
         {
           using db = new DatabaseSync(plugin);
           db.exec("DELETE FROM payload");
@@ -315,7 +313,6 @@ it("binds semantic preservation to original backups across a partial migration a
         await expect(
           inspect({ ...candidate, manifestSha256: sha256(corruptManifest) }),
         ).rejects.toThrow(/integrity_check/);
-        // An unreadable or substituted original payload cannot become a fresh baseline.
         const manifest = parseUpdateRecoveryBackupManifest(originalBytes.toString("utf8"));
         const payload = capturedPayload(manifest, external);
         await fs.writeFile(path.join(original.directory, payload.archivePath), "corrupt");

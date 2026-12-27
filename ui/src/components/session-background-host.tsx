@@ -25,7 +25,6 @@ const renderer = createSidebarRendererLoader(async () => {
 });
 const Boundary = renderer.Boundary;
 
-/** Share visibility between the retained slot and native lazy content admission. */
 export function createBackgroundActivation(
   props: Omit<SessionBackgroundProps, "presented" | "layoutTargets"> & { presented?: boolean },
   fallbackContext?: ApplicationContext | null,
@@ -53,12 +52,10 @@ export function createBackgroundActivation(
   });
 }
 
-/** Keep native properties available before the first decoration needs its renderer. */
 export const SessionBackground = defineSolidBridge<SessionBackgroundProps>(
   "openclaw-session-background",
   (props, host) => {
     const active = createBackgroundActivation(props, useOptionalApplication());
-    // Keep the image owner and its subscriptions once this host has shown a background.
     const [activated] = createSignal<boolean>((previous) => previous === true || active());
     return (
       <Show when={activated()}>
