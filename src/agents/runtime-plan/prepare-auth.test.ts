@@ -480,6 +480,50 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
   );
 });
 
+it("numbers saved accounts with the caller's auth alias context", () => {
+  const model = "grok-4";
+  const now = Date.now();
+  const soon = now + 600_000;
+  const last = now + 3_600_000;
+  const limited = (at: number) => ({
+    cooldownUntil: at,
+    cooldownReason: "rate_limit" as const,
+    cooldownModel: model,
+    rateLimitReset: { at, model },
+  });
+  const store = authStore(
+    {
+      "xai:a": createApiKeyCredential("fixture-legacy", "synthetic"),
+      "xai:b": xaiKey("synthetic-b"),
+      "xai:c": xaiKey("synthetic-c"),
+    },
+    { xai: ["xai:b", "xai:c"] },
+  );
+  store.usageStats = { "xai:b": limited(last), "xai:c": limited(soon) };
+  expectAuthError({
+    provider: "xai",
+    modelId: model,
+    authProfileStore: store,
+    config: { plugins: { allow: ["fixture-alias"] } },
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture-alias",
+          origin: "workspace",
+          providerAuthAliases: { "fixture-legacy": "xai" },
+        },
+      ],
+    }),
+  }).toThrow(
+    expect.objectContaining({
+      rateLimitAccounts: {
+        earliest: { account: 3, at: soon },
+        latest: { account: 2, at: last },
+      },
+    }),
+  );
+});
+
 it("keeps a pinned pending OAuth fence ahead of siblings", () => {
   const prepared = prepare({
     provider: "xai",

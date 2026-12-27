@@ -1,9 +1,11 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isStringOption } from "../../utils/string-readers.js";
-import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
+import {
+  resolveProviderIdForAuth,
+  type ProviderAuthAliasLookupParams,
+} from "../provider-auth-aliases.js";
 import type {
   AuthProfileFailureReason,
   AuthProfileStore,
@@ -390,13 +392,19 @@ export function getStoredRateLimitReset(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
+  authAliasLookupParams?: ProviderAuthAliasLookupParams,
 ): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
   const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
   return rateLimitResetAt === undefined
     ? {}
     : {
         rateLimitResetAt,
-        rateLimitAccounts: resolveRateLimitAccountResets(store, profileIds, model),
+        rateLimitAccounts: resolveRateLimitAccountResets(
+          store,
+          profileIds,
+          model,
+          authAliasLookupParams,
+        ),
       };
 }
 
@@ -411,6 +419,7 @@ function resolveRateLimitAccountResets(
   store: AuthProfileStore,
   profileIds: readonly string[],
   model: string,
+  authAliasLookupParams?: ProviderAuthAliasLookupParams,
 ): RateLimitAccountResets | undefined {
   const now = Date.now();
   const ids = [...new Set(profileIds)];
@@ -419,7 +428,7 @@ function resolveRateLimitAccountResets(
   }
   let earliest: RateLimitAccountReset | undefined;
   let latest: RateLimitAccountReset | undefined;
-  const lookup = { config: getRuntimeConfigSnapshot() ?? undefined, storedCredential: true };
+  const lookup = { ...authAliasLookupParams, storedCredential: true };
   const provider = resolveProviderIdForAuth(store.profiles[ids[0] ?? ""]?.provider ?? "", lookup);
   const accountIds = Object.entries(store.profiles)
     .filter(([, profile]) => resolveProviderIdForAuth(profile.provider, lookup) === provider)
