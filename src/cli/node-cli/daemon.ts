@@ -128,7 +128,8 @@ function readGatewayEndpoint(args: readonly string[]) {
 
 function dialedGatewayUrl(gateway: { host?: string; port?: number; contextPath?: string }) {
   try {
-    return new URL(formatGatewayCandidateUrl(gateway)).href;
+    const url = new URL(formatGatewayCandidateUrl(gateway));
+    return { href: url.href, origin: url.host };
   } catch {
     return undefined;
   }
@@ -414,10 +415,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const plannedUrl = gatewayTarget ? undefined : dialedGatewayUrl({ host, port, contextPath });
   const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
   const installedForTarget =
-    plannedUrl && installedEndpoint?.url === plannedUrl ? installedEndpoint : undefined;
+    plannedUrl && installedEndpoint?.url?.origin === plannedUrl.origin
+      ? installedEndpoint
+      : undefined;
   const savedForTarget =
     plannedUrl && config?.gateway?.kind !== "openclaw-id" && config?.gateway?.host
-      ? dialedGatewayUrl(config.gateway) === plannedUrl
+      ? dialedGatewayUrl(config.gateway)?.origin === plannedUrl.origin
         ? config.gateway
         : undefined
       : undefined;
@@ -506,6 +509,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1" &&
     installedForTarget !== undefined &&
+    installedForTarget.url?.href === plannedUrl?.href &&
     (installedForTarget.tls ?? savedForTarget?.tls) === serviceTls;
   if (retainsPrivateWs) {
     environment.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS = "1";

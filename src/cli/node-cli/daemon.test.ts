@@ -607,7 +607,13 @@ describe("runNodeDaemonInstall", () => {
 
   it("keeps the certificate pin when only the host's letter case changes", async () => {
     mocks.loadNodeHostConfig.mockResolvedValue({
-      gateway: { host: "gw.example", port: 443, tls: true, tlsFingerprint: TLS_FINGERPRINT },
+      gateway: {
+        host: "gw.example",
+        port: 443,
+        contextPath: "/gw",
+        tls: true,
+        tlsFingerprint: TLS_FINGERPRINT,
+      },
     });
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
@@ -623,6 +629,8 @@ describe("runNodeDaemonInstall", () => {
         "--tls",
         "--tls-fingerprint",
         TLS_FINGERPRINT,
+        "--context-path",
+        "/gw",
       ],
     });
     await runNodeDaemonInstall({ host: "GW.EXAMPLE", port: "443", force: true });
