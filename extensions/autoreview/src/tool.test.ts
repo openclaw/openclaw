@@ -144,8 +144,18 @@ beforeEach(() => {
             (!done || response?.pass === request.passes) &&
             (!submissionFailure || helperFailure)
           ) {
-            const details = helperFailure ? {} : reportDetails(request.model);
-            helper.resolve(json({ code: 1, ...details }, done ? 1 : 2, helperFailure));
+            const details =
+              done && !helperFailure
+                ? reportDetails(request.model)
+                : {
+                    report: null,
+                    status: {
+                      status: "reviewer_unavailable",
+                      report_produced: false,
+                      exit_code: 1,
+                    },
+                  };
+            helper.resolve(json({ code: 1, ...details }, 1, helperFailure));
           }
           if (submissionFailure) {
             await setImmediate();
@@ -323,13 +333,7 @@ it("preserves helper diagnostics without a report", async () => {
 it.each(["", " \r\n", "Authorization: Bearer unrelated-fake-secret-token"])(
   "redacts and handles malformed helper output with stderr %j",
   async (stderr) => {
-    const run = context.sandbox!.run;
-    context.sandbox!.run = async (options) => {
-      const reply = await run(options);
-      return options.argv[3] === "autoreview-capture"
-        ? { code: 1, stdout: "private malformed fixture", stderr }
-        : reply;
-    };
+    posixTerminal({ code: 1, stdout: "private malformed fixture", stderr });
     const failure = await execute().catch((error: unknown) => error);
     assert(failure instanceof Error);
     expect(failure.message).not.toContain("private malformed fixture");
@@ -563,36 +567,69 @@ const incompleteTerminal = {
   },
 };
 
-it.each(["windows", "native", "python"] as const)(
-  "returns recovery guidance and withholds an incomplete %s report with empty stderr",
-  async (guest) => {
-    if (guest === "windows") {
-      windowsExchange([request, incompleteTerminal], 2);
-    } else {
-      guestKind = guest;
-      const run = context.sandbox!.run;
-      context.sandbox!.run = async (options) => {
-        const reply = await run(options);
-        return options.argv[3] === "autoreview-capture" ? json(incompleteTerminal, 2) : reply;
-      };
-    }
-    const publish = vi.spyOn(context, "assertCompleteResult");
-    await expect(execute({})).rejects.toThrow(
-      "Retry with a smaller scope, such as a single commit.",
-    );
-    expect(publish).not.toHaveBeenCalled();
-  },
-);
+const rejectedFinding =
+  "Rejected out-of-scope findings: private-fixture.js:3 needs an unrelated change.";
+const incompleteRecovery =
+  "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.";
+const invalidRecovery =
+  "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.";
+
+function posixTerminal(terminal: { code: number; stdout: string; stderr: string }) {
+  const run = context.sandbox!.run;
+  context.sandbox!.run = async (options) => {
+    const reply = await run(options);
+    return options.argv[3] === "autoreview-capture" ? terminal : reply;
+  };
+}
+
+it.each(
+  (["windows", "native", "python"] as const).flatMap((guest) => [
+    { guest, diagnostic: "empty", stderr: "" },
+    { guest, diagnostic: "rendered", stderr: rejectedFinding },
+  ]),
+)("withholds an incomplete $guest report with $diagnostic stderr", async ({ guest, stderr }) => {
+  const terminal = {
+    ...incompleteTerminal,
+    report: {
+      ...incompleteTerminal.report,
+      scope_rejected_findings: [{ title: rejectedFinding }],
+    },
+  };
+  if (guest === "windows") {
+    windowsExchange([request, terminal], 2, undefined, stderr);
+  } else {
+    guestKind = guest;
+    posixTerminal(json(terminal, 2, stderr));
+  }
+  const publish = vi.spyOn(context, "assertCompleteResult");
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(incompleteRecovery);
+  expect(publish).not.toHaveBeenCalled();
+});
 
 it.each([
   { exit_code: 1 },
   { status: "findings" },
   { report_produced: false },
   { effective_models: ["fixture/other"] },
-])("preserves a helper diagnostic for an inconsistent exit-2 status", async (fields) => {
+])("withholds rendered findings with an inconsistent exit-2 status", async (fields) => {
   const terminal = { ...incompleteTerminal, status: { ...incompleteTerminal.status, ...fields } };
-  windowsExchange([request, terminal], 2, undefined, "Helper failed.");
-  await expect(execute({})).rejects.toThrow(/^Helper failed\.$/u);
+  windowsExchange([request, terminal], 2, undefined, rejectedFinding);
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(invalidRecovery);
+});
+
+it.each([
+  ["missing", ""],
+  ["malformed", "{"],
+  ["mismatched exit", JSON.stringify({ ...incompleteTerminal, code: 1 })],
+])("withholds rendered findings with a %s exit-2 envelope", async (_kind, stdout) => {
+  posixTerminal({ code: 2, stdout, stderr: rejectedFinding });
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(invalidRecovery);
 });
 
 it.each([

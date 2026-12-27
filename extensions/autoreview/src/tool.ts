@@ -430,17 +430,19 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           model?: string,
         ) => {
           context.assertInvocationCurrent();
+          const invalidFinal =
+            "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.";
           const fail = async (
             guidance = "Auto Review did not produce a complete validated report.",
-            includeGuidance = false,
           ): Promise<never> => {
+            if (completed.code === 2) {
+              throw new Error(invalidFinal);
+            }
             const diagnostic = [await reviewerDiagnostic(completed.stderr), engineFailure]
               .filter(Boolean)
               .join("\n");
             context.assertInvocationCurrent();
-            throw new Error(
-              includeGuidance && diagnostic ? `${diagnostic}\n${guidance}` : diagnostic || guidance,
-            );
+            throw new Error(diagnostic || guidance);
           };
           if (!completed.stdout || ![0, 1, 2].includes(completed.code)) {
             return fail();
@@ -449,9 +451,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           try {
             result = JSON.parse(completed.stdout);
           } catch {
-            return fail(
-              "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
-            );
+            return fail(invalidFinal);
           }
           if (
             !isRecord(result) ||
@@ -463,9 +463,8 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             return fail();
           }
           if (completed.code === 2) {
-            return fail(
+            throw new Error(
               "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.",
-              true,
             );
           }
           const details = { report: result.report, status: result.status };
