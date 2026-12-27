@@ -84,7 +84,6 @@ type SessionMessageSubscriptionEntry = {
   earlyApproval?: { signal: AbortSignal; request?: Promise<GatewaySessionMessageSubscription> };
   cleanupRequired?: PendingSubscription;
   repair?: Promise<unknown>;
-  retiring?: Promise<unknown>;
   backgroundCleanup?: boolean;
   cleanupRegistrations?: Set<() => void>;
   release: Promise<void> | null;
@@ -318,11 +317,16 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      const renewal = includeApprovals && entry.handles.size;
+      const renewal =
+        includeApprovals &&
+        entry.handles.size &&
+        !waiter.initialHistory &&
+        (narration || !entry.mode) &&
+        (!includeLiveToolOutput || entry.includeLiveToolOutput);
       if (
         (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
-        ((opening || (waiter.deadline && !entry.plainFallback && !renewal)) && isSentTimeout(error))
+        ((opening || waiter.deadline !== undefined) && !renewal && isSentTimeout(error))
       ) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
@@ -363,15 +367,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     }
   }
 
-  async #retire(entry: SessionMessageSubscriptionEntry) {
-    const pending = this.#requestMessages(entry, undefined, true);
-    entry.retiring = pending;
-    await pending;
-    if (entry.retiring === pending) {
-      entry.retiring = undefined;
-    }
-  }
-
   #cleanup(
     entry: SessionMessageSubscriptionEntry,
     retainFailedCleanup?: RetainFailedCleanup,
@@ -393,7 +388,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       }
       entry.admission = "uncertain";
       const owners = [...entry.handles];
-      const retired = this.#retire(entry).catch((error: unknown) => {
+      const retired = this.#requestMessages(entry, undefined, true).catch((error: unknown) => {
         if (!owners.length || !isSentTimeout(error)) {
           throw error;
         }
@@ -673,13 +668,15 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       if (options.repair && (entry.repair !== options.repair || this.#retired)) {
         return { key: entry.key };
       }
-      entry.retiring = undefined;
       const response = result ?? null;
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
       if (entry.admission === "uncertain") {
         entry.ready = Promise.resolve({ key: entry.key });
+        if (entry.plainFallback && !entry.cleanupRequired?.opening) {
+          entry.cleanupRequired = undefined;
+        }
       }
       entry.admission = "active";
       this.#clearCleanupRegistrations(entry);
@@ -752,10 +749,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     const remaining = (owner?.deadline ?? Infinity) - performance.now();
     if (remaining <= 0) {
       openingTimeout();
-    }
-    if (subscription && entry.retiring && !entry.repair && entry.handles.size) {
-      entry.admission = "uncertain";
-      void this.#retire(entry).catch(() => undefined);
     }
     const start = initialHistory && !owner?.sent ? opening?.onSent : undefined;
     const budget = Math.min(opening?.timeoutMs ?? limit, start ? Infinity : remaining);
