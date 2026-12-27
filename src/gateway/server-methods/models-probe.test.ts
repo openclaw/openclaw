@@ -209,6 +209,49 @@ it("does not invent a native default for a harness-runtime agent", async () => {
   });
 });
 
+it.each([
+  [
+    "unknown",
+    "excluded_by_auth_order",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  ],
+  [
+    "rate_limit",
+    "usage_limit_reached",
+    "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
+  ],
+  ["rate_limit", undefined, "The provider rate limit was reached."],
+] as const)("reports safe %s guidance for %s", async (status, reasonCode, error) => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ status, reasonCode, error: "private diagnostic" })]),
+  );
+  const { respond } = await probe({ provider: "openai" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status,
+    error,
+    results: [{ label: "Profile env", status, error }],
+  });
+});
+
+it("does not attribute mixed rate limits to plan exhaustion", async () => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([
+      target({ status: "rate_limit", reasonCode: "usage_limit_reached" }),
+      target({ status: "rate_limit" }),
+    ]),
+  );
+  const { respond } = await probe({ provider: "openai" });
+  expect(respond).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({
+      status: "rate_limit",
+      error: "The provider rate limit was reached.",
+    }),
+    undefined,
+  );
+});
+
 it("maps target results and reports provider success when one credential works", async () => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([

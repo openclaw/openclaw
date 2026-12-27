@@ -24,6 +24,7 @@ import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-output.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -73,9 +74,10 @@ export type AuthProbeStatus =
   | "unknown"
   | "no_model";
 
-/** Reason code for probes that never reached a model call. */
+/** Safe reason code for a failed probe. */
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "usage_limit_reached"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -663,10 +665,12 @@ export async function runAuthProbes(
             const buildResult = (
               status: AuthProbeResult["status"],
               error?: string,
+              reasonCode?: AuthProbeReasonCode,
             ): AuthProbeResult =>
               buildProbeResult(target, {
                 status,
                 ...(error ? { error } : {}),
+                ...(reasonCode ? { reasonCode } : {}),
                 ...(latencyMs !== undefined ? { latencyMs } : {}),
               });
             try {
@@ -739,11 +743,21 @@ export async function runAuthProbes(
               return buildResult("ok");
             } catch (err) {
               const described = describeFailoverError(err);
+              const reasonCode =
+                described.reason === "rate_limit" &&
+                err instanceof IsolatedCompletionError &&
+                typeof err.cause === "object" &&
+                err.cause !== null &&
+                "errorType" in err.cause &&
+                err.cause.errorType === "usage_limit_reached"
+                  ? err.cause.errorType
+                  : undefined;
               return buildResult(
                 described.reason
                   ? (PROBE_STATUS_BY_FAILOVER_REASON[described.reason] ?? "unknown")
                   : "unknown",
                 redactAuthProbeError(described.message),
+                reasonCode,
               );
             } finally {
               await work.settle(async () => {
