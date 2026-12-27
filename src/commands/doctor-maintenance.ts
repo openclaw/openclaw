@@ -17,7 +17,10 @@ import { assertLegacyGatewayStoppedForMaintenance } from "../infra/gateway-lock-
 import { GatewayLockNamespaceError } from "../infra/gateway-lock-payload.js";
 import { GatewayLockError, readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
-import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
+import {
+  StateDatabaseOfflineMaintenanceError,
+  findUnconfirmedStateOwnerError,
+} from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
@@ -363,7 +366,8 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           await acquireStoppedMaintenanceResources();
         } catch (ownershipError) {
           const warning =
-            ownershipError instanceof GatewayStateOwnerContentionError
+            ownershipError instanceof GatewayStateOwnerContentionError &&
+            !findUnconfirmedStateOwnerError(ownershipError)
               ? `Warning: The stopped Gateway still holds state ownership after the service stop deadline. Shared-state repair is unsafe while that writer remains active. Restoring its service; run ${formatCliCommand("openclaw gateway status --deep", env)}, then retry ${formatCliCommand("openclaw doctor --fix", env)} after shutdown completes.`
               : `Warning: Doctor could not reacquire maintenance ownership: ${String(ownershipError)} Restoring its service without repairing shared state.`;
           warn(warning);
@@ -410,7 +414,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         : new DoctorMaintenanceRefusalError(
             taskSuspensionDenied
               ? `Doctor could not enter maintenance. Windows Task Scheduler denied access while suspending Gateway task autostart. Config migration has not started. Rerun ${formatCliCommand("openclaw doctor --fix", env)} from an elevated terminal (Run as administrator), keeping the same account, installation, profile, and state/config paths.`
-              : `Doctor could not enter maintenance. ${updateHint}${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
+              : `Doctor could not enter maintenance. ${updateHint}${error instanceof GatewayLockError ? formatGatewayLockFailure(error) : String(error)}${newerSchema || legacyLock || findUnconfirmedStateOwnerError(error) || hasGatewayServiceStopUnsafeError(error) ? "" : ` Stop the Gateway service and other OpenClaw processes using this state, then run ${formatCliCommand("openclaw doctor --fix", env)} from an independent shell.`}`,
             classifyDoctorMaintenanceRefusal(error),
             {
               cause: error,

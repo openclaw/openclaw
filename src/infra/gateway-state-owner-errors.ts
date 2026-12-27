@@ -1,4 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import type { LockPayload } from "./gateway-lock-payload.js";
 
 export function isTransientStateSchemaOwner(
@@ -69,6 +70,12 @@ export function isUnconfirmedStateOwnerError(
   error: unknown,
 ): error is GatewayStateOwnerContentionError {
   return error instanceof GatewayStateOwnerContentionError && error.holderLock === "unconfirmed";
+}
+
+export function findUnconfirmedStateOwnerError(
+  error: unknown,
+): GatewayStateOwnerContentionError | undefined {
+  return collectNestedErrorCandidates(error).find(isUnconfirmedStateOwnerError);
 }
 
 export const StateDatabaseMaintenanceScopeError = resolveGlobalSingleton(
