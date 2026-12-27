@@ -307,7 +307,9 @@ describe("createMatrixGuardedFetch", () => {
 
     try {
       await client.syncLeftRooms();
-      const url = new URL(String(runtimeFetch.mock.calls.at(-1)?.[0]));
+      const syncUrl = runtimeFetch.mock.lastCall?.[0];
+      expect.assert(typeof syncUrl === "string");
+      const url = new URL(syncUrl);
       expect(url.pathname).toBe("/_matrix/client/v3/sync");
       expect(Object.fromEntries(url.searchParams)).toEqual({ filter: "abc", timeout: "0" });
     } finally {
