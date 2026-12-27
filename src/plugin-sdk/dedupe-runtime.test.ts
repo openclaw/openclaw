@@ -97,12 +97,12 @@ it.each(["present", "missing", "failed"] as const)(
     if (metadata === "failed") {
       expect(logError).toHaveBeenCalledExactlyOnceWith(error);
       await cache.register("later", { at: 1_000_001 });
-      expect(store.register).not.toHaveBeenCalled();
+      expect(store.register).toHaveBeenCalledOnce();
     }
   },
 );
 
-it("disables persistence after an open failure and never rejects", async () => {
+it("keeps memory dedupe after an open failure, logs once, and never rejects", async () => {
   const openStore = () => {
     throw new Error("sqlite unavailable");
   };
@@ -110,4 +110,26 @@ it("disables persistence after an open failure and never rejects", async () => {
   await expect(cache.register("k", { at: 1 })).resolves.toBeUndefined();
   expect([cache.peek("k"), await cache.lookup("missing")]).toEqual([true, false]);
   expect(logError).toHaveBeenCalledTimes(1);
+});
+
+it("persists through the replacement store after a replaced plugin copy is refused", async () => {
+  const refused = new Error('Plugin "slack" runtime is no longer active.');
+  const replaced = {
+    register: vi.fn(async () => {
+      throw refused;
+    }),
+    lookup: vi.fn(async () => {
+      throw refused;
+    }),
+  };
+  const replacement = memoryStore();
+  let current: ReturnType<typeof memoryStore> = replacement;
+  const { cache, logError } = createCache(() => current);
+  current = replaced;
+  await cache.register("old-copy", { at: 1 });
+  current = replacement;
+  await cache.register("k", { at: 2 });
+  expect(logError).toHaveBeenCalledExactlyOnceWith(refused);
+  const { cache: restarted } = createCache(() => replacement);
+  expect(await restarted.lookup("k")).toBe(true);
 });

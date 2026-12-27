@@ -36,31 +36,24 @@ export function createPersistentDedupeCache<TRecord>(params: {
     ttlMs: params.ttlMs,
     maxSize: params.maxSize,
   });
-  let persistentStore: PersistentDedupeStore<TRecord> | undefined;
-  let persistentStoreDisabled = false;
+  let failureReported = false;
 
-  const disablePersistentStore = (error: unknown) => {
-    persistentStoreDisabled = true;
-    persistentStore = undefined;
-    params.persistent.logError?.(error);
+  const reportFailure = (error: unknown) => {
+    if (!failureReported) {
+      failureReported = true;
+      params.persistent.logError?.(error);
+    }
   };
 
-  const getPersistentStore = (): PersistentDedupeStore<TRecord> | undefined => {
-    if (persistentStoreDisabled) {
-      return undefined;
-    }
-    if (persistentStore) {
-      return persistentStore;
-    }
+  const openPersistentStore = (): PersistentDedupeStore<TRecord> | undefined => {
     try {
-      persistentStore = params.persistent.openStore({
+      return params.persistent.openStore({
         namespace: params.persistent.namespace,
         maxEntries: params.persistent.maxEntries,
         ...(params.ttlMs > 0 ? { defaultTtlMs: params.ttlMs } : {}),
       });
-      return persistentStore;
     } catch (error) {
-      disablePersistentStore(error);
+      reportFailure(error);
       return undefined;
     }
   };
@@ -71,13 +64,14 @@ export function createPersistentDedupeCache<TRecord>(params: {
       if (memory.peek(key)) {
         return true;
       }
-      const store = getPersistentStore();
+      const store = openPersistentStore();
       if (!store) {
         return false;
       }
       let record: TRecord | undefined;
       try {
         record = await store.lookup(key);
+        failureReported = false;
         if (record === undefined) {
           return false;
         }
@@ -99,7 +93,7 @@ export function createPersistentDedupeCache<TRecord>(params: {
           }
         }
       } catch (error) {
-        disablePersistentStore(error);
+        reportFailure(error);
         return false;
       }
       const recordedAt = params.persistent.readTimestamp?.(record);
@@ -111,20 +105,20 @@ export function createPersistentDedupeCache<TRecord>(params: {
     },
     register: async (key, record, opts) => {
       memory.check(key, opts?.at);
-      const store = getPersistentStore();
+      const store = openPersistentStore();
       if (!store) {
         return;
       }
       try {
         await store.register(key, record);
+        failureReported = false;
       } catch (error) {
-        disablePersistentStore(error);
+        reportFailure(error);
       }
     },
     clearForTest: () => {
       memory.clear();
-      persistentStore = undefined;
-      persistentStoreDisabled = false;
+      failureReported = false;
     },
   };
 }
