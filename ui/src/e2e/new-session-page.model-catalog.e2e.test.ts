@@ -71,6 +71,30 @@ suite.define(() => {
     },
   );
 
+  it.each([820, 1280])(
+    "keeps the Effort trigger at the Default width for shorter levels at %s px",
+    async (width) => {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
+        async ({ page }) => {
+          await installMockGateway(page);
+          await page.goto(`${suite.server.baseUrl}new`);
+          const composer = page.locator(".new-session-page__composer");
+          const effort = composer.locator(".chat-controls__effort-trigger");
+          const label = effort.locator(".chat-controls__inline-select-label");
+          await effort.waitFor();
+          await page.evaluate(() => document.fonts.ready);
+          const widths = new Map<string, number | undefined>();
+          for (const name of ["Default", "Off", "Low", "High", "Ultra"]) {
+            await label.evaluate((element, text) => (element.textContent = text), name);
+            widths.set(name, Math.round((await effort.boundingBox())?.width ?? 0));
+          }
+          expect(new Set(widths.values()).size, JSON.stringify([...widths])).toBe(1);
+        },
+      );
+    },
+  );
+
   it.each([320, 400, 560])(
     "keeps background model reads steady at %s px under CPU throttling",
     async (width) => {

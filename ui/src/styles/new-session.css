@@ -1126,6 +1126,13 @@ span.new-session-page__select {
   animation: btn-spinner-spin 2.25s linear infinite;
 }
 
+@media (min-width: 769px) {
+  .new-session-page__composer .chat-controls__effort-trigger {
+    min-inline-size: 4.625rem;
+    justify-content: center;
+  }
+}
+
 .new-session-page__composer .new-session-page__message {
   max-height: clamp(
     10lh + 2 * var(--chat-box-inset),
