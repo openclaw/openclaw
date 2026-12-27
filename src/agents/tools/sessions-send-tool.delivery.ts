@@ -8,6 +8,7 @@ import {
   prepareSteeringDelivery,
   shouldWaitForAutomation,
 } from "../../auto-reply/reply/steering-delivery-preparation.js";
+import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
@@ -54,6 +55,8 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { listAgentIds } from "../agent-scope.js";
+import { bindWorkerToolPreparation } from "../harness/host-private-capabilities.js";
+import { bindPreparedToolAuthority } from "../harness/tool-authority-preparation.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
 import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import { readAgentRunAbortCause } from "../run-termination.js";
@@ -249,12 +252,10 @@ async function prepareOwnerSteer(
   target: ReturnType<typeof captureReplyMessageInjectionTarget>,
   caller: ReplyToolAuthorityOverlay,
   assertCurrent: () => void,
-): Promise<
-  | Pick<ReplyMessageInjectionOptions, "toolAuthorityFingerprint" | "allowPendingUserInputAnswer">
-  | undefined
-> {
+  collaborative: boolean,
+): Promise<{ options?: Partial<ReplyMessageInjectionOptions>; release: () => void } | undefined> {
   if (!target) {
-    return {};
+    return { release() {} };
   }
   const peerOwned =
     target.runId !== undefined &&
@@ -277,6 +278,7 @@ async function prepareOwnerSteer(
     entry,
     assertCurrent,
   });
+  let retained = false;
   try {
     const joined = await prepareReplyMessageContinuation({
       target,
@@ -293,21 +295,56 @@ async function prepareOwnerSteer(
         }),
       },
     });
-    if (joined.kind === "prepared") {
-      joined.release();
-      return peerOwned
-        ? {}
-        : {
-            toolAuthorityFingerprint: joined.fingerprint,
-            allowPendingUserInputAnswer: joined.allowPendingUserInputAnswer,
-          };
+    const prepared = joined.kind === "prepared" ? joined : undefined;
+    if (
+      !prepared &&
+      (joined.kind !== "unsupported" ||
+        (!collaborative &&
+          operation.requesterPrincipalKey !== resolveRequesterPrincipalKey(caller)))
+    ) {
+      return undefined;
     }
-    return joined.kind === "unsupported" &&
-      operation.requesterPrincipalKey === resolveRequesterPrincipalKey(caller)
-      ? {}
-      : undefined;
+    retained = true;
+    return {
+      options: {
+        toolAuthorityPreparation: bindPreparedToolAuthority(
+          bindWorkerToolPreparation({
+            authorityKind: "source-bound" as const,
+            assertCurrent,
+            compatAssertCurrent: () => {
+              assertCurrent();
+              prepared?.read();
+            },
+            prepareCurrent: async () => {
+              await prepared?.prepareCurrent();
+              await delivery.prepareCurrent();
+            },
+          }),
+        ),
+        ...(prepared && !peerOwned
+          ? {
+              toolAuthorityFingerprint: prepared.fingerprint,
+              allowPendingUserInputAnswer: prepared.allowPendingUserInputAnswer,
+              isInboundUserMessage: true,
+              personalToolParticipant: caller,
+            }
+          : !prepared && collaborative
+            ? {
+                isInboundUserMessage: true,
+                toolAuthorityOverlay: caller,
+                allowCollaborativeSteering: true,
+              }
+            : {}),
+      },
+      release: () => {
+        prepared?.release();
+        delivery.release();
+      },
+    };
   } finally {
-    delivery.release();
+    if (!retained) {
+      delivery.release();
+    }
   }
 }
 
@@ -371,16 +408,31 @@ export async function trySessionsSendActiveRunDelivery(
       );
       assertInputCurrent();
       const operatorAuthority = params.workerMessageAuthority;
+      const ownerContext = {
+        SessionKey: params.sessionStoreTarget.canonicalKey,
+        SenderId: operatorAuthority?.profileId,
+        Provider: INTERNAL_MESSAGE_CHANNEL,
+        Surface: INTERNAL_MESSAGE_CHANNEL,
+        OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
+        ChatType: "direct",
+      };
+      if (operatorAuthority) {
+        bindRequesterProfile(ownerContext, {
+          id: operatorAuthority.profileId,
+          displayName: null,
+          isCurrent: () => {
+            try {
+              assertInputCurrent();
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        });
+      }
       const ownerInput = operatorAuthority
         ? resolveInboundReplyToolAuthorityOverlay({
-            ctx: {
-              SessionKey: params.sessionStoreTarget.canonicalKey,
-              SenderId: operatorAuthority.profileId,
-              Provider: INTERNAL_MESSAGE_CHANNEL,
-              Surface: INTERNAL_MESSAGE_CHANNEL,
-              OriginatingChannel: INTERNAL_MESSAGE_CHANNEL,
-              ChatType: "direct",
-            },
+            ctx: ownerContext,
             sessionEntry: params.targetSessionEntry,
             senderIsOwner: operatorAuthority.grant.owner,
             operatorAuthority,
@@ -392,24 +444,34 @@ export async function trySessionsSendActiveRunDelivery(
         ownerInput &&
         activeOperation.requesterPrincipalKey !== undefined &&
         activeOperation.requesterPrincipalKey !== resolveRequesterPrincipalKey(ownerInput);
-      const collaborative = otherPerson && queuePolicy?.allowCollaborativeSteering === true;
+      const collaborative = Boolean(otherPerson && queuePolicy?.allowCollaborativeSteering);
       const target = ownerInput && captureReplyMessageInjectionTarget(activeOperation);
-      const ownerSteer =
-        ownerInput && !collaborative
-          ? await prepareOwnerSteer(params, activeOperation, target, ownerInput, assertInputCurrent)
-          : undefined;
-      if (ownerInput && !collaborative && !ownerSteer) {
-        if (otherPerson && queuePolicy?.collaborativeSteeringFallback === "reject") {
-          throw new Error(
-            "Collaborative steering is disabled. Wait for the other person's turn to finish.",
-          );
-        }
-        return {};
-      }
       if (
         ownerInput &&
         shouldWaitForAutomation(target?.runId, INTERNAL_MESSAGE_CHANNEL, activeOperation)
       ) {
+        return {};
+      }
+      const ownerSteer =
+        ownerInput &&
+        (await prepareOwnerSteer(
+          params,
+          activeOperation,
+          target,
+          ownerInput,
+          assertInputCurrent,
+          collaborative,
+        ));
+      if (ownerInput && !ownerSteer) {
+        if (
+          otherPerson &&
+          !collaborative &&
+          queuePolicy?.collaborativeSteeringFallback === "reject"
+        ) {
+          throw new Error(
+            "Collaborative steering is disabled. Wait for the other person's turn to finish.",
+          );
+        }
         return {};
       }
       const steerTarget = () =>
@@ -421,20 +483,7 @@ export async function trySessionsSendActiveRunDelivery(
             steeringMode: "all",
             debounceMs: 0,
             ...(childReport ? { childReport } : {}),
-            ...(collaborative
-              ? {
-                  isInboundUserMessage: true,
-                  toolAuthorityOverlay: ownerInput,
-                  allowCollaborativeSteering: true,
-                }
-              : {}),
-            ...(ownerSteer?.toolAuthorityFingerprint
-              ? {
-                  ...ownerSteer,
-                  isInboundUserMessage: true,
-                  personalToolParticipant: ownerInput,
-                }
-              : {}),
+            ...ownerSteer?.options,
             onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
               params.onSteerPending?.(false);
@@ -511,20 +560,22 @@ export async function trySessionsSendActiveRunDelivery(
         });
       const queue = () =>
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
-      const steer = selection.operatorAuthority
-        ? await runWithInProcessGatewaySessionMutation(
-            {
-              sessionKey: params.sessionKey,
-              agentId: params.sendParams.agentId,
-              resolveGatewayContext: caller?.gatewayContextResolver,
-            },
-            (assertMutationCurrent) => {
-              assertSessionWrite = assertMutationCurrent;
-              assertInputCurrent();
-              return queue();
-            },
-          )
-        : await queue();
+      const steer = await (
+        selection.operatorAuthority
+          ? runWithInProcessGatewaySessionMutation(
+              {
+                sessionKey: params.sessionKey,
+                agentId: params.sendParams.agentId,
+                resolveGatewayContext: caller?.gatewayContextResolver,
+              },
+              (assertMutationCurrent) => {
+                assertSessionWrite = assertMutationCurrent;
+                assertInputCurrent();
+                return queue();
+              },
+            )
+          : queue()
+      ).finally(() => ownerSteer?.release());
       if (steer.status === "accepted") {
         return {
           ok: true,
