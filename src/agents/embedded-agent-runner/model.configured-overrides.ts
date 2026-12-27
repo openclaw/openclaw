@@ -497,7 +497,10 @@ export function applyConfiguredProviderOverrides(params: {
     provider: params.provider,
     modelId,
     modelName: metadataModel?.name ?? discoveredModel?.name ?? modelId,
-    input: metadataModel?.input,
+    input:
+      params.preferDiscoveredModelMetadata && metadataModel?.input === undefined
+        ? undefined
+        : metadataModel?.input,
     fallbackInput: discoveredModel?.input,
   });
   const providerDefaultApi = resolveConfiguredProviderDefaultApi({
