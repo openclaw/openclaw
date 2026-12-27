@@ -14,7 +14,12 @@ import {
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { hostDetector } from "@opentelemetry/resources";
-import { TracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
+import {
+  SamplingDecision,
+  TraceIdRatioBasedSampler,
+  TracerProvider,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import {
   createChildDiagnosticTraceContext,
@@ -434,7 +439,20 @@ test.each(["streamable-http", "sse"] as const)(
     onTestFinished(() => receiver.close());
     const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
     onTestFinished(() => exported.mockRestore());
-    const { service, ctx } = await startOtelService({ endpoint: receiver.endpoint, traces: true });
+    const { service, ctx } = await startOtelService({
+      endpoint: receiver.endpoint,
+      traces: true,
+      configure: (fixture) => {
+        fixture.config.diagnostics!.otel!.sampleRate = 1;
+      },
+    });
+    const sampler = vi
+      .spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample")
+      .mockReturnValueOnce({
+        decision: SamplingDecision.RECORD_AND_SAMPLED,
+        traceState: createTraceState("vendor=value"),
+      });
+    onTestFinished(() => sampler.mockRestore());
     const tool = {
       toolName: "probe__ping",
       toolSource: "mcp" as const,
@@ -445,7 +463,7 @@ test.each(["streamable-http", "sse"] as const)(
         traceId: TRACE_ID,
         spanId: SPAN_ID,
         traceFlags: 1,
-        traceState: createTraceState("vendor=value"),
+        traceState: createTraceState("ambient=unrelated"),
       });
       context.with(upstream, () => emit({ type: "tool.execution.started", ...tool }));
       await runWithDiagnosticTraceContext(tool.trace, probe.call);
@@ -460,6 +478,8 @@ test.each(["streamable-http", "sse"] as const)(
     }
     const spans = exported.mock.calls.flatMap(([batch]) => batch);
     const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
+    expect(parent.traceId).not.toBe(TRACE_ID);
+    expect(parent.traceState?.serialize()).toBe("vendor=value");
     const clients = spans.filter((span) => span.kind === SpanKind.CLIENT);
     const requests = cold
       ? [
@@ -771,6 +791,10 @@ test("leaves message and exec spans parentless when no ancestor was exported", a
 
   const spans = sdk.exporter.getFinishedSpans();
   expect(spans.map((span) => span.name)).toEqual(["openclaw.message.processed", "openclaw.exec"]);
+  expect(spans.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
   for (const span of spans) {
     expect(span.parentSpanContext).toBeUndefined();
     expect(span.spanContext().traceId).not.toBe(requestScope.traceId);

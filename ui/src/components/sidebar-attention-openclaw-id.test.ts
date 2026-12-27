@@ -455,7 +455,7 @@ it("shows each recovery use with a literal time and dismisses only that use acro
     severity: "warning",
     requiresAction: true,
     label: "Mira Example used a recovery kit",
-    detail: "Firefox on Linux was added. Review access in Access → People.",
+    detail: "Firefox on Linux was set up. Review access in Access → People.",
     arrivedAtMs: 1_800_000_000_000,
     meta: { status: expect.stringMatching(/2027/) },
     action: {
