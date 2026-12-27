@@ -4067,6 +4067,55 @@ struct ChatViewModelTests {
         #expect(vm.errorText == nil)
     }
 
+    @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() > 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        emitAssistantText(transport: transport, runId: "run-b", text: "new reply")
+        await waitForObservedState { vm.streamingAssistantText == "new reply" }
+        #expect(vm.pendingRuns == ["run-b"])
+
+        vm.errorText = nil
+        retry()
+        await waitForObservedState { vm.errorText != nil }
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.pendingRuns == ["run-b"])
+        #expect(vm.streamingAssistantText == "new reply")
+    }
+
+    @Test @MainActor func `reconnecting refreshes model access without opening the add sheet`() async {
+        let loads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            composerCapabilityCatalogHook: { _, _ in
+                let writable = await loads.increment() > 1
+                return OpenClawChatComposerCapabilityCatalog(
+                    sessionSettingsAvailable: true,
+                    modelMutationAvailable: writable,
+                    effortMutationAvailable: writable,
+                    permissionMutationAvailable: true)
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.loadComposerCapabilities()
+        #expect(await loads.current() == 1)
+        #expect(!vm.composerModelMutationAvailable)
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await loads.current() == 2)
+        #expect(vm.composerModelMutationAvailable)
+        #expect(vm.composerEffortMutationAvailable)
+    }
+
     @Test(arguments: [true, false])
     @MainActor func `an empty chat drops its failed catch-up once history loads`(unrelatedError: Bool) async {
         let reads = AsyncCounter()

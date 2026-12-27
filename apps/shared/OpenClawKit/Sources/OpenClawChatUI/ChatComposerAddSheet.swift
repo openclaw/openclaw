@@ -288,10 +288,6 @@ struct ChatComposerAddSheet: View {
                 force: self.viewModel.composerCapabilityErrorMessage != nil ||
                     self.viewModel.composerCapabilityState.missedChanges)
         }
-        .onChange(of: self.viewModel.composerCapabilityState.missedChanges) { _, missed in
-            guard missed else { return }
-            Task { await self.viewModel.loadComposerCapabilities(force: true) }
-        }
         .onAppear {
             self.viewModel.loadSlashCommandsIfNeeded()
             // Its pages' footers show a failed change; the toast doesn't repeat it.

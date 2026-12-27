@@ -219,7 +219,8 @@ extension OpenClawChatViewModel {
         // refetch it, since this pass also stands in for health recovery's fetch.
         if !history.applied { self.scheduleProgressCardFetch(for: session) }
         async let catalogs: Void = self.refreshCatalogsAfterRecovery(session: session)
-        async let composer: Void = self.loadComposerCapabilities()
+        async let composer: Void = self.loadComposerCapabilities(
+            force: self.composerCapabilityState.missedChanges)
         if !healthConfirmed { await self.pollHealthIfNeeded(force: true, sessionSnapshot: session) }
         if self.healthOK, !self.hasCurrentSessionMetadata {
             await self.fetchSessions(limit: 50, sessionSnapshot: session)

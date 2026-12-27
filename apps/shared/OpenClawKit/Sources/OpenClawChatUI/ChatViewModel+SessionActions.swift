@@ -44,9 +44,19 @@ extension OpenClawChatViewModel {
         guard let failure = self.chatLoadFailure, failure.catchingUp, failure.errorText == errorText else { return nil }
         let session = self.currentSessionSnapshot()
         return { [weak self] in
-            guard let self, self.isCurrentSession(session) else { return }
-            self.recoverAfterReconnect()
+            guard let self, self.chatLoadFailure == failure, self.isCurrentSession(session) else { return }
+            Task { await self.retryCatchUp(session: session) }
         }
+    }
+
+    private func retryCatchUp(session: SessionSnapshot) async {
+        async let subscription = self.syncActiveSessionSubscription(
+            startingWith: session.key, requestingOpeningPage: false)
+        let history = await self.refreshRunStateAfterForeground()
+        if let error = history.error, !history.cancelled, self.isCurrentSession(session) {
+            self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
+        }
+        _ = await subscription
     }
 
     func dismissChatLoadFailure() {
