@@ -62,13 +62,20 @@ const runInDiscoveryContext = AsyncLocalStorage.snapshot();
 const SAFETY_REFRESH_MS = 30 * 60_000;
 const MAX_SOURCES = 128;
 const STALLED_AFTER_MS = 1_000;
-type Scan = { progress: Promise<void> };
+type Scan = {
+  progress: Promise<void>;
+  refreshEpoch: number;
+  generations?: Map<string, number>;
+};
 type Source = {
   selection: SkillsDiscoverySourceSelection;
   workspaceDir: string;
   environment: SkillsDiscoveryEnvironment;
   watch: boolean;
   dirty: boolean;
+  changeGeneration: number;
+  publishedGeneration: number;
+  publishedRefreshEpoch: number;
   scan?: Scan;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
@@ -87,12 +94,13 @@ type DiscoveryState = {
   pool?: ReturnType<typeof createOwnedWorkerTaskPool<SkillsDiscoveryInput, SkillsDiscoveryOutput>>;
   refreshTimer?: ReturnType<typeof setTimeout>;
   scan?: Scan;
+  refreshEpoch: number;
   closing?: Promise<void>;
 };
 
 const state = resolveGlobalSingleton<DiscoveryState>(
   SKILLS_DISCOVERY_KEY,
-  () => ({ sources: new Map(), plans: new Map(), catalog: new Map() }),
+  () => ({ sources: new Map(), plans: new Map(), catalog: new Map(), refreshEpoch: 0 }),
   () => closeSkillsWatchers(),
 );
 
@@ -150,6 +158,11 @@ export const {
   return pool();
 });
 
+function markSourceDirty(source: Source) {
+  source.dirty = true;
+  source.changeGeneration += 1;
+}
+
 function observeSource(source: Source) {
   if (
     !source.watch ||
@@ -178,7 +191,7 @@ function observeSource(source: Source) {
         observeOwnedDirectory(
           directory,
           () => {
-            source.dirty = true;
+            markSourceDirty(source);
             state.refreshTimer ??= runInDiscoveryContext(() =>
               setTimeout(() => {
                 state.refreshTimer = undefined;
@@ -215,6 +228,28 @@ async function settleSource({ key, source }: { key: string; source: Source }): P
   }
 }
 
+async function settlePublishedSource({
+  key,
+  source,
+}: {
+  key: string;
+  source: Source;
+}): Promise<WorkspaceSkillSources | undefined> {
+  const requiredGeneration = source.changeGeneration;
+  while (state.sources.get(key) === source) {
+    if (
+      source.sources &&
+      source.publishedGeneration >= requiredGeneration &&
+      source.publishedRefreshEpoch === state.refreshEpoch
+    ) {
+      return undefined;
+    }
+    const scan = source.scan ?? findWorkspaceScan(source) ?? state.scan ?? startScan();
+    await scan.progress;
+  }
+  return undefined;
+}
+
 function findWorkspaceScan({ workspaceDir }: Source): Scan | undefined {
   return [...state.sources.values()].find(
     (source) => source.workspaceDir === workspaceDir && source.scan,
@@ -230,7 +265,10 @@ function startScan(): Scan {
   let progress = trackProgress();
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let scanningWorkspace: string | undefined;
-  const scan: Scan = { progress: progress.promise };
+  const scan: Scan = {
+    progress: progress.promise,
+    refreshEpoch: state.refreshEpoch,
+  };
   const releasedRequests = new Int32Array(
     new SharedArrayBuffer(selected.length * Int32Array.BYTES_PER_ELEMENT),
   );
@@ -241,6 +279,10 @@ function startScan(): Scan {
         getSkillsResourceVersion(source.workspaceDir),
       ]),
     );
+    const scanGenerations = new Map(
+      selected.map(([key, source]) => [key, source.changeGeneration]),
+    );
+    scan.generations = scanGenerations;
     for (const [, source] of selected) {
       source.dirty = false;
       source.scan = scan;
@@ -278,7 +320,7 @@ function startScan(): Scan {
         if (state.sources.get(key) !== source || source.scan !== scan) {
           continue;
         }
-        source.dirty = true;
+        markSourceDirty(source);
         if (!state.closing && !source.unavailable) {
           source.unavailable = true;
           bumpSkillsSnapshotVersion({
@@ -299,16 +341,8 @@ function startScan(): Scan {
     );
     const currentObservations: Source[] = [];
     const recovered: Source[] = [];
-    for (const result of results) {
-      const source = state.sources.get(result.key);
-      if (
-        !source ||
-        source !== selected.find(([key]) => key === result.key)?.[1] ||
-        source.scan !== scan ||
-        source.dirty
-      ) {
-        continue;
-      }
+    const applyResult = (result: SkillsDiscoveryResult) => {
+      const source = state.sources.get(result.key)!;
       if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
         changed.add(source.workspaceDir);
       }
@@ -359,9 +393,34 @@ function startScan(): Scan {
         entry.skill = shareCatalogSkill(entry.skill);
       }
       source.sources = result.sources;
+      source.publishedGeneration = scanGenerations.get(result.key) ?? source.changeGeneration;
+      source.publishedRefreshEpoch = scan.refreshEpoch;
       source.fingerprint = result.fingerprint;
       source.watchDirectories = result.watchDirectories;
       observeSource(source);
+    };
+    for (const result of results) {
+      const source = state.sources.get(result.key);
+      if (
+        !source ||
+        source !== selected.find(([key]) => key === result.key)?.[1] ||
+        source.scan !== scan
+      ) {
+        continue;
+      }
+      if (source.dirty) {
+        // A newer edit landed while this scan ran, so this result is stale
+        // relative to that edit but still covers the generation readers are
+        // settling against. Publish it through the normal commit path
+        // (plan cache, watches, supporting-file digests) instead of leaving the prior catalog in
+        // place; dirty stays set so the follow-up scan still runs and
+        // replaces it. Results from a superseded refresh epoch are dropped.
+        if (scan.refreshEpoch === state.refreshEpoch) {
+          applyResult(result);
+        }
+        continue;
+      }
+      applyResult(result);
     }
     while (state.plans.size > MAX_SOURCES) {
       state.plans.delete(state.plans.keys().next().value!);
@@ -401,7 +460,7 @@ function startScan(): Scan {
       if (source.scan === scan && source.workspaceDir !== scanningWorkspace) {
         Atomics.store(releasedRequests, index, 1);
         source.scan = undefined;
-        source.dirty = true;
+        markSourceDirty(source);
       }
     }
     if (state.scan === scan) {
@@ -457,6 +516,9 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
       environment,
       watch: watch !== false,
       dirty: true,
+      changeGeneration: 0,
+      publishedGeneration: -1,
+      publishedRefreshEpoch: -1,
       observations: new Map(),
     };
     state.sources.set(key, source);
@@ -481,12 +543,21 @@ async function publishRegisteredSource(
   retried = false,
 ): Promise<WorkspaceSkillSources> {
   const { source } = registration;
-  if (source.dirty || !source.sources) {
-    await settleSource(registration).catch((error: unknown) => {
+  if (
+    source.dirty ||
+    !source.sources ||
+    source.publishedGeneration < source.changeGeneration ||
+    source.publishedRefreshEpoch !== state.refreshEpoch
+  ) {
+    const settled = await settlePublishedSource(registration).catch((error: unknown) => {
       if (source.retiredBy !== "refresh") {
         throw error;
       }
+      return undefined;
     });
+    if (settled) {
+      return settled;
+    }
   }
   if (!retried && source.retiredBy === "refresh") {
     return publishRegisteredSource(await registerSource(source.selection, source.watch), true);
@@ -520,7 +591,7 @@ export async function prepareSkillSourcePlan(
         source.selection.plan &&
         JSON.stringify(source.selection.plan.input) === key
       ) {
-        await settleSource({ key: sourceKey, source });
+        await settlePublishedSource({ key: sourceKey, source });
         break;
       }
     }
@@ -664,11 +735,12 @@ export async function refreshSkillsDiscovery(
     reason?: "manual" | "workshop" | "config-change";
   } = {},
 ): Promise<void> {
+  state.refreshEpoch += 1;
   if (params.reason === "config-change") {
     await resetSkillsDiscoverySources(false);
   }
   for (const source of state.sources.values()) {
-    source.dirty = true;
+    markSourceDirty(source);
   }
   if (params.config) {
     const { listAgentIds, resolveAgentWorkspaceDir } =

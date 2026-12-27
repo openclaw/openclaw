@@ -282,6 +282,176 @@ it("keeps a stalled workspace out of the next batch and rescans it once it settl
   expect(scannedWorkspaces().slice(3)).toEqual([[workspace]]);
 });
 
+it("serves the covering scan, not the prior catalog, when a newer edit drops the first result", async () => {
+  vi.useRealTimers();
+  let changeEvents = 0;
+  const open = directoryWatch.watchDirectory;
+  const admitted = Promise.withResolvers<void>();
+  vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener, recursive) =>
+    open(
+      dir,
+      (event, filename) => {
+        listener(event, filename);
+        if (event === "change" && filename === undefined) {
+          admitted.resolve();
+        } else if (event === "change") {
+          changeEvents++;
+        }
+      },
+      recursive,
+    ),
+  );
+  await write("Initial");
+  expect(await descriptions()).toEqual(["Initial"]);
+  // Staging edits before watch admission would let the filename-less
+  // admission callback satisfy the change-event waits below.
+  await withinTest(admitted.promise, AbortSignal.timeout(10_000));
+  // Drain the admission scan (its 50ms refresh timer) before installing
+  // gates, so the first gate captures the Requested scan, not admission's.
+  expect(await withinTest(descriptions(), AbortSignal.timeout(10_000))).toEqual(["Initial"]);
+  const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  let calls = 0;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const gate = gates[calls++];
+    if (!gate) {
+      return run.call(this, input, options);
+    }
+    const response = await run.call(this, input, options);
+    await gate.run();
+    return response;
+  });
+  const pending: Array<Promise<string[]>> = [];
+  try {
+    const beforeRequested = changeEvents;
+    await write("Requested");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeRequested), {
+      timeout: 10_000,
+    });
+    const first = descriptions();
+    pending.push(first);
+    await withinTest(gates[0].entered, AbortSignal.timeout(10_000));
+    const beforeLater = changeEvents;
+    await write("Later");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeLater), {
+      timeout: 10_000,
+    });
+    gates[0].release();
+    await withinTest(gates[1].entered, AbortSignal.timeout(10_000));
+    const second = descriptions();
+    pending.push(second);
+    const secondSettled = trackSettlement(second);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(secondSettled).not.toHaveBeenCalled();
+    let firstResult: string[] | undefined;
+    try {
+      firstResult = await withinTest(first, AbortSignal.timeout(10_000));
+    } catch {
+      // Release the follow-up gate so the bounded read can settle and the
+      // finally cleanup runs instead of hanging on the gated scan.
+      gates[1].release();
+      firstResult = await first;
+    }
+    expect(firstResult).toEqual(["Requested"]);
+    gates[1].release();
+    expect(await withinTest(second, AbortSignal.timeout(10_000))).toEqual(["Later"]);
+  } finally {
+    for (const gate of gates) {
+      gate.release();
+    }
+    await Promise.allSettled(pending);
+  }
+});
+
+it("invalidates retained supporting files when a covering scan observes the edit", async () => {
+  vi.useRealTimers();
+  let changeEvents = 0;
+  const open = directoryWatch.watchDirectory;
+  const admitted = Promise.withResolvers<void>();
+  vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((dir, listener, recursive) =>
+    open(
+      dir,
+      (event, filename) => {
+        listener(event, filename);
+        if (event === "change" && filename === undefined) {
+          admitted.resolve();
+        } else if (event === "change") {
+          changeEvents++;
+        }
+      },
+      recursive,
+    ),
+  );
+  const helper = path.join(workspace, "skills", "guide", "helper.txt");
+  await write("Stable");
+  await fs.writeFile(helper, "before");
+  expect(await descriptions()).toEqual(["Stable"]);
+  await withinTest(admitted.promise, AbortSignal.timeout(10_000));
+  // Drain the admission scan before installing gates (see covering-scan case).
+  expect(await withinTest(descriptions(), AbortSignal.timeout(10_000))).toEqual(["Stable"]);
+  const resourcesBefore = getSkillsResourceVersion(workspace);
+  const gates = [pauseAfter(() => Promise.resolve()), pauseAfter(() => Promise.resolve())];
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  let calls = 0;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const gate = gates[calls++];
+    if (!gate) {
+      return run.call(this, input, options);
+    }
+    const response = await run.call(this, input, options);
+    await gate.run();
+    return response;
+  });
+  const pending: Array<Promise<string[]>> = [];
+  try {
+    const beforeHelper = changeEvents;
+    await fs.writeFile(helper, "after");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeHelper), {
+      timeout: 10_000,
+    });
+    const first = descriptions();
+    pending.push(first);
+    await withinTest(gates[0].entered, AbortSignal.timeout(10_000));
+    const beforeLater = changeEvents;
+    await write("Later");
+    await vi.waitFor(() => expect(changeEvents).toBeGreaterThan(beforeLater), {
+      timeout: 10_000,
+    });
+    gates[0].release();
+    await withinTest(gates[1].entered, AbortSignal.timeout(10_000));
+    // The covering scan observed the helper edit while its follow-up scan
+    // is still gated: retained copies must already be invalidated.
+    let firstResult: string[] | undefined;
+    try {
+      firstResult = await withinTest(first, AbortSignal.timeout(10_000));
+    } catch {
+      gates[1].release();
+      firstResult = await first;
+    }
+    expect(firstResult).toEqual(["Stable"]);
+    expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resourcesBefore);
+    const second = descriptions();
+    pending.push(second);
+    gates[1].release();
+    expect(await withinTest(second, AbortSignal.timeout(10_000))).toEqual(["Later"]);
+  } finally {
+    for (const gate of gates) {
+      gate.release();
+    }
+    await Promise.allSettled(pending);
+  }
+});
+
 it("skips released workspaces when a stalled batch resumes", async () => {
   await write("Slow instructions");
   const other = temporary.make("skills-resumed-batch-");
