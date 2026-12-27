@@ -1,33 +1,8 @@
-import { isSystemEventStoreCurrent } from "../../../infra/system-event-ownership.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../../routing/session-key.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-
-export type SubagentOwnerSession = { key: string; agentId?: string };
-
-type OwnedRun = Pick<
-  SubagentRunRecord,
-  "controllerSessionKey" | "requesterSessionKey" | "requesterAgentId"
-> &
-  Partial<Pick<SubagentRunRecord, "controllerStorePath" | "requesterStorePath">>;
-
-export function isOwnedBySession(entry: OwnedRun, session: SubagentOwnerSession): boolean {
-  const controller = resolveControllerSessionKey(entry);
-  if (controller !== session.key) {
-    return false;
-  }
-  const owner = parseAgentSessionKey(controller)?.agentId ?? entry.requesterAgentId;
-  const ownerAgentId = owner ? normalizeAgentId(owner) : undefined;
-  if (session.agentId && ownerAgentId !== session.agentId) {
-    return false;
-  }
-  const storePath = entry.controllerSessionKey?.trim()
-    ? entry.controllerStorePath
-    : entry.requesterStorePath;
-  return storePath === undefined || isSystemEventStoreCurrent(controller, storePath, ownerAgentId);
-}
 
 export type AdmittedSubagentOwner = {
   key: string;
@@ -36,29 +11,39 @@ export type AdmittedSubagentOwner = {
   storePaths: readonly string[];
 };
 
-function inAdmittedStore(entry: OwnedRun, storePaths: readonly string[]): boolean {
+type OwnedRun = Pick<
+  SubagentRunRecord,
+  "controllerSessionKey" | "requesterSessionKey" | "requesterAgentId"
+> &
+  Partial<
+    Pick<
+      SubagentRunRecord,
+      "controllerStorePath" | "requesterStorePath" | "completionRequesterSessionId"
+    >
+  >;
+
+export function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner): boolean {
+  const controller = resolveControllerSessionKey(entry);
+  if (controller !== owner.key) {
+    return false;
+  }
+  const agent = parseAgentSessionKey(controller)?.agentId ?? entry.requesterAgentId;
   const storePath = entry.controllerSessionKey?.trim()
     ? entry.controllerStorePath
     : entry.requesterStorePath;
-  return storePath === undefined || storePaths.includes(storePath);
+  return (
+    (!owner.agentId || (agent !== undefined && normalizeAgentId(agent) === owner.agentId)) &&
+    (storePath === undefined || owner.storePaths.includes(storePath)) &&
+    (entry.completionRequesterSessionId === undefined ||
+      owner.sessionId === undefined ||
+      entry.completionRequesterSessionId === owner.sessionId)
+  );
 }
 
 export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
   const runs = new Set<SubagentRunRecord>();
   const parentsByKey = new Map<string, SubagentRunRecord[]>();
-  const ownsRoot = (entry: SubagentRunRecord) => {
-    if (resolveControllerSessionKey(entry) !== owner.key) {
-      return false;
-    }
-    const agent = parseAgentSessionKey(owner.key)?.agentId ?? entry.requesterAgentId;
-    return (
-      (!owner.agentId || (agent !== undefined && normalizeAgentId(agent) === owner.agentId)) &&
-      inAdmittedStore(entry, owner.storePaths) &&
-      (entry.completionRequesterSessionId === undefined ||
-        owner.sessionId === undefined ||
-        entry.completionRequesterSessionId === owner.sessionId)
-    );
-  };
+  const ownsRoot = (entry: SubagentRunRecord) => isOwnedByAdmittedSession(entry, owner);
   const spawnedBy = (entry: SubagentRunRecord, parent: SubagentRunRecord) =>
     (!entry.requesterTurnRunId ||
       !subagentRuns.has(entry.requesterTurnRunId) ||

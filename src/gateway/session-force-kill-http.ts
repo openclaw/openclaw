@@ -14,7 +14,11 @@ import {
 } from "./http-utils.js";
 import { ADMIN_SCOPE, authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { forceKillSession } from "./session-force-kill.js";
+import {
+  forceKillSession,
+  SessionForceKillReadError,
+  type SessionForceKillReceipt,
+} from "./session-force-kill.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 
 export async function handleSessionForceKillHttpRequest(
@@ -82,11 +86,20 @@ export async function handleSessionForceKillHttpRequest(
     });
     return true;
   }
-  const { receipt: result } = await forceKillSession({
-    context,
-    sessionKey,
-    agentId: requestedAgent.agentId,
-  });
+  let result: SessionForceKillReceipt;
+  try {
+    ({ receipt: result } = await forceKillSession({
+      context,
+      sessionKey,
+      agentId: requestedAgent.agentId,
+    }));
+  } catch (error) {
+    if (error instanceof SessionForceKillReadError) {
+      sendJson(res, 503, { ok: false, error: { type: "unavailable", message: error.message } });
+      return true;
+    }
+    throw error;
+  }
   if (!result.found) {
     sendJson(res, 404, {
       ok: false,

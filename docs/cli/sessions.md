@@ -468,7 +468,8 @@ Subagents it couldn't reach directly are counted in `subagentsPending` and left 
 background cleanup. If the session stays stuck, restart the Gateway.
 
 Force-kill reads the session's store entry first and then targets the same turns,
-queued messages and commands that Stop would. It doesn't cover everything Stop does. Use
+queued messages and commands that Stop would, bound to that session's store and ID.
+If the entry can't be read, it stops nothing and says so. It doesn't cover everything Stop does. Use
 Stop, or restart the Gateway, for:
 
 - subagents run by an external harness such as Codex. Force-kill asks them to stop only
@@ -500,6 +501,7 @@ Both return:
   "turnsSignalled": 1,
   "turnsFinishing": 0,
   "turnsReleasing": 0,
+  "runsStopped": 1,
   "queuedCancelled": 0,
   "resultsPending": 181,
   "failures": []

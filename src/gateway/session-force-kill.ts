@@ -40,10 +40,21 @@ export type SessionForceKillReceipt =
       turnsSignalled: number;
       turnsFinishing: number;
       turnsReleasing: number;
+      runsStopped: number;
       queuedCancelled: number;
       resultsPending: number;
       failures: string[];
     };
+
+export class SessionForceKillReadError extends Error {
+  constructor(sessionKey: string, cause: unknown) {
+    super(
+      `Couldn't read session ${sessionKey}, so nothing was stopped: ${formatErrorMessage(cause)}. Try again, or restart the Gateway.`,
+      { cause },
+    );
+    this.name = "SessionForceKillReadError";
+  }
+}
 
 export type SessionForceKillResult = {
   receipt: SessionForceKillReceipt;
@@ -73,12 +84,12 @@ export function forceKillAdmittedSession(params: {
   snapshot: ChatAbortSessionSnapshot;
 }): SessionForceKillResult {
   const { context, snapshot } = params;
-  if (!snapshot.ok || !snapshot.value.entry) {
+  if (!snapshot.ok) {
+    throw new SessionForceKillReadError(params.sessionKey, snapshot.error);
+  }
+  if (!snapshot.value.entry) {
     return {
-      receipt: {
-        found: false,
-        sessionKey: snapshot.ok ? snapshot.value.canonicalKey : params.sessionKey,
-      },
+      receipt: { found: false, sessionKey: snapshot.value.canonicalKey },
       cleanup: Promise.resolve(),
     };
   }
@@ -94,12 +105,13 @@ export function forceKillAdmittedSession(params: {
     agentId,
     incarnation: sessionId,
   });
-  const tree = collectSessionSubagentTree({
+  const owner = {
     key: sessionKey,
     agentId,
     sessionId,
     storePaths: [session.storePath, ...(physicalStorePath ? [physicalStorePath] : [])],
-  });
+  };
+  const tree = collectSessionSubagentTree(owner);
   const before = captureSessionControllerStop({ targets: [target] });
   const rootOperations = operationsOf(before);
   const plan = prepareChatSessionAbort(
@@ -109,6 +121,7 @@ export function forceKillAdmittedSession(params: {
       sessionKey,
       agentId,
       sessionId,
+      requiredSessionId: sessionId,
       session: snapshot,
       controllerTargets: [target],
       stopReason: "force-kill",
@@ -125,7 +138,7 @@ export function forceKillAdmittedSession(params: {
   const failures: string[] = [];
   const mark = markSubagentsStopping(tree.roots, {
     includeInteractive: "root",
-    rootSession: { key: sessionKey, agentId },
+    rootSession: owner,
   });
   mark.accept();
   const held = holdWaitingSubagentResults({
@@ -141,6 +154,7 @@ export function forceKillAdmittedSession(params: {
   const signalledBefore = new Set(
     rootOperations.filter((operation) => operation.abortSignal.aborted),
   );
+  const queuedBefore = new Set(before.queuedInputs.filter((input) => input.abortSignal.aborted));
   try {
     const result = plan.abort();
     if (result.unauthorized || result.error) {
@@ -155,7 +169,9 @@ export function forceKillAdmittedSession(params: {
   const turnsFinishing = rootOperations.filter(
     (operation) => !operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
   ).length;
-  const queuedCancelled = before.queuedInputs.filter((input) => input.abortSignal.aborted).length;
+  const queuedCancelled = before.queuedInputs.filter(
+    (input) => input.abortSignal.aborted && !queuedBefore.has(input),
+  ).length;
 
   let subagentsSignalled = 0;
   for (const entry of tree.live) {
@@ -219,6 +235,7 @@ export function forceKillAdmittedSession(params: {
       turnsSignalled,
       turnsFinishing,
       turnsReleasing,
+      runsStopped: plan.result.runIds.length,
       queuedCancelled,
       resultsPending,
       failures,

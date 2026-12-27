@@ -8,7 +8,7 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { forceKillAdmittedSession } from "./session-force-kill.js";
+import { forceKillAdmittedSession, SessionForceKillReadError } from "./session-force-kill.js";
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
@@ -94,4 +94,37 @@ it("stops only the admitted store's turn when the key is active in two stores", 
   expect(receipt).toMatchObject({ found: true, turnsSignalled: 1 });
   expect(admitted.operation.abortSignal.aborted).toBe(true);
   expect(other.operation.abortSignal.aborted).toBe(false);
+});
+
+it("cancels only the admitted session's commands", async () => {
+  const session = stuckSession("force-kill-command-owner");
+  const command = (sessionId: string, runId: string) => {
+    const identity = { sessionKey: session.sessionKey, sessionId, agentId: "main", runId };
+    const owner = createExecRequestOwner(identity);
+    const release = createDeferredCore();
+    const turn = withExecRequestTurn({ identity, owners: [owner] }, () => release.promise);
+    onTestFinished(async () => {
+      release.resolve();
+      await turn;
+    });
+    return owner;
+  };
+  const admitted = command(session.sessionId, "admitted-run");
+  const replaced = command("replaced-session", "replaced-run");
+
+  const { cleanup } = forceKill(session);
+  await cleanup;
+
+  expect(admitted.signal.aborted).toBe(true);
+  expect(replaced.signal.aborted).toBe(false);
+});
+
+it("reports a failed session read instead of a session that isn't running", () => {
+  expect(() =>
+    forceKillAdmittedSession({
+      context: forceKillTestContext(),
+      sessionKey: "agent:main:force-kill-unreadable",
+      snapshot: { ok: false, error: new Error("worker busy") },
+    }),
+  ).toThrow(SessionForceKillReadError);
 });
