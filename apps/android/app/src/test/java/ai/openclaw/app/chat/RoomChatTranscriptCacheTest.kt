@@ -12,6 +12,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -181,7 +183,7 @@ class RoomChatTranscriptCacheTest {
       val controller =
         createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 1) }) { method, _ ->
           when (method) {
-            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"read","arguments":{}}],"__openclaw":{"id":"entry-2"}}]}"""
+            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"tool_call","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}}]}"""
             "sessions.list" -> error("list unavailable")
             else -> emptyChatGatewayResponse(method)
           }
@@ -190,7 +192,7 @@ class RoomChatTranscriptCacheTest {
       advanceUntilIdle()
       assertEquals(2, controller.messages.value.size)
       assertEquals(
-        "read",
+        "web_search",
         controller.messages.value
           .last()
           .content
@@ -223,13 +225,44 @@ class RoomChatTranscriptCacheTest {
       )
       assertEquals(2, offline.messages.value.size)
       assertEquals(
-        "read",
+        "web_search",
         offline.messages.value
           .last()
           .content
           .single()
           .toolActivity
           ?.name,
+      )
+      assertEquals(
+        null,
+        offline.messages.value
+          .last()
+          .entryId,
+      )
+      assertEquals(
+        "read-1",
+        offline.messages.value
+          .last()
+          .content
+          .single()
+          .toolActivity
+          ?.toolCallId,
+      )
+      assertEquals(
+        JsonObject(mapOf("query" to JsonPrimitive("Android build notes"))),
+        offline.messages.value
+          .last()
+          .content
+          .single()
+          .toolActivity
+          ?.arguments,
+      )
+      assertTrue(offline.messages.value.all { it.activity == null })
+      assertTrue(
+        offline.messages.value
+          .flatMap { it.content }
+          .mapNotNull { it.toolActivity }
+          .all { it.activity == null && !it.activityPrepared },
       )
     }
 

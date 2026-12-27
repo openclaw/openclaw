@@ -240,6 +240,7 @@ data class ChatAgentActivity(
   val hideFromChannelProgress: Boolean = false,
   val suppressChannelProgress: Boolean = false,
   val summary: String? = null,
+  val unpairedCall: Boolean = false,
 ) {
   val isVisible: Boolean get() = !hideFromChannelProgress && !suppressChannelProgress
 }

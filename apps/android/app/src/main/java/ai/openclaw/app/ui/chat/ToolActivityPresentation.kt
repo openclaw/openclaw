@@ -23,7 +23,7 @@ private fun normalizedToolName(tool: ChatToolActivity): String =
   tool.activity
     ?.name
     ?.let(::normalizedToolName)
-    ?.takeUnless { it.isEmpty() || it in dispatcherNames }
+    ?.takeUnless { it.isEmpty() || it == "tool" || it in dispatcherNames }
     ?: normalizedToolName(tool.name)
 
 internal fun summaryToolKind(tool: ChatToolActivity): CompletedToolKind {
@@ -81,7 +81,7 @@ internal fun completedToolGroupSummary(
       val tool = entry.activity
       when (summaryToolKind(tool)) {
         CompletedToolKind.Other, CompletedToolKind.Progress -> false
-        else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
+        else -> tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.isError
       }
     }
   val groups =

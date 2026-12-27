@@ -66,7 +66,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -102,7 +101,7 @@ class ChatCompletedWorkLayoutTest {
   private var restoreAnimatorScale: (() -> Unit)? = null
   private val chatVisible = mutableStateOf(true)
 
-  @Volatile private var historyResponse = HISTORY
+  @Volatile private var historyResponse: String? = HISTORY
 
   // Dispose Compose consumers before joining runtime cleanup, even on the negative baseline.
   @get:Rule
@@ -148,6 +147,7 @@ class ChatCompletedWorkLayoutTest {
       ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").clientStateDatabase()
     }
     controller = ReflectionHelpers.getField(runtime, "chat")
+    ReflectionHelpers.setField(controller, "transcriptCache", ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache())
     val requestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
     @Suppress("UNCHECKED_CAST")
@@ -159,7 +159,7 @@ class ChatCompletedWorkLayoutTest {
             .parseToJsonElement(checkNotNull(params))
             .jsonObject["sessionKey"]
             ?.jsonPrimitive
-            ?.content == SESSION -> historyResponse
+            ?.content == SESSION -> checkNotNull(historyResponse) { "History offline" }
 
         method == "chat.history" &&
           Json
@@ -282,42 +282,63 @@ class ChatCompletedWorkLayoutTest {
 
   @Test
   fun liveCommandKeepsPermanentApprovalBehindDetailsInTheRequestingChat() {
-    showToolResults(emptyList())
     val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
-    val approval =
-      GatewayExecApprovalSummary(
-        id = "approval",
-        sessionKey = SESSION,
-        commandText = verbatimText("uptime"),
-        allowedDecisions = listOf("allow-once", "allow-always", "deny"),
-        createdAtMs = System.currentTimeMillis(),
-        expiresAtMs = System.currentTimeMillis() + 60_000,
-      )
-    composeRule.runOnIdle {
-      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"cmd","args":{"command":"uptime"}}}""")
-      inbox.value = GatewayExecApprovalInboxState(listOf(approval))
+    for (name in listOf("exec", "tool_call")) {
+      if (name != "exec") {
+        composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(emptyList()) }
+        for (session in listOf(OTHER_SESSION, SESSION)) {
+          composeRule.runOnIdle { model.switchChatSession(session, "main") }
+          composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == session && !model.chatHistoryLoading.value && model.chatToolActivities.value.isEmpty() } }
+        }
+      }
+      showToolResults(emptyList())
+      val arguments = if (name == "exec") """{"command":"uptime"}""" else """{"id":"exec","args":{"command":"uptime"}}"""
+      val approval =
+        GatewayExecApprovalSummary(
+          id = "approval",
+          sessionKey = SESSION,
+          commandText = verbatimText("uptime"),
+          allowedDecisions = listOf("allow-once", "allow-always", "deny"),
+          createdAtMs = System.currentTimeMillis(),
+          expiresAtMs = System.currentTimeMillis() + 60_000,
+        )
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"$name","toolCallId":"cmd","args":$arguments}}""")
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:cmd","toolCallId":"cmd","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running","meta":"uptime","commandBearing":true}}""")
+        inbox.value = GatewayExecApprovalInboxState(listOf(approval))
+      }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
+      composeRule.runOnIdle {
+        val pending = model.chatPendingToolCalls.value.single()
+        assertEquals(name, pending.name)
+        assertEquals(Json.parseToJsonElement(arguments).jsonObject, pending.args)
+        assertEquals("exec", pending.activity?.name)
+        assertEquals("running", pending.activity?.status)
+      }
+      capture("approval-$name-paused")
+      assertions.checkSucceeds { composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Commands")) }
+      val once = composeRule.onNodeWithText(nativeString("Allow once"))
+      val always = composeRule.onNodeWithText(nativeString("Always allow"))
+      once.assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
+      composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
+      always.assertDoesNotExist()
+      assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist() }
+      composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
+      always.assertIsDisplayed()
+      composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
+
+      composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
+      composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+      always.assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
+
+      composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
+      composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+      once.assertDoesNotExist()
+      composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
+      composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Running commands"))
     }
-    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
-    val once = composeRule.onNodeWithText(nativeString("Allow once"))
-    val always = composeRule.onNodeWithText(nativeString("Always allow"))
-    once.assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
-    always.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
-    always.assertIsDisplayed()
-    composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
-
-    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
-    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
-    always.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
-
-    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
-    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
-    once.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
   }
 
   @Test
@@ -585,12 +606,17 @@ class ChatCompletedWorkLayoutTest {
       }
       val liveMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
       assertTrue(liveMessages.any { it.activity != null })
-      var cachedMessages = emptyList<ChatMessage>()
       drainWithMainLooper {
-        val cache = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache()
-        cache.saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, liveMessages)
-        cachedMessages = cache.loadTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION)
+        ReflectionHelpers
+          .getField<AndroidClientDatabases>(runtime, "clientDatabases")
+          .transcriptCache()
+          .saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, liveMessages)
       }
+      reloadCachedHistory()
+      val cachedMessages = composeRule.runOnIdle { model.chatMessages.value.toList() }
+      assertEquals(liveMessages.map { it.role to it.timestampMs }, cachedMessages.map { it.role to it.timestampMs })
+      assertEquals(liveMessages.flatMap { it.content }.mapNotNull { it.toolActivity?.toolCallId }, cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity?.toolCallId })
+      assertTrue(cachedMessages.all { it.entryId == null })
       val cachedTools = cachedMessages.flatMap { it.content }.mapNotNull { it.toolActivity }
       assertTrue(cachedMessages.isNotEmpty() && cachedMessages.all { it.activity == null })
       assertTrue(cachedTools.isNotEmpty() && cachedTools.all { it.activity == null && !it.activityPrepared })
@@ -602,36 +628,6 @@ class ChatCompletedWorkLayoutTest {
           else -> rawArguments
         }
       assertTrue(cachedTools.any { it.name == toolName && it.arguments == retainedArguments })
-      val restoredRows =
-        cachedMessages.flatMap { message ->
-          message.content.mapNotNull { it.toolActivity }.mapIndexed { index, tool ->
-            val entryId = "cached-$kind-${message.id}-$index"
-            val toolCallId = checkNotNull(tool.toolCallId)
-            if (message.role == "assistant") {
-              buildJsonObject {
-                put("role", "assistant")
-                put(
-                  "content",
-                  buildJsonArray {
-                    add(
-                      buildJsonObject {
-                        put("type", "toolCall")
-                        put("id", toolCallId)
-                        put("name", tool.name)
-                        tool.arguments?.let { put("arguments", it) }
-                      },
-                    )
-                  },
-                )
-                put("timestamp", checkNotNull(message.timestampMs))
-                put("__openclaw", buildJsonObject { put("id", entryId) })
-              }
-            } else {
-              toolResult(entryId, tool.name, tool.result.orEmpty(), tool.isError, toolCallId = toolCallId)
-            }
-          }
-        }
-      showToolResults(restoredRows)
       capture("cached-$kind-collapsed")
       val cachedGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
       cachedGroup.assertIsDisplayed()
@@ -798,56 +794,13 @@ class ChatCompletedWorkLayoutTest {
       """[{"messageId":"delta-search-0-result","items":[{"itemId":"tool:delta-search-0","toolCallId":"delta-search-0","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"completed","commandBearing":false}]}]""",
       """[{"messageId":"delta-search-1-result","items":[{"itemId":"tool:delta-search-1","toolCallId":"delta-search-1","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","summary":"Outcome unknown","commandBearing":false}]}]""",
       """[{"messageId":"delta-search-2-result","items":[{"itemId":"tool:delta-search-2","toolCallId":"delta-search-2","name":"tool_call","kind":"tool","phase":"end","title":"Tool Call","status":"failed","commandBearing":false}]}]""",
+      """[{"messageId":"delta-search-3-result","items":[{"itemId":"tool:delta-search-3","toolCallId":"delta-search-3","name":"Tool","kind":"tool","phase":"end","title":"Tool","status":"completed","commandBearing":false}]}]""",
     ).withIndex()) {
       val id = "delta-search-$index"
       val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"tool_call","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"timestamp":1783555002000,"__openclaw":{"id":"$id-start"}}""").jsonObject
       showToolResults(listOf(call), cursor = "$id-before")
       val earlier = composeRule.runOnIdle { model.chatMessages.value.single() }
-      var restored = emptyList<ChatMessage>()
-      drainWithMainLooper {
-        val cache = ReflectionHelpers.getField<AndroidClientDatabases>(runtime, "clientDatabases").transcriptCache()
-        cache.saveTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION, listOf(earlier))
-        restored = cache.loadTranscript(AndroidScreenshotFixture.gatewayId, "main", SESSION)
-      }
-      assertEquals(
-        "web_search",
-        restored
-          .single()
-          .content
-          .single()
-          .toolActivity
-          ?.name,
-      )
-      assertEquals(
-        earlier.content
-          .single()
-          .toolActivity
-          ?.arguments,
-        restored
-          .single()
-          .content
-          .single()
-          .toolActivity
-          ?.arguments,
-      )
-      assertNull(restored.single().activity)
-      val cached =
-        checkNotNull(
-          restored
-            .single()
-            .content
-            .single()
-            .toolActivity,
-        )
-      val cachedCall =
-        buildJsonObject {
-          put("type", "toolCall")
-          put("id", id)
-          put("name", cached.name)
-          cached.arguments?.let { put("arguments", it) }
-        }
-      showToolResults(listOf(JsonObject(call + ("content" to JsonArray(listOf(cachedCall))))), cursor = "$id-before")
-      val result = JsonObject(toolResult("$id-result", "tool_call", "Search result retained.", index == 2, toolCallId = id).filterKeys { index != 1 || it != "isError" })
+      val result = JsonObject(toolResult("$id-result", "tool_call", "Search result retained.", index == 2, toolCallId = id).filterKeys { (index != 1 || it != "isError") && (index != 3 || it != "toolName") })
       historyResponse = """{"kind":"delta","messages":[{"sessionKey":"$SESSION","agentId":"main","message":$result}],"deltaCursor":"$id-after","sessionInfo":{"sessionId":"completed-work-proof"},"activity":$activity}"""
       composeRule.runOnIdle { model.refreshChat() }
       composeRule.waitUntil {
@@ -870,7 +823,7 @@ class ChatCompletedWorkLayoutTest {
             ?.name,
         )
         assertEquals(
-          "tool_call",
+          if (index == 3) "Tool" else "tool_call",
           model.chatMessages.value
             .last()
             .activity
@@ -880,7 +833,7 @@ class ChatCompletedWorkLayoutTest {
       }
       capture("result-only-delta-$index-collapsed")
       val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")))
-      assertions.checkSucceeds { group.assert(hasText(listOf("Searched", "Outcome unknown", "Tool Call (failed)")[index])) }
+      assertions.checkSucceeds { group.assert(hasText(listOf("Searched", "Outcome unknown", "Tool Call (failed)", "Searched")[index])) }
       group.performClick()
       val output = composeRule.onNode(hasClickAction() and hasText("Web Search", substring = true))
       output.performClick()
@@ -1150,6 +1103,19 @@ class ChatCompletedWorkLayoutTest {
         .parseToJsonElement(
           """{"role":"assistant","content":[{"type":"toolCall","id":"history-exec","name":"exec","arguments":{"command":"printf history-ready"}}],"timestamp":1783555002000,"__openclaw":{"id":"history-start","runId":"history-run"}}""",
         ).jsonObject
+    showToolResults(listOf(historyCall), activity = Json.parseToJsonElement("""[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","meta":"print text, `printf history-ready`","commandBearing":true,"unpairedCall":true}]}]""").jsonArray)
+    capture("history-provisional")
+    assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText("Commands")) }
+    val terminalUnknown = Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"history-exec","toolName":"exec","content":"history-ready","isError":false,"details":{"status":"completed","exitCode":143,"persistedDetailsTruncated":true,"originalDetailKeys":["exitReason"]},"timestamp":1783555002500,"__openclaw":{"id":"history-unknown","runId":"history-run"}}""").jsonObject
+    showToolResults(listOf(historyCall, terminalUnknown), activity = Json.parseToJsonElement("""[{"messageId":"history-start","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown","meta":"print text, `printf history-ready`","commandBearing":true}]},{"messageId":"history-unknown","items":[{"itemId":"tool:history-exec","toolCallId":"history-exec","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown","meta":"print text, `printf history-ready`","commandBearing":true}]}]""").jsonArray)
+    val unknownGroup = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    unknownGroup.assert(hasText("Outcome unknown"))
+    capture("history-terminal-unknown")
+    unknownGroup.performClick()
+    composeRule.onNode(hasText("printf history-ready") and hasClickAction()).performClick()
+    composeRule.onNodeWithText("history-ready").assertIsDisplayed()
+    composeRule.onNode(hasText("printf history-ready") and hasClickAction()).performClick()
+    unknownGroup.performClick()
     val historyActivity =
       Json
         .parseToJsonElement(
@@ -1406,6 +1372,31 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(listOf(prefixedClear, toolResult("prefixed-clear-result", "mcp__openclaw__progress_card", "Progress card cleared", false, toolCallId = "prefixed-clear")))
     capture("prefixed-progress-clear")
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+  }
+
+  private fun reloadCachedHistory() {
+    val expectedCalls =
+      composeRule.runOnIdle {
+        model.chatMessages.value
+          .flatMap { it.content }
+          .mapNotNull { it.toolActivity?.toolCallId }
+      }
+    val response = historyResponse
+    historyResponse = null
+    try {
+      composeRule.runOnIdle { model.switchChatSession(OTHER_SESSION, "main") }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessionKey.value == OTHER_SESSION && !model.chatHistoryLoading.value } }
+      composeRule.runOnIdle { model.switchChatSession(SESSION, "main") }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatSessionKey.value == SESSION && controller.messagesFromCache.value && !model.chatHistoryLoading.value && model.chatMessages.value
+            .flatMap { it.content }
+            .mapNotNull { it.toolActivity?.toolCallId } == expectedCalls
+        }
+      }
+    } finally {
+      historyResponse = response
+    }
   }
 
   private fun showToolResults(

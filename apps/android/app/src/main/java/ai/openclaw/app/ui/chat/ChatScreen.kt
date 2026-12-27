@@ -2871,7 +2871,7 @@ private fun ToolActivityDisclosure(
   sessionKey: String,
   waitingForApproval: Boolean,
 ) {
-  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  fun ChatPendingToolCall.isRunning(tool: ChatToolActivity) = !isComplete && !(waitingForApproval && summaryToolKind(tool) == CompletedToolKind.Command)
   val tools = item.tools.map { it.activity }
   val summaryTools =
     item.tools
@@ -2886,7 +2886,7 @@ private fun ToolActivityDisclosure(
       }
   val summary =
     completedToolGroupSummary(summaryTools) { tool ->
-      tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning() != false
+      tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning(tool.activity) != false
     }
   if (
     summary.isEmpty() &&
@@ -2907,7 +2907,7 @@ private fun ToolActivityDisclosure(
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
 
-  val running = item.liveTools.values.any { it.isRunning() }
+  val running = item.tools.any { item.liveTools[it.identity]?.isRunning(it.activity) == true }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
@@ -2996,7 +2996,7 @@ private fun ToolActivityDisclosure(
             val live = item.liveTools[toolKey]
             ToolActivityItem(
               tool = tool,
-              running = live?.isRunning() == true,
+              running = live?.isRunning(tool) == true,
               liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
