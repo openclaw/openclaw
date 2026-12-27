@@ -15,21 +15,22 @@ abstract class GenerateWearI18n : Exec() {
 val generateWearI18n =
   tasks.register<GenerateWearI18n>("generateWearI18n") {
     val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
-    inputs.files(
-      fileTree(repositoryRoot) {
-        include(
-          "scripts/android-app-i18n.ts",
-          "scripts/native-i18n-inventory.ts",
-          "scripts/native-i18n-locales.ts",
-          "scripts/lib/canonical-json.mjs",
-          "scripts/lib/direct-run.mjs",
-          "packages/normalization-core/src/expect.ts",
-          "apps/.i18n/native-source.json",
-          "apps/.i18n/native/*.json",
-          "apps/android/wear/src/main/res/values*/strings.xml",
-        )
-      },
-    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs
+      .files(
+        fileTree(repositoryRoot) {
+          include(
+            "scripts/android-app-i18n.ts",
+            "scripts/native-i18n-inventory.ts",
+            "scripts/native-i18n-locales.ts",
+            "scripts/lib/canonical-json.mjs",
+            "scripts/lib/direct-run.mjs",
+            "packages/normalization-core/src/expect.ts",
+            "apps/.i18n/native-source.json",
+            "apps/.i18n/native/*.json",
+            "apps/android/wear/src/main/res/values*/strings.xml",
+          )
+        },
+      ).withPathSensitivity(PathSensitivity.RELATIVE)
     resourceDirectory.set(layout.projectDirectory.dir("build/generated/native-i18n/res"))
     workingDir(repositoryRoot)
     commandLine("node", "scripts/android-app-i18n.ts", "generate-wear")
