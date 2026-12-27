@@ -80,7 +80,7 @@ export function recordingDecision(input: {
     defaultModel: primary,
     catalog: facts?.projector.snapshot.entries ?? result.models,
   });
-  const { waiting, operatorModelPolicy: role } = input;
+  const { waiting, operatorModelPolicy: role, nativeAuth } = input;
   if (role && waiting?.length) {
     const wildcards = policy.captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
     const keys = [...(visibility.allowAny ? [] : visibility.allowedKeys), ...wildcards];
@@ -142,14 +142,15 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
-  const select = (ref: typeof requested) => {
+  const select = (ref: typeof requested, account = facts?.projector) => {
     const direct = findSelectedCatalogEntry({ catalog: catalog.models, ...ref });
-    const bindings = facts?.projector.cliRuntimeBindings;
-    const cli = direct ? undefined : bindings?.find((item) => item.runtime === ref.provider);
+    const cli = !direct && account?.cliRuntimeBindings.find((b) => b.runtime === ref.provider);
     const row = cli ? findModelInCatalog(catalog.models, cli.provider, ref.model) : direct;
-    const runtime = cli?.runtime ?? runtimeFor(ref.provider, ref.model) ?? "auto";
-    const offered = input.nativeAuth ? undefined : row;
-    if (!row || isDefaultAgentRuntimeId(runtime) || offered?.agentRuntime?.id === runtime) {
+    const runtime = cli ? cli.runtime : (runtimeFor(ref.provider, ref.model) ?? "auto");
+    const named = account !== facts?.projector;
+    const offered = named || nativeAuth ? undefined : row;
+    const auto = isDefaultAgentRuntimeId(runtime);
+    if (!row || (!named && auto) || offered?.agentRuntime?.id === runtime) {
       return offered;
     }
     const match = offered?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
@@ -157,8 +158,9 @@ export function recordingDecision(input: {
       const { id, provider, name, alias, tags, providerName, providerIcon } = row;
       return { id, provider, name, alias, tags, providerName, providerIcon, ...match };
     }
-    const choice = session && !cli ? facts?.project(row, runtime, input.nativeAuth) : undefined;
-    return choice && input.present(choice);
+    const id = auto ? (row.agentRuntime?.id ?? "openclaw") : runtime;
+    const choice = (named || (session && !cli)) && facts?.project(row, id, nativeAuth, account);
+    return choice ? input.present(choice) : undefined;
   };
   if (cfg.cloudWorkers?.requiredProfile || scope?.workerInference === "worker") {
     return { ...unavailable, currentModel: select(requested) };
@@ -190,16 +192,11 @@ export function recordingDecision(input: {
         : sessionModelFallbackSelection(session, requested)),
     }),
   });
-  const choice = select(attempt ?? requested);
-  unavailable.currentModel = choice;
   if (!attempt) {
+    unavailable.currentModel = select(requested);
     return unavailable;
   }
   const { provider, model } = attempt;
-  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
-  if (!choice) {
-    return unavailable;
-  }
   const profile = resolveFallbackAuthProfileId({
     cfg,
     authStore: facts?.projector.authStore ?? null,
@@ -216,17 +213,15 @@ export function recordingDecision(input: {
           pinnedProfileId: profile,
         })
       : facts?.projector;
-  if (named) {
-    const actual = facts?.project(choice, runtimeId, input.nativeAuth, chosen);
-    unavailable.currentModel = actual && input.present(actual);
-  }
-  if (!unavailable.currentModel || !supportsRecordingRuntime(runtimeId)) {
+  const choice = named && !chosen ? undefined : select(attempt, chosen);
+  unavailable.currentModel = choice;
+  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
+  if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;
   }
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
   const { entry, evaluation, sourceEntry } =
-    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId, undefined, input.nativeAuth)()) ??
-    {};
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId, undefined, nativeAuth)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =

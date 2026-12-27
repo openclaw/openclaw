@@ -167,12 +167,11 @@ export function retainPublishedModelsList(
       const manifestPlugins = recording.projector.metadataSnapshot;
       const { allowAny, allowedKeys } = buildAllowedModelSet({ ...policy, manifestPlugins });
       const providers = new Set([...allowedKeys].map((ref) => ref.split("/", 1)[0]));
-      const baseline = { ...config, agents: previous.config.agents };
-      const next = { ...previous, config: baseline, authStore };
+      const now = { ...previous, authStore, config: { ...config, agents: previous.config.agents } };
       const rotating = [...candidates].filter(
         (id) =>
           (allowAny || providers.has(id)) &&
-          !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(next, id)),
+          !isDeepStrictEqual(providerIdentity(previous, id), providerIdentity(now, id)),
       );
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
