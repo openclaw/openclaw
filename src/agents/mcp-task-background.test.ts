@@ -372,6 +372,12 @@ it.each(["completed", "cancelled"] as const)(
   async (end) => {
     await withOpenClawTestState({ label: `mcp-task-stop-${end}` }, async () => {
       const sessionKey = "agent:main:mcp-stop";
+      setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        { sessionId: "mcp-stop", updatedAt: Date.now() },
+      );
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       let stopping = false;
       const task = createFollowedMcpTask({
         handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
@@ -427,6 +433,8 @@ it.each(["completed", "cancelled"] as const)(
           ? "export saved as report-123.csv"
           : "confirmed that the job is no longer running",
       );
+      await expect(drainAgentExecProcesses("main", () => {})).resolves.toBeUndefined();
+      expect(enqueue).not.toHaveBeenCalled();
     });
   },
 );

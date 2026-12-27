@@ -237,14 +237,14 @@ export async function followMcpTask(
           await finish(failure(describeUnconfirmedMcpStop(cancelError)));
           return;
         }
-        await (result && !operatorAuthority?.signal?.aborted
-          ? complete(result)
-          : finish(
-              failure(
-                "The MCP server confirmed that the job is no longer running.",
-                "manual-cancel",
-              ),
-            ));
+        if (result && !operatorAuthority?.signal?.aborted) {
+          session.notifyOnExit = false;
+          await complete(result);
+        } else {
+          await finish(
+            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
+          );
+        }
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
       } else {
