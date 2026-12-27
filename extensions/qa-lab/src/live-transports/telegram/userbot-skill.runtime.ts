@@ -200,7 +200,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
                   case "editMessageText":
                   case "editMessageRichMessage":
                     return [
-                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "no response"}`,
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "unrecorded"}`,
                     ];
                   default:
                     return [];
