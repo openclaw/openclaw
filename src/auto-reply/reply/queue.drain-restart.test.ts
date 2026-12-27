@@ -146,8 +146,8 @@ it.each(
   },
 );
 
-it.each(["policy", "ingress", "cleanup", "late cleanup"] as const)(
-  "settles deletion of a returned claim after %s failure",
+it.each(["policy", "ingress", "cleanup", "late cleanup", "overflow", "overflow cleanup"] as const)(
+  "settles a returned claim after %s",
   async (kind) => {
     const unavailable =
       kind === "ingress"
@@ -156,7 +156,9 @@ it.each(["policy", "ingress", "cleanup", "late cleanup"] as const)(
     const cleanup = new Error("independent source cleanup failed");
     const queued = createRun({ prompt: "withdraw after a transient refusal" });
     const attempted = createDeferred();
-    enqueueFollowupRun(key, queued, defaults);
+    const overflow = kind === "overflow" || kind === "overflow cleanup";
+    const settings = overflow ? { ...defaults, cap: 1, dropPolicy: "old" as const } : defaults;
+    enqueueFollowupRun(key, queued, settings);
     const input = queued.controllerInput!;
     scheduleFollowupDrain(key, async (run) => {
       input.custody.failure = kind === "cleanup" ? cleanup : unavailable;
@@ -167,14 +169,26 @@ it.each(["policy", "ingress", "cleanup", "late cleanup"] as const)(
     await waitForRoots();
     expect(input.putBack).toBe(true);
     expect(input.custody.failure).toBe(kind === "cleanup" ? cleanup : unavailable);
-    if (kind === "late cleanup") {
+    if (kind === "late cleanup" || kind === "overflow cleanup") {
       const work = createDeferred();
       trackSessionControllerSourceWork(input, work.promise);
       work.reject(cleanup);
       await expect(work.promise).rejects.toBe(cleanup);
     }
-    expect(holdSessionControllerSourceWithdrawal(input).commit("rpc")).toBe(true);
-    if (kind === "cleanup" || kind === "late cleanup") {
+    if (overflow) {
+      const hold = holdSessionControllerSourceWithdrawal(input);
+      try {
+        const next = createRun({ prompt: "replacement" });
+        expect(enqueueFollowupRun(key, next, settings, "none", undefined, false)).toBe(true);
+        expect(queuedState()?.items.map((item) => item.prompt)).toEqual(["replacement"]);
+        expect(input.custody.completed).toBe(true);
+      } finally {
+        hold.release();
+      }
+    } else {
+      expect(holdSessionControllerSourceWithdrawal(input).commit("rpc")).toBe(true);
+    }
+    if (kind === "cleanup" || kind === "late cleanup" || kind === "overflow cleanup") {
       await expect(input.settlement.promise).rejects.toBe(cleanup);
     } else {
       await expect(input.settlement.promise).resolves.toBeUndefined();

@@ -49,7 +49,7 @@ import {
 } from "./types.js";
 
 type QueuedInput = NonNullable<FollowupRun["controllerInput"]>;
-const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput) => void>();
+const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput[]) => void>();
 
 const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_IDS = 10_000;
@@ -87,7 +87,7 @@ export function enqueueFollowupRun(
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
-  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (input: QueuedInput) => void } = {},
+  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (inputs: QueuedInput[]) => void } = {},
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
@@ -167,16 +167,7 @@ export function enqueueFollowupRun(
       goal.controllerInput!.payload = "unbound";
     }
     for (const goal of superseded) {
-      const previous = goal.controllerInput!;
-      const displaced = displacedGoals.get(previous);
-      if (displaced) {
-        displacedGoals.delete(previous);
-        try {
-          displaced(input);
-        } catch {
-          defaultRuntime.error?.("Could not defer the displaced goal continuation");
-        }
-      }
+      displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
     if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
@@ -432,6 +423,36 @@ function applyFollowupQueueOverflow(
     settleFollowupQueueRefusal(queue, run);
   }
   return shouldEnqueue;
+}
+
+function displaceGoal(input: QueuedInput, replacements: QueuedInput[]) {
+  const displaced = displacedGoals.get(input);
+  if (!displaced) {
+    return;
+  }
+  displacedGoals.delete(input);
+  try {
+    displaced(replacements);
+  } catch {
+    defaultRuntime.error?.("Could not defer the displaced goal continuation");
+  }
+}
+
+export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
+  const input = run.controllerInput;
+  const queue = input?.mailbox ?? getExistingFollowupQueue(key);
+  if (!queue) {
+    return false;
+  }
+  const inFlight = queue.inFlight;
+  const waiting = queue.items.filter((item) => !inFlight.has(item));
+  if (input && run.goalContinuation && waiting.length) {
+    displaceGoal(
+      input,
+      waiting.flatMap((item) => item.controllerInput ?? []),
+    );
+  }
+  return waiting.length > 0;
 }
 
 export function getFollowupQueueDepth(key: string): number {

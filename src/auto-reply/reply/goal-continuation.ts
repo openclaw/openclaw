@@ -347,9 +347,9 @@ function enqueueTranscriptSuccessor(
     {
       storePath: params.storePath,
       onGoalDisplaced: goalId
-        ? (input) => {
+        ? (inputs) => {
             if (isSourceCurrent(params) && !isFollowupRunAborted(nudge)) {
-              parkGoal(params, goalId, [input], nudge);
+              parkGoal(params, goalId, inputs, nudge);
             }
           }
         : undefined,
@@ -441,7 +441,7 @@ function dropIfCurrent(parked: ParkedGoal): void {
 }
 
 function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] | undefined) {
-  if (!inputs?.length) {
+  if (!inputs?.length || parkedGoals.get(parked.turn.sessionKey) !== parked) {
     return;
   }
   const { drop } = parked;

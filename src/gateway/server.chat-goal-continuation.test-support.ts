@@ -23,12 +23,14 @@ import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
+import * as turnPreparation from "../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as sessionReader from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -70,7 +72,7 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
-  it.each(["before", "after", "replacement"] as const)(
+  it.each(["before", "after", "claimed", "replacement"] as const)(
     "continues a Goal after queued message deletion (%s)",
     async (when) => {
       const runId = randomUUID();
@@ -99,19 +101,64 @@ export function registerGoalAutomaticContinuationCases(
         await queued.promise;
       };
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
-        if (when !== "after") {
+        if (when === "before" || when === "replacement") {
           await queueMessage(when === "replacement" ? priorId : runId);
         }
         return result(params.sessionId);
       });
       const select = goalContinuation.enqueueTurnSuccessor;
       let deleted: unknown;
+      const removeMessage = async () => {
+        const response = await runInDetachedAsyncContext(() =>
+          rpc("chat.abort", {
+            sessionKey,
+            runId,
+            discardPendingInput: true,
+          }),
+        );
+        deleted = response.mock.calls[0]?.[1];
+      };
+      let yielded = false;
+      const queueDuringAdmission = () => {
+        const prepare = turnPreparation.prepareReplyAgentTurn;
+        const spy = vi
+          .spyOn(turnPreparation, "prepareReplyAgentTurn")
+          .mockImplementationOnce(async (turn) => {
+            const read = sessionReader.readSessionEntryInWorker;
+            let queued = false;
+            using _ = vi
+              .spyOn(sessionReader, "readSessionEntryInWorker")
+              .mockImplementation(async (...args) => {
+                const entry = await read(...args);
+                if (
+                  !queued &&
+                  turn.queued.goalContinuation &&
+                  turn.queued.controllerInput?.claim?.operation &&
+                  args[0].sessionKey === sessionKey
+                ) {
+                  queued = true;
+                  await queueMessage();
+                }
+                return entry;
+              });
+            const admission = await prepare(turn);
+            yielded =
+              queued && admission.kind === "skipped" && admission.reason === "goal-inactive";
+            await removeMessage();
+            return admission;
+          });
+        onTestFinished(() => spy.mockRestore());
+      };
       let hadSuccessor: boolean | undefined;
       using _ = vi
         .spyOn(goalContinuation, "enqueueTurnSuccessor")
         .mockImplementationOnce(async (params) => {
           const enqueued = await select(params);
           hadSuccessor = enqueued;
+          if (when === "claimed") {
+            queueDuringAdmission();
+            return enqueued;
+          }
           if (when !== "before") {
             await queueMessage();
           }
@@ -123,19 +170,13 @@ export function registerGoalAutomaticContinuationCases(
               ]);
             });
           }
-          const response = await runInDetachedAsyncContext(() =>
-            rpc("chat.abort", {
-              sessionKey,
-              runId,
-              discardPendingInput: true,
-            }),
-          );
-          deleted = response.mock.calls[0]?.[1];
+          await removeMessage();
           return enqueued;
         });
       await start("Finish the checklist");
       await expectDrained();
-      expect(hadSuccessor).toBe(when === "after");
+      expect(hadSuccessor).toBe(when === "after" || when === "claimed");
+      expect(yielded).toBe(when === "claimed");
       expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
       expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
       expect(runEmbeddedAgent.mock.calls[1]?.[0].inputProvenance?.sourceTool).toBe(
