@@ -59,3 +59,24 @@ it.each([
     }
   },
 );
+
+it("accepts vendor-added answer metadata fields", () => {
+  const input = parseInput({
+    state: null,
+    questions: {
+      q: { type: "choice", instructions: "choose", criteria: { keep: null, skip: null } },
+    },
+  });
+  const answer = {
+    type: "choice",
+    choice: "keep",
+    confidence: 0.8,
+    probabilities: { keep: 0.6, skip: 0.4 },
+    truncated: false,
+  };
+  const result = parseResult(
+    { model: "jev-test", answers: { q: answer }, usage: { input_tokens: 1, output_tokens: 1 } },
+    input,
+  );
+  expect(result.answers.q).toEqual(answer);
+});
