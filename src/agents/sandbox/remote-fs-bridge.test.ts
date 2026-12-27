@@ -505,6 +505,31 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "preserves policy paths for missing remote copy ancestors",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("reports/note.txt", "ok");
+      const agentHost = path.join(fixture.root, "agent-host");
+      await fs.mkdir(agentHost);
+      const runtime = createLocalRemoteRuntime({
+        remoteWorkspaceDir: fixture.workspaceDir,
+        remoteAgentWorkspaceDir: agentHost,
+      }).runtime;
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: agentHost,
+          workspaceAccess: "rw",
+        }),
+        runtime,
+      });
+      await expect(
+        bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "reports/missing/leaf.txt" }),
+      ).resolves.toEqual([path.join(fixture.workspaceDir, "reports/missing/leaf.txt")]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "fails closed when a remote mount identity probe fails",
     async () => {
       const fixture = await createFixture();

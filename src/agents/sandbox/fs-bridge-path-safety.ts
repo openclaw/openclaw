@@ -313,16 +313,42 @@ export class SandboxFsPathGuard {
           : anchorPolicyPath,
       );
       const effectiveMount = this.resolveMountByContainerPath(policyPath);
-      if (!effectiveMount) {
+      if (
+        !effectiveMount ||
+        !isPathInsideContainerRoot(effectiveMount.containerRoot, anchorPolicyPath)
+      ) {
         continue;
       }
       const effectiveRelative = path.posix.relative(effectiveMount.containerRoot, policyPath);
       if (relativePathEscapesContainerRoot(effectiveRelative)) {
         continue;
       }
-      const effectiveHostPath = path.resolve(
+      const effectiveAnchorRelative = path.posix.relative(
+        effectiveMount.containerRoot,
+        anchorPolicyPath,
+      );
+      if (relativePathEscapesContainerRoot(effectiveAnchorRelative)) {
+        continue;
+      }
+      const normalizedEffectiveRelative = effectiveRelative === "." ? "" : effectiveRelative;
+      const expectedEffectiveRelative =
+        trailingSegments.length > 0
+          ? path.posix.join(effectiveAnchorRelative, ...trailingSegments)
+          : effectiveAnchorRelative === "."
+            ? ""
+            : effectiveAnchorRelative;
+      if (normalizedEffectiveRelative !== expectedEffectiveRelative) {
+        continue;
+      }
+      const effectiveRelativeSegments = normalizedEffectiveRelative
+        ? normalizedEffectiveRelative.split("/")
+        : [];
+      const effectiveHostPath = path.resolve(effectiveMount.hostRoot, ...effectiveRelativeSegments);
+      const effectiveAnchorHostPath = path.resolve(
         effectiveMount.hostRoot,
-        ...effectiveRelative.split("/"),
+        ...(effectiveAnchorRelative && effectiveAnchorRelative !== "."
+          ? effectiveAnchorRelative.split("/")
+          : []),
       );
       const effectiveCanonicalHostPath = normalizeSandboxHostPath(
         await resolveIdentityPathViaExistingAncestor(effectiveHostPath),
@@ -331,8 +357,8 @@ export class SandboxFsPathGuard {
         getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
         getSandboxHostPathPolicyKey(canonicalHostPath)
       ) {
-        const effectiveIdentity = await this.resolveExistingHostPathIdentity(
-          effectiveHostPath,
+        const effectiveIdentity = await this.resolveHostPathIdentity(
+          effectiveAnchorHostPath,
           target.containerPath,
           true,
         );
@@ -362,25 +388,6 @@ export class SandboxFsPathGuard {
       throw new Error(`Sandbox host path identity lookup failed for copy source ${containerPath}`, {
         cause: error,
       });
-    }
-  }
-
-  private async resolveExistingHostPathIdentity(
-    hostPath: string,
-    containerPath: string,
-    allowMissing = false,
-  ): Promise<string | null> {
-    let currentPath = hostPath;
-    while (true) {
-      const identity = await this.resolveHostPathIdentity(currentPath, containerPath, allowMissing);
-      if (identity) {
-        return identity;
-      }
-      const parentPath = path.dirname(currentPath);
-      if (parentPath === currentPath) {
-        return null;
-      }
-      currentPath = parentPath;
     }
   }
 

@@ -293,6 +293,54 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "does not admit a shadowed mounted name for a missing source",
+    async () => {
+      await withTempDir("openclaw-shadowed-missing-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const bindAlias = path.join(root, "bind-alias");
+        await fs.mkdir(path.join(workspace, "reports"), { recursive: true });
+        await fs.symlink(workspace, bindAlias);
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: bindAlias,
+              canonicalHostRoot: path.join(root, "bind-canonical-view"),
+              containerRoot: "/data",
+              writable: true,
+              source: "bind",
+            },
+            {
+              hostRoot: path.join(workspace, "reports"),
+              canonicalHostRoot: path.join(workspace, "reports"),
+              containerRoot: "/data/reports/missing.txt",
+              writable: false,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        const policyPaths = await guard.resolveReadPolicyPaths({
+          containerPath: "/workspace/reports/missing.txt",
+          hostPath: path.join(workspace, "reports/missing.txt"),
+          relativePath: "reports/missing.txt",
+          writable: true,
+        });
+        expect(policyPaths).toContain("/workspace/reports/missing.txt");
+        expect(policyPaths).not.toContain("/data/reports/missing.txt");
+      });
+    },
+  );
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));
