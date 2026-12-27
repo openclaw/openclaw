@@ -46,6 +46,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   terminalErrorDetail?: Extract<ChatEvent, { state: "error" }>["errorDetail"];
   suppressErrorNotice?: true;
   chatErrorDispatchOwned?: true;
+  foregroundInput?: true;
   chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;
   };
