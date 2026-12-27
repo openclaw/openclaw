@@ -159,6 +159,14 @@ it.each([
       throw new AggregateError([cause, cause], "rollback failed", { cause });
     },
   ],
+  [
+    "retires a plugin that finished loading",
+    () => {
+      const { prepared, registry } = preparePluginRuntime(1);
+      markPluginRegistryRetired(registry);
+      return prepared;
+    },
+  ],
 ] as const)(
   "keeps the occurrence when a reload %s during preparation",
   async (_name, interrupt) => {

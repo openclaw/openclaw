@@ -542,20 +542,25 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
       };
       const prepare = async (attempt: number): ReturnType<typeof resolveCachedRuntime> => {
+        const canRetry = attempt < MAX_TRIGGER_PREPARATION_ATTEMPTS;
         try {
-          return await resolveCachedRuntime(
+          const retained = await resolveCachedRuntime(
             { ...request, runtimeConfig: readCurrentConfig() },
             evaluationScope,
             { cancelSignal: params.abortSignal, wallClockMs: params.wallClockMs },
           );
-        } catch (error) {
-          if (attempt < MAX_TRIGGER_PREPARATION_ATTEMPTS && isPluginReloadInterruption(error)) {
-            const admitted = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-            const current = admitted && getPluginRegistryGatewayOwner(admitted)?.current();
-            return await withPluginRuntimeRegistryScope(current, () => prepare(attempt + 1));
+          if (!canRetry || retained.runtime.isCurrent()) {
+            return retained;
           }
-          throw error;
+          retained.release();
+        } catch (error) {
+          if (!canRetry || !isPluginReloadInterruption(error)) {
+            throw error;
+          }
         }
+        const admitted = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+        const current = admitted && getPluginRegistryGatewayOwner(admitted)?.current();
+        return await withPluginRuntimeRegistryScope(current, () => prepare(attempt + 1));
       };
       const { runtime, release } = await prepare(1);
       releaseRuntime = release;
