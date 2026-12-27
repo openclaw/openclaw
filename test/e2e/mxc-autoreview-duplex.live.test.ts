@@ -161,8 +161,6 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     const configFile = path.join(state.root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
     await fs.writeFile(configFile, JSON.stringify(initialConfig));
-    // Install the same built package into the operator state before the Gateway owns it.
-    // Its registration in this process alone cannot supply the independent reviewer CLI.
     const cli = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
     const plugin = await fs.realpath(
       fileURLToPath(new URL("../../dist/extensions/mxc", import.meta.url)),
