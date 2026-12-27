@@ -458,7 +458,15 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
     if (!listeners.has(parked.onTakeover)) {
       parked.holds.defer(registerListener(listeners, parked.onTakeover));
     }
-    void input.settlement.promise.catch(drop);
+    void input.settlement.promise.then(() => {
+      if (
+        input.progressCardRefresh &&
+        !input.abortSignal.aborted &&
+        input.claim?.operation?.result?.kind === "completed"
+      ) {
+        void recheckParkedGoal(parked).catch(drop);
+      }
+    }, drop);
   }
 }
 
@@ -511,7 +519,10 @@ async function continueGoal(
   }
   let queuedInputs: SessionControllerInput[] | undefined;
   const rememberQueue = (input: SessionControllerInput) => {
-    if (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct") {
+    if (
+      input.progressCardRefresh ||
+      (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct")
+    ) {
       (queuedInputs ??= []).push(input);
     }
   };
@@ -613,7 +624,12 @@ export async function resumeGoalAfterWithdrawal(
   if (!input.custody.rpcAccepted || !parked?.queuedInputs?.has(input)) {
     return;
   }
+  await recheckParkedGoal(parked);
+}
+
+async function recheckParkedGoal(parked: ParkedGoal): Promise<void> {
   const { turn } = parked;
+  const { sessionKey } = turn;
   await turn.base.controllerInput?.settlement.promise;
   if (parkedGoals.get(sessionKey) !== parked) {
     return;

@@ -100,17 +100,21 @@ export function registerGoalAutomaticContinuationCases(
     );
     await queued.promise;
   };
-  it.each(["before", "after", "claimed", "replacement"] as const)(
+  it.each(["before", "after", "claimed", "replacement", "queued refresh"] as const)(
     "continues a Goal after queued message deletion (%s)",
     async (when) => {
       const runId = randomUUID();
       const { sessionKey } = scope();
       const priorId = randomUUID();
+      const withRefresh = when === "queued refresh";
+      if (withRefresh) {
+        await progressCardStore.put(sessionKey, { markdown: "Waiting" }, scope().agentId);
+      }
       if (when === "replacement") {
         await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
       }
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
-        if (when === "before" || when === "replacement") {
+        if (withRefresh || when === "before" || when === "replacement") {
           await (when === "replacement"
             ? queueMessage(priorId, "Sort the results")
             : queueMessage(runId));
@@ -170,7 +174,15 @@ export function registerGoalAutomaticContinuationCases(
             queueDuringAdmission();
             return enqueued;
           }
-          if (when !== "before") {
+          if (withRefresh) {
+            runEmbeddedAgent.mockImplementationOnce(async (turn) => {
+              await progressCardStore.put(sessionKey, { markdown: "Current" }, scope().agentId);
+              return result(turn.sessionId);
+            });
+            await runInDetachedAsyncContext(() =>
+              rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() }),
+            );
+          } else if (when !== "before") {
             await queueMessage(runId);
           }
           if (when === "replacement") {
@@ -189,9 +201,17 @@ export function registerGoalAutomaticContinuationCases(
       expect(hadSuccessor).toBe(when === "after" || when === "claimed");
       expect(yielded).toBe(when === "claimed");
       expect(deleted).toMatchObject({ aborted: true, runIds: [runId] });
-      expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
-      expect(runEmbeddedAgent.mock.calls[1]?.[0].inputProvenance?.sourceTool).toBe(
-        "session_goal_continue",
+      if (withRefresh) {
+        expect((await progressCardStore.get(sessionKey, scope().agentId))?.markdown).toBe(
+          "Current",
+        );
+      }
+      expect(
+        runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
+      ).toEqual(
+        withRefresh
+          ? ["progress_card_refresh", "session_goal_continue"]
+          : ["session_goal_continue"],
       );
       expect(userMessages()).toHaveLength(1);
       expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
