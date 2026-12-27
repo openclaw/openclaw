@@ -100,7 +100,10 @@ export function installReplyOperationAdmission(
     }
     mailboxClaim.operation = operation;
   }
-  if (owner.mailbox?.replyTakeovers?.size) {
+  if (
+    owner.mailbox?.replyTakeovers?.size &&
+    !(mailboxClaim?.inputs.length === 1 && mailboxClaim.inputs[0]?.progressCardRefresh)
+  ) {
     const direct = operation[sessionControllerOperationState].turnKind === "direct";
     notifyListeners(
       owner.mailbox.replyTakeovers,

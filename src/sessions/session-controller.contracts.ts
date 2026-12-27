@@ -553,6 +553,7 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;
+  progressCardRefresh?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;

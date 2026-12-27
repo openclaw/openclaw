@@ -32,8 +32,10 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionReader from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { getSystemEventStorePath } from "../infra/system-event-ownership.js";
 import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -42,13 +44,19 @@ import {
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
+import { progressCardStore } from "./progress-card-store.js";
 import type { RespondFn } from "./server-methods/types.js";
 
 export function registerGoalAutomaticContinuationCases(
   scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string },
   runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>,
   rpc: (
-    method: "chat.send" | "chat.abort" | "sessions.abort" | "sessions.goal.update",
+    method:
+      | "progressCard.refresh"
+      | "chat.send"
+      | "chat.abort"
+      | "sessions.abort"
+      | "sessions.goal.update",
     params: Record<string, unknown>,
   ) => Promise<MockInstance<RespondFn>>,
   goalStart: (message: string) => Record<string, unknown>,
@@ -72,6 +80,26 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  const queueMessage = async (id: string, message = "Label the results too") => {
+    const { sessionKey } = scope();
+    const queued = createDeferred();
+    const unsubscribe = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === sessionKey && event.reason === "agent.input.queued") {
+        queued.resolve();
+      }
+    });
+    onTestFinished(unsubscribe);
+
+    await runInDetachedAsyncContext(() =>
+      rpc("chat.send", {
+        sessionKey,
+        idempotencyKey: id,
+        queueMode: "followup",
+        message,
+      }),
+    );
+    await queued.promise;
+  };
   it.each(["before", "after", "claimed", "replacement"] as const)(
     "continues a Goal after queued message deletion (%s)",
     async (when) => {
@@ -81,28 +109,11 @@ export function registerGoalAutomaticContinuationCases(
       if (when === "replacement") {
         await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
       }
-      const queueMessage = async (id = runId) => {
-        const queued = createDeferred();
-        const unsubscribe = onSessionLifecycleEvent((event) => {
-          if (event.sessionKey === sessionKey && event.reason === "agent.input.queued") {
-            queued.resolve();
-          }
-        });
-        onTestFinished(unsubscribe);
-
-        await runInDetachedAsyncContext(() =>
-          rpc("chat.send", {
-            sessionKey,
-            idempotencyKey: id,
-            queueMode: "followup",
-            message: id === runId ? "Label the results too" : "Sort the results",
-          }),
-        );
-        await queued.promise;
-      };
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
         if (when === "before" || when === "replacement") {
-          await queueMessage(when === "replacement" ? priorId : runId);
+          await (when === "replacement"
+            ? queueMessage(priorId, "Sort the results")
+            : queueMessage(runId));
         }
         return result(params.sessionId);
       });
@@ -137,7 +148,7 @@ export function registerGoalAutomaticContinuationCases(
                   args[0].sessionKey === sessionKey
                 ) {
                   queued = true;
-                  await queueMessage();
+                  await queueMessage(runId);
                 }
                 return entry;
               });
@@ -160,7 +171,7 @@ export function registerGoalAutomaticContinuationCases(
             return enqueued;
           }
           if (when !== "before") {
-            await queueMessage();
+            await queueMessage(runId);
           }
           if (when === "replacement") {
             await vi.waitFor(async () => {
@@ -186,6 +197,86 @@ export function registerGoalAutomaticContinuationCases(
       expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
     },
   );
+
+  it("preserves the child result's Goal continuation across a progress refresh after deletion", async () => {
+    const { sessionKey, sessionId, agentId } = scope();
+    const runId = randomUUID();
+    const childId = randomUUID();
+    const queueDuringTurn = (id: string) =>
+      runEmbeddedAgent.mockImplementationOnce(async (params) => {
+        await queueMessage(id);
+        return result(params.sessionId);
+      });
+    queueDuringTurn(randomUUID());
+    const prior = await rpc("chat.send", {
+      sessionKey,
+      message: "Collect the results",
+      idempotencyKey: randomUUID(),
+    });
+    expect(prior.mock.calls[0]?.[0]).toBe(true);
+    await expectDrained();
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, agentId);
+    queueDuringTurn(runId);
+    const select = goalContinuation.enqueueTurnSuccessor;
+    let removed: unknown;
+    using _ = vi
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
+      .mockImplementationOnce(async (params) => {
+        await addSubagentRunForTests({
+          runId: childId,
+          childSessionKey: `agent:main:subagent:${childId}`,
+          requesterSessionKey: sessionKey,
+          requesterAgentId: agentId,
+          requesterStorePath:
+            getSystemEventStorePath(sessionKey, agentId) ??
+            resolvePhysicalSessionStorePath({ sessionKey, agentId }, getRuntimeConfig()),
+          expectsCompletionMessage: true,
+          execution: { status: "running", startedAt: Date.now() },
+        });
+        const enqueued = await select(params);
+        const response = await runInDetachedAsyncContext(() =>
+          rpc("chat.abort", { sessionKey, runId, discardPendingInput: true }),
+        );
+        removed = response.mock.calls[0]?.[1];
+        return enqueued;
+      });
+    try {
+      await start("Finish the checklist");
+      await expectDrained();
+      expect(removed).toMatchObject({ aborted: true, runIds: [runId] });
+      expect(runEmbeddedAgent).toHaveBeenCalledTimes(3);
+      runEmbeddedAgent.mockImplementationOnce(async (params) => result(params.sessionId));
+      const refresh = await rpc("progressCard.refresh", {
+        sessionKey,
+        idempotencyKey: randomUUID(),
+      });
+      expect(refresh.mock.calls[0]?.[0]).toBe(true);
+      await expectDrained();
+      expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].inputProvenance?.sourceTool).toBe(
+        "progress_card_refresh",
+      );
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(0);
+    } finally {
+      await releaseSubagentRun(childId);
+    }
+    const wake = randomUUID();
+    await goalContinuation.deliverGoalCommandResult({ sessionKey, runId: wake }, async () =>
+      goalContinuation.recordGoalCommandSettlement({
+        sessionKey,
+        runId: wake,
+        succeeded: true,
+        result: result(sessionId),
+      }),
+    );
+    await goalContinuation.resumeParkedGoal(sessionKey, wake);
+    await expectDrained();
+    expect(
+      runEmbeddedAgent.mock.calls.slice(3).map(([turn]) => turn.inputProvenance?.sourceTool),
+    ).toEqual(["progress_card_refresh", "session_goal_continue"]);
+    expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+    expect(userMessages()).toHaveLength(3);
+  });
 
   it("continues a Goal past a yielded child whose delivery was discarded", async () => {
     const runId = randomUUID();
