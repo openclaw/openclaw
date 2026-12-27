@@ -302,6 +302,21 @@ describe("readSubagentOutput", () => {
     });
   });
 
+  it("does not return a private send as the child's answer", async () => {
+    const messages = [
+      { role: "assistant", toolCalls: [{ name: "message" }] },
+      {
+        ...textAssistant("Private note"),
+        provenance: { kind: "internal_system", sourceTool: "message" },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+      },
+    ];
+    await expectOutput(messages, "1 tool call(s) made without visible output.", {
+      status: "timeout",
+    });
+    await expectOutput(messages, undefined, { status: "ok" });
+  });
+
   it("summarizes top-level tool_calls after a timeout", () =>
     expectOutput(
       [{ role: "assistant", tool_calls: [{ name: "read" }, { name: "exec" }] }],

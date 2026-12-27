@@ -1,3 +1,4 @@
+import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -47,6 +48,7 @@ import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-to
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import * as sessionRoute from "../../utils/delivery-context.read.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -810,7 +812,21 @@ function* createMessageToolSteps(
               };
               const recipient = await sentMessageRecipient(store, result).catch(() => undefined);
               const payloads = posted.length ? posted : (result.deliveredPayloads ?? []);
-              const names = payloads.flatMap(resolveOutboundMediaUrls).map(fileName);
+              const sent = asOptionalRecord(result.payload);
+              const receipt = asOptionalRecord(asOptionalRecord(sent?.result)?.receipt);
+              const parts = Array.isArray(receipt?.parts) ? receipt.parts : [];
+              const kinds = parts.map((part) => asOptionalRecord(part)?.kind);
+              const media = payloads.flatMap(resolveOutboundMediaUrls);
+              const refused =
+                kinds.length > 0 &&
+                !kinds.includes("unknown") &&
+                Number(sent?.mediaDelivered) < media.length;
+              const uploadName = normalizeOptionalString(actionParams.filename);
+              const names = refused
+                ? []
+                : media.length === 1 && uploadName
+                  ? [basenameFromAnyPath(uploadName)]
+                  : media.map(fileName);
               const text = payloads.map((p) => p.text).join("\n");
               const { channel } = result;
               const via =
@@ -818,18 +834,21 @@ function* createMessageToolSteps(
               const to = recipient
                 ? escapeChatMarkdownText(recipient.replace(/\s+/gu, " "))
                 : "another chat";
-              const body = [text, names.join(", ")].filter(Boolean).join("\n");
+              const body = kinds.includes("card")
+                ? ""
+                : [text, names.join(", ")].filter(Boolean).join("\n");
               const saved = await appendAssistantMessageToSessionTranscript({
                 ...store,
                 config: cfg,
                 ...transcriptWrite.ownedTranscriptAppendTarget(sessionKey, sessionId),
                 idempotencyKey: actionIdempotencyKey,
+                deliveryMirror: { kind: "message-tool-source-reply", final: false, toolCallId },
                 text: [`**To ${to} · ${via}**`, body].filter(Boolean).join("\n\n"),
-                beforeMessageWrite: ({ message }) => ({
-                  ...message,
-                  provenance: { kind: "internal_system", sourceTool: "message" },
-                  openclawDeliveryMirror: { kind: "message-tool-send", channel },
-                }),
+                beforeMessageWrite: ({ message }) =>
+                  attachSessionTranscriptRunId(
+                    { ...message, provenance: { kind: "internal_system", sourceTool: "message" } },
+                    options?.runId,
+                  ),
               }).catch(() => undefined);
               if (!saved?.ok) {
                 logWarn("[message] Sent, but could not save the private transcript row.");

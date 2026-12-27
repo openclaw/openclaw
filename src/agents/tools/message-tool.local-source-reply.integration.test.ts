@@ -39,7 +39,10 @@ import * as actions from "../../infra/outbound/message-action-runner.js";
 import * as logger from "../../logger.js";
 import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
 import { loadWebMedia } from "../../media/web-media.js";
-import { sendDurableMessageBatch } from "../../plugin-sdk/channel-outbound.js";
+import {
+  createMessageReceiptFromOutboundResults,
+  sendDurableMessageBatch,
+} from "../../plugin-sdk/channel-outbound.js";
 import { createNoisyPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import {
   initializeGlobalHookRunner,
@@ -578,6 +581,44 @@ it("uses only progress still visible on this input and route for the automatic f
   );
 });
 
+it.each([
+  ["card", { message: "Draft" }, ""],
+  ["card", { media: "https://example.test/report.pdf", filename: "Card.pdf" }, ""],
+  [
+    "media",
+    { media: "https://example.test/report.pdf", filename: "folder/Review.pdf" },
+    "Review.pdf",
+  ],
+  ["text", { media: "https://example.test/report.pdf" }, ""],
+] as const)(
+  "shows only confirmed Discord content for a %s receipt: %j",
+  async (kind, args, body) => {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, scope, sendDiscord }) => {
+        const sent = { channelId: "99999", messageId: "sent" };
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: [{ channel: "discord", ...sent }],
+          kind,
+        });
+        if (kind === "card" && "media" in args) {
+          receipt.parts.push({ kind: "media", index: 1, platformMessageId: "file" });
+          receipt.platformMessageIds.push("file");
+        }
+        const result = { ...sent, receipt };
+        sendDiscord.mockResolvedValueOnce(result);
+        await tool.execute("post", { action: "send", target: sent.channelId, ...args });
+        expect(sendDiscord).toHaveBeenCalledOnce();
+        const heading = "**To another chat · Discord**";
+        expect(await assistantMessages(scope)).toMatchObject([
+          { content: [{ text: body ? heading + "\n\n" + body : heading }] },
+        ]);
+      },
+      { prepared: true, coreMedia: kind === "text" },
+    );
+  },
+);
+
 const chartMarkdown = "![chart](https://example.test/chart.png)";
 it.each([
   ["12345", "Update " + chartMarkdown],
@@ -649,15 +690,18 @@ it.each([
   {
     name: "different recipient",
     receipt: { ok: true, messageId: "elsewhere", channelId: "99999" },
-    stored: "private",
+    stored: 1,
   },
 ])("does not complete the stored source turn for $name", async ({ args, receipt, stored }) => {
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
     handleAction.mockResolvedValue(jsonResult(receipt));
     await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
     const progress = {
-      openclawDeliveryMirror:
-        stored === "private" ? { kind: "message-tool-send", channel: "discord" } : { final: false },
+      openclawDeliveryMirror: {
+        kind: "message-tool-source-reply",
+        final: false,
+        toolCallId: "not-final",
+      },
     };
     expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
     await expectPendingHistory(scope, true);
@@ -786,9 +830,11 @@ it.each([
       currentChannelId: origin === "telegram" ? "123" : undefined,
     });
     const live: unknown[] = [];
+    const eventRunIds: (string | undefined)[] = [];
     onTestFinished(
-      onSessionTranscriptUpdate(({ target: owner, message }) => {
+      onSessionTranscriptUpdate(({ target: owner, message, runId: eventRunId }) => {
         if (owner.sessionKey === key && message) {
+          eventRunIds.push(eventRunId);
           live.push(message);
         }
       }),
@@ -830,14 +876,18 @@ it.each([
         },
       ]);
       expect(rows[0]).toHaveProperty("openclawDeliveryMirror", {
-        kind: "message-tool-send",
-        channel,
+        kind: "message-tool-source-reply",
+        final: false,
+        toolCallId: "note",
       });
     }
     if (label) {
       expect(await listConversations(scope)).toMatchObject([{ label }]);
     }
     const stored = await assistantMessages(target);
+    expect(stored[0]).toHaveProperty("__openclaw.runId", run);
+    expect(history[0]).not.toHaveProperty("__openclaw.runId");
+    expect(eventRunIds).toEqual([undefined]);
     expect(projectPublicSessionItems(stored)).toEqual([]);
     expect(projectTranscriptForModel(stored)).toEqual([]);
   });

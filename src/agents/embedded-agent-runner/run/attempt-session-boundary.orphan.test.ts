@@ -309,15 +309,15 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           await appendAssistantMessageToSessionTranscript({
             ...target,
             text: "Delivered",
+            runId: "orphan-projection",
+            deliveryMirror: { kind: "message-tool-source-reply", final: false, toolCallId: "call" },
             idempotencyKey: "orphan-projection:message-tool:fingerprint:call",
             beforeMessageWrite: ({ message: row }) => ({
               ...row,
               provenance: { kind: "internal_system", sourceTool: "message" },
-              openclawDeliveryMirror: { kind: "message-tool-send", channel: "telegram" },
             }),
           }),
         ).toMatchObject({ ok: true });
-        await manager.reloadPersistedTranscriptAsync();
         await manager.appendMessageAsync(
           makeAssistantMessageFixture({
             stopReason: "aborted",

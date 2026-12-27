@@ -106,7 +106,6 @@ function isInterruptedTurnEntry(
     : undefined;
   if (
     isPendingBackgroundResultMessage(message) ||
-    delivery?.kind === "message-tool-send" ||
     delivery?.kind === PLUGIN_NOTICE_KIND ||
     delivery?.kind === MODEL_FALLBACK_NOTICE_KIND
   ) {

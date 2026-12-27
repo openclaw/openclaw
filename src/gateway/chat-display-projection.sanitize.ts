@@ -23,6 +23,7 @@ import {
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
+import { isSentElsewhereMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   isToolHistoryBlockType,
   isToolResultHistoryBlockType,
@@ -431,9 +432,11 @@ export function sanitizeChatHistoryMessage(
     changed = true;
   }
   const openClawMeta = readRecord(entry["__openclaw"]);
+  const privateSend = isSentElsewhereMessage(entry);
   if (
     openClawMeta &&
-    ("upstreamUserText" in openClawMeta ||
+    (privateSend ||
+      "upstreamUserText" in openClawMeta ||
       "modelPromptProjection" in openClawMeta ||
       "sessionSendDelivery" in openClawMeta ||
       "requesterOrigin" in openClawMeta ||
@@ -441,6 +444,9 @@ export function sanitizeChatHistoryMessage(
       "media" in openClawMeta)
   ) {
     const projectedMeta = { ...openClawMeta };
+    if (privateSend) {
+      delete projectedMeta.runId;
+    }
     delete projectedMeta.upstreamUserText;
     delete projectedMeta.modelPromptProjection;
     delete projectedMeta.sessionSendDelivery;

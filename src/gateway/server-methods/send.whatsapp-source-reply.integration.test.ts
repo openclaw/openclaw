@@ -358,7 +358,11 @@ it("mirrors a Gateway WhatsApp reply once and keeps a cross-chat send private", 
         {
           content: [{ type: "text", text: "**To another chat · WhatsApp**\n\nWA-APPROVED-99" }],
           provenance: { kind: "internal_system", sourceTool: "message" },
-          openclawDeliveryMirror: { kind: "message-tool-send", channel: "whatsapp" },
+          openclawDeliveryMirror: {
+            kind: "message-tool-source-reply",
+            final: false,
+            toolCallId: "call-wa-other",
+          },
         },
       ]);
       const parallel = ["a", "b"].map((id) =>

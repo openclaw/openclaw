@@ -11,6 +11,7 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../../sessions/transcript-events.js";
+import { isSentElsewhereMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
 import {
   buildRealtimeVoiceAgentConsultSpeechPrompt,
   REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
@@ -184,6 +185,7 @@ export class RelayLateResults {
       !target ||
       agentId !== target.agentId ||
       sessionKey !== target.canonicalKey ||
+      isSentElsewhereMessage(message) ||
       !isTalkAgentConsultFinalMessage(message)
     ) {
       return;

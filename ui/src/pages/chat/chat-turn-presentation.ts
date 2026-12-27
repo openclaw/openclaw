@@ -16,6 +16,7 @@ import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
+  assistantGroupIsSentElsewhere,
   assistantMessageCanOwnTurnActions,
   assistantMessageIsInterrupted,
   assistantMessageKind,
@@ -484,7 +485,11 @@ export function collapseCompletedTurnWork(
       result.push(...turn);
       continue;
     }
-    const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
+    // A note sent to another chat is not a reply here, so it cannot own the work.
+    const replies = answers.filter(
+      (answer) => answer.kind !== "group" || !assistantGroupIsSentElsewhere(answer),
+    );
+    const firstAnswer = replies.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
         ? terminalReply
@@ -499,8 +504,8 @@ export function collapseCompletedTurnWork(
       !hasForwardedSource(owner) &&
       !groups.some(hasForwardedSource) &&
       (owner === firstOutput ||
-        answers
-          .slice(0, answers.indexOf(owner))
+        replies
+          .slice(0, replies.indexOf(owner))
           .every(
             (answer) =>
               answer.kind === "group" &&

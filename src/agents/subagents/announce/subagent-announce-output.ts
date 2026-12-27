@@ -15,6 +15,7 @@ import { isFastTestRuntimeEnv } from "../../../infra/env.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { isSilentAssistantTranscriptMessage } from "../../../shared/chat-message-content.js";
 import { isContractToolCallBlock, readToolCallName } from "../../../shared/tool-block-contract.js";
+import { isSentElsewhereMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
 import { sleep } from "../../../utils/sleep.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
@@ -112,7 +113,7 @@ function applySubagentOutputPage(
   let previousAssistantCalledYield = snapshot.previousAssistantCalledYield ?? false;
   for (const message of messages) {
     const record = asOptionalObjectRecord(message);
-    if (!record) {
+    if (!record || isSentElsewhereMessage(record)) {
       continue;
     }
     if (completedCollectorTurn) {
