@@ -32,27 +32,40 @@ export function mergePluginTextTransforms(
   };
 }
 
-function rewriteQueuedPrefix(text: string, length: number, from: string | RegExp, to: string) {
+function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
   const prefix = text.slice(0, length);
-  let start: number;
-  let end: number;
-  let pattern = from;
   if (typeof from === "string") {
-    start = text.indexOf(from);
-    end = start + from.length;
-  } else {
-    pattern = new RegExp(from.source, from.flags);
-    pattern.lastIndex = pattern.global ? 0 : from.lastIndex;
-    const match = pattern.exec(text);
-    start = match?.index ?? -1;
-    end = start + (match?.[0].length ?? 0);
-    pattern.lastIndex = from.lastIndex;
+    const start = text.indexOf(from);
+    if (start < 0 || start >= length) {
+      return length;
+    }
+    return start + from.length > length || to.includes("$'")
+      ? start
+      : prefix.replace(from, to).length;
   }
-  if (start < 0 || start >= length) {
-    return { unchanged: length, projected: prefix };
+  const pattern = new RegExp(from.source, from.hasIndices ? from.flags : "d" + from.flags);
+  pattern.lastIndex = from.global ? 0 : from.lastIndex;
+  const local = pattern[Symbol.matchAll](prefix);
+  let untouched = length;
+  for (const match of pattern[Symbol.matchAll](text)) {
+    if (match.index >= length) {
+      break;
+    }
+    untouched = Math.min(untouched, match.index);
+    const projected = local.next().value?.indices;
+    if (
+      to.includes("$'") ||
+      !projected ||
+      !match.indices?.every(
+        (span, i) => span?.[0] === projected[i]?.[0] && span?.[1] === projected[i]?.[1],
+      )
+    ) {
+      return untouched;
+    }
   }
-  const projected = end > length || to.includes("$'") ? "" : prefix.replace(pattern, to);
-  return { unchanged: start, projected };
+  return untouched === length || !local.next().done
+    ? untouched
+    : prefix.replace(pattern, to).length;
 }
 
 export function applyPluginTextReplacements(
@@ -67,16 +80,11 @@ export function applyPluginTextReplacements(
   for (const { from, to } of replacements) {
     if (!dataRanges?.length || to.includes("$")) {
       const prefix = dataRanges?.[0]?.retainPrefix ? dataRanges[0] : undefined;
-      const timing = prefix && rewriteQueuedPrefix(next, prefix.end, from, to);
+      const retained = prefix ? rewrittenPrefixLength(next, prefix.end, from, to) : 0;
       const rewritten = next.replace(from, to);
       if (dataRanges?.length && rewritten !== next) {
-        if (prefix && timing) {
-          prefix.end = rewritten.startsWith(timing.projected)
-            ? Math.max(timing.unchanged, timing.projected.length)
-            : timing.unchanged;
-          if (!prefix.end) {
-            dataRanges.length = 0;
-          }
+        if (prefix && retained) {
+          prefix.end = retained;
         } else {
           dataRanges.length = 0;
         }
