@@ -772,17 +772,22 @@ suite.define(() => {
     });
   });
 
-  it("returns to the current chat and keeps routing after Back jumps across an iframe history step", async () => {
+  it("keeps the address, Reload, and Back in step after Back jumps across an iframe history step", async () => {
     await suite.withPage(phoneBackOptions, async ({ page }) => {
       const frameOneUrl = suite.server.baseUrl + "__proof/frame-1";
       const frameTwoUrl = suite.server.baseUrl + "__proof/frame-2";
-      await page.route(suite.server.baseUrl + "__proof/frame-*", (route) =>
-        route.fulfill({
+      let frameDelay = 0;
+      await page.route(suite.server.baseUrl + "__proof/frame-*", async (route) => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, frameDelay);
+        });
+        await route.fulfill({
           status: 200,
           contentType: "text/html; charset=utf-8",
+          headers: { "cache-control": "no-store" },
           body: "<!doctype html><title>Frame</title><body>Frame</body>",
-        }),
-      );
+        });
+      });
       await openSessionAFromSessions(page);
       const historyBeforeFrame = await page.evaluate(() => ({
         length: window.history.length,
@@ -835,23 +840,45 @@ suite.define(() => {
 
       await navigationDrawerToggle(page).tap();
       await expectDrawerState(page, true);
+      const browser = await page.context().newCDPSession(page);
+      const browserPaths = async () => {
+        const { currentIndex, entries } = await browser.send("Page.getNavigationHistory");
+        return {
+          current: new URL(entries[currentIndex]!.url).pathname,
+          previous: new URL(entries[currentIndex - 1]!.url).pathname,
+        };
+      };
+      frameDelay = 300;
+      const frameReloaded = page.waitForResponse(frameOneUrl);
       await page.evaluate(() => {
         window.history.go(-2);
       });
 
       await expectDrawerState(page, false);
-      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
-      expect(new URL(page.url()).pathname).toBe("/chat/main/session-b");
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await (await frameReloaded).finished();
+      await page.waitForTimeout(300);
+      expect(new URL(page.url()).pathname).toBe("/chat/main/session-a");
+      expect((await browserPaths()).current).toBe("/chat/main/session-a");
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
 
       await navigationDrawerToggle(page).tap();
       await expectDrawerState(page, true);
       await page
         .locator(
-          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-a"] a.sidebar-recent-session__link',
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
         )
         .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      expect(await browserPaths()).toEqual({
+        current: "/chat/main/session-b",
+        previous: "/chat/main/session-a",
+      });
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      await page.goBack();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
-      expect(new URL(page.url()).pathname).toBe("/chat/main/session-a");
     });
   });
 });

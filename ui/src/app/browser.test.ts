@@ -79,6 +79,7 @@ describe("Mobile drawer browser history", () => {
     const traverseCalls: string[] = [];
     const seenCurrentEntryChanges: string[] = [];
     let nextTraverseOverride: ((key: string) => TraverseResult) | null = null;
+    let lengthLag = 0;
 
     const toUrlString = (url?: string | URL | null) =>
       url === undefined || url === null
@@ -125,6 +126,10 @@ describe("Mobile drawer browser history", () => {
           return activeTopLevel();
         },
       },
+      entries: {
+        enumerable: true,
+        value: () => jointEntries.filter((entry) => !entry.childFrame),
+      },
       traverseTo: {
         enumerable: true,
         value(key: string): TraverseResult {
@@ -158,6 +163,11 @@ describe("Mobile drawer browser history", () => {
     Object.defineProperty(window, "navigation", {
       configurable: true,
       value: fakeNavigation,
+    });
+
+    Object.defineProperty(window.history, "length", {
+      configurable: true,
+      get: () => jointEntries.length - lengthLag,
     });
 
     const pushState = vi
@@ -200,6 +210,7 @@ describe("Mobile drawer browser history", () => {
     });
 
     onTestFinished(() => {
+      Reflect.deleteProperty(window.history, "length");
       Object.defineProperty(window, "navigation", {
         configurable: true,
         value: originalNavigation,
@@ -223,6 +234,9 @@ describe("Mobile drawer browser history", () => {
           state: top?.state ?? null,
           childFrame: true,
         });
+      },
+      setLengthLag(value: number) {
+        lengthLag = value;
       },
       overrideNextTraverseTo(handler: (key: string) => TraverseResult) {
         nextTraverseOverride = handler;
@@ -277,6 +291,7 @@ describe("Mobile drawer browser history", () => {
       seenCurrentEntryChanges: nav?.seenCurrentEntryChanges ?? [],
       currentKey: () => nav?.currentKey() ?? "",
       pushChildFrameStep: () => nav?.pushChildFrameStep(),
+      setLengthLag: (value: number) => nav?.setLengthLag(value),
       overrideNextTraverseTo: (handler: (key: string) => TraverseResult) =>
         nav?.overrideNextTraverseTo(handler),
       get open() {
@@ -331,25 +346,75 @@ describe("Mobile drawer browser history", () => {
     expect(controller.seenCurrentEntryChanges).toEqual(["/sessions"]);
   });
 
-  it("restores the current top-level entry when Back jumps across a child-frame history step", async () => {
+  it("closes the drawer and finishes going back when a frame on the page has its own history steps", async () => {
     const controller = setupDrawerHistory();
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    onTestFinished(() => frame.remove());
     controller.pushChildFrameStep();
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    controller.setOpen(true);
+
+    const popped = waitForPopState(1);
+    window.history.go(-2);
+    await popped;
+    expect(controller.traverseCalls).toEqual([]);
+    expect(controller.dismissCalls).toEqual([false]);
+    expect(window.location.pathname).toBe("/chat/main/a");
+    expect(controller.seenLocations).toEqual(["/chat/main/a"]);
+    expect(controller.seenCurrentEntryChanges).toEqual(["/chat/main/a"]);
+
+    controller.history.push({ pathname: "/usage", search: "", hash: "" });
+    expect(window.location.pathname).toBe("/usage");
+  });
+
+  it.each([
+    ["the frame with its own history steps is gone", true, false],
+    ["a frame on the page has no history steps", false, true],
+  ])("returns to the current entry when %s", async (_name, stepped, framed) => {
+    const controller = setupDrawerHistory();
+    if (framed) {
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      onTestFinished(() => frame.remove());
+    }
+    if (stepped) {
+      controller.pushChildFrameStep();
+    }
     controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
     const entryBKey = controller.currentKey();
     controller.setOpen(true);
 
     const bounced = waitForPopState(2);
-    window.history.go(-2);
+    window.history.go(stepped ? -2 : -1);
     await bounced;
-    expect(controller.historyCalls).toEqual([-2]);
     expect(controller.traverseCalls).toEqual([entryBKey]);
-    expect(controller.open).toBe(false);
+    expect(controller.dismissCalls).toEqual([true]);
     expect(window.location.pathname).toBe("/chat/main/b");
     expect(controller.seenLocations).toEqual([]);
     expect(controller.seenCurrentEntryChanges).toEqual([]);
+  });
 
-    controller.history.push({ pathname: "/usage", search: "", hash: "" });
-    expect(window.location.pathname).toBe("/usage");
+  it.each([
+    ["a frame added a history step on an earlier page", 1, 0],
+    ["the history length lags behind a push", 0, 1],
+  ])("closes only the drawer when %s", async (_name, frameSteps, lag) => {
+    const controller = setupDrawerHistory();
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    onTestFinished(() => frame.remove());
+    if (frameSteps) {
+      controller.pushChildFrameStep();
+    }
+    controller.setLengthLag(lag);
+    controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
+    controller.setLengthLag(0);
+    controller.history.push({ pathname: "/chat/main/c", search: "", hash: "" });
+    controller.setOpen(true);
+
+    const bounced = waitForPopState(2);
+    window.history.back();
+    await bounced;
+    expect(controller.dismissCalls).toEqual([true]);
+    expect(window.location.pathname).toBe("/chat/main/c");
+    expect(controller.seenLocations).toEqual([]);
   });
 
   it("closes the drawer once when history jumps back over several pages", async () => {
@@ -368,9 +433,15 @@ describe("Mobile drawer browser history", () => {
   });
 
   it.each([
-    ["shows the page the browser is on", false, "/sessions", ["/sessions"]],
-    ["opens the page that was waiting", true, "/usage", []],
-  ])("%s when traverseTo rejects", async (_name, queued, pathname, seen) => {
+    ["shows the page the browser is on", undefined, "/sessions", ["/sessions"]],
+    ["opens the page that was waiting", "push", "/usage", []],
+    [
+      "keeps the earlier page when a replacement was waiting",
+      "replace",
+      "/sessions",
+      ["/sessions"],
+    ],
+  ] as const)("%s when traverseTo rejects", async (_name, queued, pathname, seen) => {
     const controller = setupDrawerHistory();
     controller.setOpen(true);
     let reject!: (reason?: unknown) => void;
@@ -383,7 +454,7 @@ describe("Mobile drawer browser history", () => {
     window.history.back();
     await firstPop;
     if (queued) {
-      controller.history.push({ pathname: "/usage", search: "", hash: "" });
+      controller.history[queued]({ pathname: "/usage", search: "", hash: "" });
     }
     expect(window.location.pathname).toBe("/sessions");
 

@@ -99,6 +99,10 @@ function currentNavigationEntry(): NavigationEntrySnapshot | null {
     : null;
 }
 
+function historyStepsOutsidePage(): number {
+  return Math.max(0, window.history.length - (window.navigation?.entries().length ?? 0));
+}
+
 function usesDrawerHistory(): boolean {
   return usesBrowserDrawer(isMobileNavLayout()) && !isNativeMobileHost();
 }
@@ -114,8 +118,18 @@ export function createBrowserHistory(): RouterHistory {
   let stopPopState: (() => void) | undefined;
   let lastEntry = currentNavigationEntry();
   let lastLocation = readLocation();
+  const stepsAtStart = historyStepsOutsidePage();
+  const stepsAtEntry = new Map<string, number>();
   let pendingReturn: PendingReturn | null = null;
   let pendingAction: QueuedHistoryAction | null = null;
+
+  const closesDrawerInPlace = (entry: NavigationEntrySnapshot) =>
+    lastEntry !== null &&
+    entry.index < lastEntry.index &&
+    navDrawerOwner?.isOpen() === true &&
+    usesDrawerHistory() &&
+    (window.length === 0 ||
+      historyStepsOutsidePage() <= (stepsAtEntry.get(entry.key) ?? stepsAtStart));
 
   const commitWrite = (mode: "push" | "replace", location: RouteLocation) => {
     window.history[mode === "push" ? "pushState" : "replaceState"](
@@ -127,6 +141,9 @@ export function createBrowserHistory(): RouterHistory {
     );
     lastEntry = currentNavigationEntry();
     lastLocation = { ...location };
+    if (mode === "push" && lastEntry) {
+      stepsAtEntry.set(lastEntry.key, historyStepsOutsidePage());
+    }
   };
 
   const write = (mode: "push" | "replace", location: RouteLocation) => {
@@ -150,8 +167,8 @@ export function createBrowserHistory(): RouterHistory {
     const location = readLocation();
     lastEntry = currentNavigationEntry();
     lastLocation = location;
-    if (action) {
-      commitWrite(action.mode, action.location);
+    if (action?.mode === "push") {
+      commitWrite("push", action.location);
       return;
     }
     listeners.forEach((subscriber) => subscriber(location));
@@ -171,11 +188,7 @@ export function createBrowserHistory(): RouterHistory {
             if (!entry || !lastEntry) {
               return;
             }
-            if (
-              pendingReturn
-                ? entry.key === pendingReturn.key
-                : navDrawerOwner?.isOpen() && usesDrawerHistory() && entry.index < lastEntry.index
-            ) {
+            if (pendingReturn ? entry.key === pendingReturn.key : closesDrawerInPlace(entry)) {
               event.stopImmediatePropagation();
             }
           });
@@ -205,7 +218,7 @@ export function createBrowserHistory(): RouterHistory {
             navDrawerOwner?.isOpen() &&
             usesDrawerHistory()
           ) {
-            if (entry.index < lastEntry.index) {
+            if (closesDrawerInPlace(entry)) {
               event.stopImmediatePropagation();
               const pending: PendingReturn = {
                 key: lastEntry.key,
