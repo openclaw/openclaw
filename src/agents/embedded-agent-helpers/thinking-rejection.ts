@@ -12,6 +12,7 @@ import {
   isNonValidationStatus,
   isPublicProviderFailureCode,
   parseApiErrorInfo,
+  rejectionStatus,
   stripRetryTiming,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
@@ -224,7 +225,7 @@ function isRejectedValue(prefix: string, suffix: string): boolean {
   );
 }
 
-type RejectionPurpose = "classification" | "detail";
+type RejectionPurpose = "classification" | "detail" | "selected";
 
 function omitRejectedValue(source: string, purpose: RejectionPurpose, asJson = false) {
   // The bounded detail still has to pass through the classifier. An empty
@@ -279,7 +280,7 @@ function cleanDiagnostic(
     return omitRejectedValue(json, purpose);
   }
   const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
-  const stack: { value: unknown; next: number }[] = [];
+  const stack: { value: unknown; next: number; attempts: boolean }[] = [];
   let kept = "";
   let offset = 0;
   for (const match of json.matchAll(fields)) {
@@ -303,7 +304,13 @@ function cleanDiagnostic(
           : undefined;
     const start = match.index + token.length - raw.length;
     const nested = raw === "{" || raw === "[";
-    if (key === "received" && isValidationRecord(parent)) {
+    // Once a rejection is confirmed, a status in a trace or a superseded
+    // attempt must not reach the plain-text retry matchers.
+    const unrelated =
+      purpose === "selected" &&
+      (key === "trace" ||
+        (frame?.attempts && Array.isArray(frame.value) && frame.next < frame.value.length));
+    if (unrelated || (key === "received" && isValidationRecord(parent))) {
       const span = nested ? extractBalancedJsonPrefix(json.slice(start))?.json : raw;
       if (!span) {
         return json;
@@ -311,7 +318,7 @@ function cleanDiagnostic(
       kept += json.slice(offset, start) + omitRejectedValue(span, purpose, true);
       offset = start + span.length;
     } else if (nested) {
-      stack.push({ value, next: 0 });
+      stack.push({ value, next: 0, attempts: key === "attempts" });
     } else if (
       typeof value === "string" &&
       (key === "details" || (typeof key === "string" && FAILOVER_DETAIL_KEYS.includes(key)))
@@ -358,6 +365,15 @@ export function withoutRejectedInput(
 const REJECTED_PARAMETER =
   /\b(?:(?:unknown|unsupported) parameter\b|invalid parameter:\s*(?:\\?["'`])?\w)/iu;
 
+// A proxy can wrap an upstream rate limit in a server error. Keep an
+// explicit client status such as a gateway 403 or a transport 429.
+function canUseUpstreamStatus(outer: number | undefined, upstream: number | undefined) {
+  return (
+    !isNonValidationStatus(outer) ||
+    (upstream === 429 && outer !== undefined && outer >= 500 && outer < 600)
+  );
+}
+
 function rejectedInputKind(raw: string, text: string) {
   const prose: string[] = [];
   let innerStatus: number | undefined;
@@ -368,6 +384,11 @@ function rejectedInputKind(raw: string, text: string) {
     namesField: boolean,
     depth = 0,
   ): boolean {
+    // Only read a status on the selected diagnostic, never inside a rejected
+    // value or trace. The same object can arrive as a serialized detail.
+    if (rejectionStatus(diagnostic) === 429 && canUseUpstreamStatus(innerStatus, 429)) {
+      innerStatus = 429;
+    }
     let rejected =
       namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic);
     // A field in the headline is provisional. The body may contain the
@@ -419,10 +440,10 @@ function rejectedInputKind(raw: string, text: string) {
   if (!selected) {
     prose.push(text);
   }
-  const status =
-    nonValidationStatus(selected?.upstreamStatus, selected?.message) ??
-    innerStatus ??
-    selected?.upstreamStatus;
+  const wrapper = nonValidationStatus(selected?.upstreamStatus, selected?.message);
+  const status = canUseUpstreamStatus(wrapper, innerStatus)
+    ? (innerStatus ?? selected?.upstreamStatus)
+    : wrapper;
   if (selected?.hasRejectionField || (!selected && REJECTED_PARAMETER.test(text))) {
     return { kind: "field", status } as const;
   }
@@ -493,7 +514,10 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
         rejection = candidate;
       }
     }
-    return filtered;
+    // Removing an old attempt alone does not prove that a value was rejected.
+    return filtered !== text && (text.includes("attempts") || text.includes("trace"))
+      ? withoutRejectedInput(text, "selected")
+      : filtered;
   }
   const raw = input.message;
   const message = raw && clean(raw);
@@ -506,11 +530,14 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     return { signal: input, rejectedInput: undefined };
   }
   const signal = { ...input, message, details };
-  // A 400 or 422 wrapper can hide the selected service failure. Drop its
-  // prefix too, or the message classifier will infer the stale status again.
-  if (isNonValidationStatus(rejection.status) && !isNonValidationStatus(input.status)) {
+  // Drop a superseded prefix too, or the message classifier will infer
+  // the stale wrapper status again. Keep the original signal for display.
+  if (
+    isNonValidationStatus(rejection.status) &&
+    canUseUpstreamStatus(input.status, rejection.status)
+  ) {
     const outer = message ? extractErrorHttpStatus(message) : undefined;
-    if (!isNonValidationStatus(outer?.code)) {
+    if (canUseUpstreamStatus(outer?.code, rejection.status)) {
       signal.status = rejection.status;
       signal.message = outer?.rest ?? message;
     }

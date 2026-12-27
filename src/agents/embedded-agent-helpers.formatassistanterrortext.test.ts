@@ -1126,6 +1126,49 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each(["record", "serialized"])(
+    "preserves the selected upstream rate limit in a %s detail behind a 503",
+    (style) => {
+      const invalid = { param: "mode", message: 'Invalid value: "ultra".' };
+      const detail = { ...invalid, response: { statusCode: 429 } };
+      const limited = {
+        status: 503,
+        details: style === "record" ? detail : JSON.stringify(detail),
+      };
+      for (const attempts of [[limited], [{ details: invalid }, limited]]) {
+        const body = { attempts };
+        const message = "503 " + JSON.stringify(body);
+        const error = new APIError(503, body, undefined, new Headers({ "retry-after": "2" }));
+        const sdk = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture(projectProviderError(error)),
+        );
+        expect(sdk).toMatchObject({ status: 503, retryAfterMs: 2_000 });
+        for (const signal of [{ message, status: 503 }, sdk]) {
+          const original = signal.message;
+          const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+          expect(classification).toMatchObject({ reason: "rate_limit" });
+          expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+          expect(signal).toMatchObject({ status: 503, message: original });
+        }
+      }
+    },
+  );
+
+  it("does not promote a 429 from a superseded attempt, trace or rejected value", () => {
+    const limited = { response: { statusCode: 429 } };
+    const invalid = { param: "mode", message: 'Invalid value: "ultra".' };
+    for (const details of [
+      { ...invalid, trace: limited },
+      { ...invalid, type: "invalid_request_error", received: limited },
+    ]) {
+      const attempts = [{ status: 429 }, { status: 422, details: JSON.stringify(details) }];
+      const signal = { message: JSON.stringify({ attempts }), status: 503 };
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    }
+  });
+
   it("keeps independent provider failures beside a JSON validation detail", () => {
     const body = { detail: `Invalid value for 'mode': "HTTP 503"`, code: "rate_limit_exceeded" };
     const signal = { message: JSON.stringify(body), status: 429 };
