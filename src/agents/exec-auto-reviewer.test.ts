@@ -376,21 +376,29 @@ describe("createModelExecAutoReviewer", () => {
     { name: "shared native primary", primary: "acp-worker/chat", acp: true, shared: true },
     { name: "missing primary" },
     { name: "unreadable primary", primary: "fixture/@work" },
+    { name: "unreadable primary, catalog last", primary: "fixture/@work", catalog: true },
+    { name: "account on a provider without sign-in", account: true },
     { name: "catalog model as last resort", primary: "acp-worker/chat", acp: true, catalog: true },
     { name: "CLI primary", primary: "claude-cli/default" },
     { name: "CLI runtime without credentials", primary: keyless, cli: true },
     { name: "missing credentials", primary: keyless, ask: true },
     { name: "provider primary", primary: "fixture/other" },
-  ])("selects the reviewer for $name", async ({ primary, acp, shared, catalog, cli, ask }) => {
+  ])("selects the reviewer for $name", async (scenario) => {
+    const { primary, acp, shared, catalog, account, cli, ask } = scenario;
     vi.stubEnv("ANTHROPIC_API_KEY", undefined);
     vi.stubEnv("ANTHROPIC_OAUTH_TOKEN", undefined);
     const cfg = completionConfig("fixture", {
       api: "openai-completions",
-      apiKey: "fixture-only",
+      auth: account ? "none" : undefined,
+      apiKey: account ? undefined : "fixture-only",
       baseUrl: "https://example.test",
       models: [completionModelDefinition({ id: "other" }), completionModelDefinition()],
     });
-    const model = { primary, fallbacks: [catalog ? "missing/chat" : "fixture/fixture-model"] };
+    const fallbacks = [catalog ? "missing/chat" : "fixture/fixture-model"];
+    if (account) {
+      fallbacks.unshift("fixture/other@fixture:review");
+    }
+    const model = { primary, fallbacks };
     cfg.agents = {
       defaults: {
         model: shared ? "fixture/other" : undefined,
@@ -411,7 +419,10 @@ describe("createModelExecAutoReviewer", () => {
 
   it("tries the next fallback when preparing one throws", async () => {
     const prepare = vi
-      .fn(async (_request: { modelRef?: string; bindAuthOwner?: boolean }) => preparedModel())
+      .fn(async ({ modelRef }: { modelRef?: string; bindAuthOwner?: boolean }) => {
+        const prepared = preparedModel();
+        return { ...prepared, auth: { ...prepared.auth, profileId: modelRef?.split("@")[1] } };
+      })
       .mockRejectedValueOnce(new Error("token exchange failed"));
     const model = { fallbacks: ["fixture/broken", "fixture/usable@fixture:default"] };
     const reviewer = withCompletion(

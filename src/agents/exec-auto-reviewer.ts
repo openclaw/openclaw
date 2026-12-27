@@ -25,6 +25,7 @@ import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveIndependentFallbackRoutes } from "./model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
+import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type {
   acquireSimpleCompletionModelForAgent as prepareModel,
   completeWithPreparedSimpleCompletionModel as complete,
@@ -356,11 +357,18 @@ async function acquireDefaultReviewer(
       bindAuthOwner: Boolean(profile),
     }).catch(() => undefined);
     if (fallback && !("error" in fallback)) {
-      return fallback;
+      if (!profile || fallback.auth.profileId === profile) {
+        return fallback;
+      }
+      await fallback[Symbol.asyncDispose]();
     }
   }
   request.signal?.throwIfAborted();
-  return primary ?? (await acquire(guarded));
+  if (primary) {
+    return primary;
+  }
+  const last = resolveDefaultModelForAgent({ cfg, agentId });
+  return acquire({ ...guarded, modelRef: last && `${last.provider}/${last.model}` });
 }
 
 export function createModelExecAutoReviewer(params: {
