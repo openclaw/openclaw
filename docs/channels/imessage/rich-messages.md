@@ -106,7 +106,7 @@ All actions are enabled by default; use `channels.imessage.actions` to turn indi
     - Polls and tapbacks ignore `reactionNotifications`, `dmPolicy`, and `groupAllowFrom`. Only the approver list counts.
     </Warning>
 
-    - Your own tapback or poll vote from another Apple device counts as the account it was sent from, including in a direct chat with someone else. That account must be an approver. If Messages does not record which account sent it, the approval stays pending; use `/approve` instead.
+    - Your own tapback or poll vote from another Apple device counts as the account it was sent from, including in a direct chat with someone else. That account must be an approver. If OpenClaw cannot confirm which of your accounts sent it, the approval stays pending. Settle it on the Gateway with `openclaw approvals resolve <id> allow-once` (or `deny`). Use `imsg` 0.19.1 or newer so a tapback that live delivery missed can still be recovered from history.
     - Group chats get approval prompts only when approvers are configured.
     - Requests forwarded with `approvals.exec.mode: "targets"` (or the target half of `"both"`) arrive as text, not as a poll.
     - A Gateway restart ends pending approvals. Request a new one.

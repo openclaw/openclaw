@@ -175,7 +175,8 @@ export async function pollPendingIMessageApprovalReactions(params: {
           }
           const reactionId = normalizeChatId(reaction.id);
           const promptDestination = message.destination_caller_id;
-          const senderMatchesPromptDestination =
+          const promptConfirmsLocalSender =
+            reaction.is_from_me === true &&
             normalizeIMessageHandle(sender) === normalizeIMessageHandle(promptDestination ?? "");
           return {
             ...(reactionId !== null ? { id: reactionId } : {}),
@@ -187,7 +188,7 @@ export async function pollPendingIMessageApprovalReactions(params: {
             participants: message.participants,
             is_group: message.is_group,
             sender,
-            ...(senderMatchesPromptDestination ? { destination_caller_id: promptDestination } : {}),
+            ...(promptConfirmsLocalSender ? { destination_caller_id: promptDestination } : {}),
             is_from_me: reaction.is_from_me,
             text: `${reaction.type ?? "reaction"} "${message.text ?? ""}"`,
             created_at: reaction.created_at,

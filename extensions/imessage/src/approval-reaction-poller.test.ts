@@ -37,7 +37,7 @@ function createRpcRequest(messages: unknown[], chatIds?: number[]) {
 }
 
 const APPROVER = "+15551230000";
-const PROMPT_HANDLE = "+15551239999";
+const OTHER = "+15551239999";
 const PEER = "+15555550123";
 const DEFAULT_CHAT_ID = 42;
 
@@ -154,25 +154,16 @@ it("discovers a handle target, then polls its learned chat without discovery", a
 });
 
 it.each([
+  { name: "own tapback confirmed by the prompt", sender: APPROVER, fromMe: true, settles: true },
+  { name: "own tapback from another handle", sender: OTHER, fromMe: true, settles: false },
+  { name: "own tapback reported as the peer", sender: PEER, fromMe: true, settles: false },
   {
-    name: "settles as the reactor's own handle",
+    name: "received tapback from the prompt handle",
     sender: APPROVER,
-    allowFrom: APPROVER,
+    fromMe: false,
     settles: true,
   },
-  {
-    name: "never settles as the prompt's handle",
-    sender: APPROVER,
-    allowFrom: PROMPT_HANDLE,
-    settles: false,
-  },
-  {
-    name: "stays pending when only the peer is known",
-    sender: PEER,
-    allowFrom: PEER,
-    settles: false,
-  },
-])("own-device DM history tapback $name", async ({ sender, allowFrom, settles }) => {
+])("direct-chat history: $name", async ({ sender, fromMe, settles }) => {
   await registerTarget({ conversation: { chatId: DEFAULT_CHAT_ID, handle: PEER } });
   const request = createRpcRequest([
     {
@@ -182,14 +173,16 @@ it.each([
       chat_identifier: PEER,
       is_group: false,
       is_from_me: true,
-      sender: PROMPT_HANDLE,
-      destination_caller_id: PROMPT_HANDLE,
-      reactions: [{ ...reaction, sender, is_from_me: true }],
+      sender: APPROVER,
+      destination_caller_id: APPROVER,
+      reactions: [{ ...reaction, sender, is_from_me: fromMe }],
     },
   ]);
 
   await poll(
-    buildPollParams(request, { cfg: { channels: { imessage: { allowFrom: [allowFrom] } } } }),
+    buildPollParams(request, {
+      cfg: { channels: { imessage: { allowFrom: [APPROVER, OTHER, PEER] } } },
+    }),
   );
 
   expect(request).toHaveBeenCalledOnce();

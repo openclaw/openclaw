@@ -101,13 +101,8 @@ export function buildIMessageApprovalConversationKeyForInbound(
 export function resolveIMessageApprovalControlActor(message: IMessagePayload): string {
   const sender = normalizeIMessageHandle(message.sender ?? "");
   const destination = normalizeIMessageHandle(message.destination_caller_id ?? "");
-  if (message.is_from_me !== true) {
-    return sender === destination ? "" : sender;
+  if (message.is_from_me === true) {
+    return destination;
   }
-  if (destination || message.is_group === true) {
-    return destination || sender;
-  }
-  const peer = normalizeIMessageHandle(message.chat_identifier ?? "");
-  const senderIsDistinctFromPeer = Boolean(peer) && sender !== peer;
-  return senderIsDistinctFromPeer ? sender : "";
+  return sender === destination ? "" : sender;
 }
