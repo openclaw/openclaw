@@ -42,6 +42,7 @@ type RestoredTurn = {
   interim?: boolean;
   mirror?: boolean;
   steered?: boolean;
+  settle?: boolean;
   otherTurn?: boolean;
   missingInput?: boolean;
   later?: number;
@@ -163,6 +164,7 @@ export function registerLifecycleDeliveryReceiptCases({
     { sent: "a reply with no stored receipt", action: "reply", receipt: null, label: "delivered" },
     { sent: "whatever its script sent", toolName: "exec", receipt: null, label: "delivered" },
     { sent: "a reply outside the scanned window", missingInput: true, label: "delivered" },
+    { sent: "an automatic answer after waiting", settle: true, label: "delivered" },
   ] satisfies RestoredTurn[])(
     "labels a restored private result $label when its parent sent $sent",
     async (row: RestoredTurn) => {
@@ -181,7 +183,7 @@ export function registerLifecycleDeliveryReceiptCases({
         },
       });
       const manager = await openRequesterTranscript(entry);
-      const user = (key: string, extra: object = {}) =>
+      const user = (key: string, extra?: object) =>
         manager.appendMessageAsync({
           role: "user",
           content: "result",
@@ -202,7 +204,10 @@ export function registerLifecycleDeliveryReceiptCases({
         await silentReply();
       }
       if (!row.missingInput) {
-        await user(row.otherTurn ? `other-${turn}` : turn);
+        await user(
+          row.otherTurn ? `other-${turn}` : turn,
+          row.settle && { provenance: { kind: "inter_session", sourceTool: "subagent_settle" } },
+        );
       }
       if (row.steered) {
         await user(`${turn}-steered`, { __openclaw: { steerTargetRunId: turn } });

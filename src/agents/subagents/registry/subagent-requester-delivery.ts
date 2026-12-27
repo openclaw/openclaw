@@ -104,6 +104,8 @@ export async function readSubagentRequesterTurnFinal(
         inTurn = key === inputKey || (inTurn && typeof steered === "string");
         if (inTurn) {
           finished = false;
+          // A resumed waiting parent can answer automatically, which leaves no receipt here.
+          receiptMissing ||= asOptionalRecord(message.provenance)?.sourceTool === "subagent_settle";
         }
         continue;
       }

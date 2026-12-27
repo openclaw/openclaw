@@ -40,6 +40,14 @@ export const privateCompletionCases = [
     recordsVisibleFinal: false,
   },
   {
+    name: "private text before re-yield",
+    result: { payloads: [], meta: { yielded: true } },
+  },
+  {
+    name: "private text before pending continuation",
+    result: { payloads: [], meta: { continuationPending: true } },
+  },
+  {
     name: "source final before re-yield",
     result: { ...privateSourceFinal, meta: { yielded: true } },
   },

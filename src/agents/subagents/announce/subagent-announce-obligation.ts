@@ -352,19 +352,21 @@ export function resolvePrivateCompletionDeliveryResult(
           error: "private requester turn has not completed successfully",
         };
   const result = getGatewayAgentResult(response);
-  if (delivery.delivered && result) {
+  // A turn that yields again or has a pending continuation may still send its final later.
+  if (
+    delivery.delivered &&
+    result &&
+    result.meta?.yielded !== true &&
+    result.meta?.continuationPending !== true
+  ) {
     const sentFinal =
       origin?.channel &&
       origin.to &&
       hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true });
-    if (!sentFinal && rulesOutSourceFinal(result, origin)) {
-      delivery.requesterVisibleFinalDelivered = false;
-    } else if (
-      sentFinal &&
-      result.meta?.yielded !== true &&
-      result.meta?.continuationPending !== true
-    ) {
+    if (sentFinal) {
       delivery.requesterVisibleFinalDelivered = true;
+    } else if (rulesOutSourceFinal(result, origin)) {
+      delivery.requesterVisibleFinalDelivered = false;
     }
   }
   return delivery;
