@@ -52,7 +52,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 - A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
 - When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
 - Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
-- A process a command leaves behind also keeps the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy) variables after the command's access ends, so later requests through that proxy fail. Start it with the proxy and certificate variables unset.
+- A process a command leaves behind keeps the command's secret egress proxy settings after its access ends. If requests fail with `407`, see [Detached helpers](/gateway/secrets/secret-store-and-egress#detached-helpers).
 - On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself.
 - A `pty` request can fall back to a non-terminal process with a warning. OpenClaw cloud workers always do.
 
