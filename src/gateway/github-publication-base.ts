@@ -16,7 +16,7 @@ const worktreeConfigArgs: readonly string[] = [
 // Git add fails when an exclusion names an ignored path; the bracket avoids that.
 export const GITHUB_PUBLICATION_UNTRACKED_PATHSPECS = [
   ":/",
-  ":(top,exclude,glob)[.]openclaw/tmp/**",
+  ":(top,exclude,glob,icase)[.]openclaw/tmp/**",
 ] as const;
 
 // Git can interpret a literal HTTPS destination as a remote name. Keep ordinary named remotes.

@@ -197,15 +197,23 @@ it.each(["", "/.openclaw/tmp/", "!/.openclaw/tmp/"])(
   },
 );
 
-it("publishes commits from a sparse checkout that holds only agent temporary files", async () => {
-  const f = await fixture();
-  f.git("sparse-checkout", "set", "--no-cone", "/absent/");
-  const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
-  await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
-  const tree = f.git("rev-parse", "HEAD^{tree}");
-  await expect(local(f)).resolves.toMatchObject({ workspaceTree: tree });
-  await expect(remoteSnapshot(f)).resolves.toMatchObject({ workspaceTree: tree });
-});
+it.each(["sparse checkout", "differently cased folder"])(
+  "publishes commits when only agent temporary files are untracked (%s)",
+  async (kind) => {
+    const f = await fixture();
+    if (kind === "sparse checkout") {
+      f.git("sparse-checkout", "set", "--no-cone", "/absent/");
+    } else {
+      await fs.mkdir(f.file(".openclaw/TMP"), { recursive: true });
+      await f.write(".openclaw/TMP/compile-cache", "temporary\n");
+    }
+    const { TMPDIR } = await prepareAgentExecScratch(f.cwd);
+    await fs.writeFile(path.join(TMPDIR, "compile-cache"), "temporary\n");
+    const tree = f.git("rev-parse", "HEAD^{tree}");
+    await expect(local(f)).resolves.toMatchObject({ workspaceTree: tree });
+    await expect(remoteSnapshot(f)).resolves.toMatchObject({ workspaceTree: tree });
+  },
+);
 
 it("refuses a conflicted cherry-pick instead of publishing its conflict markers", async () => {
   const f = await fixture();

@@ -517,7 +517,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
       };
       const untracked = ["--", ...GITHUB_PUBLICATION_UNTRACKED_PATHSPECS];
       await run("add", "-u", "--verbose");
-      if ((await run("ls-files", "--others", "--exclude-standard", ...untracked)).length) {
+      if ((await run("ls-files", "-z", "--others", "--exclude-standard", ...untracked)).length) {
         await run("add", "-A", "--verbose", ...untracked);
       }
     } catch (cause) {
