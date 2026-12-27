@@ -182,7 +182,7 @@ export function createSessionEventReplyDelivery(params: {
       state.delivered ||= result.delivered;
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
-        state.answerConfirmed ||= confirmed;
+        state.answerConfirmed = state.answerConfirmed !== false && confirmed;
         if (confirmed) {
           params.onDelivered?.();
         }

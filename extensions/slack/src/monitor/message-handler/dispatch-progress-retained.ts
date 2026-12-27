@@ -32,6 +32,7 @@ export function createSlackRetainedProgress(params: {
   initialSnapshot: ChannelProgressDraftCompositorSnapshot;
 }): RetainedDraft {
   const { card, message } = params;
+  const work = card.captureWork();
   const unsent: RetainedRender = { text: "", snapshot: params.initialSnapshot };
   let latest = unsent;
   let retired = false;
@@ -41,7 +42,7 @@ export function createSlackRetainedProgress(params: {
     state: Parameters<typeof card.resolvePresentation>[1],
     headline?: string,
   ) => {
-    const presentation = card.resolvePresentation(snapshot, state);
+    const presentation = card.resolvePresentation(snapshot, state, work);
     const blocks = headline
       ? [
           {
@@ -124,7 +125,7 @@ export function createSlackRetainedProgress(params: {
     retire: () =>
       end(async () => {
         if (!params.compact) {
-          await editCard(latest, "success");
+          await editCard(latest, "success", "Finished");
         } else if (!(await message.remove())) {
           await message.edit({ text: "Finished." });
         }

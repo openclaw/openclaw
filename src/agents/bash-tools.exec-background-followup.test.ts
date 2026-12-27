@@ -1514,15 +1514,20 @@ test.for([
   { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
   { reason: "withheld", route: { ok: true, delivered: false } },
   { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
-] as const)("a live card reports a $reason answer", async ({ reason, route }, { signal }) => {
+  { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
+])("a live card reports a $reason answer", async (params, { signal }) => {
+  const { reason, route, firstDelivered } = params;
   const wait = await startYieldedWait(reason, ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
   wait.finalRoute.mockResolvedValue(route);
+  if (firstDelivered) {
+    wait.finalRoute.mockResolvedValueOnce({ ok: true, delivered: true });
+  }
   model.mockImplementation(async (params) => {
     await admitModelTurn(params);
     await params.onToolResult?.({ text: "Read the log." });
     return {
-      payloads: [{ text: "Finished." }],
+      payloads: [{ text: "Finished." }, { text: "Full report." }],
       meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
     };
   });
@@ -1580,7 +1585,18 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
   });
   noteReplyOperationSteeredUserInput(operation);
   const payload = { text: "Got your message." };
-  await attachWaitingStatusProgressContinuation({ payload, runId: wait.runId, operation });
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      {
+        runId: "child",
+        childSessionKey: "agent:main:subagent:child",
+        expectsCompletionMessage: true,
+      },
+    ],
+    operation,
+  });
   expect(getReplyPayloadMetadata(payload)?.progressContinuation).toBeUndefined();
   operation.complete();
 

@@ -505,6 +505,9 @@ it.each([
   const settled = message.edit.mock.calls.length;
   await vi.advanceTimersByTimeAsync(15_000);
   expect(message.edit).toHaveBeenCalledTimes(settled);
+  await harness.capturedReplyOptions?.onVisibleWorkSessions?.([
+    { sessionKey: "agent:main:next", url: "https://openclaw.example/next-turn" },
+  ]);
 
   (style === "compact" ? message.remove : message.edit).mockRejectedValueOnce(
     new Error("message_not_found"),
@@ -514,6 +517,7 @@ it.each([
   expect(message.remove).toHaveBeenCalledTimes(style === "compact" ? 1 : 0);
   expect(message.release).toHaveBeenCalledOnce();
   const edits = message.edit.mock.calls.length;
+  expect(JSON.stringify(message.edit.mock.calls)).not.toContain("next-turn");
   draft?.push(waitRow("running", "Too late"));
   await vi.advanceTimersByTimeAsync(3_000);
   expect(message.edit).toHaveBeenCalledTimes(edits);

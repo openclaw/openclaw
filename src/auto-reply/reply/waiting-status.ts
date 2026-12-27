@@ -103,6 +103,9 @@ export async function attachWaitingStatusProgressContinuation(params: {
   operation: ReplyOperation;
 }): Promise<void> {
   const { acceptedSessionSpawns, mediaRequester, operation } = params;
+  if (hasUnansweredSteeredUserInput(operation)) {
+    return;
+  }
   const owners: ProgressContinuationCapability["adopt"][] = [];
   if (mediaRequester) {
     owners.push((draft) =>
@@ -114,7 +117,7 @@ export async function attachWaitingStatusProgressContinuation(params: {
         await import("../../agents/subagents/registry/subagent-progress-draft.js");
       owners.push((draft) => adoptSubagentProgressDraft(acceptedSessionSpawns, draft));
     }
-    if (listOwnedYieldWaits(params.runId).length > 0 && !hasUnansweredSteeredUserInput(operation)) {
+    if (listOwnedYieldWaits(params.runId).length > 0) {
       owners.push((draft) => adoptExecProgressDraft(params.runId, draft));
     }
   }
