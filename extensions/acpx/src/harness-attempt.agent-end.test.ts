@@ -3696,7 +3696,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       notice: generationExhausted,
       error: {
         message:
-          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts. Choose another model, and check what this turn already did before you send the message again.",
+          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts",
       },
     },
     {
@@ -3731,6 +3731,9 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     `Antigravity printed "⚠ ${generationExhausted}"`,
     `Antigravity printed "⚠ ${wrappedInvalidArgument}"`,
     "Check this first:\n⚠ agent executor error: is how Antigravity starts these lines.",
+    "For example:\n⚠ agent executor error: one example is: INVALID_ARGUMENT (code 400): check the request.",
+    "For example:\n⚠ agent executor error: generating and executing: one example is: INVALID_ARGUMENT (code 400): check the request.",
+    "For example:\n⚠ agent executor error: one example is: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts",
   ])("keeps a reply that quotes an executor error: %j", async (reply) => {
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
@@ -3791,6 +3794,45 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       kind: "failed",
       error: { status: 403, code: "PERMISSION_DENIED" },
     });
+  });
+
+  it.each([
+    { name: "another model can still answer", isFinalFallbackAttempt: false, advice: false },
+    { name: "no other model is left", isFinalFallbackAttempt: true, advice: true },
+    { name: "a tool already ran", isFinalFallbackAttempt: false, tool: true, advice: true },
+  ])("advises the user on exhausted retries only when $name", async (scenario) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        if (scenario.tool) {
+          await params.onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "tool-1",
+            title: "Write notes.md",
+            text: "Write notes.md",
+            status: "completed",
+          });
+        }
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `\n⚠ ${generationExhausted}`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const { isFinalFallbackAttempt } = scenario;
+    const { terminal } = await runAttempt(makeInput({ isFinalFallbackAttempt }), runtime);
+    expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const error = terminal.kind === "failed" ? terminal.error : undefined;
+    expect(error).toHaveProperty("message", expect.stringContaining("Output retries exhausted"));
+    expect((error as { userMessage?: string }).userMessage).toBe(
+      scenario.advice
+        ? "Fixture ACP ran out of retries before it could answer. Choose another model, and check what this turn already did before you send the message again."
+        : undefined,
+    );
   });
 
   it.each(["permission", "question", "steer", "tool", "host tool"] as const)(
