@@ -71,6 +71,8 @@ type ReviewTransport = {
   finish: () => Promise<{ stdout: string; stderr: string; code: number }>;
 };
 
+type ReviewerFailure = { summary: string; diagnostic: string };
+
 type RunExchange = NonNullable<
   NonNullable<OpenClawPluginToolContext<2>["sandbox"]>["runInstalledSkillExchange"]
 >;
@@ -432,7 +434,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
         );
         const completeResult = (
           completed: Awaited<ReturnType<typeof python>>,
-          engineFailure?: string,
+          engineFailure?: ReviewerFailure,
           model?: string,
           releasedPythonStartup = false,
         ) => {
@@ -443,9 +445,12 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
             guidance = "Auto Review did not produce a complete validated report.",
           ): Promise<never> => {
             if (completed.code === 2) {
-              throw new Error(invalidFinal);
+              throw new Error(engineFailure?.summary ?? invalidFinal);
             }
-            const diagnostic = [await reviewerDiagnostic(completed.stderr), engineFailure]
+            const diagnostic = [
+              await reviewerDiagnostic(completed.stderr),
+              engineFailure?.diagnostic,
+            ]
               .filter(Boolean)
               .join("\n");
             context.assertInvocationCurrent();
@@ -566,7 +571,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   },
                 };
                 const timeoutSeconds = first.engine_timeout_seconds ?? null;
-                let engineFailure: string | undefined;
+                let engineFailure: ReviewerFailure | undefined;
                 for (let pass = 1; pass <= first.passes && !exited.aborted; pass++) {
                   scope.assertCurrent();
                   if (pass > 1) {
@@ -646,8 +651,8 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                       result.termination === "timeout"
                         ? `Reviewer process timed out after ${timeoutSeconds} seconds`
                         : "Reviewer command failed";
-                    engineFailure =
-                      `${failure} (exit ${result.code ?? "none"}, ${result.termination}, cleanup ${result.cleanup ?? "unknown"}, output limit ${result.outputLimitExceeded ?? false}, truncated stdout ${result.stdoutTruncatedBytes ?? 0}). ${detail}`.trim();
+                    const summary = `${failure} (exit ${result.code ?? "none"}, ${result.termination}, cleanup ${result.cleanup ?? "unknown"}, output limit ${result.outputLimitExceeded ?? false}, truncated stdout ${result.stdoutTruncatedBytes ?? 0}).`;
+                    engineFailure = { summary, diagnostic: `${summary} ${detail}`.trim() };
                   }
                   const response = JSON.stringify({
                     run_id: request.run_id,
@@ -674,7 +679,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                       const submissionFailure =
                         error instanceof Error ? error.message : String(error);
                       throw new Error(
-                        `${engineFailure}\nResponse submission failed: ${submissionFailure}`,
+                        `${engineFailure.diagnostic}\nResponse submission failed: ${submissionFailure}`,
                         {
                           cause: error,
                         },

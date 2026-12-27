@@ -651,6 +651,19 @@ it("withholds a Git preflight marker after the reviewer ran", async () => {
   expect(command).toHaveBeenCalledTimes(1);
 });
 
+it("preserves only the reviewer timeout when the final exit-2 report is invalid", async () => {
+  request.engine_timeout_seconds = 4;
+  result.code = null;
+  result.termination = "timeout";
+  result.stderr = rejectedFinding;
+  posixTerminal(json({ code: 2, report: null, status: null }, 2, rejectedFinding));
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toContain("Reviewer process timed out after 4 seconds");
+  expect(failure.message).not.toContain(rejectedFinding);
+  expect(response).toMatchObject({ status: "failed", output: null, model: null });
+});
+
 it.each(["windows", "posix"])(
   "rejects blank revisions before the %s helper starts",
   async (guest) => {
@@ -729,11 +742,13 @@ it.each([
   },
   {
     records: [{ code: 1, report, status: { report_produced: true } }],
+    prepared: true,
     code: 0,
     message: "did not produce",
   },
   {
     records: [{ code: 1, report, status: { report_produced: false } }],
+    prepared: true,
     code: 1,
     message: "did not produce",
   },
@@ -742,11 +757,14 @@ it.each([
     code: 1,
     message: "trailing output",
   },
-])("rejects a failed Windows final delivery: $message", async ({ records, code, message }) => {
-  windowsExchange([...records], code);
-  await expect(execute({})).rejects.toThrow(message);
-  expect(command).not.toHaveBeenCalled();
-});
+])(
+  "rejects a failed Windows final delivery: $message",
+  async ({ records, code, message, prepared }) => {
+    windowsExchange(prepared ? [request, ...records] : [...records], code);
+    await expect(execute({})).rejects.toThrow(message);
+    expect(command).toHaveBeenCalledTimes(prepared ? 1 : 0);
+  },
+);
 
 it.each(["scoped-clean", "filtered", "incorrect"])(
   "accepts the completed Rust verdict %s with its matching status",
