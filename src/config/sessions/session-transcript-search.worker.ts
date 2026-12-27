@@ -48,6 +48,8 @@ import type {
   SessionTranscriptSearchResult,
 } from "./session-transcript-search.types.js";
 
+const MAX_CJK_INDEX_LOOKUPS = 4;
+
 export function searchSessionTranscriptsReadOnlySync(
   params: SessionTranscriptSearchParams,
   preparedDatabase?: OpenClawAgentDatabaseOptions,
@@ -244,13 +246,14 @@ function* readSessionTranscriptSearch(
     );
   }
   const recentWindow = params.recentWindow === true && params.order !== "recent";
-  let substringTerms: string[] = [];
+  const substringClauses = new Map<string, (typeof fullQuery.clauses)[number]>();
   let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
   do {
+    const substringTerms = [...substringClauses.keys()];
     const literalQuery = {
       ...fullQuery,
-      clauses: fullQuery.clauses.filter((clause) => !substringTerms.includes(clause.text)),
+      clauses: fullQuery.clauses.filter((clause) => !substringClauses.has(clause.text)),
     };
     const useFts =
       literalQuery.clauses.length > 0 &&
@@ -620,14 +623,21 @@ function* readSessionTranscriptSearch(
         scanTruncated = scannedIds.length > SESSION_SEARCH_SCAN_WINDOW;
         const windowIds = scannedIds.slice(0, SESSION_SEARCH_SCAN_WINDOW);
         if (scanTruncated && substringTerms.length > 1) {
-          for (const clause of fullQuery.clauses) {
-            if (substringTerms.includes(clause.text)) {
-              const terms = [...indexedMatch, fullText.match(textIndex, clause)];
-              windowIds.push(...newestIds(terms, SESSION_SEARCH_SCAN_WINDOW));
-            }
+          const clauses = [...substringClauses.values()];
+          const lookups = Math.min(clauses.length, MAX_CJK_INDEX_LOOKUPS);
+          if (clauses.length > lookups) {
+            clauses.sort((a, b) => b.text.length - a.text.length || a.text.localeCompare(b.text));
+          }
+          const perLookup = Math.floor((2 * SESSION_SEARCH_SCAN_WINDOW) / lookups);
+          for (let i = 0; i < lookups; i++) {
+            const indexed = fullText.match(
+              textIndex,
+              i === lookups - 1 ? { kind: "any", clauses: clauses.slice(i) } : clauses[i]!,
+            );
+            windowIds.push(...newestIds([...indexedMatch, indexed], perLookup));
           }
         }
-        return builder.where("mapped.id", "in", sqliteNumberSet(windowIds));
+        return builder.where("mapped.id", "in", sqliteNumberSet([...new Set(windowIds)]));
       });
       const selectedHits =
         recent || (!useFts && !recentWindow)
@@ -726,10 +736,12 @@ function* readSessionTranscriptSearch(
     if (hits.length > 0 || substringTerms.length > 0) {
       break;
     }
-    substringTerms = fullQuery.clauses
-      .map((clause) => clause.text)
-      .filter(isTranscriptSearchSubstringTerm);
-  } while (substringTerms.length > 0);
+    for (const clause of fullQuery.clauses) {
+      if (isTranscriptSearchSubstringTerm(clause.text)) {
+        substringClauses.set(clause.text, clause);
+      }
+    }
+  } while (substringClauses.size > 0);
   success = true;
   return {
     found: true,

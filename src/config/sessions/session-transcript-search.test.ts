@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -900,6 +901,20 @@ describe("searchSessionTranscripts", () => {
       "best",
       `m${SESSION_SEARCH_SCAN_WINDOW}`,
     ]);
+    for (const [query, maxLookups] of [
+      ["予約 予約 予約 京都駅 予約", 3],
+      ["予約 京都駅 明日 切符 駅 しました", 5],
+    ] as const) {
+      const reads = observeSqliteReadSql(StatementSync.prototype);
+      try {
+        const result = search(query, { match: "prefix", sessionKeys, recentWindow });
+        expect(result.hits.map((hit) => hit.messageId)).toContain("best");
+        const lookups = reads.queries.filter((sql) => /\bmatch\b/i.test(sql));
+        expect(lookups.length).toBeLessThanOrEqual(maxLookups);
+      } finally {
+        reads.restore();
+      }
+    }
   });
 
   it("rejects empty and oversized queries", () => {
