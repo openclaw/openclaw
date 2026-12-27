@@ -22,8 +22,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { resolveMaintenanceConfigFromInput } from "../../config/sessions/store-maintenance.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import type { SessionFastModeFields } from "../../config/sessions/types.js";
+import type { InternalSessionEntry, SessionFastModeFields } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readVisibleSessionActivityAt } from "../../gateway/session-row-transcript-backfill.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
