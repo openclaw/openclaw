@@ -238,7 +238,7 @@ async function requestAgentFile(
         !Object.hasOwn(file, "draft") ||
         (saving
           ? file.workspace === res.workspace && file.draft === content
-          : (!isAgentFileDirty(file) && state.agentFileConflict !== name) ||
+          : !isAgentFileDirty(file) ||
             matchesAgentFileBase(
               file,
               file.draft?.replace(/\r\n?/g, "\n"),

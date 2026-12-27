@@ -274,6 +274,40 @@ describe("agent file requests", () => {
     expect(request.mock.calls.at(-1)).toEqual(setCall("xa\r\nb"));
   });
 
+  it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ])("refreshes a clean draft after undoing a conflicted edit (%s)", async (_, eol) => {
+    const name = "AGENTS.md";
+    const original = `a${eol}b`;
+    const refreshed = `a${eol}c`;
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult(original, loadedHash))
+      .mockRejectedValueOnce(conflict())
+      .mockResolvedValueOnce(fileResult(refreshed, currentHash));
+    const { actions, state, editor, startRefresh } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "xa\nb");
+    expect(await actions.onFileSave(name)).toBe(false);
+    expect(request.mock.calls.at(-1)).toEqual(setCall("x" + original));
+
+    actions.onFileDraftChange(name, "a\nb");
+    expect(editor()).toMatchObject({ draft: original, version: { hash: loadedHash } });
+    expect(state.agentFileConflict).toBe(name);
+
+    expect(await (await startRefresh()).completion).toBe(true);
+    expect(editor()).toMatchObject({
+      draft: refreshed,
+      content: refreshed,
+      version: { hash: currentHash },
+      workspace: "workspace",
+    });
+    expect(state.agentFileConflict).toBeNull();
+    expect((await state.agentFileOutcome)?.error).toBeUndefined();
+    expect(isAgentFileDirty(editor())).toBe(false);
+  });
+
   it("keeps a write conflict when input matches a read from before the failed save", async () => {
     const name = "AGENTS.md";
     const request = vi
