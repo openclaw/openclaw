@@ -441,7 +441,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   return Math.max(
     start,
     ...(snapshot.changeRequests ?? [])
-      .filter((request) => request.dismissed && request.at > start && request.until <= end)
+      .filter((request) => request.resumed && request.at > start && request.until <= end)
       .map((request) => request.until),
   );
 }

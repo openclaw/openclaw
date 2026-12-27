@@ -211,14 +211,18 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
     }
     for (const [index, review] of ordered.entries()) {
       const at = time(review.submittedAt);
-      const next = time(ordered[index + 1]?.submittedAt);
+      const next = ordered[index + 1];
+      const superseded = time(next?.submittedAt);
       const dismissal = dismissedAt(review);
-      if (review.state === "CHANGES_REQUESTED") {
-        requested.push({ at, until: next });
-      } else if (dismissal > at) {
-        const until = next && next < dismissal ? next : dismissal;
-        requested.push({ at, until, dismissed: until === dismissal });
+      if (review.state !== "CHANGES_REQUESTED" && !(dismissal > at)) {
+        continue;
       }
+      const until = dismissal && (!superseded || dismissal < superseded) ? dismissal : superseded;
+      requested.push({
+        at,
+        until,
+        resumed: Boolean(until && (until === dismissal || next?.state === "APPROVED")),
+      });
     }
   }
   return requested;
@@ -351,6 +355,11 @@ export function reader(github, checksGithub, context, budget) {
       const batch = key ? data[key] : data;
       rows.push(...batch);
       if (batch.length < 100) {
+        if (key === "jobs" && data.total_count !== rows.length) {
+          throw Object.assign(new Error("Incomplete workflow job inventory"), {
+            code: "STALE_PR_JOBS_INCOMPLETE",
+          });
+        }
         return rows;
       }
     }
@@ -711,6 +720,9 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     for (const { since, through, replacement } of ci.approvalIntervals ?? []) {
       if (!singleSkip(replacement) && !unexecuted.has(replacement)) {
         const outcome = await forkRunOutcome(io, replacement, checkOverlap, since);
+        if (outcome.jobless) {
+          continue;
+        }
         if (checkRelease && !outcome.released && !outcome.unexecuted) {
           protection = "unknown-ci-authorization";
         } else if (checkRelease && outcome.released > released) {
@@ -729,6 +741,9 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     if (checkRelease) {
       for (const run of ci.unattributedRuns ?? []) {
         const outcome = await forkRunOutcome(io, run, false, 0);
+        if (outcome.jobless && time(run.created_at) < released) {
+          continue;
+        }
         if (!outcome.unexecuted && (!outcome.released || outcome.released > released)) {
           return { protection: "unknown-ci-authorization" };
         }
@@ -781,7 +796,7 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
         "jobs",
       );
     } catch (error) {
-      if (error.status === 404) {
+      if (error.status === 404 || error.code === "STALE_PR_JOBS_INCOMPLETE") {
         return {};
       }
       throw error;

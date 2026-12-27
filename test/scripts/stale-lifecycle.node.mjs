@@ -1357,6 +1357,16 @@ describe("Barnacle maintainer handoffs", () => {
       assert.deepEqual(await queue(due - 1), []);
       assert.partialDeepStrictEqual((await queue(due))[0], { since: resumed, priority: "remind" });
       h.state.timeline.pop();
+      request.state = "CHANGES_REQUESTED";
+      h.state.reviews.push({
+        ...request,
+        id: 7,
+        node_id: "review-7",
+        state: "APPROVED",
+        submittedAt: resumed,
+      });
+      assert.deepEqual(await queue(due - 1), []);
+      assert.partialDeepStrictEqual((await queue(due))[0], { since: resumed, priority: "remind" });
       h.state.reviews = [];
       h.state.pr.labels = ["stale"];
       h.state.timeline.push(statusEvent(status, "2026-10-05T00:00:00Z", "unlabeled"));
@@ -1445,7 +1455,13 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.reviews.push(approval);
     assert.deepEqual(await scan(), []);
     approval.submittedAt = "2026-10-11T00:00:00Z";
-    assert.equal((await scan())[0]?.since, "2026-09-01T00:00:00.000Z");
+    assert.deepEqual(await scan(), []);
+    const firstReminder = Date.parse(approval.submittedAt) + 7 * DAY;
+    const renewed = await runStaleLifecycle({ ...h.options, now: () => firstReminder });
+    assert.partialDeepStrictEqual(renewed.maintainerQueue[0], {
+      since: "2026-10-11T00:00:00.000Z",
+      priority: "remind",
+    });
     h.state.reviews.pop();
     h.state.reviews[0].author = { id: 6, login: "later", __typename: "User" };
     writers.delete("reviewer");
@@ -2894,6 +2910,42 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).action, "unmark");
     assert.equal((await scan(deadline)).action, "warn");
     assert.deepEqual(h.reads, []);
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("keeps the fork handback after a confirmed empty first-attempt failure, not a missing read", async () => {
+    const h = forkRun(RECENT);
+    Object.assign(h.run, { run_attempt: 1, pull_requests: [{ number: 10 }] });
+    const earlier = { ...h.run, id: 899, created_at: OLD };
+    h.state.workflowRuns.push(earlier);
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    let reportedJobs = 0;
+    actions.listJobsForWorkflowRunAttempt = async (params) => {
+      if (params.run_id !== earlier.id) {
+        return list(params);
+      }
+      if (reportedJobs === null) {
+        throw Object.assign(new Error("missing jobs"), { status: 404 });
+      }
+      return { data: { jobs: [], total_count: reportedJobs } };
+    };
+    const scan = async (at = NOW) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    reportedJobs = 1;
+    assert.equal((await scan(due)).reason, "unknown-ci-authorization");
+    reportedJobs = null;
+    assert.equal((await scan(due)).reason, "unknown-ci-authorization");
+    earlier.pull_requests = [];
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    assert.equal((await scan(due)).reason, "unknown-ci-authorization");
+    reportedJobs = 0;
+    assert.equal((await scan(due)).action, "warn");
     assert.deepEqual(h.writes, []);
   });
 
