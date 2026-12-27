@@ -2,6 +2,7 @@ import type { SessionAccessScope } from "../config/sessions/session-accessor.js"
 import {
   projectPublicForkSource,
   projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
 } from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
@@ -88,4 +89,14 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
   return copied;
 }
 
-export { projectPublicSessionEntryPatch as projectPluginSessionEntryPatch } from "../config/sessions/session-entry-projection.js";
+export function projectPluginSessionEntryPatch(
+  patch: Partial<InternalSessionEntry>,
+): Partial<SessionEntry> {
+  const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntryPatch(patch);
+  return writable;
+}
+
+export function projectPluginSessionEntryInsert(entry: InternalSessionEntry): SessionEntry {
+  const { $creatorSession: _hostRecord, ...writable } = projectPublicSessionEntry(entry);
+  return writable;
+}

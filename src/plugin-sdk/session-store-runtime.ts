@@ -69,6 +69,7 @@ import {
   copyMutableSessionEntry,
   getSessionEntryAsync,
   projectPluginSessionEntry,
+  projectPluginSessionEntryInsert,
   projectPluginSessionEntryPatch,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
@@ -430,7 +431,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryInsert(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -529,7 +530,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryInsert(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
