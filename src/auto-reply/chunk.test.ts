@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as codeRegions from "../shared/text/code-regions.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
@@ -57,6 +58,19 @@ describe("chunkText", () => {
     ["\na bcd", 5, ["\na", "bcd"]],
     ["ab\u00a0cdef", 5, ["ab", "cdef"]],
   ]);
+});
+
+it("skips code scans only when fitting paragraphs need no trimming", () => {
+  using scans = vi.spyOn(codeRegions, "findCodeRegions");
+  const text = "intro\n\n```\nx\n\ny\n```\n\ntail";
+  expect(chunkByParagraph(text, text.length)).toEqual([text]);
+  expect(scans).not.toHaveBeenCalled();
+
+  const padded = "intro  \n\n```\nx  \n\ny\n```\n\ntail";
+  expect(chunkByParagraph(padded, padded.length)).toEqual(["intro\n\n```\nx  \n\ny\n```\n\ntail"]);
+  expect(scans).toHaveBeenCalledTimes(1);
+  expect(chunkByParagraph("\n\nlead", 30)).toEqual(["lead"]);
+  expect(chunkByParagraph("lead\n\ntail ", 30)).toEqual(["lead\n\ntail"]);
 });
 
 it("chunkByParagraph leaves oversized indented code intact for a render-aware chunker", () => {
