@@ -90,6 +90,7 @@ const RELAY_CONFIG_ERROR =
 const RELAY_RETRY_ERROR = "Realtime provider cannot start this session right now. Try again later.";
 const RELAY_UNAVAILABLE_ERROR = "Realtime provider is unavailable. Try again later.";
 const RELAY_GENERIC_ERROR = "Realtime provider error.";
+const RELAY_REPLY_FAILED = `A reply could not be spoken. Check the chat or ask again. ${RELAY_GENERIC_ERROR}`;
 const WORKING_RESULT = {
   status: "working",
   tool: "openclaw_agent_consult",
@@ -495,11 +496,11 @@ describe("talk realtime gateway relay", () => {
       });
       if (status !== "cancelled") {
         expect(findEventPayload(events, "error")).toMatchObject({
-          message: RELAY_GENERIC_ERROR,
+          message: RELAY_REPLY_FAILED,
           talkEvent: {
             type: "session.error",
             final: true,
-            payload: { code: "realtime_unavailable", message: RELAY_GENERIC_ERROR },
+            payload: { code: "realtime_unavailable", message: RELAY_REPLY_FAILED },
           },
         });
       }
@@ -1002,11 +1003,12 @@ describe("talk realtime gateway relay", () => {
       },
     });
     indexRpcSourceForTest(source);
+    const warn = vi.fn();
     const context = {
       broadcastToConnIds,
       broadcast,
       nodeSendToSession,
-      logGateway: { warn: vi.fn() },
+      logGateway: { warn },
       chatRunState,
       removeChatRun,
       agentRunSeq: new Map(),
@@ -1044,6 +1046,7 @@ describe("talk realtime gateway relay", () => {
       chatRunState,
       broadcastToConnIds,
       session,
+      warn,
     };
   }
 
@@ -1818,23 +1821,45 @@ describe("talk realtime gateway relay", () => {
       },
     );
 
-    it("points to the chat when the closing answer cannot be spoken", async () => {
-      const fixture = await createSteered("forced");
-      fixture.followUp();
-      fixture.reply("Checking");
-      await fixture.finalAnswer();
-      fixture.sendUserMessage.mockImplementationOnce(() => {
-        throw new Error("socket rejected secret-frame");
-      });
-      await fixture.finishSpeaking();
-      expect(fixture.eventsOf("error")).toEqual([
-        expect.objectContaining({
-          message: "A reply could not be spoken. Check the chat or ask again.",
-        }),
-      ]);
-      expect(JSON.stringify(fixture.eventsOf("error"))).not.toContain("secret-frame");
-      expect(fixture.bridge.close).not.toHaveBeenCalled();
-    });
+    it.each(["refused on send", "rejected afterwards", "rejected after an earlier reply"])(
+      "points to the chat once when the closing answer cannot be spoken (%s)",
+      async (failure) => {
+        const fixture = await createSteered("forced");
+        const secret = "socket rejected secret-frame";
+        fixture.followUp();
+        fixture.reply("Checking");
+        await fixture.finalAnswer();
+        if (failure === "refused on send") {
+          fixture.sendUserMessage.mockImplementationOnce(() => {
+            throw new Error(secret);
+          });
+        }
+        if (failure === "rejected after an earlier reply") {
+          providerEvent(fixture.request, "response.created", { responseId: "response-1" });
+          await fixture.finishSpeaking("completed", "response-1");
+        } else {
+          await fixture.finishSpeaking();
+        }
+        if (failure !== "refused on send") {
+          fixture.request?.onEvent?.({ direction: "client", type: "response.create" });
+          fixture.request?.onResponseDone?.({
+            status: "failed",
+            message: secret,
+            error: { message: secret },
+          });
+          fixture.request?.onError?.(new Error(secret));
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(fixture.eventsOf("error")).toEqual([
+          expect.objectContaining({ message: RELAY_REPLY_FAILED }),
+        ]);
+        expect(JSON.stringify(fixture.eventsOf("error"))).not.toContain("secret-frame");
+        expect(JSON.stringify(fixture.warn.mock.calls)).not.toContain("secret-frame");
+        expect(fixture.bridge.close).not.toHaveBeenCalled();
+        fixture.request?.onError?.(new Error(secret));
+        expect(fixture.eventsOf("error")).toHaveLength(2);
+      },
+    );
 
     it.each([
       { start: "forced", cancel: "user", interrupted: false },

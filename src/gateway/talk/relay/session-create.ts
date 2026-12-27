@@ -129,6 +129,7 @@ export function createTalkRealtimeRelaySession(
   let ready = false;
   let continuityResetActive = false;
   let failureEmitted = false;
+  let responseFailureReported = false;
   let sessionFailureRequested = false;
   const constructionTerminal: {
     current?: { kind: "error"; error: Error } | { kind: "close"; reason: RealtimeVoiceCloseReason };
@@ -167,11 +168,16 @@ export function createTalkRealtimeRelaySession(
     },
     () => bridgeRef.current?.bridge.isConnected() === true,
     (error, progress) => {
-      params.context.logGateway.warn(
-        `realtime relay ${progress ? "progress update was not spoken; the closing answer still carries it" : "reply was not spoken"}: ${formatErrorMessage(error)}`,
-      );
-      if (!progress && getActiveRelay()) {
-        emitError(realtimeRelayIssue(SPEECH_FAILED_TEXT, "stream"));
+      if (progress) {
+        params.context.logGateway.warn(
+          `realtime relay progress update was not spoken; the closing answer still carries it: ${formatErrorMessage(error)}`,
+        );
+        return;
+      }
+      const reason = publicError(error).message;
+      params.context.logGateway.warn(`realtime relay reply was not spoken: ${reason}`);
+      if (getActiveRelay()) {
+        emitError(realtimeRelayIssue(`${SPEECH_FAILED_TEXT} ${reason}`, "stream"));
       }
     },
   );
@@ -409,8 +415,10 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       const responseId = outcome.responseId ?? outputOwnership.responseId;
+      const failed = outcome.status === "failed";
+      const rejectedBeforeStart = failed && !responseId && outputOwnership.phase === "unowned";
       const disposition = outputOwnership.finish(responseId);
-      if (disposition === "ignore") {
+      if (disposition === "ignore" && !rejectedBeforeStart) {
         return;
       }
       if (disposition === "cancelled") {
@@ -428,8 +436,18 @@ export function createTalkRealtimeRelaySession(
           : {}),
       });
       currentOutputItemId = undefined;
-      if (outcome.status === "failed" || outcome.status === "incomplete") {
-        const issue = realtimeRelayIssue(publicError(outcome.error ?? outcome).message, "response");
+      if (failed || outcome.status === "incomplete") {
+        const reason = publicError(outcome.error ?? outcome).message;
+        const issue = realtimeRelayIssue(
+          failed ? `${SPEECH_FAILED_TEXT} ${reason}` : reason,
+          "response",
+        );
+        if (failed) {
+          responseFailureReported = true;
+          queueMicrotask(() => {
+            responseFailureReported = false;
+          });
+        }
         const errorTalkEvent = harness.talk.recentEvents.findLast(
           (event) => event.type === "session.error" && event.payload === outcome,
         );
@@ -593,6 +611,10 @@ export function createTalkRealtimeRelaySession(
         if (!relayRef.current) {
           constructionTerminal.current ??= { kind: "error", error };
         }
+        return;
+      }
+      if (responseFailureReported) {
+        responseFailureReported = false;
         return;
       }
       const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
