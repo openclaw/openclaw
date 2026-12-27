@@ -90,6 +90,10 @@ function fixture(
     clipboard,
     raw: () => raw,
     mentions: () => mentions,
+    select(next: readonly HumanMention[]) {
+      mentions = next;
+      syncComposerInput(input);
+    },
     inputEvents,
   };
 }
@@ -501,6 +505,20 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     expect(f.raw()).toBe("Ask Hi ! after");
     expect(f.inputEvents.at(-1)?.inputType).toBe("historyRedo");
     expect(composerInputHasFocus(f.input)).toBe(true);
+  });
+
+  it("restores a deleted mention's invitation level on undo and keeps newer levels for the others", async () => {
+    const alex = { profileId: "alex-one", start: 4, end: 9 } as const;
+    const bob = { profileId: "bob", start: 14, end: 18, access: "suggest" } as const;
+    const f = fixture(kind, "Ask @Alex and @Bob", 230, [{ ...alex, access: "send" }, bob]);
+    focusComposerInput(f.input);
+    selectComposerInput(f.input, 18, 18);
+    await userEvent.keyboard("{Backspace}");
+    expect(f.raw()).toBe("Ask @Alex and ");
+    f.select([{ ...alex, access: "read" }]);
+    await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+    expect(f.raw()).toBe("Ask @Alex and @Bob");
+    expect(f.mentions()).toEqual([{ ...alex, access: "read" }, bob]);
   });
 
   it("copies and cuts plain raw @Name, pastes raw text and keeps offsets unchanged", async () => {
