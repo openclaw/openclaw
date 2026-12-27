@@ -18,7 +18,11 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
+import {
+  captureOlderHistoryWindow,
+  readOlderHistoryWindow,
+  requestSharedHistory,
+} from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
@@ -144,7 +148,7 @@ describe("shared chat history transient recovery", () => {
       );
       const handler = vi.fn().mockRejectedValueOnce(timeout()).mockResolvedValue({ messages: [] });
       const state = makeChatHost({ requestHandlers: { "chat.history": handler } });
-      const read = loadOlderChatHistoryPage(state, { cursor: "older-80" });
+      const read = readOlderHistoryWindow(captureOlderHistoryWindow(state, { cursor: "older-80" }));
       await vi.advanceTimersByTimeAsync(500);
       await read;
       expect(state.request.mock.calls.map((call) => call[2]?.timeoutMs)).toEqual([
@@ -176,7 +180,11 @@ describe("shared chat history transient recovery", () => {
     const isCurrent = () => state.sessionKey !== "agent:main:replacement";
     const reads =
       kind === "older"
-        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" }).then((read) => read?.result)]
+        ? [
+            readOlderHistoryWindow(captureOlderHistoryWindow(state, { cursor: "older-80" })).then(
+              (read) => read?.result,
+            ),
+          ]
         : [
             readHistory(state.client!, "shared", isCurrent),
             readHistory(state.client!, "shared", isCurrent),
@@ -5387,9 +5395,9 @@ describe("shared chat history transient recovery", () => {
   it("keeps an older-page deadline retryable when it expires during backoff", async () => {
     const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
     const state = makeChatHost({ requestHandlers: { "chat.history": request } });
-    const read = loadOlderChatHistoryPage(state, { cursor: "older-80" }).catch(
-      (error: unknown) => error,
-    );
+    const read = readOlderHistoryWindow(
+      captureOlderHistoryWindow(state, { cursor: "older-80" }),
+    ).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(isRetryableChatReadError(await read, "chat.history")).toBe(true);
     expect(request).toHaveBeenCalledOnce();

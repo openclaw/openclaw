@@ -1,8 +1,16 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import {
   CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
   type ControlUiBootstrapConfig,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { normalizeBasePath } from "../app-route-paths.ts";
+
+export function documentGatewayMatcher(resourceBasePath: string) {
+  const documentGateway = gatewayCredentialScope(
+    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
+  );
+  return (url: string) => gatewayCredentialScope(url) === documentGateway;
+}
 
 export function readDocumentBootstrapConfig(
   resourceBasePath: string,

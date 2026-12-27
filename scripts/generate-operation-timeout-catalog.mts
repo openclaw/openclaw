@@ -244,7 +244,7 @@ function imported(
     return imported(binding.node, binding.scope, file, depth + 1);
   }
   if (path?.isFunctionDeclaration()) {
-    return { name: id.name, module: file };
+    return { name: id.name, module: file.replace(/\.ts$/u, "") };
   }
   return undefined;
 }
@@ -424,7 +424,7 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
         record(keyNode, valueNode, scope, line);
         if (t.isIdentifier(keyNode) && scope.getBinding(keyNode.name)?.kind === "param") {
           const fn = path.getFunctionParent();
-          if (fn?.isFunctionDeclaration() && fn.node.id) {
+          if (fn?.isFunctionDeclaration() && fn.node.id && !KEYED_CALL.test(fn.node.id.name)) {
             const k = fn.node.params.findIndex((p) => t.isIdentifier(p, { name: keyNode.name }));
             const v = fn.node.params.findIndex(
               (p) => t.isIdentifier(valueNode) && t.isIdentifier(p, { name: valueNode.name }),

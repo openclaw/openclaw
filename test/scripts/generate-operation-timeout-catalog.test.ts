@@ -107,6 +107,10 @@ describe("operation timeout catalog", () => {
         text: 'import {PageRetryWindow} from "./page-retry-window.ts"; new PageRetryWindow("ui.probe", [200]);',
       },
       {
+        file: "ui/src/lib/ui-timeouts.ts",
+        text: 'export function resolveUiRequestTimeoutMs(key, fallback) { return fallback; } export function gatewayRequestTimeouts() { return resolveUiRequestTimeoutMs("ui.gateway.request", 30_000); }',
+      },
+      {
         file: "ui/src/pages/request.ts",
         text: 'import {resolveUiRequestTimeoutMs} from "../lib/ui-timeouts.ts"; resolveUiRequestTimeoutMs("ui.request", 1200);',
       },
@@ -130,6 +134,7 @@ describe("operation timeout catalog", () => {
       ["omarchy", "bridge.call", "ms", 4000],
       ["operation", "gateway.probe", "ms", 2000],
       ["rust-native", "socket.write", "ms", 4500],
+      ["ui", "ui.gateway.request", "ms", 30_000],
       ["ui", "ui.probe", "ms", "retry policy (no fixed elapsed deadline)"],
       ["ui", "ui.request", "ms", 1200],
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],

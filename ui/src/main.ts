@@ -1,12 +1,14 @@
 import "./styles.css";
-import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { projectControlUiTimeouts } from "../../src/gateway/control-ui-bootstrap-contract.js";
 import { unsupportedControlUiBrowser } from "./app/boot-capabilities.ts";
 import { prepareApplicationStartup } from "./app/bootstrap-connection.ts";
 import "./styles/settings-native-controls.css";
 import "./styles/checkbox.css";
 import { initializeControlUiDocumentHead } from "./app/control-ui-document-head.ts";
-import { readDocumentBootstrapConfig } from "./app/document-bootstrap-config.ts";
+import {
+  documentGatewayMatcher,
+  readDocumentBootstrapConfig,
+} from "./app/document-bootstrap-config.ts";
 import { startEarlyApplicationGateway } from "./app/early-gateway.ts";
 import { openClawIdDocumentConfig } from "./app/openclaw-id-document.ts";
 import { readLocalUiTimeouts } from "./app/settings.ts";
@@ -24,13 +26,9 @@ if (
   );
 } else if (!unsupportedControlUiBrowser) {
   const initial = prepareApplicationStartup();
-  const documentGateway = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${initial.resourceBasePath}`,
-  );
-  const bootstrap =
-    gatewayCredentialScope(initial.settings.gatewayUrl) === documentGateway
-      ? readDocumentBootstrapConfig(initial.resourceBasePath)
-      : undefined;
+  const bootstrap = documentGatewayMatcher(initial.resourceBasePath)(initial.settings.gatewayUrl)
+    ? readDocumentBootstrapConfig(initial.resourceBasePath)
+    : undefined;
   const timeouts = projectControlUiTimeouts(bootstrap?.timeouts);
   const local =
     bootstrap?.preferences?.profileId &&

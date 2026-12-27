@@ -1,4 +1,4 @@
-import type { ChatAttachmentImageRequest } from "./chat-attachment-image.ts";
+import type { ChatAttachmentImageRequest } from "./chat-attachment-image-resize.ts";
 
 async function resize(file: File, maxBytes: number): Promise<File> {
   const bitmap = await createImageBitmap(file);
