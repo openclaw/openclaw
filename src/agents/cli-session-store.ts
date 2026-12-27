@@ -343,11 +343,20 @@ export async function persistCliSessionBindingResult(
 export async function persistStoppedFirstCliSessionInStore(
   params: CliSessionStoreTarget & {
     binding: CliSessionBinding;
+    replacesInvalidatedSessionId?: string;
     expectedSession?: InternalSessionEntry;
     assertSettlementCurrent: SessionSourceAssertion;
   },
 ): Promise<void> {
-  if (!params.expectedSession || getCliSessionBinding(params.expectedSession, params.provider)) {
+  const mayReplace = (entry: InternalSessionEntry) => {
+    const current = getCliSessionBinding(entry, params.provider);
+    return (
+      !current ||
+      (params.replacesInvalidatedSessionId !== undefined &&
+        current.sessionId === params.replacesInvalidatedSessionId)
+    );
+  };
+  if (!params.expectedSession || !mayReplace(params.expectedSession)) {
     return;
   }
   await patchCliSessionBindingInStore({
@@ -357,7 +366,7 @@ export async function persistStoppedFirstCliSessionInStore(
     skipMaintenance: true,
     assertCommitAllowed: params.assertSettlementCurrent,
     update: (entry) => {
-      if (getCliSessionBinding(entry, params.provider)) {
+      if (!mayReplace(entry)) {
         return false;
       }
       setCliSessionBinding(entry, params.provider, params.binding);
