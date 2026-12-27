@@ -186,6 +186,7 @@ A worker signs in with a short-lived credential, and its build must match the Ga
 | `chat.send.requireIdle`          | Send only when the session is idle. See below.                                                                                                                                     |
 | `chat-send-routing-contract`     | See [Session control](/gateway/protocol/rpc-session-control).                                                                                                                      |
 | `session-approval-recipients-v1` | People without `operator.approvals` may subscribe with `includeApprovals: true` to see approvals they are part of. Without this entry, only clients with `operator.approvals` may. |
+| `session-message-order-v1`       | For the same session and observer ID, cleanup waits for registration, not the reply. Without this entry, do not assume that a timed-out registration ran before cleanup.           |
 | `ios-agent-finished-v1`          | [Agent completion alerts](/platforms/ios#agent-finished-alerts) for the iOS app.                                                                                                   |
 | `control-ui-browser-focus`       | The bundled Control UI can be focused.                                                                                                                                             |
 
