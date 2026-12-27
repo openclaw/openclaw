@@ -528,3 +528,41 @@ it("keeps a categorized home child current after its run stops", async () => {
   await settleLitElement(sidebar);
   expect(spinning()).toBe(false);
 });
+
+it("does not read a collapsed parent's children for a categorized chat the roster already lists", async () => {
+  const groupedKey = "agent:main:grouped";
+  const parent = { ...parentRow, sessionId: "parent-session", childSessions: [groupedKey] };
+  const grouped: GatewaySessionRow = {
+    key: groupedKey,
+    sessionId: "grouped-session",
+    kind: "direct",
+    spawnedBy: parentKey,
+    parentSessionKey: parentKey,
+    category: "Planning",
+    label: "Grouped chat",
+    updatedAt: 2,
+  };
+  const childList = vi.fn(async () => result([grouped]));
+  const roster = await mountRoster((method, params) => {
+    if (method === "sessions.subscribe") {
+      return { subscribed: true };
+    }
+    if (method === "sessions.list") {
+      return (params as { spawnedBy?: string })?.spawnedBy
+        ? childList()
+        : result([parent, grouped]);
+    }
+    if (method === "sessions.describe") {
+      return { session: (params as { key?: string })?.key === parentKey ? parent : grouped };
+    }
+    return {};
+  });
+  onTestFinished(() => disposeRoster(roster));
+  const { sidebar, data } = roster;
+  sidebar.activeRouteId = "chat";
+  sidebar.sessionKey = groupedKey;
+  await waitForFast(() => expect(data.childSessionRowsByParent[parentKey]).toBeDefined());
+  await settleLitElement(sidebar);
+  expect(rowElement(sidebar, groupedKey)).not.toBeNull();
+  expect(childList).not.toHaveBeenCalled();
+});
