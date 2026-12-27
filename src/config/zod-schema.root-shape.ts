@@ -161,7 +161,7 @@ export const OpenClawSchemaShape = {
   $schema: z.string().optional(),
   timeouts: z
     .preprocess(
-      (input, ctx) => {
+      (input: Record<string, number>, ctx) => {
         if (input && typeof input === "object" && Object.hasOwn(input, "__proto__")) {
           ctx.addIssue({
             code: "custom",

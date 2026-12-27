@@ -24,6 +24,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { monotonicDeadlineAfter } from "../../shared/monotonic-time.js";
 import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
 import { assertScheduledAutomationHostAllowed } from "../operator-run-recovery.js";
 import {
@@ -238,14 +239,13 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   ) {
     const operatorAuthority = creatorAuthority;
     const timeout = new AbortController();
-    const timer = setTimeout(
-      () => timeout.abort(),
-      resolveTimeoutMs(
-        "gateway.cron-add-naming",
-        resolveTimeoutMs("session-title", CRON_ADD_NAMING_TIMEOUT_MS, cfg),
-        cfg,
-      ),
+    const timeoutMs = resolveTimeoutMs(
+      "gateway.cron-add-naming",
+      resolveTimeoutMs("session-title", CRON_ADD_NAMING_TIMEOUT_MS, cfg),
+      cfg,
     );
+    const deadline = monotonicDeadlineAfter(timeoutMs);
+    const timer = setTimeout(() => timeout.abort(), timeoutMs);
     const namingSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
     try {
       const name = await racePromiseWithAbortSignal(async () => {
@@ -255,6 +255,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           cfg,
           agentId: namingAgentId,
           message: namingSource,
+          deadline,
           abortSignal: namingSignal,
           operatorAuthority,
         });

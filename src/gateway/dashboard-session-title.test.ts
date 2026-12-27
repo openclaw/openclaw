@@ -41,6 +41,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
@@ -52,6 +53,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import {
   buildDashboardSessionTitleSource,
+  generateAutomationName,
   generateWorktreeSessionTitle,
   maybeGenerateDashboardSessionTitle,
   maybeGenerateSessionTitle,
@@ -126,7 +128,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     mocks.utility.mockReset().mockReturnValue("openai/gpt-5.6-luna");
     mocks.patch.mockReset();
     mocks.load.mockReset().mockReturnValue(baseEntry);
-    mocks.readTranscript.mockReset().mockReturnValue({
+    mocks.readTranscript.mockReset().mockResolvedValue({
       firstUserMessage: null,
       lastMessagePreview: null,
     });
@@ -367,6 +369,44 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ userMessage: "Original release plan", timeoutMs: 700 }),
     );
+  });
+
+  it("uses the remaining automation budget rather than restarting the session title deadline", async () => {
+    vi.useFakeTimers();
+    const deadline = performance.now() + 45_000;
+    vi.advanceTimersByTime(2_000);
+    await generateAutomationName({
+      cfg: { ...cfg, timeouts: { "session-title": 1_000, "gateway.cron-add-naming": 45_000 } },
+      agentId: "main",
+      message: "Plan the release",
+      deadline,
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "example",
+        scopes: ["operator.cron"],
+      }),
+    });
+    expect(mocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ deadline, timeoutMs: 43_000 }),
+    );
+  });
+
+  it("releases the title owner at expiry and ignores a late transcript", async () => {
+    vi.useFakeTimers();
+    const late = createDeferredCore<{ firstUserMessage: string }>();
+    mocks.readTranscript.mockReturnValueOnce(late.promise);
+    const params = { ...titleParams(), cfg: { ...cfg, timeouts: { "session-title": 1_000 } } };
+    const naming = maybeGenerateDashboardSessionTitle(params);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(false);
+      expectCalls(0, mocks.generate, mocks.patch);
+      await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(true);
+    } finally {
+      late.resolve({ firstUserMessage: "Discarded transcript" });
+      await naming;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expectCalls(1, mocks.generate, mocks.patch);
   });
 
   it("does not persist a deterministic title when utility-only speculation fails", async () => {
@@ -703,7 +743,7 @@ describe("worktree title source lifecycle", () => {
     current = { ...sourceEntry };
     mocks.generate.mockReset();
     mocks.utility.mockReset().mockReturnValue(undefined);
-    mocks.readTranscript.mockReset().mockReturnValue({
+    mocks.readTranscript.mockReset().mockResolvedValue({
       firstUserMessage: null,
       lastMessagePreview: null,
     });

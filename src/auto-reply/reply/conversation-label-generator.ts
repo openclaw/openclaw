@@ -57,6 +57,7 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  deadline?: number;
   streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
@@ -131,6 +132,7 @@ function resolveAttemptPlan(
 }
 
 type LabelAttemptParams = ConversationLabelParams & {
+  deadline?: number;
   agentId: string;
   attempts: readonly ConversationLabelAttempt[];
   skipAttempts?: readonly ConversationLabelAttempt[];
@@ -139,14 +141,14 @@ type LabelAttemptParams = ConversationLabelParams & {
 };
 
 async function runLabelAttempts(params: LabelAttemptParams): Promise<string | null> {
-  const timeoutMs = resolvePositiveInteger(
-    params.timeoutMs,
-    resolveTimeoutMs("session-title", 0, params.cfg),
-  );
-  if (!timeoutMs) {
+  const sharedMs =
+    params.deadline === undefined && !resolvePositiveInteger(params.timeoutMs, 0)
+      ? resolveTimeoutMs("session-title", 0, params.cfg)
+      : 0;
+  const deadline = params.deadline ?? (sharedMs ? monotonicDeadlineAfter(sharedMs) : undefined);
+  if (deadline === undefined) {
     return await runLabelAttemptsBeforeDeadline(params);
   }
-  const deadline = monotonicDeadlineAfter(timeoutMs);
   const timeout = new AbortController();
   const expire = () => timeout.abort(new Error("Conversation label generation timed out."));
   const cancel = scheduleAbsoluteDeadline(deadline, expire, monotonicNow);
@@ -239,7 +241,10 @@ async function runLabelAttemptsBeforeDeadline(
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
         timeoutMs:
           deadline === undefined
-            ? resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg)
+            ? resolvePositiveInteger(
+                params.timeoutMs,
+                resolveTimeoutMs("session-title", TIMEOUT_MS, params.cfg),
+              )
             : Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
