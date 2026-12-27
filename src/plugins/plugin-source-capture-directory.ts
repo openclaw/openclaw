@@ -38,6 +38,7 @@ import {
   PLUGIN_SOURCE_SNAPSHOT_PREFIX,
   PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX,
   prefersTemporaryPluginPreparationRoot,
+  resolveAccountPluginPreparationTempRoot,
   resolvePluginSourceCaptureFallbackPrefixes,
   resolvePluginSourceCaptureFallbackPrefixesAsync,
   resolvePluginSourceCapturesDirectory,
@@ -404,10 +405,16 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
   }
   const parent = resolvePluginSourceCapturesDirectory(stateDir);
   const instanceId = randomUUID();
+  // Windows mkdir mode does not protect a shared TEMP. Only promote the account's
+  // physical profile subtree ahead of state. Explicit temporary placement remains authoritative.
+  const preferredTemporaryRoot =
+    instance.compactGeneration && placement === "state"
+      ? resolveAccountPluginPreparationTempRoot(tmpdir())
+      : undefined;
   const temporaryPrefix = () => {
     const prefixes = resolvePluginSourceCaptureFallbackPrefixes(stateDir);
     const selected = instance.compactGeneration ? prefixes.at(-1)! : prefixes[0];
-    return path.join(tmpdir(), selected);
+    return path.join(preferredTemporaryRoot ?? tmpdir(), selected);
   };
   const prepare = (fallback: boolean): string => {
     let directory: string | undefined;
@@ -466,13 +473,10 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     return prepare(true);
   }
   const preferTemporary =
-    instance.compactGeneration &&
+    preferredTemporaryRoot !== undefined &&
     prefersTemporaryPluginPreparationRoot(
       path.join(resolveIdentityPathViaExistingAncestorSync(parent), instanceId),
-      path.join(
-        resolveIdentityPathViaExistingAncestorSync(tmpdir()),
-        path.basename(temporaryPrefix()),
-      ),
+      temporaryPrefix(),
     );
   try {
     return prepare(preferTemporary);

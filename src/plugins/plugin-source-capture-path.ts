@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { tryReadDiskSpace } from "../infra/disk-space.js";
@@ -6,7 +7,7 @@ import {
   resolveIdentityPathViaExistingAncestor,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
-import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
+import { isPathStrictlyInside, normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
@@ -38,6 +39,19 @@ export async function resolvePluginSourceCaptureFallbackPrefixesAsync(
   stateDir: string,
 ): Promise<[string, ...string[]]> {
   return fallbackPrefixes(await resolveIdentityPathViaExistingAncestor(stateDir), process.platform);
+}
+
+export function resolveAccountPluginPreparationTempRoot(
+  directory: string,
+  accountHome = () => userInfo().homedir,
+): string | undefined {
+  try {
+    const candidate = fs.realpathSync.native(directory);
+    const profile = fs.realpathSync.native(accountHome());
+    return isPathStrictlyInside(profile, candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Both placements receive the same package tree. Win32 tools may apply MAX_PATH to an

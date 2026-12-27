@@ -44,7 +44,7 @@ function probeMxcIsolationTier(executablePath: string): { tier: string; warnings
       throw new Error(
         `[mxc] Cannot launch the MXC executor from its ${executablePath.length}-character path. ` +
           `Ordinary Windows paths support 259 characters plus a terminator. ` +
-          `Use a shorter private TEMP directory for the Gateway or shorten the configured ` +
+          `Use a shorter private TEMP directory inside the Gateway account's profile or shorten the configured ` +
           `mxcBinaryPath, then restart the Gateway.`,
         { cause: error },
       );

@@ -115,6 +115,22 @@ it("selects the physical Windows root with the most room for the same package tr
   ).toBe(false);
 });
 
+it("uses an existing physical profile descendant for compact placement", () => {
+  const privateTemp = path.join(stateDir, "temp");
+  fs.mkdirSync(privateTemp);
+  const outside = path.join(stateDir, "redirect");
+  fs.symlinkSync(source, outside, "junction");
+  const accountHome = () => stateDir;
+  expect(capturePaths.resolveAccountPluginPreparationTempRoot(privateTemp, accountHome)).toBe(
+    fs.realpathSync(privateTemp),
+  );
+  for (const refused of [stateDir, source, outside, path.join(stateDir, "missing")]) {
+    expect(
+      capturePaths.resolveAccountPluginPreparationTempRoot(refused, accountHome),
+    ).toBeUndefined();
+  }
+});
+
 it.each(["generation-first", "native-first"] as const)(
   "keeps durable native custody independent of generation placement (%s)",
   async (order) => {
@@ -139,7 +155,10 @@ it.each(["generation-first", "native-first"] as const)(
     const managed = fs.realpathSync(capturePaths.resolvePluginSourceCapturesDirectory(state));
     expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
     const instance = path.dirname(path.dirname(source.directory));
-    if (process.platform === "win32") {
+    if (
+      process.platform === "win32" &&
+      capturePaths.resolveAccountPluginPreparationTempRoot(process.env.TEMP!)
+    ) {
       const [, compact] = capturePaths.resolvePluginSourceCaptureFallbackPrefixes(state);
       expect(path.basename(instance).startsWith(compact!)).toBe(true);
       expect(path.dirname(instance)).toBe(fs.realpathSync(process.env.TEMP!));
@@ -147,7 +166,9 @@ it.each(["generation-first", "native-first"] as const)(
       expect(source.managedRoot).toBe(instance);
     } else {
       expect(source.managedRoot).toBe(managed);
-      expect(path.basename(source.directory)).toMatch(/^plugin-preparation-.{6}$/u);
+      expect(path.basename(source.directory)).toMatch(
+        process.platform === "win32" ? /^p-.{6}$/u : /^plugin-preparation-.{6}$/u,
+      );
     }
     expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
     await sourceOwner.disposeAsync();
