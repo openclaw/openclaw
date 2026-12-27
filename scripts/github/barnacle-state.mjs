@@ -748,7 +748,8 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
         if (outcome.jobless && time(run.created_at) < released) {
           continue;
         }
-        if (!outcome.unexecuted && (!outcome.released || outcome.released > released)) {
+        const boundary = outcome.firstStart ?? outcome.released;
+        if (!outcome.unexecuted && (!boundary || boundary > released)) {
           return { protection: "unknown-ci-authorization" };
         }
       }
@@ -893,9 +894,11 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
       }
     }
     if (starts.length) {
+      const firstStart = Math.min(...starts);
       return {
+        firstStart,
         executedRunAt: time(run.created_at),
-        released: releasedAt && !approvalSince ? releasedAt : Math.min(...starts),
+        released: releasedAt && !approvalSince ? releasedAt : firstStart,
         approvalSince,
         approvalIntervals,
       };

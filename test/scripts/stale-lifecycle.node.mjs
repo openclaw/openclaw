@@ -3031,6 +3031,30 @@ describe("Barnacle maintainer handoffs", () => {
       data: [h.state.pr, { ...h.state.pr, number: 12 }],
     });
     assert.equal((await scan()).reason, "unknown-ci-authorization");
+    const jobList = actions.listJobsForWorkflowRunAttempt;
+    const getAttempt = actions.getWorkflowRunAttempt;
+    older.run_attempt = 3;
+    later.run_attempt = 3;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.run_id === older.id && params.attempt_number < 3
+        ? { data: { jobs: [], total_count: 0 } }
+        : jobList(params);
+    actions.getWorkflowRunAttempt = async ({ attempt_number }) => ({
+      data: {
+        ...older,
+        run_attempt: attempt_number,
+        run_started_at: WARNING,
+        conclusion: attempt_number === 1 ? "action_required" : "cancelled",
+      },
+    });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    older.pull_requests = [{ number: 10 }];
+    assert.equal((await scan()).action, "close");
+    older.pull_requests = [];
+    older.run_attempt = 1;
+    later.run_attempt = 1;
+    actions.listJobsForWorkflowRunAttempt = jobList;
+    actions.getWorkflowRunAttempt = getAttempt;
     later.started_at = WARNING;
     later.steps[0].started_at = WARNING;
     assert.equal((await scan()).action, "close");
