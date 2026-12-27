@@ -32,6 +32,9 @@ it.each([
   "absent",
   "task denied",
   "launcher denied",
+  "drive-root relative",
+  "incomplete UNC",
+  "nonliteral script",
   "orphan script",
   "orphan cmd",
   "orphan vbs",
@@ -45,11 +48,27 @@ it.each([
     const env = {
       HOME: directory,
       USERPROFILE: directory,
-      APPDATA: path.join(directory, "roaming"),
+      APPDATA: "C:\\Synthetic\\Roaming",
       OPENCLAW_WINDOWS_TASK_NAME: selected,
       OPENCLAW_STATE_DIR: path.join(directory, "state"),
-      OPENCLAW_TASK_SCRIPT: path.join(directory, "selected.cmd"),
+      OPENCLAW_TASK_SCRIPT:
+        scenario === "drive-root relative"
+          ? "\\selected.cmd"
+          : scenario === "incomplete UNC"
+            ? "\\\\server"
+            : scenario === "nonliteral script"
+              ? "C:\\Synthetic\\%GATEWAY%.cmd"
+              : "C:\\Synthetic\\selected.cmd",
     };
+    const startupCmd = resolveStartupEntryPath(env, "cmd");
+    const startupVbs = resolveStartupEntryPath(env, "vbs");
+    // Keep the Windows selector bytes in the owner API; map only its filesystem
+    // calls to this case's files so the same test can run on a POSIX host.
+    const files = new Map([
+      [env.OPENCLAW_TASK_SCRIPT, path.join(directory, "selected.cmd")],
+      [startupCmd, path.join(directory, "login.cmd")],
+      [startupVbs, path.join(directory, "login.vbs")],
+    ]);
     const native = vi.mocked(spawnSync);
     native.mockReset();
     native.mockReturnValue(nativeResult(1, "-2147024894"));
@@ -66,15 +85,14 @@ it.each([
       if (scenario === "launcher denied" && args[0] === env.OPENCLAW_TASK_SCRIPT) {
         return Promise.reject(Object.assign(new Error("unreadable"), { code: "EACCES" }));
       }
-      return lstat(...args);
+      const [file, options] = args;
+      return lstat(typeof file === "string" ? (files.get(file) ?? file) : file, options);
     });
     const owner = vi.spyOn(lock, "readActiveGatewayLockIdentity");
     if (scenario === "detached owner") {
       owner.mockResolvedValue({ pid: 123, port: 18789, createdAt: "2026-01-01T00:00:00Z" });
     }
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const startupCmd = resolveStartupEntryPath(env, "cmd");
-    const startupVbs = resolveStartupEntryPath(env, "vbs");
     const orphan =
       scenario === "orphan script"
         ? env.OPENCLAW_TASK_SCRIPT
@@ -84,8 +102,7 @@ it.each([
             ? startupVbs
             : undefined;
     if (orphan) {
-      await fs.mkdir(path.dirname(orphan), { recursive: true });
-      await fs.writeFile(orphan, "unknown launcher");
+      await fs.writeFile(files.get(orphan)!, "unknown launcher");
     }
     const sibling = "SyntheticSibling";
     vi.spyOn(inventory, "listManagedOpenClawGatewayServices").mockResolvedValue({
@@ -138,7 +155,12 @@ it.each([
       ),
     ).toBe(true);
     const firstReadOnly =
-      scenario === "task denied" || scenario === "launcher denied" || Boolean(orphan);
+      scenario === "task denied" ||
+      scenario === "launcher denied" ||
+      scenario === "drive-root relative" ||
+      scenario === "incomplete UNC" ||
+      scenario === "nonliteral script" ||
+      Boolean(orphan);
     expect(native).toHaveBeenCalledTimes(firstReadOnly ? 1 : 2);
     if (scenario === "absent") {
       expect(paths.mock.calls.map(([pathname]) => pathname)).toEqual(

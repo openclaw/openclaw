@@ -93,8 +93,20 @@ export function resolveStartupEntryPaths(env: GatewayServiceEnv): string[] {
   return uniqueStrings([primaryPath, legacyCmdPath, hiddenLauncherPath]);
 }
 
-export function resolveScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
+function resolveScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
   return [resolveTaskScriptPath(env), ...resolveStartupEntryPaths(env)];
+}
+
+export function resolveLiteralScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
+  const paths = resolveScheduledTaskDefinitionPaths(env);
+  for (const file of paths) {
+    assertStaticTaskPath(file);
+    // An incomplete UNC name has only a separator for its parsed root.
+    if (file.startsWith("\\\\") && !path.win32.parse(file).root.startsWith("\\\\")) {
+      throw new Error("Scheduled Task definition path has no UNC share.");
+    }
+  }
+  return paths;
 }
 
 export function quoteSchtasksArg(value: string): string {

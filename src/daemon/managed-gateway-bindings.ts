@@ -4,7 +4,7 @@ import { resolveGatewayProfileSuffix } from "./constants.js";
 import { listManagedOpenClawGatewayServices } from "./inspect.js";
 import type { LoadedLaunchAgentState } from "./launchd-runtime.js";
 import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
-import { resolveScheduledTaskDefinitionPaths, resolveTaskName } from "./schtasks-layout.js";
+import { resolveLiteralScheduledTaskDefinitionPaths, resolveTaskName } from "./schtasks-layout.js";
 import { isScheduledTaskDefinitionAbsent } from "./schtasks-state-probe.js";
 import type { GatewayServiceEnv, SystemdServiceReadTarget } from "./service-types.js";
 import { resolveSystemdTemplateInstanceName } from "./systemd-scope.js";
@@ -51,13 +51,7 @@ export async function readManagedGatewayBindingState(
     // can still leave its owner running against the checkout's artifacts.
     const absent = await isScheduledTaskDefinitionAbsent({
       taskName: resolveTaskName(env),
-      resolveDefinitionPaths: () => {
-        const paths = resolveScheduledTaskDefinitionPaths(env);
-        if (!paths.every((file) => path.win32.isAbsolute(file))) {
-          throw new Error("Windows Gateway definition path is unresolved.");
-        }
-        return paths;
-      },
+      resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),
       deadline,
     });
     assertTaskInspectionDeadline(deadline);
