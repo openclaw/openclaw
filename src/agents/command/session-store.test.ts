@@ -669,6 +669,7 @@ describe("updateSessionStoreAfterAgentRun", () => {
     expect(s.read()).not.toHaveProperty("_fastModeDeclined");
     expect(fastModeWarn).toHaveBeenCalledWith(expect.stringContaining("extra_usage_disabled"));
     expect(fastModeWarn).not.toHaveBeenCalledWith(expect.stringContaining("stops requesting Fast"));
+    expect(fastModeWarn).not.toHaveBeenCalledWith(expect.stringContaining(sessionKey));
   });
 
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {

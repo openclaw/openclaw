@@ -1,3 +1,4 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { normalizeFastMode } from "../auto-reply/thinking.shared.js";
 import type { SessionFastModeDeclined, SessionFastModeFields } from "../config/sessions/types.js";
@@ -132,7 +133,7 @@ export function recordFastModeDeclined(params: {
   }
   const { reason, runtime } = declined;
   fastModeLog.warn(
-    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime} in session ${params.session ?? "unknown"}.`,
+    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime} in session ${redactIdentifier(params.session, { len: 12 })}.`,
   );
   return { provider: params.provider, model: params.model, runtime, reason };
 }

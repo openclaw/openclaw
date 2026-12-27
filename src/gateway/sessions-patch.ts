@@ -686,9 +686,12 @@ function* projectSessionPatchSteps(
       next.modelFallback = agentModelFallback;
       const selected = resolveSessionModelRef(cfg, next, sessionAgentId);
       const before: SessionFastModeFields | undefined = existing;
-      if (before?._fastModeDeclined && selected && !sameModelRoute(selected, previousModel)) {
+      const declined = before?._fastModeDeclined;
+      const retried =
+        patch.fastMode !== undefined && selected && sameModelRoute(selected, declined);
+      if (declined && !retried) {
         const kept: SessionFastModeFields = next;
-        kept._fastModeDeclined = before._fastModeDeclined;
+        kept._fastModeDeclined = declined;
       }
     }
   }
