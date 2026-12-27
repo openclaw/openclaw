@@ -74,14 +74,27 @@ function isRedirectStatus(statusCode: number): boolean {
   return statusCode >= 300 && statusCode < 400;
 }
 
+function toFetchUrl(resource: RequestInfo | URL): string {
+  if (resource instanceof URL) {
+    return resource.toString();
+  }
+  if (typeof resource === "string") {
+    return resource;
+  }
+  return resource.url;
+}
+
 const MATRIX_STATE_AFTER_SYNC_PARAM = "use_state_after";
 
-function resolveMatrixSdkUrl(resource: RequestInfo | URL): URL {
-  const url = new URL(resource instanceof Request ? resource.url : resource);
-  if (url.pathname.endsWith("/sync") && url.searchParams.has(MATRIX_STATE_AFTER_SYNC_PARAM)) {
-    url.searchParams.delete(MATRIX_STATE_AFTER_SYNC_PARAM);
+function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
+  const url = new URL(rawUrl);
+
+  if (!url.pathname.endsWith("/sync") || !url.searchParams.has(MATRIX_STATE_AFTER_SYNC_PARAM)) {
+    return rawUrl;
   }
-  return url;
+
+  url.searchParams.delete(MATRIX_STATE_AFTER_SYNC_PARAM);
+  return url.toString();
 }
 
 async function consumeMatrixResponse<T>(
@@ -283,7 +296,6 @@ export function createMatrixGuardedFetch(params: {
   ) => (() => void) | undefined;
   signal?: AbortSignal;
   captureRequestSignal?: () => AbortSignal | undefined;
-  captureSendSignal?: () => AbortSignal | undefined;
   beforeRequest?: (resource: RequestInfo | URL, init?: RequestInit) => Promise<void> | undefined;
 }): typeof fetch {
   return (async (resource: RequestInfo | URL, init?: RequestInit) => {
@@ -299,63 +311,49 @@ export function createMatrixGuardedFetch(params: {
       : undefined;
     const assertSendCurrent = params.captureSendCurrentness?.(resource, init);
     assertCurrent?.();
-    const url = resolveMatrixSdkUrl(resource);
+    const url = withoutMatrixStateAfterSyncParam(toFetchUrl(resource));
     const { signal, ...requestInit } = init ?? {};
-    // Each key claim belongs to one encryption attempt. Key queries and uploads
-    // can serve other rooms, and canceling a dispatched send can lose its receipt.
-    const claimSignal =
-      requestInit.method === "POST" && url.pathname.endsWith("/_matrix/client/v3/keys/claim")
-        ? params.captureSendSignal?.()
-        : undefined;
-    const signals = [params.signal, signal, params.captureRequestSignal?.(), claimSignal].filter(
+    const signals = [params.signal, signal, params.captureRequestSignal?.()].filter(
       (candidate): candidate is AbortSignal => candidate != null,
     );
     const requestSignal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
     const beforeRequest = params.beforeRequest;
-    try {
-      const { response, release } = await fetchWithMatrixGuardedRedirects({
-        url: url.href,
-        init: requestInit,
-        signal: requestSignal,
-        assertCurrent,
-        assertSendCurrent,
-        ssrfPolicy: params.ssrfPolicy,
-        dispatcherPolicy: params.dispatcherPolicy,
-        beforeDispatch: beforeRequest ? () => beforeRequest(resource, init) : undefined,
-      });
+    const { response, release } = await fetchWithMatrixGuardedRedirects({
+      url,
+      init: requestInit,
+      signal: requestSignal,
+      assertCurrent,
+      assertSendCurrent,
+      ssrfPolicy: params.ssrfPolicy,
+      dispatcherPolicy: params.dispatcherPolicy,
+      beforeDispatch: beforeRequest ? () => beforeRequest(resource, init) : undefined,
+    });
 
-      return await consumeMatrixResponse(
-        response,
-        release,
-        {
-          maxBytes: MATRIX_SDK_RESPONSE_MAX_BYTES,
-          createSizeError: (size) =>
-            new Error(
-              `Matrix SDK response exceeds size limit (${size} bytes > ${MATRIX_SDK_RESPONSE_MAX_BYTES} bytes)`,
-            ),
-          assertCurrent,
-        },
-        (body) => {
-          const bufferedBody = Uint8Array.from(body);
-          const bufferedResponse = new Response(bufferedBody, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: new Headers(response.headers),
-          });
-          Object.defineProperty(bufferedResponse, "url", {
-            value: response.url || url.href,
-            configurable: true,
-          });
-          return bufferedResponse;
-        },
-      );
-    } catch (error) {
-      if (claimSignal?.aborted) {
-        // The scheduler stops SDK retries with AbortError and preserves the caller's reason.
-        assertSendCurrent?.();
-      }
-      throw error;
-    }
+    return await consumeMatrixResponse(
+      response,
+      release,
+      {
+        maxBytes: MATRIX_SDK_RESPONSE_MAX_BYTES,
+        createSizeError: (size) =>
+          new Error(
+            `Matrix SDK response exceeds size limit (${size} bytes > ${MATRIX_SDK_RESPONSE_MAX_BYTES} bytes)`,
+          ),
+        assertCurrent,
+      },
+      (body) => {
+        const bufferedBody = Uint8Array.from(body);
+        const bufferedResponse = new Response(bufferedBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: new Headers(response.headers),
+        });
+        Object.defineProperty(bufferedResponse, "url", {
+          value: response.url || url,
+          configurable: true,
+        });
+        return bufferedResponse;
+      },
+    );
   }) as typeof fetch;
 }
 

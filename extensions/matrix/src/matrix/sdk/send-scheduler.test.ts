@@ -211,9 +211,12 @@ it.each(["in flight", "canceled during backoff", "active during backoff"])(
     try {
       const { crypto, room, encryption } = await encryptedRoom(client.sdk);
       await crypto.onCryptoEvent(room, encryption);
-      // Let the SDK run its session manager, HTTP retry loop and queue.
+      // Keep the SDK session manager, HTTP retry loop and queue in the test.
       vi.spyOn(OlmMachine.prototype, "getMissingSessions").mockResolvedValueOnce(
-        new KeysClaimRequest("claim", JSON.stringify({ one_time_keys: {} })),
+        new KeysClaimRequest(
+          "claim",
+          JSON.stringify({ one_time_keys: { "@peer:example.org": { PEER: "signed_curve25519" } } }),
+        ),
       );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const timers = vi.spyOn(globalThis, "setTimeout");
@@ -232,7 +235,13 @@ it.each(["in flight", "canceled during backoff", "active during backoff"])(
         expect.assert(signal);
         if (phase === "in flight") {
           sender.abort(canceled);
-          expect(signal.aborted).toBe(true);
+          await vi.advanceTimersByTimeAsync(0);
+          // A single claim can also repair sessions for unrelated devices. The
+          // next room can send before this response arrives, without losing it.
+          expect(signal.aborted).toBe(false);
+          expect(sent).toHaveLength(1);
+          expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
+          response.resolve(Response.json({ one_time_keys: {} }));
         } else {
           response.resolve(
             Response.json(

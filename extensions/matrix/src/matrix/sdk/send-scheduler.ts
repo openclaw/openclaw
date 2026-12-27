@@ -65,7 +65,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
       } catch (error) {
         // SDK 45 prepares events inside the queue. A key request can fail with
         // the same error as a send, but must not clear other rooms’ messages.
-        if (event.status === EventStatus.ENCRYPTING) {
+        if (event.status === EventStatus.ENCRYPTING || (refusal && sender?.abortSignal?.aborted)) {
           return refusal ?? { kind: "rejected", error };
         }
         if (
@@ -94,9 +94,9 @@ export class MatrixSendScheduler extends MatrixScheduler {
           if (!sender?.abortSignal?.aborted) {
             throw error;
           }
-          // SDK key retries can sleep outside fetch. Release other rooms during that
-          // wait, but keep the transaction pending until encryption unwinds. A wire
-          // send may already be accepted, so it must keep its place through the reply.
+          // Key claims can include other devices and sleep between retries. Release
+          // the queue without canceling shared work or making this transaction
+          // reusable too early. A dispatched message still owns its receipt.
           return event.status === EventStatus.ENCRYPTING
             ? { kind: "draining", completion }
             : completion;
