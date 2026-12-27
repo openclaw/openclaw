@@ -230,9 +230,11 @@ function parseAgyBackendError(body: string) {
       complete:
         outer === detail || (!partialQuote && !outer.startsWith(detail) && !/[a-z]$/u.test(detail)),
       openWord: !partialQuote && !outer.startsWith(detail),
-      quotedCode: partialQuote && !outer.startsWith(detail) && !/\(code \d{3}\):$/u.test(detail),
-      remaining:
-        detail && outer.startsWith(detail) ? outer.slice(detail.length).trimStart() : undefined,
+      quotedCode:
+        partialQuote && !outer.startsWith(detail)
+          ? (/[A-Z][A-Z_]* \(code \d{3}\):$/u.exec(detail)?.[0] ?? detail.slice(colon + 1))
+          : undefined,
+      remaining: detail && outer.startsWith(detail) ? outer.slice(detail.length) : undefined,
     };
   }
   const bare = AGY_BACKEND_ERROR.exec(body);
@@ -757,7 +759,7 @@ export async function runAcpHarnessAttempt(params: {
       !heldNotice ||
       (direct && segmentText.trim()) ||
       (heldNotice.remaining !== undefined &&
-        !heldNotice.remaining.startsWith(segmentText.trim())) ||
+        !heldNotice.remaining.startsWith(segmentText.trimEnd())) ||
       (heldNotice.quotedCode !== undefined &&
         !mayBecomeQuotedCode(heldNotice.quotedCode + segmentText)) ||
       (heldNotice.openWord && !continuesDiagnostic())
@@ -822,17 +824,21 @@ export async function runAcpHarnessAttempt(params: {
       const exhausted = terminalNotice && isAgyExhausted(terminalNotice);
       if (terminalNotice && (exhausted || backend?.wrapped)) {
         text = text.slice(0, terminalNotice.index).trimEnd();
+        terminalNotice.index = text.length;
       }
+      const rawNotice = terminalNotice?.[0] ?? "";
+      const trailingSpace = rawNotice.slice(rawNotice.trimEnd().length);
       heldNotice =
         terminalNotice && !exhausted && !backend?.complete
           ? {
               match: terminalNotice,
               messageId: segmentMessageId ?? heldNotice?.messageId,
               openWord: backend?.openWord,
-              remaining: backend?.remaining,
-              quotedCode: backend?.quotedCode
-                ? terminalNotice[0].slice(terminalNotice[0].lastIndexOf(":") + 1)
-                : undefined,
+              remaining: backend?.remaining?.startsWith(trailingSpace)
+                ? backend.remaining.slice(trailingSpace.length)
+                : backend?.remaining,
+              quotedCode:
+                backend?.quotedCode === undefined ? undefined : backend.quotedCode + trailingSpace,
             }
           : null;
     }

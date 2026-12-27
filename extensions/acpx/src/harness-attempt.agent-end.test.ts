@@ -3830,6 +3830,33 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  it("releases a new reply without a quoted message separator", async () => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(
+        /Request contains an invalid argument\.$/,
+        "Example: RESOURCE_EXHAUSTED (code 429):",
+      ),
+      "All checks passed.",
+    ]);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["All checks passed."]);
+    expect(onPartialReply).toHaveBeenCalledWith({ text: "All checks passed." });
+  });
+
+  it.each(["    ", "\t\t\t\t", "             "])(
+    "never publishes a diagnostic after trimmed progress %#",
+    async (space) => {
+      const suffix = "uest contains an invalid argument.";
+      const { result, onPartialReply } = await streamNotice([
+        "Checking." + space + "\n" + invalid.slice(0, -suffix.length),
+        suffix,
+      ]);
+      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 400 } });
+      expect(onPartialReply.mock.calls).toEqual([[{ text: "Checking." }]]);
+      expect(result.replayMetadata?.replaySafe).toBe(false);
+    },
+  );
+
   it.each([" quota", "quota"])("holds the quoted code until its message %j", async (suffix) => {
     const { result, onPartialReply } = await streamNotice([
       invalid.replace(
