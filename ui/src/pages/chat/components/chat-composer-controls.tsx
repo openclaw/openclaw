@@ -349,7 +349,11 @@ export function renderChatPrimaryActionsSolid(
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !sending() && !sendDisabledReason();
+    hasComposedContent() &&
+    props.canSend &&
+    !props.recalling &&
+    !sending() &&
+    !sendDisabledReason();
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (
@@ -393,7 +397,7 @@ export function renderChatPrimaryActionsSolid(
           noteSendClick(event);
           props.onSend(event);
         }}
-        disabled={props.recalling || !hasSendableContent()}
+        disabled={!hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)

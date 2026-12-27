@@ -442,14 +442,15 @@ describe("renderChatComposer controls", () => {
       view.clearAndStop();
     });
 
-    it("disables Send during prompt recall while sending, then enables it again", async () => {
+    it.each([false, true])("disables Send during recall (sending=%s)", async (sending) => {
       const recall = createDeferred<boolean>();
-      const view = renderFollowUp({ sending: true, onHistoryKeydown: () => recall.promise });
+      const view = renderFollowUp({ sending, onHistoryKeydown: () => recall.promise });
       expect(primaryButton(view.container).disabled).toBe(false);
       expect(query(view.container, ".chat-send-btn--stop")).toBeNull();
       pressComposerKey(view.container, "ArrowUp");
       flush();
-      view.expectBlockedSend(t("chat.composer.sendingMessage"));
+      const label = sending ? "chat.composer.sendingMessage" : "chat.runControls.sendMessage";
+      view.expectBlockedSend(t(label));
       recall.resolve(false);
       await recall.promise;
       flush();
