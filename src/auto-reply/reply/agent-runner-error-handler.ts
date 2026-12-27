@@ -325,7 +325,8 @@ export async function handleAgentExecutionError(params: {
   const execSlotRefused =
     run.internalEventExecution?.execCompletion === true &&
     isFailoverError(err) &&
-    err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE;
+    (err.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE ||
+      err.attempts?.some((attempt) => attempt.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) === true);
   if (!params.nativeWorkStarted && (execSlotRefused || isAgentHarnessThreadBusyRefusal(err))) {
     const exhausted = execSlotRefused
       ? "The command finished, but all CLI sessions stayed busy. Ask the agent to check the process result."

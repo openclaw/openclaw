@@ -4,6 +4,9 @@ import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execut
 import type { CliBackendLiveSessionHandle } from "../../plugins/cli-backend.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { markFallbackCandidateSkipped } from "../fallback-skip-cache.js";
+import { runWithModelFallback } from "../model-fallback-runner.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
   createCliLiveSessionCapability,
   ensureCliLiveSessionMemory,
@@ -171,6 +174,45 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     expect(
       await presentFailure(refusal, true, { firstRefusedAtMs: Date.now() - 10 * 60_000 }),
     ).toMatchObject({ notice: expect.stringContaining("check the process result") });
+  });
+
+  it("keeps waiting for a slot when the fallback model is skipped for a recent sign-in failure", async ({
+    onTestFinished,
+  }) => {
+    const refusal = refuseAtCapacity();
+    const sessionId = "skipped-fallback";
+    markFallbackCandidateSkipped({
+      sessionId,
+      provider: "backup-provider",
+      model: "backup",
+      reason: "auth",
+      ttlMs: 60_000,
+    });
+    const run = vi.fn(async () => {
+      throw refusal;
+    });
+    const summary = await runWithModelFallback({
+      cfg: {},
+      provider: "claude-cli",
+      model: "sonnet",
+      fallbacksOverride: ["backup-provider/backup"],
+      manifestPlugins: [],
+      sessionId,
+      skipAuthProfileRuntime: true,
+      run,
+    }).catch((error: unknown) => error);
+    expect(run).toHaveBeenCalledOnce();
+    expect(summary).toMatchObject({ code: MODEL_FALLBACK_SKIPPED_CODE });
+
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const waiting = presentFailure(summary, true, {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await waiting).toEqual({ retry: true, notice: undefined });
+    expect(await presentFailure(summary, true, { started: true })).not.toHaveProperty("retry");
+    expect(await presentFailure(summary, true, { stall: true })).not.toHaveProperty("retry");
   });
 
   it("explains the host's session limit instead of blaming the provider", async () => {
