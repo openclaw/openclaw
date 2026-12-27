@@ -1,0 +1,16 @@
+---
+name: suricata-evebox-dashboard
+description: When adding EveBox to a Suricata sensor, install a verified release with persistent SQLite retention, TLS, authentication, and a scoped listener.
+---
+
+# EveBox dashboard on Suricata
+
+1. Inspect the sensor before installing: verify Debian architecture, free disk, Suricata service, EVE path and permissions, logrotate policy, current listeners, and the management IP; do not change the capture NIC or its switch-mirror setup. Compare free space with the active EVE/fast.log sizes and measured daily growth before copytruncate rotation, because it temporarily duplicates each log. If space is insufficient, make and verify a compressed off-host archive before truncating; retain copytruncate semantics when EveBox follows the active file.
+2. Read the official EveBox install, server, and SQLite docs at https://evebox.org/docs/install/debian/, https://evebox.org/docs/server/, and https://evebox.org/docs/server/sqlite/. Prefer the signed official Debian package repository when adding a system package is acceptable; otherwise download the official architecture-specific release artifact and its adjacent SHA-256 file from https://evebox.org/files/release/latest/ and verify with sha256sum before installing.
+3. For a rootless standalone deployment, install the verified binary under ~/.local/bin/evebox and keep config, TLS state, credentials, and SQLite data under owner-only ~/.config/evebox, ~/.local/state/evebox, and ~/.local/share/evebox directories. Confirm the binary version before service creation.
+4. Configure EveBox to read only the active Suricata EVE file, use SQLite with finite retention (default 7 days; set a suitable maximum database size), require authentication, and retain TLS. Bind only to the sensor's management IP, not 0.0.0.0 or the passive capture interface; EveBox defaults to loopback unless explicitly bound.
+5. Create a persistent systemd user service with absolute paths, restrictive UMask=0077, restart-on-failure, and user linger if it must start before interactive login. Do not run as root or disable authentication/TLS.
+6. Capture the first-start generated admin credentials only in a mode-0600 file owned by the service user; never print them in chat. Remove or redact the bootstrap log line containing the generated password, then change the service output handling so the secret is not retained in persistent logs. Store credentials in the password manager only through the owner's authorized secure workflow.
+7. Enable and start the service; verify systemctl --user is-active/is-enabled, ss shows the exact management-IP:port listener, and curl to the HTTPS endpoint returns the UI. Test an unauthenticated API request returns 401 and an authenticated request returns 200 without emitting the secret.
+8. Verify ingestion read-only: compare SQLite event count and EveBox bookmark offset to the EVE file line count/size, wait briefly, and confirm the count or bookmark advances toward the live EVE tail. Confirm configured retention and database size bounds; do not treat HTTP 200 alone as ingest proof.
+9. Document the selected version, source checksum, bind address, retention, credential storage location (never its value), service status, HTTP/auth checks, ingest proof, and remaining certificate-trust or backup tasks in the relevant project note.

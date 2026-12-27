@@ -1,0 +1,46 @@
+---
+name: github-media-pages-release
+description: Publish an original track/media as a public GitHub repo with a Pages player: click-to-play README, pure embed.html, case-exact URLs, stream and hash proofs.
+---
+
+# GitHub media repo release with Pages player
+
+Goal: a public media repository (final audio + cover + README + player pages) whose GitHub Pages site plays the track and can be embedded elsewhere. Success = Pages URL HTTP 200, audio streamable (HEAD content-type audio/* + accept-ranges, Range request → 206), repo file hash equals the local master, README offers click-to-play, and a dedicated pure-player page exists for iframes. Every claim about playback comes from a served-page or header measurement, not from platform assumptions.
+
+## Platform rendering facts (verify, do not assume)
+
+- GitHub sanitizes README HTML: iframes never render there. Use click-to-play instead: a clickable cover hero `[![cover](cover.jpg)](<pages-embed-url>)` plus a play link and a static shields.io badge linking to the player; state "click the cover = player opens" in the repo languages. Keep a separate "Embed on YOUR site" section with the iframe snippet for foreign pages.
+- Provide a dedicated `embed.html` containing only the player card (cover, title/artist, `<audio controls>`, one meta line). No docs, links or embed snippets inside it, so an iframe shows just the player. Show the cover complete and square (`aspect-ratio:1/1`, `object-fit:contain`, no crop) and give the card breathing room: body padding ≥24–32 px top/bottom, centered, so the player is not glued to the iframe edge. A card ~460 px wide with the full square cover plus margins totals ≈640–700 px height; size the iframe snippet to that (e.g. 460×680) and update width/height consistently in every copy of the snippet (README embed section and landing page) so foreign embeds never clip. Prove the served embed CSS carries the intended card width, padding and aspect-ratio.
+- Pages paths are case-sensitive exactly as the repository name: `/Repo-Name/` serves, `/repo-name/` 404s. Test both cases and write every snippet/link with the served case.
+- The blob page of a large media file (multi-MB audio) shows no native player: GitHub refuses preview ("can't show files that are this big"). Verify player claims in the rendered DOM (headless browser evaluate for `audio`/play controls); raw HTML is a React shell and proves nothing. Do not compensate with a raw-stream link: `raw.githubusercontent.com/...` audio triggers a file download in many browsers, and briefs may forbid download affordances outright — the player page stays the only listening path. When the proof is a case-insensitive grep for the raw host and for "download" across README and player HTMLs, the replacement wording must avoid those words too (e.g. "the player is the only listening path; no file-saving links are offered"); keep `<audio controls>` streaming and prove zero mp3 anchor links.
+- Pages rebuild lags commits by ~1–2 min: a 404 right after a commit is normal. GitHub's own 404 page carries a CSP — do not mistake it for the site's headers; check headers on the 200 response (no X-Frame-Options/CSP frame blockers means iframe-embeddable).
+- Sequential per-file Contents-API pushes trigger one Pages build per commit; intermediate builds can report `errored` while referenced assets are still missing, and `GET /pages` status reflects the last finished build rather than the tip. Poll `GET /repos/{owner}/{repo}/pages/builds` and require the entry whose `commit` equals the final tip to be `built`; treat earlier `errored` entries as race noise and only then run the anonymous HTTP proofs.
+- Visual proof of the player (e.g. mirroring a reference embed's look): headless Chromium hangs on `<audio preload>` network fetches under `--virtual-time-budget`, so screenshot a local copy of the SERVED html with the audio `src` emptied (the controls widget still renders) and the cover inlined as a data URI — remote cover URLs may not load from a `file://` page in headless shell. Use the cached `chrome-headless-shell` binary with `--no-sandbox` (AppArmor blocks unprivileged user namespaces), `--no-proxy-server` when the host proxy blocks the site, `--window-size` matching the embed card, and an outer `timeout` guard; compare both players' screenshots side by side for structure and colour adaptation.
+
+## API mechanics that avoid dead ends
+
+- Create the repo (`POST /user/repos` or org endpoint) with `auto_init:false`; an empty repository rejects git-data blob creation with 409 "Git Repository is empty" — make the first commit via Contents-API PUT, then use blobs→tree(`base_tree`)→commit→ref PATCH for the media commit.
+- Contents-API PUT that updates an existing file requires its current `sha` (422 otherwise); read it from `GET /contents/<path>` first.
+- Pass large blob content on stdin (`gh api ... --input -` with JSON `{encoding, content}`); base64 of a multi-MB file as a CLI argument fails with "Argument list too long".
+- Enable Pages with `POST /repos/{owner}/{repo}/pages` body `{source:{branch,path:"/"}}`; poll `GET .../pages` until status `built`.
+- If the gateway host's egress proxy blocks github.io/raw (CONNECT 403), run HTTP proofs from another authorized host with open egress; API calls may still work locally.
+
+## Proof set before reporting
+
+- Commit sha (tip) + API readback of the repo file list.
+- SHA256 of the repo audio (downloaded) equals the local delivered master; content-length matches.
+- Pages and embed URLs HTTP 200; served embed HTML contains the audio tag and no embed-snippet/docs strings; served landing/README shows the current snippet URL.
+- HEAD on the audio: audio content-type, accept-ranges; Range 0-1023 → 206.
+- Header dump of the embed page: no frame-blocking headers.
+- Licence/credit strings match the brief exactly (proprietary-only means zero open-source licence names; a withdrawn alias means zero occurrences): scan every repo file via API-decoded content — text files, image metadata (IPTC Credit / XMP Description carry credit strings) and binary bytes with a case-insensitive byte grep — plus the repo About description/topics and any discussion body. Text-file grep alone misses embedded metadata; a possibly-404 raw fetch is not a valid scan source. The Contents API returns empty `content` for files above ~1 MB, so an API-decoded byte grep of a multi-MB master silently passes on zero bytes: treat an empty decode as unscanned, never as a pass, and byte-scan verified served bytes instead (the Pages URL returning 200 with matching content-length, or a git-blob API decode), reporting the scanned byte count alongside the hit count.
+
+## Discussion as an in-GitHub player anchor, and the player-only repo fallback
+
+- When the brief wants playback inside GitHub itself, enable discussions (`PATCH /repos/{owner}/{repo}` with `has_discussions:true`), read category ids via GraphQL `repository(owner,name){discussionCategories}` (the `repository` field takes owner/name, not id), and create the thread with `createDiscussion(repositoryId, categoryId, title, body)`; "General" is a safe default category.
+- The MP3 attachment that GitHub renders as a native audio player in a discussion can only be uploaded through the web UI — no public REST/GraphQL upload exists. Put an explicit instruction block in the body telling the owner to drag the repo-root/local MP3 into the comment field, and report that manual step as outstanding owner work. If the owner reports the attachment route does not work, fall back to a minimal player-only repo (below) instead of iterating on the discussion.
+- Before choosing repo visibility for an anonymous player, check `GET /user` → `plan.name`. Private-repo Pages requires a Team/Enterprise plan and the published site stays access-restricted, so it cannot serve anonymous listeners on free/pro (a null plan means free). Default to a public minimal repo; keep a private repo only if an anonymous curl (no token) of the Pages index returns 200 and a Range request on the audio returns 206.
+- Minimal player-only repo variant when the brief forbids extra content: `index.html` (cover, player, title/artist/credit/(c) line, embed snippet), `embed.html` (pure player card), `assets/<track>.mp3` plus cover (+ og image), and a short proprietary README (ownership mark only, no code-licence text). Hash-verify the served audio against the local master. Touch nothing else; the profile README stays unchanged when briefed.
+- Delete a failed discussion anchor only after the replacement player is verified live, and confirm deletion by readback (`discussion(number:N)` null / `discussions.totalCount` 0). A `deleteDiscussion` NOT_FOUND can mean the owner already removed it in the web UI; the readback, not the mutation result, is the proof.
+- Link the discussion from a README "Listen" section beside the player-page link only while the discussion remains the anchor; keep download affordances out per brief. Prove the discussion by number/URL and a body readback (credit strings included).
+
+Keep licence choice, repo naming and content scope exactly as briefed; this skill adds platform mechanics, not defaults. Nothing beyond the ordered repo is touched.

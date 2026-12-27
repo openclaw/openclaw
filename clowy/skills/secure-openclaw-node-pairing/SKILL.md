@@ -1,0 +1,17 @@
+---
+name: secure-openclaw-node-pairing
+description: When enrolling a headless Linux OpenClaw node to an existing Gateway, use a restricted SSH tunnel and minimal node pairing, then verify persistent services.
+---
+
+# Secure headless OpenClaw node pairing
+
+1. Inspect the Gateway endpoint, auth mode, bind, advertised URL, and joining-host reachability before changing anything; consult current Gateway schema and OpenClaw enrollment docs, and establish which host actually owns the Gateway before choosing an SSH target.
+2. If the joining host can reach only a plaintext LAN Gateway, do not send bootstrap or persistent node tokens across that LAN; prefer a working WSS route, otherwise establish an SSH local forward to the Gateway loopback listener.
+3. Generate a dedicated Ed25519 key on the node with ssh-keygen -t ed25519 -N '' -f ~/.ssh/<gateway-tunnel-key>; verify the Gateway SSH host-key fingerprint through a trusted source and pin it in the node known_hosts before enabling a tunnel.
+4. Add only the node public key to the Gateway account authorized_keys with permitopen for exactly 127.0.0.1:<gateway-port>, no-agent-forwarding, no-X11-forwarding, no-pty, no-user-rc, and a forced harmless command; preserve existing keys, check entries, use mode 0600, and verify the restricted key authenticates.
+5. On the node, create a user systemd tunnel service using ssh -NT, ExitOnForwardFailure=yes, StrictHostKeyChecking=yes, ServerAliveInterval=30, ServerAliveCountMax=3, IdentitiesOnly=yes, and a local-only forward such as -L 127.0.0.1:<local-port>:127.0.0.1:<gateway-port>. Enable user lingering, start the service, and verify it is active and listens only on 127.0.0.1.
+6. Generate a short-lived limited pairing payload for the local tunnel endpoint with openclaw qr --json --url ws://127.0.0.1:<local-port> --limited; never print or log the setup code. Write it mode 0600 to a one-use target file and consume it using the Gateway-version-matched CLI: openclaw connect --target-file <file> --service --commands <minimal-command-ids> --display-name <name>. For headless Linux node exec, include system.run.prepare with system.run and system.which; omit --session-host and --all-commands unless separately requested.
+7. Inspect Gateway pairing requests before approval; confirm exact node name, IP, role, and command allowlist, then approve the exact request ID with an authorized Gateway device. Recheck pairing and node status for role node, scopes [], no worker hosting, and only expected commands.
+8. Add a systemd dependency from the node-host service to the SSH tunnel, restart it, and verify both services active/enabled and the node connected; test only the granted minimal operation.
+9. Treat host-execution approvals separately from node pairing; configure the node host policy to security=allowlist, ask=on-miss, askFallback=deny before enabling system.run. If approval-backed exec rejects an interpreter-backed reporter, do not widen shell or interpreter access: wrap the fixed read-only reporter in a parameterless user-systemd oneshot that atomically writes a private snapshot, then allow only exact-argv systemctl start for that unit and cat of that snapshot path. Verify both commands through host=node and retain the deny fallback.
+10. Document the tunnel route, key restrictions, node role/scopes/commands, service state, and remaining network prerequisites without recording setup codes, tokens, or private keys.

@@ -1,0 +1,38 @@
+---
+name: electrumx-dashboard-php82-hardening
+description: When hardening the ElectrumX PHP dashboard for PHP 8.2, empty RPC data, Docker deployment, or UI regressions, patch and verify safely.
+---
+
+# ElectrumX Dashboard PHP 8.2 Hardening
+
+1. Inspect the current dashboard source, container image, compose file, persistent data directory, Docker network, runtime logs, and dependency containers before editing; this prevents replacing a working deployment with an unverified build.
+2. When port 8001 shows PHP warnings about host electrumx, identify the roles first: 8001 is the dashboard, 8000 is ElectrumX RPC, and Bitcoin Core is a separate container; this prevents patching the wrong component.
+3. Check docker logs electrumx and docker inspect electrumx before changing PHP; if ElectrumX reaches sync but exits in load_cert_chain with missing /data/electrumx.crt or /data/electrumx.key, repair the node TLS mount/configuration first and keep the dashboard unchanged.
+4. Keep authentication configuration outside version control and images, with restrictive file permissions; this prevents credential leakage.
+5. For substantive dashboard work, update the private GitHub working repository locally and check its branch/HEAD, while publishing required code changes only on a new Forgejo branch unless the owner explicitly approves GitHub publication; this keeps the three work layers aligned.
+6. Build from the maintained dashboard fork explicitly with `DASHBOARD_REPO=https://github.com/svensons001/electrumx-dashboard.git` and a verified commit, because building from an upstream or stale mirror can discard fork fixes.
+7. Compare the fork source before applying runtime patches, and make entrypoint transformations idempotent; never inject PHP properties that the fork already declares, because repeated startup mutation causes `Cannot redeclare` fatals.
+8. When ElectrumX is separately managed, keep its standalone container on external network `bitcoin` with alias `electrumx`, verify it has no Compose project labels, and leave the dashboard DNS/RPC contract unchanged.
+9. Replace only the dashboard container after the fork-based image passes PHP lint, null-input tests, HTTP 302/200 checks, RPC connectivity, and clean logs; retain a tagged rollback image and leave Bitcoin Core, ElectrumX data, and dashboard data mounts unchanged.
+10. Normalize RPC collections at their source, for example initialize session results as ['sessions' => []] and preserve populated Geo results with $geoData + ['sessions' => []]; this prevents null TypeErrors without overwriting real sessions.
+11. Guard every percentage calculation with a nonzero denominator, for example $count ? $value / $count : 0; this prevents PHP 8.2 DivisionByZeroError when ElectrumX returns no sessions or peers.
+12. Declare every legacy model property that PHP 8.2 reports as dynamic, including session traffic/city, node request/subscriber counters, and peer city; this removes deprecation warnings and avoids exposing error paths.
+13. Set session.cookie_httponly before session_start(); this prevents headers-already-sent warnings and active-session ini errors.
+14. Keep persistent data directory traversal permissions at least 0755, while keeping sensitive files restricted; this lets Apache/www-data read mounted JSON without broadening protected data.
+15. Build the PHP 8.2 image in Docker and run PHP lint over index.php, src/_.php, and views/_.phtml; use git diff --check and docker compose config before deployment, because the host may not have PHP installed.
+16. Test a sanitized tree from the intended branch on a free port such as 8002 before replacing production; use an isolated data directory and test password, then verify login redirect, authenticated main/sessions/rules/hoster/peers/about pages, every referenced CSS/JS asset, container logs, and absence of PHP warning/fatal/error lines.
+17. Keep the existing production container and data mount on 8001 untouched until the isolated test passes; remove only the temporary test container after the explicit handoff.
+18. Treat stale local tracking refs as unsafe for release work; fetch the remote base first and compare the intended tree and history before mirroring or creating a GitHub PR.
+19. Replace only the dashboard container after explicit approval, preserve the existing data mount and environment configuration, retain a rollback image/container, and verify HTTP 302/200 plus Compose-managed restart behavior.
+20. If the repository is a private Forgejo fork of an upstream project, maintain the upstream link and fork ownership in README/about documentation, and keep secrets out of the fork history.
+21. When an ElectrumX-backed API returns 405 for address lookups, inspect the supported backend variables and both services' shared Docker network, configure the API to use ElectrumX's advertised TCP endpoint, and recreate only that API service; verify backend identity and tip over the public-facing proxy, then query a syntactically valid unused address before concluding address support works, because a heavily used address can time out independently in ElectrumX.
+22. Inspect GitHub default-branch selection separately from Forgejo release branches, because a private mirror can show stale upstream README content when its default branch still points at an old feature branch.
+23. Treat Copilot findings as review input: fix each finding on a new Forgejo branch, test locally, then push to GitHub only after explicit joint approval; never claim a Copilot review is clean from an earlier run after the head SHA changes.
+24. Avoid runtime source patching that can duplicate declarations on restart; put PHP 8.2 fixes in versioned source files or apply idempotent transformations with an explicit marker.
+25. Before any public release, audit every reachable branch and tag history, not only the current tree: create and verify a pre-scrub bundle, enumerate `.env`, key, database, `Config.php`, secret, password, and token filenames across `git rev-list --all`, remove confirmed secrets with a history rewrite, and re-scan the rewritten refs; current-tree cleanliness alone is insufficient.
+26. Treat historical GitHub pull-request metadata as an additional public-release check because closed PRs can retain old commit references after branch history is rewritten; use a new clean repository if those immutable references would expose removed content.
+27. Put code changes on a new Forgejo branch and never merge automatically; keep GitHub changes local unless Sven and Clowy explicitly decide together to push or create a PR.
+28. When ElectrumX must be separately managed, remove its service from the production Compose reference and start the pinned image with a standalone script on the external Docker network `bitcoin`, using `--network-alias electrumx`, the existing `/srv/bitcoin/electrumx` and Bitcoin read-only mounts, and the existing ports; this keeps the dashboard DNS contract while decoupling lifecycle management.
+29. Verify a standalone ElectrumX container has no Compose project labels, resolves as `electrumx` from the dashboard, accepts `fsockopen(electrumx,8000)`, and serves the configured TCP/SSL ports before considering the separation complete.
+30. If ElectrumX fails at TLS startup because `/data/electrumx.crt` or `/data/electrumx.key` is absent, create a local self-signed certificate with SANs for `electrumx`, `localhost`, `<lan-ip>`, and `127.0.0.1`, keep the key outside version control, restart only ElectrumX, and then verify RPC, dashboard HTTP 302, and error-free recent logs.
+31. Update the relevant Obsidian project note and daily note with context, evidence, decision, implementation, verification, and open tasks, excluding protected values.
