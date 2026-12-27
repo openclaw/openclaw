@@ -28,6 +28,24 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "listener-prior-cleanup",
+      'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();s.on("timeout",stop);try{handshake()}finally{s.off("timeout",stop)}s.setTimeout(5000,logIdle);',
+      false,
+    ],
+    [
+      "ts",
+      "listener-late-cleanup",
+      'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();s.on("timeout",stop);s.setTimeout(5000);s.once("close",()=>s.off("timeout",stop));',
+      true,
+    ],
+    [
+      "ts",
+      "listener-other-cleanup",
+      'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();s.on("timeout",stop);try{handshake()}finally{s.off("timeout",log)}s.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
       "listener-close",
       'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();socket.setTimeout(5000,stop);socket.once("close",()=>socket.off("timeout",stop));',
       true,

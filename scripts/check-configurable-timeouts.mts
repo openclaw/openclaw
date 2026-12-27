@@ -1313,7 +1313,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           Number(duration.text) === 0);
       if (!direct) {
         uncertain = true;
-        continue;
+        if (!removal || registration.end > node.pos) {
+          continue;
+        }
       }
       if (removal) {
         if (!key) {
