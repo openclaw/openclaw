@@ -206,6 +206,11 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return startupEnv;
 }
 
+function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
+  const selector = env.OPENCLAW_CONFIG_PATH?.trim();
+  return selector && !path.isAbsolute(selector) && !selector.startsWith("~") ? selector : undefined;
+}
+
 function formatNodeServiceConfigMismatch(
   serviceEnv: NodeJS.ProcessEnv,
   managed: GatewayServiceCommandSnapshot,
@@ -225,8 +230,7 @@ function formatNodeServiceConfigMismatch(
     return undefined;
   }
   const startupEnv = resolveStartupEnv(serviceEnv);
-  const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
-  const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
+  const relative = relativeConfigPath(startupEnv);
   if (
     relative &&
     (!managed.workingDirectory ||
@@ -237,7 +241,7 @@ function formatNodeServiceConfigMismatch(
   }
   const serviceConfig =
     relative && managed.workingDirectory
-      ? path.resolve(managed.workingDirectory, selector)
+      ? path.resolve(managed.workingDirectory, relative)
       : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
   const canonical = (file: string) => {
@@ -640,6 +644,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
+      OPENCLAW_CONFIG_PATH: relativeConfigPath(installEnv)
+        ? shellConfig
+        : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:

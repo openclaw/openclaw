@@ -390,18 +390,20 @@ describe("runNodeDaemonInstall", () => {
     };
   };
 
-  it("keeps a config path read from an env file in that file", async () => {
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+  it("keeps the absolute path in the env file when reinstalling with a relative path", async () => {
+    const config = path.resolve("node.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
-      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
-      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      programArguments: directLaunch,
+      environment: { OPENCLAW_CONFIG_PATH: config },
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
-    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    const plan = installedPlan();
+    expect(plan.environment?.OPENCLAW_CONFIG_PATH).toBe(config);
+    expect(plan.environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(plan.env.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
   it("restores the PowerShell config path even if the node update fails", async () => {
