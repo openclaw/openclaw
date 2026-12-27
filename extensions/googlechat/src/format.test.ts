@@ -85,13 +85,22 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("https://example.com/a_b_c")).toBe("https://example.com/a_b_c");
   });
 
+  it("counts rendered markers toward the character limit", () => {
+    expect(formatGoogleChatTextChunks("**étés**", 5)).toEqual(["*été*", "*s*"]);
+  });
+
+  it("splits at the UTF-8 byte ceiling even when more characters would fit", () => {
+    const full = "界".repeat(10_666) + "é";
+    expect(formatGoogleChatTextChunks(full + "a", 20_000)).toEqual([full, "a"]);
+  });
+
   it("counts terminal link text when chunking a crossed label", () => {
     const chunks = formatGoogleChatTextChunks(
       "**a**[**b** c](https://example.com) trailing text",
       40,
     );
     expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks.every((chunk) => new TextEncoder().encode(chunk).byteLength <= 40)).toBe(true);
+    expect(chunks.every((chunk) => chunk.length <= 40)).toBe(true);
     expect(chunks.join(" ").match(/https:\/\/example\.com/g)).toHaveLength(1);
   });
 
