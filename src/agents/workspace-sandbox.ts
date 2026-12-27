@@ -48,6 +48,7 @@ export type WorkspaceSandboxParams = Pick<
   | "nativePlacementSandbox"
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
+    startSandboxInBackground?: boolean;
     admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
     placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
   };
@@ -259,6 +260,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               workspaceDir: resolvedWorkspace,
               assertCurrent,
               abortSignal: params.abortSignal,
+              startInBackground: params.startSandboxInBackground,
               admittedRunContext: params.admittedRunContext,
               preparedRuntimeStatus: sandboxRuntimeStatus,
             })

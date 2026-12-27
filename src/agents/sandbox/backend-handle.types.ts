@@ -52,6 +52,8 @@ export type SandboxFsBridgeContext = {
 };
 
 export type SandboxBackendHandle = {
+  /** Present while the runtime may still be starting; settles when it can run commands. */
+  ready?: () => Promise<void>;
   id: SandboxBackendId;
   runtimeId: string;
   runtimeLabel: string;

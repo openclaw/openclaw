@@ -556,6 +556,7 @@ export async function runExecProcess({
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
       }
+      await opts.sandbox.ready?.();
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({

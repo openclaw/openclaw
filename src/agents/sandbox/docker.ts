@@ -120,6 +120,19 @@ type SandboxContainerAllocation = {
   currentConfig: boolean;
 };
 
+export function resolveSandboxContainerName(
+  engineId: SandboxContainerEngine["id"],
+  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker">,
+  scopeKey: string,
+): string {
+  const slug = cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+  const prefix =
+    engineId === "podman"
+      ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
+      : cfg.docker.containerPrefix;
+  return buildSandboxContainerName(prefix, slug);
+}
+
 export function ensureSandboxContainer(
   params: EnsureSandboxContainerParams,
 ): Promise<SandboxContainerAllocation>;
@@ -132,13 +145,7 @@ export async function ensureSandboxContainer<T>(
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
-  const engine = params.engine;
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
-  const prefix =
-    engine.id === "podman"
-      ? resolvePodmanSandboxContainerPrefix(params.cfg.docker.containerPrefix)
-      : params.cfg.docker.containerPrefix;
-  const containerName = buildSandboxContainerName(prefix, slug);
+  const containerName = resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
 
   return await withSandboxContainerLifecycle(
     containerName,

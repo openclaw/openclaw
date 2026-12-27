@@ -17,6 +17,7 @@ export type BashSandboxConfig = {
   workdirRoots?: readonly string[];
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
+  ready?: SandboxBackendHandle["ready"];
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
@@ -39,6 +40,7 @@ export function createBashSandboxConfig(
     workdirRoots: backend?.workdirRoots,
     readOnlyWorkspaceSkillMounts,
     env: backend?.env ?? sandbox.docker.env,
+    ready: backend?.ready,
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),

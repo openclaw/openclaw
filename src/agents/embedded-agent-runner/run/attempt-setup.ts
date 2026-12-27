@@ -125,7 +125,16 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
   };
 
   phases.mark("attempt.setup.workspace");
-  const workspace = await resolveAttemptWorkspaceSandbox(params).catch(async (error: unknown) => {
+  const submitted = params.userTurnTranscriptRecorder?.message;
+  // Attachments are read through the sandbox before the model call, and a failed start keeps them for a retry.
+  const startSandboxInBackground =
+    params.trigger === "user" &&
+    !params.images?.length &&
+    !(submitted && hasPersistedMedia(submitted));
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    startSandboxInBackground,
+  }).catch(async (error: unknown) => {
     const recorder = params.userTurnTranscriptRecorder;
     if (isSandboxProvisioningError(error) && recorder?.captureModelPromptProjection) {
       const assertCurrent = resolveAdmittedRunActiveAssertion(

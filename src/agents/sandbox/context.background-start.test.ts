@@ -1,0 +1,167 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import type { CreateSandboxBackendParams } from "./backend.types.js";
+import { isSandboxContainerInUse } from "./container-usage.js";
+import { createConfig } from "./context-custody.test-support.js";
+import { createSandboxFsBridge } from "./fs-bridge.js";
+import { isSandboxProvisioningError } from "./provisioning-error.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const createBackend = vi.hoisted(() =>
+  vi.fn<(params: CreateSandboxBackendParams) => Promise<SandboxBackendHandle>>(),
+);
+
+// mock-isolation: The test decides when the container has started.
+vi.mock("./docker-backend.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./docker-backend.js")>()),
+  createPodmanSandboxBackend: createBackend,
+}));
+
+const { resolveSandboxContext } = await import("./context.js");
+let start = Promise.withResolvers<SandboxBackendHandle>();
+let requested = Promise.withResolvers<void>();
+beforeEach(() => {
+  start = Promise.withResolvers();
+  requested = Promise.withResolvers();
+  createBackend.mockReset().mockImplementation(() => {
+    requested.resolve();
+    return start.promise;
+  });
+});
+
+function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxBackendHandle {
+  const backend: SandboxBackendHandle = {
+    id: "podman",
+    runtimeId: "started",
+    runtimeLabel: "started",
+    workdir: "/workspace",
+    capabilities: { readOnlyResourceMounts: true },
+    buildExecSpec: async ({ command }) => ({
+      argv: ["podman", command],
+      env: {},
+      stdinMode: "pipe-closed",
+    }),
+    runShellCommand: vi.fn(async () => ({
+      stdout: Buffer.from("ran"),
+      stderr: Buffer.alloc(0),
+      code: 0,
+    })),
+    prepareProcessCleanup: (env) => ({
+      env: { ...env, MARK: "1" },
+      terminate: async () => undefined,
+      interrupt: async () => true,
+    }),
+    createFsBridge: ({ sandbox }) =>
+      createSandboxFsBridge({ sandbox, containerOnlyMounts: ["/workspace/masked"] }),
+    ...overrides,
+  };
+  return backend;
+}
+
+async function open(startInBackground = true, assertCurrent?: () => void) {
+  const workspaceDir = await fs.realpath(tempDirs.make("openclaw-background-start-"));
+  const sandbox = await resolveSandboxContext({
+    config: createConfig({ backend: "podman", scope: "session", workspaceAccess: "rw" }),
+    sessionKey: "agent:main:main",
+    workspaceDir,
+    startInBackground,
+    ...(assertCurrent ? { assertCurrent } : {}),
+  });
+  if (!sandbox?.backend || !sandbox.fsBridge) {
+    throw new Error("Expected a sandbox");
+  }
+  return { sandbox, backend: sandbox.backend, bridge: sandbox.fsBridge, workspaceDir };
+}
+
+const pending = async (work: Promise<unknown>) =>
+  (await Promise.race([
+    work.then(() => "done"),
+    new Promise((r) => setImmediate(r, "waiting")),
+  ])) === "waiting";
+
+it("returns before the container runs, and commands wait for it", async () => {
+  const { sandbox, backend, bridge, workspaceDir } = await open();
+  expect(createBackend).toHaveBeenCalledOnce();
+  expect(sandbox.containerWorkdir).toBe("/workspace");
+  expect(sandbox.runtimeId).toMatch(/^openclaw-/u);
+  expect(bridge.resolvePath({ filePath: "notes.md" })).toMatchObject({
+    hostPath: path.join(workspaceDir, "notes.md"),
+  });
+  expect(() => backend.prepareProcessCleanup!({})).toThrow("not finished starting");
+
+  const command = backend.runShellCommand({ script: "true" });
+  const spec = backend.buildExecSpec({ command: "ls", env: {}, usePty: false });
+  expect(await pending(Promise.race([command, spec]))).toBe(true);
+
+  start.resolve(startedBackend());
+  expect((await command).stdout.toString()).toBe("ran");
+  expect((await spec).argv).toEqual(["podman", "ls"]);
+  await backend.ready?.();
+  expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
+  expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
+});
+
+it("checks file operations against the mounts of the started container", async () => {
+  const { bridge } = await open();
+  const read = bridge.readFile({ filePath: "masked/secret" });
+  expect(await pending(read.catch(() => undefined))).toBe(true);
+  start.resolve(startedBackend());
+  await expect(read).rejects.toThrow("container-only");
+});
+
+it("reports a failed start to every operation that needed the container", async () => {
+  const { sandbox, backend, bridge } = await open();
+  const command = backend.runShellCommand({ script: "true" }).catch((error: unknown) => error);
+  start.reject(new Error("no space left on device"));
+  const error = await command;
+  expect(isSandboxProvisioningError(error)).toBe(true);
+  expect(error).toMatchObject({ message: "no space left on device" });
+  await expect(bridge.readFile({ filePath: "a" })).rejects.toThrow("no space left on device");
+  sandbox[Symbol.dispose]?.();
+});
+
+it("lets a cancelled command stop waiting while the container still starts", async () => {
+  const { backend } = await open();
+  const controller = new AbortController();
+  const command = backend.runShellCommand({ script: "true", signal: controller.signal });
+  controller.abort(new Error("stopped"));
+  await expect(command).rejects.toThrow("stopped");
+  start.resolve(startedBackend());
+  await backend.ready?.();
+});
+
+it("drops a start whose turn lost its access", async () => {
+  let current = true;
+  const { backend } = await open(true, () => {
+    if (!current) {
+      throw new Error("access ended");
+    }
+  });
+  current = false;
+  const run = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  start.resolve(startedBackend({ runShellCommand: run }));
+  await expect(backend.runShellCommand({ script: "true" })).rejects.toThrow("access ended");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("keeps an ended turn's container in use until its start settles", async () => {
+  const { sandbox, backend } = await open();
+  const scopeKey = createBackend.mock.calls[0]![0].scopeKey;
+  sandbox[Symbol.dispose]?.();
+  expect(isSandboxContainerInUse(scopeKey)).toBe(true);
+  start.resolve(startedBackend());
+  await backend.ready?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(isSandboxContainerInUse(scopeKey)).toBe(false);
+});
+
+it("still waits for the container when a caller does not opt in", async () => {
+  const opened = open(false);
+  await requested.promise;
+  expect(await pending(opened)).toBe(true);
+  start.resolve(startedBackend());
+  expect((await opened).sandbox.runtimeId).toBe("started");
+});
