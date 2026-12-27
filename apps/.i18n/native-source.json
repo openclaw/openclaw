@@ -3921,6 +3921,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.f5349e0ec0b3bed1","source":"Couldn’t open this chat. Reconnect and try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ebcdc6f3fc97a1cf","source":"Couldn’t open this chat. Refresh and try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7f438071c08cca2c","source":"Couldn’t reset this chat."},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.951f6b8ffe02b8a9","source":"Couldn’t stop the reply. Try again."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1d7ec2f9c4f74dad","source":"Remove attachments or wait for delivery to resolve before switching chats."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ea5944dac09f07af","source":"Thinking"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b6da0230bf354ed6","source":"Wait a moment before compacting this chat again."},
