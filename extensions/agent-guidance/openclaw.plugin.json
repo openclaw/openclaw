@@ -1,5 +1,6 @@
 {
   "id": "agent-guidance",
+  "generationOverlap": true,
   "name": "Agent Guidance",
   "description": "Shares instruction files across selected agents without editing their workspace files.",
   "categories": ["other"],
