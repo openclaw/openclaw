@@ -207,6 +207,7 @@ function hydrateMessageCacheBucket(
     try {
       storeEntries = (await persistentStore?.entries()) ?? [];
     } catch (error) {
+      bucket.hydratePromise = undefined;
       logVerbose(`telegram: failed to hydrate message cache from plugin state: ${String(error)}`);
     }
     const scopedStoreEntries = scopeKey

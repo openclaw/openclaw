@@ -391,6 +391,21 @@ async function loadBindingsAsync() {
   restoreBindings(entries);
 }
 
+export async function retryRefusedBindingsLoad(): Promise<void> {
+  const runtime = getOptionalDiscordRuntime();
+  const owner = THREAD_BINDINGS_STATE.ownerRuntime;
+  const refused = THREAD_BINDINGS_STATE.restoredBindings === false;
+  if (!runtime || !owner || runtime === owner || !refused) {
+    return;
+  }
+  const kept = [...BINDINGS_BY_THREAD_ID.values()];
+  THREAD_BINDINGS_STATE.loadedBindings = false;
+  await ensureBindingsLoadedAsync();
+  for (const record of kept) {
+    setBindingRecord(record);
+  }
+}
+
 export async function ensureBindingsLoadedAsync(): Promise<void> {
   if (THREAD_BINDINGS_STATE.loadedBindings) {
     return;

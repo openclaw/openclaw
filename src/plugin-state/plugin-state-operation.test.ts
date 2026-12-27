@@ -187,7 +187,7 @@ const afterExecute = (
     });
 };
 
-it("stops runtime receipts and empty batch lookups once the plugin is replaced", async () => {
+it("stops runtime reads, receipts and empty batch lookups once the plugin is replaced", async () => {
   let live = true;
   const runtime = createPluginStateRuntimeStores(
     "operation-test",
@@ -200,9 +200,18 @@ it("stops runtime receipts and empty batch lookups once the plugin is replaced",
   );
   const store = runtime.openKeyedStoreV2<string>(options("runtime-receipt"));
   await store.register("key", "original");
-  const receipt = await read(store.createOperation<FixtureOperations>([store], handler));
+  const operation = store.createOperation<FixtureOperations>([store], handler);
+  const receipt = await read(operation);
   receipt.assertCurrent();
-  live = false;
+  sqliteWorkerOwnerProbe.command(
+    stateWorkerStore,
+    async (command, executeOptions, scope) => {
+      live = false;
+      return await scope.execute(command, executeOptions);
+    },
+    { once: true },
+  );
+  await expect(read(operation)).rejects.toThrow();
   expect(receipt.assertCurrent).toThrow(/runtime is no longer active/u);
   await expect(store.lookupMany([])).rejects.toThrow(/runtime is no longer active/u);
 });

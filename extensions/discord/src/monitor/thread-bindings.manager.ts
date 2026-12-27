@@ -49,6 +49,7 @@ import {
   PERSIST_BY_ACCOUNT_ID,
   ensureBindingsLoadedAsync,
   rememberThreadBindingToken,
+  retryRefusedBindingsLoad,
   normalizeTargetKind,
   normalizeThreadBindingDurationMs,
   refreshUnboundThreadWebhookIdentity,
@@ -93,6 +94,7 @@ export async function createThreadBindingManager(input: {
   maxAgeMs?: number;
 }): Promise<ThreadBindingManager> {
   const params = { ...input };
+  await retryRefusedBindingsLoad();
   await ensureBindingsLoadedAsync();
   const manager = await runThreadBindingMutation(async () =>
     createLoadedThreadBindingManager(params),

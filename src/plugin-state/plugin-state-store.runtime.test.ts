@@ -521,6 +521,16 @@ describe("plugin-state-store.runtime", () => {
     },
   );
 
+  it("refuses a quiescing plugin's fresh state work outside its admitted calls", async ({
+    state: _state,
+  }) => {
+    const { record, runtime } = setup("quiescing-owner");
+    const store = runtime.openKeyedStoreV2<string>(keyedOptions);
+    await store.register("key", "A");
+    getPluginInstance(record)!.quiesce();
+    await expect(store.register("key", "late")).rejects.toThrow(/runtime is no longer active/u);
+  });
+
   it("warns once per legacy factory and leaves V2 factories silent", async ({ state: _state }) => {
     const pluginId = "sdk-state-factory-warning";
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});

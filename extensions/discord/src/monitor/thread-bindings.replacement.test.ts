@@ -79,22 +79,32 @@ it("keeps the current owner's persistence when a replaced owner's write is refus
   expect(update).toHaveBeenCalledWith("work:thread-1", expect.any(Function));
 });
 
-it("keeps saved bindings when the first load failed before the owner was replaced", async () => {
+it("reloads saved bindings and persists new ones after a refused first load", async () => {
   const unavailable = {
     entries: async () => {
-      throw new Error("state unavailable");
+      throw new Error('Plugin "discord" runtime is no longer active.');
     },
   };
   runtimes.current = runtime(() => unavailable, unavailable);
   await (await create()).stop();
-  const deleted = vi.fn(async () => true);
-  const saved = { key: "work:thread-saved", value: { ...binding, threadId: "thread-saved" } };
-  const store = { entries: async () => [saved], register: async () => {}, delete: deleted };
-  runtimes.current = runtime(
-    () => ({ ...store, entries: () => [saved], update: () => true }),
-    store,
-  );
+  const rows = new Map<string, unknown>([
+    ["work:thread-saved", { ...binding, threadId: "thread-saved" }],
+  ]);
+  const entries = () => [...rows].map(([key, value]) => ({ key, value, createdAt: 100 }));
+  const store = {
+    entries: async () => entries(),
+    register: async (key: string, value: unknown) => void rows.set(key, value),
+    delete: async (key: string) => rows.delete(key),
+  };
+  const sync = { ...store, entries, update: () => true };
+  runtimes.current = runtime(() => sync, store);
   const successor = await create();
+  expect(successor.getByThreadId("thread-saved")).toMatchObject({ threadId: "thread-saved" });
   await successor.bindTarget({ ...binding, webhookId: "webhook", webhookToken: "token" });
-  expect(deleted).not.toHaveBeenCalled();
+  await successor.stop();
+  await resetThreadBindingsForTests();
+  runtimes.current = runtime(() => sync, store);
+  const restarted = await create();
+  expect(restarted.getByThreadId("thread-saved")).toMatchObject({ threadId: "thread-saved" });
+  expect(restarted.getByThreadId("thread-1")).toMatchObject({ webhookId: "webhook" });
 });

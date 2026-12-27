@@ -492,6 +492,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         assertCurrent: assertAdmission,
       });
       assertActive?.();
+      admit?.();
       return result === undefined ? missing() : result;
     }
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {

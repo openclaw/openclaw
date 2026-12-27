@@ -529,7 +529,8 @@ export function capturePluginLifecycleAuthority(
           owner.instance?.hasActiveCall === true) ||
           (options?.currentRegistry === true &&
             registryEpochs.get(owner.registry)?.epoch !== undefined &&
-            owner.registry.plugins.includes(record)) ||
+            owner.registry.plugins.includes(record) &&
+            (!owner.instance || owner.instance.acceptingCalls || owner.instance.hasActiveCall)) ||
           isPluginRecordActive(registry, record) ||
           (isPluginRegistryPreparing(registry) && registry.plugins.includes(record)) ||
           (registration?.registry === registry &&

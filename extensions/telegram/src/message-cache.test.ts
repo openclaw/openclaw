@@ -116,6 +116,31 @@ describe("telegram message cache", () => {
     expect(await store.lookup(key("41"))).toBeUndefined();
   });
 
+  it("reloads saved history after a refused first read", async () => {
+    await record(message(42, "Ada", { text: "saved" }));
+    const live = getTelegramRuntime();
+    let refused = true;
+    const openKeyedStore: TelegramRuntime["state"]["openKeyedStore"] = <T>(
+      options: Parameters<TelegramRuntime["state"]["openKeyedStore"]>[0],
+    ) => {
+      const saved = live.state.openKeyedStore<T>(options);
+      return {
+        ...saved,
+        entries: async () => {
+          if (refused) {
+            refused = false;
+            throw new Error('Plugin "telegram" runtime is no longer active.');
+          }
+          return await saved.entries();
+        },
+      };
+    };
+    setTelegramRuntime({ ...live, state: { ...live.state, openKeyedStore } });
+    reopen();
+    expect(await get("42")).toBeNull();
+    expect(await get("42")).not.toBeNull();
+  });
+
   it("keeps a same-second caption edit across restart and replay of the original", async () => {
     const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
     const edited = (caption: string) =>
