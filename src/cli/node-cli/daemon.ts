@@ -417,7 +417,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
   const systemd = process.platform === "linux";
-  const savedProxy = installedEnv.OPENCLAW_PROXY_URL;
+  const savedProxy = systemd ? installedEnv.OPENCLAW_PROXY_URL : undefined;
   const explicitProxy =
     systemd &&
     (opts.shellProxyUrl !== undefined ||
@@ -549,7 +549,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             environment,
             environmentValueSources: {
               ...Object.fromEntries(installedCaSources),
-              ...(!keepProxyFile && proxyUrl !== undefined && (explicitProxy || !systemd)
+              ...(explicitProxy && !keepProxyFile
                 ? { OPENCLAW_PROXY_URL: proxyFromFile ? "file" : "inline" }
                 : {}),
               ...(retainsPrivateWs && installedPrivateWsSource !== "inline"

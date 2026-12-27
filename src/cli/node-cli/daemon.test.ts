@@ -649,23 +649,18 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["rotates inline URL", "inline", undefined, "http://gateway.local", undefined, "linux", false],
-    ["rotates file URL", "file", undefined, "http://gateway.local", undefined, "linux", false],
-    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", "linux", true],
-    ["clears the saved URL", "inline", "", undefined, "inline", "linux", true],
-    ["leaves the file alone", "file", undefined, undefined, undefined, "linux", true],
-    ["replaces file URL", "file", "http://new.local", "http://new.local", "file", "linux", false],
-    ["clears the URL in the file", "file", "", undefined, "file", "linux", true],
-    ["rotates macOS URL", "file", undefined, "http://gateway.local", "file", "darwin", false],
-    ["Windows casing", "inline", undefined, "http://gateway.local", "inline", "win32", false],
+    ["rotates inline URL", "inline", undefined, "http://gateway.local", undefined, false],
+    ["rotates file URL", "file", undefined, "http://gateway.local", undefined, false],
+    ["keeps the saved URL", "inline", undefined, "http://proxy.local", "inline", true],
+    ["clears the saved URL", "inline", "", undefined, "inline", true],
+    ["leaves the file alone", "file", undefined, undefined, undefined, true],
+    ["replaces file URL", "file", "http://new.local", "http://new.local", "file", false],
+    ["clears the URL in the file", "file", "", undefined, "file", true],
   ] as const)(
     "node proxy on reinstall: %s",
-    async (_case, source, shell, expected, expectedSource, platform, managed) => {
-      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-      vi.stubEnv(
-        platform === "win32" ? "OpenClaw_Proxy_Url" : "OPENCLAW_PROXY_URL",
-        shell ?? "http://gateway.local",
-      );
+    async (_case, source, shell, expected, expectedSource, managed) => {
+      useLinuxPlatform();
+      vi.stubEnv("OPENCLAW_PROXY_URL", shell ?? "http://gateway.local");
       mocks.service.readCommand.mockResolvedValue({
         programArguments: [NODE_RUNTIME_PATH, "node", "run"],
         environment: {
@@ -679,14 +674,31 @@ describe("runNodeDaemonInstall", () => {
 
       const plan = installedPlan();
       expect(plan.environment?.OPENCLAW_PROXY_URL).toBe(expected);
-      if (platform === "linux") {
-        expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
-        expect(plan.environment?.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe(
-          (shell ?? managed) ? "OPENCLAW_PROXY_URL" : undefined,
-        );
-      }
+      expect(plan.environmentValueSources?.OPENCLAW_PROXY_URL).toBe(expectedSource);
+      expect(plan.environment?.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe(
+        (shell ?? managed) ? "OPENCLAW_PROXY_URL" : undefined,
+      );
     },
   );
+
+  it.each([
+    ["darwin", "http://gateway.local"],
+    ["win32", "http://gateway.local"],
+    ["darwin", undefined],
+    ["win32", undefined],
+  ] as const)("uses the current proxy on %s when it is %s", async (platform, current) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    vi.stubEnv(platform === "win32" ? "OpenClaw_Proxy_Url" : "OPENCLAW_PROXY_URL", current);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [NODE_RUNTIME_PATH, "node", "run"],
+      environment: { OPENCLAW_PROXY_URL: "http://proxy.local" },
+      environmentValueSources: { OPENCLAW_PROXY_URL: platform === "darwin" ? "file" : "inline" },
+    });
+
+    await runNodeDaemonInstall({ force: true });
+
+    expect(installedPlan().environment?.OPENCLAW_PROXY_URL).toBe(current);
+  });
 
   it.each([
     { name: "keeps the installed system CA setting", expected: "1" },
