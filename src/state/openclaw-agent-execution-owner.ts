@@ -649,18 +649,24 @@ export function createAgentDatabaseExecution(
         },
         assertCurrent: assertBorrowed,
         captureGenerationClaim,
-        capturePreparedGenerationClaim() {
+        capturePreparedGenerationClaim(postgresWriter) {
+          // A replica can be checked after the reservation that produced it has ended.
+          const selected =
+            postgresWriter === undefined
+              ? generation
+              : generation?.existingWriter?.(postgresWriter);
           if (
             agentDatabaseLifecycle.pending.has(pathname) ||
             nativeClosing ||
             cleanupFailure ||
-            generation?.failure() ||
-            !generation?.isPrepared()
+            selected?.failure() ||
+            !selected?.isPrepared()
           ) {
             assertBorrowed();
             return undefined;
           }
-          return captureGenerationClaim();
+          assertBorrowed();
+          return selected.captureClaim(assertBorrowed);
         },
         async prepare(source, signal) {
           const before = fileReference.prepare(false);

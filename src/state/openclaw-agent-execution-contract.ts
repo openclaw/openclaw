@@ -29,7 +29,7 @@ export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecu
   onTerminal(listener: (reason: Error) => void): () => void;
   readonly fileIdentity: AgentDatabaseExecutionFileIdentity | undefined;
   adoptNativeDatabase(database: OpenClawAgentDatabase): Promise<void>;
-  capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
+  capturePreparedGenerationClaim(postgresWriter?: number): AgentDatabaseGenerationClaim | undefined;
   runExisting<T>(
     source: AgentDatabaseRequestExecutionSource,
     operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
@@ -70,6 +70,7 @@ export type AgentDatabaseFileExecutionOwner = {
 export type AgentDatabaseNativeGeneration = {
   ownsRetiringWriter?(writer: AgentDatabaseNativeGeneration): boolean;
   retireWriter?(): Promise<void>;
+  existingWriter?(index: number): AgentDatabaseNativeGeneration | undefined;
   failure(): "open-refused" | "native" | "lost" | undefined;
   isPrepared(): boolean;
   getPendingNativeOpen(): Promise<void> | undefined;

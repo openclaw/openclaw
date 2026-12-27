@@ -611,7 +611,7 @@ export function retainSessionActorEntryFacts(
 export function createSessionActorReplica(params: {
   lifetime: SessionActorLifetime;
   target: FileTarget;
-  currentGeneration: () => string | undefined;
+  currentGeneration: (postgresWriter?: number) => string | undefined;
 }) {
   ensureReplicaSubscription();
   const target = structuredClone(params.target);
@@ -624,9 +624,9 @@ export function createSessionActorReplica(params: {
     discard(owned);
     forgetUnused(owned);
   };
-  const generation = (): string | undefined => {
+  const generation = (postgresWriter?: number): string | undefined => {
     try {
-      return params.currentGeneration();
+      return params.currentGeneration(postgresWriter);
     } catch {
       return undefined;
     }
@@ -637,7 +637,7 @@ export function createSessionActorReplica(params: {
     writeToken = scopedWriteToken(target, state.dependencySessionIds),
   ): boolean =>
     expectedGeneration !== undefined &&
-    expectedGeneration === generation() &&
+    expectedGeneration === generation(state.version.postgresWriter) &&
     sessionActorReplicaTargetKey(state.target) === key &&
     state.writeToken === writeToken;
   const install = (

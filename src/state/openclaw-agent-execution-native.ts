@@ -134,6 +134,7 @@ export function createAgentDatabaseNativeGeneration(
   return {
     ownsRetiringWriter: (writer) => retiring.has(writer) && [...writers.values()].includes(writer),
     retireWriter,
+    existingWriter: (index) => writers.get(index),
     failure() {
       const index = currentWriterIndex();
       return hasPeer(index) ? undefined : writers.get(index)?.failure();

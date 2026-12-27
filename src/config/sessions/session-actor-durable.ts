@@ -61,8 +61,8 @@ function bindDurableSessionActor(
     replica: createSessionActorReplica({
       target: params.target,
       lifetime,
-      currentGeneration() {
-        return execution.capturePreparedGenerationClaim()?.incarnation;
+      currentGeneration(postgresWriter) {
+        return execution.capturePreparedGenerationClaim(postgresWriter)?.incarnation;
       },
     }),
     transport: {

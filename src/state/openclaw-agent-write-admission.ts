@@ -29,6 +29,7 @@ import {
 } from "../infra/worker-request-diagnostics.js";
 import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { fnv1aUtf16 } from "../shared/fnv1a.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
 import {
   isActiveStoreWriter,
@@ -89,6 +90,7 @@ async function withAvailableWriter<T>(
   run: () => T | Promise<T>,
   signal?: AbortSignal,
   required?: number,
+  chatKey?: string,
 ): Promise<T> {
   signal?.throwIfAborted();
   const { available, waiting, writer } = admission;
@@ -102,7 +104,14 @@ async function withAvailableWriter<T>(
     }
     return run();
   }
-  const position = required === undefined ? 0 : available.indexOf(required);
+  // Actor postimages live on one connection. Prefer it when free; only a claim may wait for it.
+  const preferred = chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined;
+  const position =
+    required !== undefined
+      ? available.indexOf(required)
+      : preferred === undefined
+        ? 0
+        : Math.max(0, available.indexOf(preferred));
   const index =
     position >= 0 && position < available.length
       ? available.splice(position, 1)[0]!
@@ -140,9 +149,6 @@ async function withAvailableWriter<T>(
     );
     if (next >= 0) {
       waiting.splice(next, 1)[0]!.grant(index);
-    } else if (available.length === postgresWriterIndices.length - 1) {
-      // Rotate a fully idle pool on demand, but keep slot reuse stable during contention.
-      available.push(index);
     } else {
       available.unshift(index);
     }
@@ -499,6 +505,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
                     dispatch,
                     signal,
                     typeof readWriter === "number" ? readWriter : undefined,
+                    keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
                   )
                 : await dispatch();
             } finally {
