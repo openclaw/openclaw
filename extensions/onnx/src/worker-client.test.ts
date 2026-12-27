@@ -125,6 +125,7 @@ it("reports a model directory error without publishing the host path", async () 
     const report = Promise.withResolvers<string>();
     model.start(report.resolve);
     expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
+    expect(model.status()).toBe("permission");
   } finally {
     mock.mockRestore();
     await model.stop();

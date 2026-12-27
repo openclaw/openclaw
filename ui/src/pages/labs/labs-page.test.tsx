@@ -283,6 +283,17 @@ describe("LabsPage", () => {
       await waitForSolid(() => expect(page.textContent).toContain("to turn off Local embeddings"));
       await vi.advanceTimersByTimeAsync(1000);
       await waitForSolid(() => expect(page.textContent).toContain("Install the ONNX plugin"));
+      const reopened = await mountPage(
+        {},
+        vi.fn().mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" }),
+      );
+      reopened.runtimeConfig.state.configNeedsApply = true;
+      reopened.runtimeConfig.notify();
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      await waitForSolid(() =>
+        expect(reopened.page.textContent).toContain("to turn off Local embeddings"),
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -292,6 +303,7 @@ describe("LabsPage", () => {
     ["failed", "Couldn’t prepare the model"],
     ["damaged", "move the model folder aside"],
     ["runtime", "Check the installation requirements"],
+    ["permission", "write access to the model folder"],
   ])("refreshes readiness when the reloaded plugin reports %s", async (state, message) => {
     const request = vi.fn().mockResolvedValueOnce({ state: "ready" }).mockResolvedValue({ state });
     const { page, runtimeConfig, connected, publish } = await mountPage(

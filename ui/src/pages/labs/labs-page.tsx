@@ -299,6 +299,7 @@ export function LabsPage() {
       return state === "ready" ||
         state === "failed" ||
         state === "preparing" ||
+        state === "permission" ||
         state === "damaged" ||
         state === "runtime"
         ? state
@@ -313,7 +314,7 @@ export function LabsPage() {
       pending = true;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
-      if (page.isCurrent(scope) && (response !== undefined || props.mode === "check")) {
+      if (page.isCurrent(scope) && response !== undefined) {
         setServiceState(response?.state ?? "unavailable");
       }
     }
@@ -334,7 +335,10 @@ export function LabsPage() {
     return (
       <>
         {t(`labsPage.localEmbeddings.${props.state}`)}
-        {props.state === "damaged" || props.state === "runtime" || props.state === "unavailable" ? (
+        {props.state === "permission" ||
+        props.state === "damaged" ||
+        props.state === "runtime" ||
+        props.state === "unavailable" ? (
           <>
             {" "}
             <LearnMoreLink

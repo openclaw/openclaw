@@ -8,7 +8,8 @@ import { InferenceWorkerClient } from "./worker-client.js";
 export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
   let current: AbortController | undefined;
   let preparation: Promise<void> | undefined;
-  let state: "off" | "preparing" | "ready" | "damaged" | "runtime" | "failed" = "off";
+  let state: "off" | "preparing" | "ready" | "damaged" | "runtime" | "permission" | "failed" =
+    "off";
 
   async function prepare(signal: AbortSignal) {
     await downloadModel(config.modelDir, HS_MODEL, signal);
@@ -33,20 +34,22 @@ export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
       state = "preparing";
       preparation = prepare(signal).catch((error: unknown) => {
         if (!signal.aborted) {
-          const code = error instanceof OnnxWorkerError ? error.code : undefined;
-          state =
-            code === "model-integrity"
-              ? "damaged"
-              : code === "dependency-unavailable"
-                ? "runtime"
-                : "failed";
           const reason =
             error instanceof Error &&
             "code" in error &&
             typeof error.code === "string" &&
-            Object.hasOwn(constants.errno, error.code)
+            (error instanceof OnnxWorkerError || Object.hasOwn(constants.errno, error.code))
               ? error.code
-              : code;
+              : undefined;
+          if (reason === "EACCES" || reason === "EPERM" || reason === "EROFS") {
+            state = "permission";
+          } else if (reason === "model-integrity") {
+            state = "damaged";
+          } else if (reason === "dependency-unavailable") {
+            state = "runtime";
+          } else {
+            state = "failed";
+          }
           onFailure(`Local embedding preparation failed${reason ? ` (${reason})` : ""}.`);
         }
       });

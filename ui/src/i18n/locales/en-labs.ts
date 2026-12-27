@@ -29,6 +29,8 @@ const enLabs = {
       runtime: "ONNX couldn’t start. Check the installation requirements.",
       ready: "Model ready.",
       restart: "Restart OpenClaw, then return to Labs and turn on Local embeddings.",
+      permission:
+        "Ask the computer’s administrator to give OpenClaw write access to the model folder, then try again.",
       damaged:
         "The saved model failed its check. Turn this off, move the model folder aside, then turn it back on.",
       failed:
