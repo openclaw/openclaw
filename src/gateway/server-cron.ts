@@ -44,6 +44,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
+import { watchConversationLearning } from "./conversation-learning.js";
 import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
@@ -394,11 +395,12 @@ export function buildGatewayCronService(params: {
     runCommandJob: async (run) => {
       const { job, abortSignal, deliveryAttemptFence } = run;
       const result = await runCronCommandUnderSource(run, scheduledGatewayContextResolver);
+      const silent = result.replyDisposition === "silent";
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
         job,
-        text: redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
-        suppressionReason: result.replyDisposition === "silent" ? "silent" : undefined,
+        text: silent ? "" : redactCronCommandSummaryForExternalDelivery(result.summary ?? ""),
+        suppressionReason: silent ? "silent" : undefined,
         diagnostics: result.diagnostics,
         runStartedAtMs: job.state.runningAtMs,
         abortSignal,
@@ -839,7 +841,10 @@ export function buildGatewayCronService(params: {
   let startPromise: Promise<void> | undefined;
   let schedulingPaused = false;
   let schedulingResume: Deferred | undefined;
+  let stopLearning: (() => void) | undefined;
   const stopCronLifecycle = (handover = false) => {
+    stopLearning?.();
+    stopLearning = undefined;
     stopped = true;
     heartbeatSummary.clear();
     started = false;
@@ -942,6 +947,9 @@ export function buildGatewayCronService(params: {
       return;
     }
     registerSessionAutomationSource(automationSource);
+    if (cronEnabled) {
+      stopLearning = watchConversationLearning(cron, params.scheduler);
+    }
     params.broadcast(
       "sessions.changed",
       { reason: "cron-bindings-loaded", ts: Date.now() },

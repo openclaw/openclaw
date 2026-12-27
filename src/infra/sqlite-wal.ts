@@ -61,7 +61,6 @@ import {
 } from "./sqlite-wal-write-admission.js";
 
 export type { SqliteWalHealth } from "./sqlite-wal-checkpoint.js";
-export type { SqliteWalReclamationResult } from "./sqlite-wal-reclamation.js";
 
 const DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS = 10 * 1000;
 const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;

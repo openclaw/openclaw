@@ -1708,7 +1708,11 @@ describe("executeNodeHostCommand", () => {
       strictInlineEval: true,
     });
 
-    await expect(result).rejects.toThrow("exec denied: approval-timeout");
+    await expect(result).rejects.toMatchObject({
+      message: expect.stringContaining("exec denied: approval-timeout"),
+      code: "SYSTEM_RUN_DENIED",
+      timedOut: true,
+    });
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });

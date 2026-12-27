@@ -24,11 +24,13 @@ import {
   createPendingInputView,
   publishPendingInputs,
   getChatPendingInputs,
+  isRevokedUserInput,
   readChatInputRunIds,
   reconcilePendingInputPage,
   reconcileQueuedInputs,
   recordPendingInputUpdate,
   requestPendingInputPage,
+  setQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type {
   ChatPendingInputAction,
@@ -82,9 +84,7 @@ export async function executePendingInputAction(
     }
     return;
   }
-  if (
-    view.page.items.some((input) => input.id === action.inputId && input.endCause === "revoked")
-  ) {
+  if (view.page.items.some((input) => input.id === action.inputId && isRevokedUserInput(input))) {
     const result = await client.request<{ pendingInputs: ChatPendingInputsPage }>(
       "chat.pendingInputs.own",
       { ...scope, inputIds: [action.inputId] },
@@ -277,7 +277,7 @@ function mergePendingInputs(
     displayPage,
     receipts,
     undefined,
-    true,
+    "delta",
   );
   const unchanged = !page && queuedInputs.length === previous.length;
   const selected = view?.page;
@@ -309,7 +309,7 @@ function mergePendingInputs(
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
     );
     view.queueBefore = page?.nextBefore ?? view.queueBefore;
-    view.queuedInputs = queuedInputs;
+    setQueuedInputs(view, queuedInputs, page, "delta");
   }
   publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
 }
@@ -427,7 +427,7 @@ function settleCancelledChips(
   );
   const removed = view.queuedInputs.length - kept.length;
   if (removed) {
-    view.queuedInputs = kept;
+    setQueuedInputs(view, kept);
     view.queuedCount = Math.max(kept.length, view.queuedCount - removed);
   }
 }
@@ -437,8 +437,7 @@ function observeRevokedInputs(
   observed: ObservedPendingInputs,
 ) {
   const items =
-    view?.page.items.filter((row) => row.endCause === "revoked" && !view.dismissed?.has(row.id)) ??
-    [];
+    view?.page.items.filter((row) => isRevokedUserInput(row) && !view.dismissed?.has(row.id)) ?? [];
   if (items.length) {
     observePendingInputs({ page: { items, total: items.length } }, observed);
   }
@@ -555,13 +554,14 @@ export async function fetchPendingInputPage(
     const { receipts } = update;
     const page = reconcilePendingInputPage(state, update.page, receipts, inputRunIds);
     if (view.queuedInputs === queuedAtRequest) {
-      view.queuedInputs = reconcileQueuedInputs(
+      const queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,
         page,
         receipts,
         inputRunIds,
       );
+      setQueuedInputs(view, queuedInputs, page, request.before);
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {

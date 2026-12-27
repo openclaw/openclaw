@@ -275,6 +275,7 @@ const coreCommands = new Set([
   "session.archivePruning.removeLegacy",
   "session.archives.preparePublication",
   "session.archives.recordPublication",
+  "session.deletedState.sweep",
   "session.entries.replace",
   "session.entry.acp",
   "session.entry.patch.commit",

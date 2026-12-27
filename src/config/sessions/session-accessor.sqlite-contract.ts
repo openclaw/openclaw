@@ -66,7 +66,7 @@ export type SessionTranscriptBoundedActiveContext = {
   version: SessionTranscriptContextVersion;
   opaqueParents: Map<string, string | null>;
   parents: Map<string, string | null>;
-  firstKeptRanges: Map<string, { startIndex: number; endIndex: number }>;
+  firstKeptRanges: Map<string, { startIndex: number; endIndex: number; truncated?: true }>;
   persistedSuffixStartSeq: number;
   boundaryCount: number;
   events: TranscriptEvent[];
@@ -103,7 +103,6 @@ export type SqliteSessionReclamationDiagnostics = {
     | "maintenance-finalize"
     | "maintenance-statistics"
     | "maintenance-age"
-    | "maintenance-pages"
     | "cold-batch"
     | "cold-maintain"
     | "cold-detach"

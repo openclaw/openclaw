@@ -101,7 +101,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
   readonly snapshot = createSidebarSnapshot(this);
-  scroll?: ReturnType<typeof createSidebarScroll>;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();
@@ -461,6 +460,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const navigationState = createMemo(() => host().getSessionNavigationState());
     const visibleSessions = createMemo(() => host().selectedAgentSessionRows(navigationState()));
     const groups = createMemo(() => host().zonedVisibleSections(visibleSessions()));
+    const roster = createMemo(() => host().sessionData.rosterSnapshot);
     const expandedAgentId = createMemo(() => host().expandedAgentId());
     const catalogs = createMemo(() => host().sidebarSessionCatalogs());
     const catalogRouteSessionKey = createMemo(() => {
@@ -537,6 +537,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 host().navigationView === "sessions" &&
                 !host().contextualSidebar
               }
+              roster={roster()}
               sections={groups().sections}
             />
           </SidebarViewBoundary>

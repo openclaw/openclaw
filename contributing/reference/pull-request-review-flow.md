@@ -83,6 +83,8 @@ exceptions are "Decide authority once" in the root `AGENTS.md`.
   Its committed-range mode requires a clean checkout. Follow the documented
   target-directory and base selection instead of changing the branch under review.
   This is a source workflow, not an npm or Homebrew package installation.
+  To keep compact history, [opt in on the first review](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md#choose-history-before-the-first-review).
+  For PRs, read `reports[].review_action` in JSON or `review_action=` on stderr.
 
 Both tools use the configured model service. Send only material you are
 authorized to share with that service. Local review also works from fork
@@ -178,14 +180,17 @@ whether the author was asked to provide proof or make other updates.
 
 ## Improve a PR during review
 
-Once Barnacle, ClawSweeper, or a maintainer responds, use that feedback as the
-next-step checklist for the PR.
+In local and hosted ClawSweeper reviews, P3 advice and rating guidance alone
+don't warrant more edits or a re-review. When a successful, current review says
+to hand off, check that blockers are resolved, required checks pass, and proof
+is current. Then stop iterating and leave the PR for maintainer review.
+Handoff is not merge approval.
 
-1. Read ClawSweeper's `Rank-up moves:` and `Proof guidance:` as the action list
-   for that PR. Ratings and labels are review signals, not fixed merge targets.
-2. Push the requested code or docs change, and update the PR description when
-   the problem, solution, user impact, or evidence has changed.
-3. Add the requested proof, using evidence that matches the change.
+1. In hosted ClawSweeper feedback, check **Next action** and the requirements
+   under **Before merge**.
+2. Push fixes for real blockers and explain any disagreement with reviewers.
+   Update the PR description when the problem, solution, impact, or evidence changes.
+3. Provide the required proof, using evidence that matches the change.
 4. Resolve addressed review conversations yourself. Reply and leave a
    conversation open only when you need maintainer or reviewer judgment.
 5. Ask for a re-review only when needed and after the branch, PR description,

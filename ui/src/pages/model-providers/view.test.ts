@@ -801,8 +801,9 @@ describe("renderModelProviders", () => {
     const catalog = container.querySelector("[data-models-catalog]");
     expect(text(catalog)).toContain(t("modelProviders.catalog.firstTitle"));
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
-    button(catalog!, "Connect")?.click();
-    expect(onCatalogConnect).toHaveBeenCalledWith("openai");
+    const connect = button(catalog!, "Connect");
+    connect?.click();
+    expect(onCatalogConnect).toHaveBeenCalledWith("openai", connect);
     // Connected: the catalog moves below as "Add a provider" and marks the provider in use.
     const onManageProvider = vi.fn();
     mount(props({ catalogProviders: [openai], onManageProvider, onCatalogConnect }), container);

@@ -219,6 +219,24 @@ it("omits a large older exchange without disabling a complete recent one", async
     },
   );
 });
+
+it("keeps tools when the scan stops inside an earlier tool exchange", async () => {
+  const attempt = [
+    assistant("", { content: [toolCall("check", "exec")], stopReason: "toolUse" }),
+    toolResult("check", "exec"),
+  ];
+  await expectProjection(
+    [
+      user("Run the checks"),
+      ...Array.from({ length: 31 }, () => attempt).flat(),
+      assistant("Waiting for the device."),
+      ...exchange(user("Where did we pause?"), "The last check is still pending."),
+    ],
+    false,
+    "It's connected now.",
+  );
+});
+
 type ProjectionCase = {
   name: string;
   messages: AgentMessage[];

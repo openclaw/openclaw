@@ -34,7 +34,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   providerQuery?: string;
   catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
-  onCatalogConnect: (providerId: string, owner?: string) => void;
+  onCatalogConnect: (providerId: string, trigger: HTMLButtonElement, owner?: string) => void;
   onDiscover: () => void;
   renderCatalog?: (
     props: import("solid-js").ComponentProps<

@@ -92,7 +92,7 @@ function CatalogCard(props: {
   status?: "connected" | "detected";
   actionLabel: string;
   disabled: boolean;
-  onConnect: () => void;
+  onConnect: (trigger: HTMLButtonElement) => void;
   contentRef: (element: HTMLDivElement) => void;
 }) {
   return (
@@ -130,7 +130,7 @@ function CatalogCard(props: {
                 name: props.label,
               })}
               disabled={props.disabled}
-              onClick={() => props.onConnect()}
+              onClick={(event) => props.onConnect(event.currentTarget)}
             >
               {props.actionLabel}
             </button>
@@ -174,7 +174,7 @@ export function ProviderCatalog(props: {
   providerQuery?: string;
   /** The page focuses the search when a link asks to connect a provider. */
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (providerId: string, owner?: string) => void;
+  onConnect: (providerId: string, trigger: HTMLButtonElement, owner?: string) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
   onManage: (providerId: string) => void;
@@ -343,15 +343,15 @@ export function ProviderCatalog(props: {
                     : "modelProviders.catalog.connect",
                 )}
                 disabled={!manageId(provider()) && props.disabled}
-                onConnect={() => {
+                onConnect={(trigger) => {
                   const entry = provider();
                   const id = manageId(entry);
                   if (id) {
                     props.onManage(id);
                   } else if (entry.connectGroup) {
-                    props.onConnect(entry.connectGroup, entry.id);
+                    props.onConnect(entry.connectGroup, trigger, entry.id);
                   } else {
-                    props.onConnect(entry.id);
+                    props.onConnect(entry.id, trigger);
                   }
                 }}
                 contentRef={contentRef}

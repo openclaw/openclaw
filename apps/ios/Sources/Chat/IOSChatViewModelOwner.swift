@@ -85,6 +85,7 @@ final class IOSChatViewModelOwner {
     }
 
     private var wasConnected = false
+    @ObservationIgnored private var needsInitialLoad = false
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
@@ -94,7 +95,7 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
-    func sync(appModel: NodeAppModel) {
+    func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
@@ -122,7 +123,13 @@ final class IOSChatViewModelOwner {
                 self.refreshPresentationName(appModel: appModel)
             }
             if let controlUIInputs { self.controlUIInputs = controlUIInputs }
-            if reconnected { viewModel.refresh() }
+            if self.needsInitialLoad {
+                guard appModel.isSceneActive else { return }
+                self.needsInitialLoad = false
+                viewModel.load()
+            } else if reconnected {
+                viewModel.refresh()
+            }
             return
         }
         let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
@@ -186,7 +193,12 @@ final class IOSChatViewModelOwner {
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
-        viewModel.load()
+        self.needsInitialLoad = transcript != nil
+        if let transcript {
+            viewModel.showRestoredTranscript(transcript)
+        } else {
+            viewModel.load()
+        }
     }
 
     /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the

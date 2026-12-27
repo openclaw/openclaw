@@ -154,10 +154,10 @@ openclaw update status --json
 openclaw update status --timeout 10
 ```
 
-| Flag                  | Default | Description                                                                                                 |
-| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `--json`              | `false` | Print machine-readable status JSON.                                                                         |
-| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or longer if you set a larger value. |
+| Flag                  | Default | Description                                                                                                      |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--json`              | `false` | Print machine-readable status JSON.                                                                              |
+| `--timeout <seconds>` | Unset   | Limit for each update check. The whole command takes up to 30 seconds, or 10 seconds more than a value above 20. |
 
 **Settings changed** lists settings that Doctor migrated. If the history database is
 too large to read from the CLI, use `openclaw gateway call update.status`.

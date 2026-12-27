@@ -250,6 +250,7 @@ function queuedSteerRejectionReason(
     case "source_reply_delivery_mode_mismatch":
     case "reply_expectation_mismatch":
     case "task_suggestion_delivery_mode_mismatch":
+    case "typed_input_mismatch":
       return "incompatible";
     default:
       return "unavailable";
