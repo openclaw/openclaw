@@ -27,6 +27,7 @@ import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugi
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
 import { isPathInside } from "../../plugins/path-safety.js";
 import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
+import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import {
   copyExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
@@ -84,12 +85,14 @@ export async function resolveExplicitSkillResource(
 ): Promise<Skill | null> {
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
+  const fileName = path.basename(selection.path);
+  const legacy = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName);
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
-    fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
-      (name) => name === path.basename(selection.path),
-    ),
+    fileName,
+    fallbackName: legacy ? undefined : path.basename(fileName, path.extname(fileName)),
+    fallbackDescription: legacy ? undefined : path.basename(fileName, path.extname(fileName)),
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
@@ -333,15 +336,20 @@ export async function prepareSkillResourceDelivery(
       }
       continue;
     }
-    if (!files.some((file) => file.path === "SKILL.md")) {
-      const marker = path.win32.basename(skill.filePath);
-      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
-        files = files.map((file) =>
+    const marker = path.win32.basename(skill.filePath);
+    if (marker !== "SKILL.md" || !files.some((file) => file.path === "SKILL.md")) {
+      const normalized: SkillLibraryFile[] = [];
+      for (const file of files) {
+        if (file.path === "SKILL.md") {
+          continue;
+        }
+        normalized.push(
           (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
             ? { ...file, path: "SKILL.md" }
             : file,
         );
       }
+      files = normalized;
     }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {
@@ -399,7 +407,7 @@ export async function prepareSkillResourceDelivery(
           false) ||
         explicitlySelected,
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: skill.description,
+      description: truncateUtf16WithEllipsis(skill.description, 1024),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;

@@ -167,14 +167,25 @@ function resolveBundleCommandPaths(
   return paths;
 }
 
-export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {
+export function readBundleComponentPaths(
+  rootDir: string,
+  format: "claude" | "cursor",
+  component: "commands" | "agents" | "outputStyles",
+): string[] {
   const manifest = loadBundleManifestFile({
     rootDir,
     manifestRelativePath: BUNDLE_MANIFEST_PATHS[format],
     rejectHardlinks: true,
     allowMissing: format === "claude",
   });
-  return manifest.ok ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format) : [];
+  if (!manifest.ok) {
+    return [];
+  }
+  return component === "commands"
+    ? resolveBundleCommandPaths(manifest.raw.commands, rootDir, format)
+    : resolveBundleComponentPaths(manifest.raw[component], rootDir, [
+        component === "outputStyles" ? "output-styles" : component,
+      ]);
 }
 
 function resolveCursorComponents(

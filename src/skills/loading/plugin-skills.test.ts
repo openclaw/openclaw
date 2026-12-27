@@ -10,6 +10,7 @@ import {
 import type { OpenClawConfig } from "../../config/config.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import { loadBundleManifest } from "../../plugins/bundle-manifest.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
@@ -198,6 +199,75 @@ describe("resolvePluginSkillRoots", () => {
     register();
     hoisted.loadPluginRegistrySnapshot.mockReturnValue({ plugins: [] });
   });
+  it("loads flat Claude agents and output styles alongside SKILL.md layouts", async () => {
+    const files = {
+      "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
+      "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
+      "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
+      "output-styles/brief.md": "",
+      "styles/detailed.md": "name: detailed\ndescription: Detailed responses",
+      "extra/special.md": "name: special\ndescription: Special review",
+      "skills/native/SKILL.md": "name: native\ndescription: Native skill",
+      "commands/wrapped/SKILL.md": "name: wrapped-command\ndescription: Wrapped command",
+      "commands/manual.md": "name: command-only\ndescription: Manual command",
+      "skills/notes.md": "name: not-a-skill\ndescription: Supporting notes",
+      "agents/.hidden.md": "name: hidden\ndescription: Hidden file",
+    };
+    for (const [file, frontmatter] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(f.p, file)), { recursive: true });
+      await fs.writeFile(
+        path.join(f.p, file),
+        (frontmatter ? "---\n" + frontmatter + "\n---\n" : "") + "Instructions for " + file + ".\n",
+      );
+    }
+    await fs.mkdir(path.join(f.p, ".claude-plugin"));
+    await fs.writeFile(
+      path.join(f.p, ".claude-plugin/plugin.json"),
+      JSON.stringify({ name: "helper", agents: "extra/special.md", outputStyles: "styles" }),
+    );
+    const bundle = loadBundleManifest({ rootDir: f.p, bundleFormat: "claude" });
+    if (!bundle.ok) {
+      throw new Error(bundle.error);
+    }
+    const plugin = makePlugin(f.p, {
+      ...bundle.manifest,
+      format: "bundle",
+      bundleCapabilities: bundle.manifest.capabilities,
+    });
+    register(plugin);
+    const expected = [
+      "brief",
+      "code-reviewer",
+      "detailed",
+      "native",
+      "special",
+      "test-reviewer",
+      "wrapped-agent",
+      "wrapped-command",
+    ];
+    expect(inspectSkills(plugin).skills).toEqual(expected);
+    expect(
+      loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
+        .filter(
+          ({ skill }) =>
+            skill.filePath.startsWith(f.p + path.sep) || skill.filePath.startsWith(f.m + path.sep),
+        )
+        .map(({ skill }) => skill.name)
+        .toSorted(),
+    ).toEqual(expected);
+    for (const [name, file] of [
+      ["code-reviewer", "agents/reviewer.md"],
+      ["brief", "output-styles/brief.md"],
+      ["native", "skills/native/SKILL.md"],
+    ] as const) {
+      const preview = await readPluginSkill(plugin, name);
+      expect(preview.entryPath).toBe(path.basename(file));
+      expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+        status: "ready",
+        content: await fs.readFile(path.join(f.p, file), "utf8"),
+      });
+    }
+  });
   it("keeps package targets stable across config changes while publishing live selection", async () => {
     const original = await write(path.join(f.s, "original"));
     f.use();
@@ -351,6 +421,42 @@ describe("resolvePluginSkillRoots", () => {
       }
     },
   );
+  it("keeps each deferred flat agent ahead of lower-priority plugin skills", async () => {
+    const agents = path.join(f.p, "agents");
+    await fs.mkdir(agents);
+    for (const name of ["a", "b", "c"]) {
+      await fs.writeFile(
+        path.join(agents, name + ".md"),
+        "---\nname: " + name + "\ndescription: First\n---\n",
+      );
+    }
+    for (const name of ["b", "c"]) {
+      await write(
+        path.join(f.o, "skills", name),
+        "---\nname: " + name + "\ndescription: Second\n---\n",
+      );
+    }
+    register(
+      makePlugin(f.p, { bundleFormat: "claude", format: "bundle", skills: ["agents"] }),
+      makePlugin(f.o, { id: "other", skills: ["skills/b", "skills/c"] }),
+    );
+    const entries = loadWorkspaceSkills(f.w, {
+      pluginSkillsDir: f.m,
+      config: {
+        ...enabled("helper", "other"),
+        skills: { limits: { maxSkillsLoadedPerSource: 1 } },
+      },
+    });
+    expect(
+      entries
+        .filter(({ skill }) => ["b", "c"].includes(skill.name))
+        .map(({ skill }) => [skill.name, skill.description])
+        .toSorted(([left], [right]) => left!.localeCompare(right!)),
+    ).toEqual([
+      ["b", "First"],
+      ["c", "First"],
+    ]);
+  });
   it("keeps SDK links at the priority of their publishing roots when roots overlap", async () => {
     await write(f.p, "---\nname: shared-guide\ndescription: Outer\n---\n");
     await write(path.join(f.p, "z-copy"), "---\nname: shared-guide\ndescription: Inner\n---\n");
