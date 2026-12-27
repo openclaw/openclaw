@@ -105,7 +105,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
-    private static let transcriptTimeoutMs = 60000
+    static let transcriptTimeoutMs = 60000
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers

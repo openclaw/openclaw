@@ -10,6 +10,9 @@ actor IOSChatMessageSubscriptions {
     private var subscribed: Set<OpenClawChatSessionTarget> = []
     private var tail: Task<Void, Error>?
     private var rejectsOpeningPage = false
+    private var wanted: [UUID: OpenClawChatSessionTarget] = [:]
+    private var openingRead: (owner: UUID, target: OpenClawChatSessionTarget, request: Task<Data, Error>)?
+    private var possiblySubscribed: Set<OpenClawChatSessionTarget> = []
 
     struct OpeningPageRequest {
         let cursor: String?
@@ -27,6 +30,10 @@ actor IOSChatMessageSubscriptions {
         gateway: GatewayNodeSession,
         openingPage: OpeningPageRequest? = nil) async throws -> OpenClawChatOpeningPage?
     {
+        self.wanted[owner] = target
+        if let openingRead, openingRead.owner == owner, openingRead.target != target {
+            openingRead.request.cancel()
+        }
         let previous = self.tail
         let attach = Task<(page: OpenClawChatOpeningPage?, retired: Set<OpenClawChatSessionTarget>), Error> {
             _ = await previous?.result
@@ -34,6 +41,7 @@ actor IOSChatMessageSubscriptions {
             guard let route = await gateway.currentRoute() else {
                 self.route = nil
                 self.subscribed.removeAll()
+                self.possiblySubscribed.removeAll()
                 if target != nil { throw URLError(.notConnectedToInternet) }
                 return (nil, [])
             }
@@ -41,6 +49,7 @@ actor IOSChatMessageSubscriptions {
                 self.route = route
                 self.rejectsOpeningPage = false
                 self.subscribed.removeAll()
+                self.possiblySubscribed.removeAll()
             }
             var page: OpenClawChatOpeningPage?
             let desired = Set(self.owners.values)
@@ -51,7 +60,8 @@ actor IOSChatMessageSubscriptions {
                 let approvals = await Self.mayReceiveApprovals(gateway: gateway, route: route)
                 var params = request.params
                 if approvals { params["includeApprovals"] = AnyCodable(true) }
-                var bundled = openingPage != nil && scope == target && !self.rejectsOpeningPage
+                var bundled = openingPage != nil && scope == target && self.wanted[owner] == target &&
+                    !self.rejectsOpeningPage
                 if bundled {
                     params["initialHistory"] = if let cursor = openingPage?.cursor {
                         AnyCodable(["cursor": AnyCodable(cursor)])
@@ -62,9 +72,19 @@ actor IOSChatMessageSubscriptions {
                 let data: Data
                 while true {
                     do {
-                        data = try await gateway.request(
-                            method: request.method, params: params, timeoutMs: request.timeoutMs, ifCurrentRoute: route)
+                        data = if bundled {
+                            try await self.readOpeningPage(
+                                owner: owner, target: scope, params: params, gateway: gateway, route: route)
+                        } else {
+                            try await gateway.request(
+                                method: request.method,
+                                params: params,
+                                timeoutMs: request.timeoutMs,
+                                ifCurrentRoute: route)
+                        }
                         break
+                    } catch let error as CancellationError where bundled {
+                        throw error
                     } catch {
                         if bundled, let refusal = error as? GatewayResponseError, refusal.code == "INVALID_REQUEST",
                            refusal.message == "invalid sessions.messages.subscribe params: " +
@@ -82,6 +102,7 @@ actor IOSChatMessageSubscriptions {
                     }
                 }
                 self.subscribed.insert(scope)
+                self.possiblySubscribed.remove(scope)
                 if params["includeApprovals"] != nil {
                     await Self.replayOwnTurnApprovals(data, gateway: gateway, route: route)
                 }
@@ -94,7 +115,7 @@ actor IOSChatMessageSubscriptions {
                     }
                 }
             }
-            return (page, self.subscribed.subtracting(desired))
+            return (page, self.subscribed.union(self.possiblySubscribed).subtracting(desired))
         }
         // Keep the next switch behind cleanup, but let this chat use its opening page immediately.
         let release = Task {
@@ -109,6 +130,7 @@ actor IOSChatMessageSubscriptions {
                     timeoutMs: subscription.timeoutMs,
                     ifCurrentRoute: route)
                 self.subscribed.remove(scope)
+                self.possiblySubscribed.remove(scope)
             }
         }
         self.tail = release
@@ -116,6 +138,30 @@ actor IOSChatMessageSubscriptions {
         if openingPage != nil { return page }
         try await release.value
         return nil
+    }
+
+    private func readOpeningPage(
+        owner: UUID,
+        target: OpenClawChatSessionTarget,
+        params: [String: AnyCodable],
+        gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute) async throws -> Data
+    {
+        let request = Task {
+            try await gateway.request(
+                method: "sessions.messages.subscribe",
+                params: params,
+                timeoutMs: Double(IOSGatewayChatTransport.transcriptTimeoutMs),
+                ifCurrentRoute: route)
+        }
+        self.openingRead = (owner, target, request)
+        defer { self.openingRead = nil }
+        do {
+            return try await request.value
+        } catch let error as CancellationError {
+            self.possiblySubscribed.insert(target)
+            throw error
+        }
     }
 
     private static func decodeOpeningPage(_ data: Data, cursor: String?) -> OpenClawChatHistoryPayload? {

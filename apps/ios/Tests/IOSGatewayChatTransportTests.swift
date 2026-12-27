@@ -353,6 +353,7 @@ struct IOSGatewayChatTransportTests {
         extraMethods: [String] = [],
         config: String? = nil,
         mainSessionKey: String? = nil,
+        withholdsReply: @escaping @Sendable (RecordedRequest) -> Bool = { _ in false },
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -365,6 +366,7 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if withholdsReply(request) { return }
                 if request.method == "chat.send" {
                     // A run can end before its chat.send acknowledgement reaches the client.
                     let runId = try #require(request.params["idempotencyKey"]?.value as? String)
@@ -651,6 +653,30 @@ struct IOSGatewayChatTransportTests {
             #expect(requests.map { $0.params["key"]?.value as? String } == [
                 "agent:reviewer:first", "agent:reviewer:next", "agent:reviewer:first", "agent:reviewer:next",
             ])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `switching chats does not wait for a slow opening page`() async throws {
+        let slow = "agent:reviewer:slow"
+        let next = "agent:reviewer:next"
+        try await self.withSessionTransport(
+            withholdsReply: { $0.params["initialHistory"] != nil && $0.params["key"]?.value as? String == slow })
+        { transport, recorder in
+            let opening = Task { try await transport.subscribeWithOpeningPage(sessionKey: slow) }
+            while await !recorder.all().contains(where: { $0.params["initialHistory"] != nil }) {
+                await Task.yield()
+            }
+            let clock = ContinuousClock()
+            let start = clock.now
+            try await transport.setActiveSessionKey(next)
+            #expect(clock.now - start < .seconds(5))
+            await #expect(throws: CancellationError.self) { _ = try await opening.value }
+            let requests = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
+            #expect(requests.map(\.method) == [
+                "sessions.messages.subscribe", "sessions.messages.subscribe", "sessions.messages.unsubscribe",
+            ])
+            #expect(requests.map { $0.params["key"]?.value as? String } == [slow, next, slow])
         }
     }
 

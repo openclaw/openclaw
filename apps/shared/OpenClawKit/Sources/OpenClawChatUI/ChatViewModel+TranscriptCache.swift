@@ -134,13 +134,14 @@ extension OpenClawChatViewModel {
         guard !live.isEmpty else { return text }
         // Exact recorded text also covers narration and durable-before-stream delivery.
         // Only the partial-prefix case below needs a newly arrived completed reply.
+        let alreadyRemoved = self.messageIDsBeforeHeldReply
         let exact = self.transcriptMessages.reversed().prefix { $0.role.lowercased() != "user" }.contains {
-            $0.role.lowercased() == "assistant" && $0.rawText == live &&
+            $0.role.lowercased() == "assistant" && $0.rawText == live && !alreadyRemoved.contains($0.id) &&
                 (self.streamingAssistantRunID == nil || $0.workRunID == nil ||
                     $0.workRunID == self.streamingAssistantRunID)
         }
         if exact { return nil }
-        if let retired = self.streamingRetiredSource,
+        if let retired = self.streamingRetiredSource, !alreadyRemoved.contains(retired.finalID),
            self.messages.contains(where: { $0.id == retired.finalID && $0.isCompletedReply }),
            retired.raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(live) ||
            retired.displayed?.trimmingCharacters(in: .whitespacesAndNewlines) == live
@@ -162,7 +163,7 @@ extension OpenClawChatViewModel {
                 #else
                 let settled = message.isCompletedReply && message.rawText.hasPrefix(live)
                 #endif
-                return settled &&
+                return settled && !alreadyRemoved.contains(message.id) &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text

@@ -564,7 +564,7 @@ public final class OpenClawChatViewModel {
     /// reaches the user. A route change or reconnect clears them.
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
-    @ObservationIgnored var heldReply: (runID: String, source: String, unsaved: String)?
+    @ObservationIgnored var heldReply: HeldReply?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000
@@ -910,6 +910,7 @@ public final class OpenClawChatViewModel {
         guard !self.usesWebConversation else { return }
         let runIDs = self.abortableRunIDs
         let replying = self.replyingRunIDs
+        let isCatchingUp = self.runsHeldAcrossGap != nil
         let abortKey = self.currentAbortKey
         guard !runIDs.isEmpty, self.abortingSessions.insert(abortKey).inserted else { return }
         let sessionKey = self.sessionKey
@@ -921,7 +922,7 @@ public final class OpenClawChatViewModel {
                 do {
                     let history = try await transport.requestHistory(
                         sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
-                    stopping = history.replyingRunIDs(among: runIDs)
+                    stopping = history.replyingRunIDs(among: runIDs, includingUnlisted: isCatchingUp)
                 } catch {
                     if self.currentAbortKey == abortKey {
                         self.reportFailure(

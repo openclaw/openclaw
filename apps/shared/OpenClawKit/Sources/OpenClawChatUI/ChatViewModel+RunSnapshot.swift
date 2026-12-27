@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawKit
 
 /// In-flight run adoption shared by history replay and live transport events.
@@ -60,23 +61,38 @@ extension OpenClawChatViewModel {
     }
 
     private func unsavedStreamingText(for runID: String) -> String {
-        guard self.pendingRuns == [runID], self.streamingAssistantRunID == runID,
+        guard self.pendingRuns.contains(runID), self.streamingAssistantRunID == runID,
               let text = self.streamingAssistantText else { return "" }
         var source = text
+        var savedMessageIDs = self.messageIDsBeforeHeldReply
         if let held = self.heldReply, held.runID == runID, held.unsaved == text { source = held.source }
         var unsaved = source.trimmingCharacters(in: .whitespacesAndNewlines)
         for message in self.messages
             where message.role.lowercased() == "assistant" && message.workRunID == runID &&
-            !self.streamingPriorMessageIDs.contains(message.id)
+            (savedMessageIDs.contains(message.id) || !self.streamingPriorMessageIDs.contains(message.id))
         {
             let saved = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if saved.hasPrefix(unsaved) { return "" }
             if unsaved.hasPrefix(saved) {
                 unsaved = unsaved.dropFirst(saved.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                savedMessageIDs.insert(message.id)
             }
         }
-        self.heldReply = (runID, source, unsaved)
+        self.heldReply = HeldReply(runID: runID, source: source, unsaved: unsaved, savedMessageIDs: savedMessageIDs)
         return unsaved
+    }
+
+    struct HeldReply {
+        let runID: String
+        let source: String
+        let unsaved: String
+        let savedMessageIDs: Set<UUID>
+    }
+
+    var messageIDsBeforeHeldReply: Set<UUID> {
+        guard let held = self.heldReply, held.runID == self.streamingAssistantRunID,
+              held.unsaved == self.streamingAssistantText else { return [] }
+        return held.savedMessageIDs
     }
 
     struct RunsHeldAcrossGap {
@@ -123,7 +139,12 @@ extension OpenClawChatViewModel {
         guard let held = self.runsHeldAcrossGap else { return }
         self.runsHeldAcrossGap = nil
         let runID = held.resumedRunIDs.first { self.pendingRuns == [$0] } ?? snapshotRunID
-        if let runID, held.runIDs.contains(runID), self.pendingRuns == [runID] {
+        if let runID, held.runIDs.contains(runID), self.pendingRuns.contains(runID) {
+            let ended = held.runIDs.intersection(self.pendingRuns).subtracting(held.resumedRunIDs).subtracting([runID])
+            self.gapReleasedRunIDs.formUnion(ended)
+            for runID in ended {
+                self.clearPendingRun(runID)
+            }
             self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
             if self.runStartup == held.startup { self.runStartup = nil }
             self.turnToolCallsById = self.turnToolCallsById.filter { held.toolCalls[$0.key] != $0.value }
