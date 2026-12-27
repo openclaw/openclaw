@@ -6,10 +6,13 @@ import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
+  captureChatOutboxAdmission,
   readStoredOutboxStore,
   storageTargetForComposer,
+  storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-support.ts";
@@ -21,14 +24,13 @@ import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { createChatPageNavigationContext, showSession } from "./chat-page.test-support.ts";
+import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { moveQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import {
-  handleChatDraftChange,
-  handleChatInputHistoryKey,
-  recordNonTranscriptInputHistory,
-} from "./input-history.ts";
+import * as pageState from "./chat-state-page.ts";
+import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
@@ -823,10 +825,23 @@ it.each([
   "write fails",
   "conversation changes",
   "account changes",
+  "gateway changes",
+  "selected agent changes",
   "submission is cancelled",
 ] as const)("settles a waiting text submission when the %s", async (outcome) => {
-  const { host } = admissionFixture("With files");
+  const { host } = admissionFixture(
+    "With files",
+    outcome === "selected agent changes"
+      ? {
+          sessionKey: "global",
+          assistantAgentId: "main",
+          agentsList: { defaultId: "main", mainKey: "main", scope: "global" },
+        }
+      : {},
+  );
   const original = host.sessionKey;
+  const originalScope = storedChatOutboxScopeKey(captureChatOutboxAdmission(host, original).scope);
+  const admissions = chatOutboxOwner(host).admissions;
   const gate = holdPayloadWrite(outcome === "write fails");
   const first = handleSendChat(host);
   let second: ReturnType<typeof handleSendChat> | undefined;
@@ -842,8 +857,16 @@ it.each([
       vi.spyOn(expectDefined(host.client, "client"), "recoveryScope", "get").mockReturnValue(
         "other-account",
       );
+    } else if (outcome === "gateway changes") {
+      host.settings = { ...host.settings, gatewayUrl: "ws://other.example.test" };
+    } else if (outcome === "selected agent changes") {
+      host.assistantAgentId = "other";
     } else if (outcome === "submission is cancelled") {
-      chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
+      admissions.cancelRequests(host, { sessionKey: host.sessionKey });
+    }
+    if (outcome !== "write fails" && outcome !== "conversation changes") {
+      admissions.interruptComposerWaits(host);
+      expect(host.chatMessage).toBe("");
     }
     host.chatMessage += "Newer draft";
   } finally {
@@ -862,34 +885,129 @@ it.each([
   );
   expect(host.chatMessage).toBe("Newer draft");
   expect(host.request).not.toHaveBeenCalled();
-  const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
   if (outcome === "conversation changes") {
-    expect(handleChatInputHistoryKey(host, up)).toBe(false);
-    host.sessionKey = original;
-    const account = vi
-      .spyOn(expectDefined(host.client, "client"), "recoveryScope", "get")
-      .mockReturnValue("other-account");
-    expect(handleChatInputHistoryKey(host, up)).toBe(false);
-    account.mockRestore();
-    expect(handleChatInputHistoryKey(host, up)).toBe(true);
-    expect(host.chatMessage).toBe("Without files");
-    expect(handleChatInputHistoryKey(host, { ...up, key: "ArrowDown" })).toBe(true);
-    expect(host.chatMessage).toBe("Newer draft");
-
-    recordNonTranscriptInputHistory(host, "More recent");
-    expect(handleChatInputHistoryKey(host, up)).toBe(true);
-    expect(host.chatMessage).toBe("More recent");
-    vi.spyOn(expectDefined(host.client, "client"), "recoveryScope", "get").mockReturnValue(
-      "other-account",
-    );
-    await handleChatInputHistoryKey(host, up);
-    expect(host.chatMessage).not.toBe("Without files");
-  } else if (outcome !== "write fails") {
+    expect(Object.keys(host.chatComposerFallbackByScope)).toEqual([originalScope]);
+    expect(host.chatComposerFallbackByScope[originalScope]?.message).toBe("Without files");
+  }
+  if (outcome !== "write fails") {
     expect(
       host.chatLocalInputHistoryBySession[original]?.map(({ text }) => text) ?? [],
     ).not.toContain("Without files");
   }
 });
+
+it.each(["", "A newer draft"])(
+  "restores interrupted composer input on returning to the chat, without replacing %j",
+  async (newer) => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(performance.now()), 0),
+    );
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
+    const original = "agent:main:original";
+    const elsewhere = "agent:main:elsewhere";
+    const send = vi.fn();
+    const { context } = createMountedPanes(
+      [original, elsewhere].map((key) => ({
+        key,
+        sessionId: `id-${key}`,
+        agentId: "main",
+        kind: "direct",
+        updatedAt: 1,
+      })),
+      "main",
+      undefined,
+      { "chat.send": send },
+    );
+    const { router, navigate, replace } = createChatPageNavigationContext().context;
+    Object.assign(context, { router, navigate, replace });
+    const provider = document.body.appendChild(createApplicationContextProvider(context));
+    onTestFinished(() => provider.remove());
+    const states = vi.spyOn(pageState, "createPageState");
+    const mountPage = (sessionKey: string) => {
+      const page = document.createElement("openclaw-chat-page");
+      page.data = { sessionKey };
+      return provider.appendChild(page);
+    };
+    const visit = async (page: ReturnType<typeof mountPage>, sessionKey: string) => {
+      await showSession(page, sessionKey);
+      const pane = await vi.waitFor(() =>
+        expectDefined(
+          [...page.querySelectorAll("openclaw-chat-pane")].find(
+            (candidate) =>
+              candidate.presented && candidate.sessionKey === sessionKey && candidate.composerReady,
+          ),
+          "visible composer",
+        ),
+      );
+      await pane.composerRestored;
+      const state = expectDefined(
+        states.mock.results
+          .flatMap((result) => (result.type === "return" ? [result.value] : []))
+          .findLast((host) => host.sessionKey === sessionKey),
+        "chat state",
+      );
+      return { pane, state };
+    };
+    const page = mountPage(original);
+    const { state: source } = await visit(page, original);
+    const owner = expectDefined(source.captureComposerRecoveryOwner?.(), "source composer owner");
+    expect(owner.resolveOwner()).toBe(source);
+    source.chatAttachments = createDeliveryAttachmentBatch().attachments;
+    source.handleChatDraftChange("With files");
+    const gate = holdPayloadWrite(true);
+    const first = handleSendChat(source);
+    let second: ReturnType<typeof handleSendChat> | undefined;
+    const draft = "  Ask @Alex tomorrow  ";
+    const mentions = [{ profileId: "alex", start: 6, end: 11, access: "read" as const }];
+    const reply = { messageId: "quote", sourceMessageId: "entry", text: "Earlier message" };
+    try {
+      await enteredBeforeSettling(gate.entered.promise, first);
+      source.chatAttachments = [];
+      source.handleChatDraftChange(draft, mentions);
+      source.chatReplyTarget = reply;
+      second = handleSendChat(source);
+      expect(source).toMatchObject({ chatMessage: "", chatMentions: [], chatReplyTarget: null });
+      if (newer) {
+        source.handleChatDraftChange(newer);
+        source.composerDraftChanged?.();
+      }
+      const { state: other } = await visit(page, elsewhere);
+      expect(other.chatMessage).toBe("");
+      expect(other.chatMentions ?? []).toEqual([]);
+      expect(other.chatReplyTarget).toBeNull();
+      other.handleChatDraftChange("Other conversation's draft");
+      other.composerDraftChanged?.();
+      page.remove();
+      await vi.waitFor(() => expect(owner.resolveOwner()).toBeUndefined());
+    } finally {
+      gate.release.resolve();
+      await Promise.all([first, second]);
+    }
+    expect(await second).toBe(false);
+    if (!newer) {
+      const client = expectDefined(context.gateway.snapshot.client, "gateway client");
+      const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("different-account");
+      const differentAccount = mountPage(original);
+      try {
+        const { state } = await visit(differentAccount, original);
+        expect(state.chatMessage).toBe("");
+        expect(state.chatMentions ?? []).toEqual([]);
+        expect(state.chatReplyTarget).toBeNull();
+      } finally {
+        differentAccount.remove();
+        await Promise.resolve();
+        account.mockRestore();
+      }
+    }
+    const { pane, state: restored } = await visit(mountPage(original), original);
+    expect(restored).not.toBe(source);
+    expect(restored.chatMessage).toBe(newer || draft);
+    await vi.waitFor(() => expect(pane.composerElement?.value).toBe(newer || draft));
+    expect(restored.chatMentions ?? []).toEqual(newer ? [] : mentions);
+    expect(restored.chatReplyTarget).toEqual(newer ? null : reply);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 it("sends an attachment draft once when Send is clicked again before it is stored", async () => {
   const { host } = admissionFixture("Send the photo");

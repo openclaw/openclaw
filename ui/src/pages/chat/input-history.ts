@@ -13,7 +13,6 @@ export const CHAT_INPUT_HISTORY_LIMIT = 100;
 type ChatLocalInputHistoryEntry = {
   text: string;
   ts: number;
-  canRecall?: () => boolean;
 };
 
 export function captureChatInputDraft(
@@ -24,7 +23,6 @@ export function captureChatInputDraft(
 }
 
 export type ChatInputRecall = {
-  canRecall?: (state: ChatDraftWithRecall) => boolean;
   firstMessage?: unknown;
   sessionKey: string;
   sessionId?: string | null;
@@ -66,11 +64,7 @@ export type ChatInputHistoryState = ChatDraftWithRecall & {
 export function activeChatInputRecall(state: ChatDraftWithRecall) {
   const recall = state.chatInputRecall;
   const text = recall?.index === -1 ? recall.draft.chatMessage : recall?.items[recall.index];
-  return recall?.sessionKey === state.sessionKey &&
-    text === state.chatMessage &&
-    recall.canRecall?.(state) !== false
-    ? recall
-    : undefined;
+  return recall?.sessionKey === state.sessionKey && text === state.chatMessage ? recall : undefined;
 }
 
 export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
@@ -84,22 +78,17 @@ export type ChatInputHistoryKeyInput = {
   modified?: boolean;
 };
 
-export function recordNonTranscriptInputHistory(
-  state: ChatInputHistoryState,
-  text: string,
-  recovery?: { sessionKey: string; canRecall: () => boolean },
-) {
+export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, text: string) {
   const trimmed = text.trim();
   if (!trimmed) {
     return;
   }
-  const key = recovery?.sessionKey ?? state.sessionKey;
-  const sessionEntries = state.chatLocalInputHistoryBySession[key] ?? [];
-  if (!recovery && sessionEntries[0]?.text === trimmed && !sessionEntries[0].canRecall) {
+  const sessionEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
+  if (sessionEntries[0]?.text === trimmed) {
     return;
   }
-  state.chatLocalInputHistoryBySession[key] = [
-    { text: trimmed, ts: Date.now(), ...(recovery && { canRecall: recovery.canRecall }) },
+  state.chatLocalInputHistoryBySession[state.sessionKey] = [
+    { text: trimmed, ts: Date.now() },
     ...sessionEntries,
   ].slice(0, CHAT_INPUT_HISTORY_LIMIT);
 }
@@ -153,15 +142,10 @@ export function inputIdentity(item: HistoryItem) {
   return typeof item === "string" ? "text:" + item : "id:" + item.messageId;
 }
 
-function collectChatInputHistory(state: ChatInputHistoryState) {
-  const local = (state.chatLocalInputHistoryBySession[state.sessionKey] ?? []).filter(
-    (entry) => entry.canRecall?.() !== false,
-  );
-  const scoped = local.flatMap((entry) => entry.canRecall ?? []);
-  const candidates: { input: HistoryItem; ts: number }[] = local.map(({ text, ts }) => ({
-    input: text.replace(/\r\n?/g, "\n"),
-    ts,
-  }));
+function collectChatInputHistory(state: ChatInputHistoryState): HistoryItem[] {
+  const candidates: { input: HistoryItem; ts: number }[] = (
+    state.chatLocalInputHistoryBySession[state.sessionKey] ?? []
+  ).map(({ text, ts }) => ({ input: text.replace(/\r\n?/g, "\n"), ts }));
   const seen = new Set<string>();
   const distinct = (input: HistoryItem) => {
     const id = inputIdentity(input);
@@ -183,18 +167,10 @@ function collectChatInputHistory(state: ChatInputHistoryState) {
     }
   }
   seen.clear();
-  return {
-    items: candidates
-      .toSorted((a, b) => b.ts - a.ts)
-      .map(({ input }) => input)
-      .filter(distinct),
-    ...(scoped.length
-      ? {
-          canRecall: (target: ChatDraftWithRecall) =>
-            target === state && scoped.every((current) => current()),
-        }
-      : {}),
-  };
+  return candidates
+    .toSorted((a, b) => b.ts - a.ts)
+    .map(({ input }) => input)
+    .filter(distinct);
 }
 
 export function selectChatInput(
@@ -246,7 +222,7 @@ export function handleChatInputHistoryKey(
     sessionKey: state.sessionKey,
     sessionId: state.currentSessionId,
     firstMessage: state.chatMessages[0],
-    ...collectChatInputHistory(state),
+    items: collectChatInputHistory(state),
     index: -1,
     draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };

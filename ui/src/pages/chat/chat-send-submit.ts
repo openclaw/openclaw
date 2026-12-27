@@ -735,31 +735,34 @@ async function submitChat(
     };
     if (!attachments && guard.earlierAdmissions) {
       const composer = captureChatCommandComposerRecovery(host, admission.scope, recovery);
+      const restoreComposer = () => {
+        if (submittedOwnerIsCurrent()) {
+          settleChatCommandComposer(host, composer, false, recovery.previousAttachments);
+        }
+      };
       const request = chatOutboxOwner(host).admissions.beginRequest(
         host,
         submitGuardOptions.scope,
         sendRunId,
+        composer.composer ? restoreComposer : undefined,
       );
       try {
         await guard.earlierAdmissions;
       } finally {
         request.release();
       }
-      if (request.signal.aborted || !submittedOwnerIsCurrent()) {
+      if (request.signal.aborted) {
         return false;
       }
       if (!submissionOwnerIsCurrent()) {
-        if (composer.composer && queued.storageScope) {
-          recordNonTranscriptInputHistory(host, userMessage, {
-            sessionKey: submittedSessionKey,
-            canRecall: submissionOwnerIsCurrent,
-          });
+        if (host.sessionKey !== submittedSessionKey) {
+          restoreComposer();
         }
         return false;
       }
       const hold = admissionHoldReason();
       if (hold) {
-        settleChatCommandComposer(host, composer, false, recovery.previousAttachments);
+        restoreComposer();
         recordHistory();
         setChatError(host, hold);
         return false;

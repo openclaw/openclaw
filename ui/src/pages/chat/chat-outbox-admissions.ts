@@ -14,6 +14,7 @@ export class ChatOutboxAdmissions {
     scope: RequestScope;
     runId: string;
     controller: AbortController;
+    restoreComposer?: () => void;
   }>();
 
   private readonly pending = new Map<string, Set<string>>();
@@ -25,7 +26,7 @@ export class ChatOutboxAdmissions {
     return this.requests.size > 0;
   }
 
-  beginRequest(host: Composer, scope: RequestScope, runId: string) {
+  beginRequest(host: Composer, scope: RequestScope, runId: string, restoreComposer?: () => void) {
     const request = {
       host,
       client: host.client,
@@ -33,6 +34,7 @@ export class ChatOutboxAdmissions {
       scope: resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId),
       runId,
       controller: new AbortController(),
+      restoreComposer,
     };
     this.requests.add(request);
     return {
@@ -43,6 +45,16 @@ export class ChatOutboxAdmissions {
       },
     };
   }
+
+  interruptComposerWaits(host: Composer): void {
+    for (const request of [...this.requests].toReversed()) {
+      if (request.host === host && request.restoreComposer && !request.controller.signal.aborted) {
+        request.controller.abort();
+        request.restoreComposer();
+      }
+    }
+  }
+
   cancelRequests(host: Composer, scope?: RequestScope, runId?: string): void {
     const target = scope
       ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
