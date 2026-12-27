@@ -755,9 +755,8 @@ function sanitizeSupportValue(
   const mapEntry = config === "channel" && (key === "accounts" || CHANNEL_PRIVATE_MAP_RE.test(key));
   const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
-    const channel = entryConfig !== config && entryKey !== "modelByChannel";
-    const entryRole = mapEntry ? "#" : channel ? `#${entryKey}` : entryKey;
-    const namedEntry = asOptionalRecord(entryValue) ? entryRole : entryKey;
+    const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
+    const namedEntry = named && asOptionalRecord(entryValue) ? `#${entryKey}` : entryKey;
     const aliasTarget = mapEntry && /aliases$/iu.test(key) ? "to" : namedEntry;
     const childKey = modelOverrides ? "channels" : aliasTarget;
     const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;

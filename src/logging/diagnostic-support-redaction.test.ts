@@ -406,13 +406,14 @@ describe("diagnostic support redaction", () => {
     },
   );
 
-  it("keeps provider names and the settings of chats whose name resembles a private field", () => {
+  it("keeps provider names and hides account identifiers", () => {
     const providers = { "fish-audio": { model: "s1" } };
     const sanitized = sanitizeSupportConfigValue(
       {
         channels: {
           discord: { voice: { tts: { providers } }, mentionPatterns: { allowIn: ["lobby"] } },
-          signal: { accountUuid: "synthetic-uuid", groups: { chat: { requireMention: false } } },
+          signal: { accountUuid: "synthetic-uuid" },
+          irc: { accounts: { chat: { host: "irc.example.org" } } },
           "nextcloud-talk": { apiUser: "alice" },
         },
       },
@@ -425,10 +426,8 @@ describe("diagnostic support redaction", () => {
           voice: { tts: { providers } },
           mentionPatterns: { allowIn: { redacted: true, count: 1 } },
         },
-        signal: {
-          accountUuid: "<redacted>",
-          groups: { "<identifier#1>": { requireMention: false } },
-        },
+        signal: { accountUuid: "<redacted>" },
+        irc: { accounts: { "<identifier#1>": "<redacted>" } },
         "nextcloud-talk": { apiUser: "<redacted>" },
       },
     });
