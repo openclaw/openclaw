@@ -141,6 +141,21 @@ describe("telegram message cache", () => {
     expect(await get("42")).not.toBeNull();
   });
 
+  it("loads saved history after a replaced cache could not open its store", async () => {
+    await record(message(43, "Ada", { text: "saved" }));
+    resetCache();
+    const live = getTelegramRuntime();
+    const openKeyedStore: TelegramRuntime["state"]["openKeyedStore"] = () => {
+      throw new Error("retired");
+    };
+    setTelegramRuntime({ ...live, state: { ...live.state, openKeyedStore } });
+    const replaced = createTelegramMessageCache();
+    await replaced.get({ accountId, chatId, messageId: "43" }).catch(() => null);
+    setTelegramRuntime(live);
+    cache = createTelegramMessageCache();
+    expect(await get("43")).not.toBeNull();
+  });
+
   it("keeps a same-second caption edit across restart and replay of the original", async () => {
     const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
     const edited = (caption: string) =>

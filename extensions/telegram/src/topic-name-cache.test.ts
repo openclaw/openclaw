@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramTopicNameCacheForTest,
@@ -43,6 +45,15 @@ describe("topic-name-cache", () => {
     await expect(getTopicName(-100123, 42)).resolves.toBe("CI/CD");
     await expect(getTopicCreatorUserId(-100123, 42)).resolves.toBe(7);
     await expect(getTopicName(-100123, 43)).resolves.toBeUndefined();
+  });
+
+  it("sees a name saved by another handle after hydrating", async () => {
+    await expect(getTopicName(-100123, 1)).resolves.toBeUndefined();
+    const hash = createHash("sha256").update("default").digest("hex").slice(0, 16);
+    await getTelegramRuntime()
+      .state.openKeyedStore({ namespace: `telegram.topic-name-cache.${hash}`, maxEntries: 2048 })
+      .register("-100123:42", { name: "Manual", updatedAt: 1 });
+    await expect(getTopicName(-100123, 42)).resolves.toBe("Manual");
   });
 
   it("retains active topics and evicts the inactive oldest topic across database reopen", async () => {

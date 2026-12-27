@@ -202,10 +202,13 @@ function hydrateMessageCacheBucket(
   scopeKey?: string,
   excludeGroups = false,
 ): Promise<void> {
+  if (!persistentStore) {
+    return bucket.hydratePromise ?? Promise.resolve();
+  }
   bucket.hydratePromise ??= (async () => {
     let storeEntries: Array<{ key: string; value: unknown }> = [];
     try {
-      storeEntries = (await persistentStore?.entries()) ?? [];
+      storeEntries = await persistentStore.entries();
     } catch (error) {
       bucket.hydratePromise = undefined;
       logVerbose(`telegram: failed to hydrate message cache from plugin state: ${String(error)}`);

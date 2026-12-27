@@ -189,11 +189,17 @@ export async function getTopicName(
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const entry = state.store.get(key);
-  if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
-    await state.persistentStore.register(key, entry);
+  if (!entry) {
+    const saved = await state.persistentStore.lookup(key);
+    if (!isTopicEntry(saved)) {
+      return undefined;
+    }
+    state.store.set(key, saved);
+    return saved.name;
   }
-  return entry?.name;
+  entry.updatedAt = nextUpdatedAt(scope);
+  await state.persistentStore.register(key, entry);
+  return entry.name;
 }
 
 export async function recordTopicCreation(
