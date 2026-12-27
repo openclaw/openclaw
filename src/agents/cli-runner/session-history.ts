@@ -824,7 +824,7 @@ function renderCliPreservedTurns(
 }
 
 async function includeClaudeForkToolResults(
-  source: { workspaceDir: string; env: NodeJS.ProcessEnv },
+  projectsDir: string,
   binding: CliSessionBinding,
   messages: AgentMessage[],
 ) {
@@ -847,7 +847,11 @@ async function includeClaudeForkToolResults(
   const results: { index: number; result: ToolResultMessage; chars: number }[] = [];
   let chars = 0;
   const complete = await visitClaudeCliForkMessages(
-    { ...source, sessionId: binding.sessionId, throughCheckpointId: binding.resumeCheckpointId },
+    {
+      projectsDir,
+      cliSessionId: binding.sessionId,
+      throughCheckpointId: binding.resumeCheckpointId,
+    },
     (message) => {
       const meta = readCliTranscriptRunMetadata(message);
       if (turn !== meta?.turnExternalId) {
@@ -899,7 +903,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
-    claudeForkTranscript?: { workspaceDir: string; env: NodeJS.ProcessEnv };
+    claudeForkProjectsDir?: string;
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
@@ -1150,9 +1154,9 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
-  if (params.claudeForkTranscript && params.cliSessionBinding?.forkNextResume) {
+  if (params.claudeForkProjectsDir && params.cliSessionBinding?.forkNextResume) {
     await includeClaudeForkToolResults(
-      params.claudeForkTranscript,
+      params.claudeForkProjectsDir,
       params.cliSessionBinding,
       transcriptHistory,
     );

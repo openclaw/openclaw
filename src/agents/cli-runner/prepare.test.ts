@@ -3934,6 +3934,8 @@ describe("prepareCliRunContext", () => {
         },
       });
     }
+    const childDir = path.join(dir, "child");
+    fs.mkdirSync(childDir);
     const prepare = (resumeCheckpointId: string, forceReuse = false) =>
       fixture.prepare({
         provider: "claude-cli",
@@ -3945,6 +3947,7 @@ describe("prepareCliRunContext", () => {
           resumeCheckpointId,
           forceReuse,
         },
+        cwd: forceReuse ? dir : childDir,
         forkCliSessionOnResume: forceReuse,
         requireExplicitMessageTarget: true,
         prompt: "Which batch did the parent read?",

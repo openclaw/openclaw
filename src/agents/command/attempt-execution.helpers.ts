@@ -24,6 +24,7 @@ import {
   readClaudeCliFallbackSeed,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliHistoryBinding,
+  resolveClaudeCliSessionFilePathAsync,
   visitClaudeCliProjectEntries,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
@@ -198,18 +199,15 @@ function toToolContentBlocks(content: unknown): ToolContentBlock[] | undefined {
 }
 
 export async function visitClaudeCliForkMessages(
-  params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & {
-    sessionId: string;
-    throughCheckpointId: string;
-  },
+  params: { projectsDir: string; cliSessionId: string; throughCheckpointId: string },
   visit: Parameters<typeof visitClaudeCliSessionEntries>[2],
 ): Promise<boolean> {
-  const filePath = claudeCliSessionTranscriptPath(params);
+  const filePath = await resolveClaudeCliSessionFilePathAsync(params);
   return filePath
     ? readCliTranscriptFile(filePath, false, (_, size) =>
         visitClaudeCliSessionEntries(
           filePath,
-          { cliSessionId: params.sessionId, throughCheckpointId: params.throughCheckpointId },
+          params,
           (message) => visit(redactClaudeCliHistoryMessage(message)),
           size,
         ),

@@ -83,6 +83,7 @@ import {
   claudeCliSessionTranscriptHasContent,
   claudeCliSessionTranscriptHasOrphanedToolUse,
 } from "../command/attempt-execution.helpers.js";
+import { resolveClaudeCliProjectsDir } from "../command/claude-cli-project-dir.js";
 import {
   resolvePromptBuildHookResult,
   type ResolvedPromptBuildHookResult,
@@ -1602,9 +1603,9 @@ async function prepareCliRunContextWithinReadFence(
           config: runConfig,
           rawTranscriptReseedReason,
           nativeSessionId: reusableCliSessionId,
-          claudeForkTranscript:
+          claudeForkProjectsDir:
             preparingFork && localClaude && cliHistoryAdmission?.replaysHistory
-              ? { workspaceDir: cwd, env: resolveCliChildEnv(preparedBackendFinal).env }
+              ? resolveClaudeCliProjectsDir(undefined, resolveCliChildEnv(preparedBackendFinal).env)
               : undefined,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
