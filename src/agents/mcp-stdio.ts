@@ -96,6 +96,10 @@ export function mcpStdioTraceTarget(
       if (candidate.resolution !== "direct" || !/\.(exe|com)$/iu.test(candidate.command)) {
         return undefined;
       }
+      const { root } = path.win32.parse(candidate.command);
+      if (root && root !== path.parse(cwd).root && root.length < 3) {
+        return undefined;
+      }
       if (path.isAbsolute(candidate.command)) {
         executable = candidate.command;
       } else if (command.includes("/") || command.includes("\\")) {

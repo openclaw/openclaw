@@ -81,6 +81,19 @@ describe("resolveMcpTransportConfig", () => {
     },
   );
 
+  it.each(["\\tools\\server.exe", "D:tools\\server.exe"])(
+    "does not authorize ambiguous Windows command %s",
+    (command) => {
+      const cwd = dirs.make("mcp-ambiguous-");
+      if (process.platform !== "win32") {
+        fs.writeFileSync(path.join(cwd, command), "", { mode: 0o755 });
+      }
+      withMockedWindowsPlatform(() => {
+        expect(mcpStdioTraceTarget("probe", { cwd, command })).toBeUndefined();
+      });
+    },
+  );
+
   it("binds bare Windows commands to the launcher search rather than the server cwd", () => {
     const cwd = dirs.make("mcp-child-");
     const bin = dirs.make("mcp-launcher-");
