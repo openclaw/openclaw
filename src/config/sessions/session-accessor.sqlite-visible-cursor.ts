@@ -1,6 +1,5 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import type { SessionTranscriptVisibleMessageDeltaLimits } from "./session-accessor.sqlite-contract.js";
-import type { SessionTranscriptBoundedMessageTailOptions } from "./session-accessor.sqlite-projection-read.js";
 
 const VISIBLE_MESSAGE_CURSOR_VERSION = 1;
 export const DEFAULT_VISIBLE_MESSAGE_MAX_MESSAGES = 1_000;
@@ -21,8 +20,15 @@ export type VisibleMessageCursor = {
   version: typeof VISIBLE_MESSAGE_CURSOR_VERSION;
 };
 
+export type BoundedMessageRangeOptions = {
+  maxBytes: number;
+  maxMessages: number;
+  offset: number;
+  endExclusive?: number;
+};
+
 export function resolveBoundedMessageRange(
-  options: SessionTranscriptBoundedMessageTailOptions,
+  options: BoundedMessageRangeOptions,
   totalMessages: number,
 ) {
   const upper = resolveIntegerOption(options.endExclusive, totalMessages, {

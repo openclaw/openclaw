@@ -3,6 +3,7 @@ import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
+import type { SessionTranscriptBoundedMessageTailOptions } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   normalizeVisibleMessageLimit,
@@ -17,6 +18,36 @@ import {
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 
 const AGENT_HOOK_HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+async function readHistoryWindow(
+  target: SessionTranscriptRuntimeTarget,
+  options: SessionTranscriptBoundedMessageTailOptions,
+  signal?: AbortSignal,
+) {
+  const memory = captureSessionActorTranscriptRead(target, signal);
+  if (memory?.missing) {
+    return undefined;
+  }
+  const scope = memory?.target ?? target;
+  if (!memory) {
+    const { restoreSessionColdTranscript } =
+      await import("../config/sessions/session-cold-storage.js");
+    await restoreSessionColdTranscript(scope, () => signal?.throwIfAborted());
+  }
+  await waitForSessionTranscriptProjection(scope, signal);
+  const read = () => readSessionTranscriptBoundedMessageTailPageAsync(scope, options, signal);
+  return await read().catch(async (error: unknown) => {
+    if (!isRebuildingSessionTranscript(error, scope)) {
+      throw error;
+    }
+    await waitForSessionTranscriptProjection(scope, signal);
+    return await read();
+  });
+}
+
+function readMessage({ event }: { event: unknown }): unknown {
+  return typeof event === "object" && event !== null ? Reflect.get(event, "message") : undefined;
+}
 
 function createAgentHookHistorySource(
   target: SessionTranscriptRuntimeTarget,
@@ -41,39 +72,21 @@ function createAgentHookHistorySource(
       if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) {
         throw new RangeError("before must be a nonnegative integer");
       }
-      const memory = captureSessionActorTranscriptRead(target, signal);
-      if (memory?.missing) {
+      const page = await readHistoryWindow(
+        target,
+        { maxBytes, maxMessages, offset: 0, endExclusive: before },
+        signal,
+      );
+      if (!page) {
         return { messages: [], totalMessages: 0 };
       }
-      const scope = memory?.target ?? target;
-      if (!memory) {
-        const { restoreSessionColdTranscript } =
-          await import("../config/sessions/session-cold-storage.js");
-        await restoreSessionColdTranscript(scope, () => signal?.throwIfAborted());
-      }
-      await waitForSessionTranscriptProjection(scope, signal);
-      const read = () =>
-        readSessionTranscriptBoundedMessageTailPageAsync(
-          scope,
-          { maxBytes, maxMessages, offset: 0, endExclusive: before },
-          signal,
-        );
-      const page = await read().catch(async (error: unknown) => {
-        if (!isRebuildingSessionTranscript(error, scope)) {
-          throw error;
-        }
-        await waitForSessionTranscriptProjection(scope, signal);
-        return await read();
-      });
       const contiguous = page.events.slice(
         page.events.length - Math.min(page.events.length, page.newestContiguousEventCount),
       );
       const end = Math.min(before ?? page.totalMessages, page.totalMessages);
       const nextBefore = end - Math.max(1, contiguous.length);
       return {
-        messages: contiguous.map(({ event }) =>
-          typeof event === "object" && event !== null ? Reflect.get(event, "message") : undefined,
-        ),
+        messages: contiguous.map(readMessage),
         totalMessages: page.totalMessages,
         ...(contiguous.length === 0 && page.scannedMessages > 0 ? { skippedOversized: true } : {}),
         ...(nextBefore > 0 ? { nextBefore } : {}),
@@ -120,9 +133,10 @@ export async function readAgentHookHistoryTail(
   if (!resolved) {
     return { messages: [], totalMessages: -1 };
   }
-  const page = await createAgentHookHistorySource(resolved, signal).readPage({
-    maxMessages,
-    maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
-  });
-  return { messages: [...page.messages], totalMessages: page.totalMessages };
+  const page = await readHistoryWindow(
+    resolved,
+    { maxMessages, maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES, offset: 0 },
+    signal,
+  );
+  return { messages: page?.events.map(readMessage) ?? [], totalMessages: page?.totalMessages ?? 0 };
 }

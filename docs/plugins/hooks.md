@@ -162,7 +162,12 @@ and `before_reset`. The `llm_input` hook uses `historyMessages`.
 
 OpenClaw normally includes up to 100 messages and 5 MiB of history. It keeps a
 leading compaction summary and the newest available message even if they exceed
-that size. For `agent_end`, OpenClaw also includes the whole current turn.
+that size. For `agent_end`, OpenClaw also sends the whole current turn. Messages
+marked as steering or late attachments belong to that turn.
+
+When `before_reset` or `before_compaction` reads from storage, OpenClaw first
+selects recent messages that fit within 8 MiB. It can skip a large message,
+even the newest one, and include earlier messages that fit.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
 The reader needs conversation access and a stored chat. Incognito sessions,

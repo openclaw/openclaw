@@ -98,6 +98,16 @@ it("reads the active branch tail and keeps a newest message larger than the hook
       const tail = await readAgentHookHistoryTail(target);
       expect(contents(tail.messages)).toEqual(["active root", huge]);
       expect(tail.totalMessages).toBe(2);
+
+      await appendTranscriptMessage(target, {
+        eventId: "oversized",
+        parentId: "tail",
+        message: { role: "assistant", content: "z".repeat(9 * 1024 * 1024) },
+      });
+      const next = await readAgentHookHistoryTail(target);
+      expect(next.totalMessages).toBe(3);
+      expect(next.messages).toHaveLength(2);
+      expect(next.messages).toEqual(tail.messages);
     },
   );
 });

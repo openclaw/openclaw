@@ -112,6 +112,8 @@ it("keeps the whole agent_end turn, the newest earlier message and a leading sum
   const turn = [
     { role: "user", content: "now" },
     ...Array.from({ length: 120 }, (_, index) => ({ role: "toolResult", content: `t${index}` })),
+    { role: "user", content: "also check this", __openclaw: { steerTargetRunId: "run" } },
+    { role: "user", content: "attachment", __openclaw: { lateMedia: true } },
   ];
   const ended = boundAgentHookHistoryEvent("agent_end", { messages: [...earlier, ...turn] });
   expect(ended.messages).toEqual([...earlier.slice(-100), ...turn]);

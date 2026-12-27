@@ -1,4 +1,6 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../agents/harness/hook-history.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type {
   PluginHookAgentContext,
@@ -48,8 +50,13 @@ function jsonBytes(value: unknown): number {
   }
 }
 
-function hasRole(message: unknown, role: string): boolean {
-  return typeof message === "object" && message !== null && Reflect.get(message, "role") === role;
+function startsTurn(message: unknown): boolean {
+  const row = asOptionalRecord(message);
+  return (
+    row?.role === "user" &&
+    !isSteeredTurnInput(row) &&
+    asOptionalRecord(row["__openclaw"])?.lateMedia !== true
+  );
 }
 
 type HistoryCut = { hookName: string; length: number; keepFirst: boolean; from: number };
@@ -60,11 +67,10 @@ function cutAgentHookHistory(hookName: string, messages: readonly unknown[]): Hi
   if (cached?.hookName === hookName && cached.length === messages.length) {
     return cached;
   }
-  const lastUser =
-    hookName === "agent_end" ? messages.findLastIndex((message) => hasRole(message, "user")) : -1;
+  const lastUser = hookName === "agent_end" ? messages.findLastIndex(startsTurn) : -1;
   const currentTurnStart = lastUser < 0 ? messages.length : lastUser;
   const first = messages[0];
-  const keepFirst = currentTurnStart > 0 && hasRole(first, "compactionSummary");
+  const keepFirst = currentTurnStart > 0 && asOptionalRecord(first)?.role === "compactionSummary";
   const tailStart = Math.max(
     keepFirst ? 1 : 0,
     currentTurnStart - (MAX_AGENT_HOOK_HISTORY_MESSAGES - (keepFirst ? 1 : 0)),
