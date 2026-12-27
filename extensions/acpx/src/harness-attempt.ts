@@ -136,22 +136,22 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-// Match executor errors exactly as Antigravity prints them: a reply may explain or quote similar text.
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_TWO_LINE_NOTICE =
   /(?:^|\n)⚠ ?(agent executor error: generating and executing: A response attempt was discarded due to a generation error\n([^\n]*\S))\s*$/;
-const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 // A wrapped error's code repeats its HTTP status; any other code is quoted in a message.
 const AGY_BACKEND_ERROR =
   /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.*?): (?=[A-Z][A-Z_]* \(code \1\)))?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: generating and executing: (A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
 const AGY_EXECUTOR_PREFIX = "agent executor error: generating and executing: ";
+const AGY_TRANSPORT_START = `${AGY_EXECUTOR_PREFIX}transport error (`;
+const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
+const UNFINISHED_TAG = /<\/?[\w:]*$/;
+const SILENT_TAIL = /\s*(?:N|NO|NO_|NO_R|NO_RE|NO_REP|NO_REPL|NO_REPLY(?:[ \t]*\{[^\n]*)?)?\s*$/i;
 const untaggedAgyText = (text: string) =>
   stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
-const UNFINISHED_TAG = /<\/?[\w:]*$/;
-const AGY_CODED_START = /^[A-Z][A-Z_]*(?: \(|$)/;
 // The second line may still be streaming, so any prefix of it counts.
 const matchAgyNotice = (text: string) => {
   const notice = AGY_TWO_LINE_NOTICE.exec(text);
@@ -160,32 +160,68 @@ const matchAgyNotice = (text: string) => {
     ? notice
     : AGY_NOTICE.exec(text);
 };
+const matchAgyError = (body: string) => {
+  const backend = AGY_BACKEND_ERROR.exec(body);
+  const [, , fullMessage, , , message] = backend ?? [];
+  // A wrapped error prints its message twice, so text after the second copy belongs to a reply.
+  const quoted = fullMessage && message !== fullMessage && message?.startsWith(fullMessage);
+  return {
+    backend: quoted ? null : backend,
+    exhausted: AGY_GENERATION_EXHAUSTED.exec(body),
+  };
+};
+const isAgyError = (body: string) => {
+  const { backend, exhausted } = matchAgyError(body);
+  return Boolean(backend || exhausted);
+};
+const mayBecomeAgyError = (body: string) => {
+  if (
+    AGY_BACKEND_ERROR.test(body) ||
+    AGY_GENERATION_EXHAUSTED.test(body) ||
+    AGY_EXHAUSTED_START.startsWith(body) ||
+    AGY_TRANSPORT_START.startsWith(body)
+  ) {
+    return true;
+  }
+  if (body.startsWith(AGY_EXHAUSTED_START)) {
+    return " attempts".startsWith(body.slice(AGY_EXHAUSTED_START.length).replace(/^\d+/, ""));
+  }
+  const wrapped = body.startsWith(AGY_TRANSPORT_START);
+  const rest = wrapped
+    ? body.slice(AGY_TRANSPORT_START.length).replace(/^\w+/, "")
+    : body.replace(/^[A-Z][A-Z_]*/, "");
+  const shape = rest.replace(/\d/g, "0");
+  return wrapped
+    ? ", HTTP 000): ".startsWith(shape) || shape.startsWith(", HTTP 000): ")
+    : rest !== body && " (code 000): ".startsWith(shape);
+};
 // A usage update can arrive inside an error. Tells whether `next` is the rest of the error that
 // ends `segment`, rather than a new reply or a silent wake-up.
 const continuesAgyError = (segment: string, next: string) => {
   const before = matchAgyNotice(segment)?.[1];
-  if (before === undefined) {
-    return false;
-  }
-  // No error contains a blank line, and only the exhausted one has a second line.
-  if (AGY_GENERATION_EXHAUSTED.test(before) || /^\s*\n\s*\n/.test(next)) {
-    return false;
-  }
   const body = matchAgyNotice(segment + next)?.[1];
+  if (
+    before === undefined ||
+    body === undefined ||
+    AGY_GENERATION_EXHAUSTED.test(before) ||
+    /^\s*\n\s*\n/.test(next)
+  ) {
+    return false;
+  }
   const backend = AGY_BACKEND_ERROR.exec(before);
   if (backend) {
-    // A wrapped error prints its message twice, so the first copy shows where the second ends.
-    // Nothing marks the end of any other message, so text after it stays a separate reply.
+    // Only the first copy of a message shows where it ends, so a bare error never continues.
     const [, , fullMessage, , , message] = backend;
-    const joined = AGY_BACKEND_ERROR.exec(body ?? "")?.[5];
-    return (
-      joined !== undefined &&
+    const joined = AGY_BACKEND_ERROR.exec(body)?.[5];
+    return Boolean(
+      fullMessage &&
+      joined &&
       message !== fullMessage &&
-      fullMessage?.startsWith(joined) === true &&
-      !/^\s*\n/.test(next)
+      (fullMessage.startsWith(joined) || joined.startsWith(fullMessage)) &&
+      !/^\s*\n/.test(next),
     );
   }
-  if (body !== undefined && AGY_EXHAUSTED_START.startsWith(body)) {
+  if (AGY_EXHAUSTED_START.startsWith(body)) {
     return true;
   }
   // Antigravity writes codes in capitals like the silent token, so half a code outranks its start.
@@ -195,21 +231,26 @@ const continuesAgyError = (segment: string, next: string) => {
     untaggedAgyText(next) !== next ||
     isSilentReplyText(plainSilentLine(next)) ||
     (chunk && !splitsCode && chunk === chunk.toUpperCase() && mayBecomeAcpSilentText(next));
-  return (
-    !silent &&
-    body !== undefined &&
-    !body.includes("⚠") &&
-    (body.startsWith(AGY_EXECUTOR_PREFIX) ||
-      AGY_EXECUTOR_PREFIX.startsWith(body) ||
-      AGY_CODED_START.test(body))
-  );
+  return !silent && !body.includes("⚠") && mayBecomeAgyError(body);
+};
+// A silent wake-up can share the error's message, so drop it to leave the error last.
+const dropSilenceAfterAgyError = (text: string, streaming = false) => {
+  const start = text.lastIndexOf("⚠");
+  if (start < 0) {
+    return text;
+  }
+  const untagged = untaggedAgyText(text.slice(start));
+  const tail = streaming ? untagged.replace(UNFINISHED_TAG, "") : untagged;
+  const silence = SILENT_TAIL.exec(tail)?.[0] ?? "";
+  if (!streaming && silence.trim() && !isSilentReplyText(plainSilentLine(silence))) {
+    return text;
+  }
+  const settled = text.slice(0, start) + tail.slice(0, tail.length - silence.length);
+  return isAgyError(matchAgyNotice(settled)?.[1] ?? "") ? settled : text;
 };
 const dropAgyError = (text: string) => {
   const notice = matchAgyNotice(text);
-  const body = notice?.[1] ?? "";
-  return notice && (AGY_BACKEND_ERROR.test(body) || AGY_GENERATION_EXHAUSTED.test(body))
-    ? text.slice(0, notice.index).trimEnd()
-    : text;
+  return notice && isAgyError(notice[1] ?? "") ? text.slice(0, notice.index).trimEnd() : text;
 };
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -694,7 +735,7 @@ export async function runAcpHarnessAttempt(params: {
     if (!antigravity) {
       return joinedText();
     }
-    const joined = joinedText().trimEnd();
+    const joined = dropSilenceAfterAgyError(joinedText(), true).trimEnd();
     const notice = matchAgyNotice(joined);
     if (!notice) {
       return joined;
@@ -706,7 +747,7 @@ export async function runAcpHarnessAttempt(params: {
     if (isSilentSegment(segmentText)) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
-      text = joinedText();
+      text = antigravity ? dropSilenceAfterAgyError(joinedText()) : joinedText();
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -2009,8 +2050,7 @@ export async function runAcpHarnessAttempt(params: {
       const reply = text || preToolFallbackText;
       const notice = antigravity ? matchAgyNotice(reply) : null;
       const body = notice?.[1] ?? "";
-      const backend = AGY_BACKEND_ERROR.exec(body);
-      const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
+      const { backend, exhausted } = matchAgyError(body);
       if (
         !notice ||
         (!backend &&
