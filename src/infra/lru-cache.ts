@@ -2,7 +2,7 @@ export class LruCache<T> {
   readonly #maxEntries: number;
   readonly #maxBytes: number;
   readonly #sizeOf: ((value: T) => number) | undefined;
-  readonly #entries = new Map<string, T>();
+  readonly #entries = new Map<string, { value: T; bytes: number }>();
   #bytes = 0;
 
   constructor(maxEntries: number, options?: { maxBytes: number; sizeOf: (value: T) => number }) {
@@ -26,57 +26,56 @@ export class LruCache<T> {
   }
 
   delete(cacheKey: string): boolean {
-    if (!this.#entries.has(cacheKey)) {
+    const entry = this.#entries.get(cacheKey);
+    if (!entry) {
       return false;
     }
-    this.#bytes -= this.#sizeOf?.(this.#getExisting(cacheKey)) ?? 0;
+    this.#bytes -= entry.bytes;
     return this.#entries.delete(cacheKey);
   }
 
   deleteValue(value: T): void {
     for (const [key, entry] of this.#entries) {
-      if (entry === value) {
+      if (entry.value === value) {
         this.delete(key);
       }
     }
   }
 
   peek(cacheKey: string): T | undefined {
-    return this.#entries.get(cacheKey);
+    return this.#entries.get(cacheKey)?.value;
   }
 
   get(cacheKey: string): T | undefined {
-    if (!this.#entries.has(cacheKey)) {
+    const entry = this.#entries.get(cacheKey);
+    if (!entry) {
       return undefined;
     }
-    const cached = this.#getExisting(cacheKey);
     this.#entries.delete(cacheKey);
-    this.#entries.set(cacheKey, cached);
-    return cached;
+    this.#entries.set(cacheKey, entry);
+    return entry.value;
   }
 
   set(cacheKey: string, value: T): void {
     this.delete(cacheKey);
-    this.#entries.set(cacheKey, value);
-    this.#bytes += this.#sizeOf?.(value) ?? 0;
+    const bytes = this.#sizeOf?.(value) ?? 0;
+    this.#entries.set(cacheKey, { value, bytes });
+    this.#bytes += bytes;
     this.#prune();
   }
 
   replaceExisting(cacheKey: string, value: T): boolean {
-    if (!this.#entries.has(cacheKey)) {
+    const entry = this.#entries.get(cacheKey);
+    if (!entry) {
       return false;
     }
     // Background refreshes change the retained charge without making an entry recently used.
-    const previous = this.#getExisting(cacheKey);
-    this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
-    this.#entries.set(cacheKey, value);
+    const bytes = this.#sizeOf?.(value) ?? 0;
+    this.#bytes += bytes - entry.bytes;
+    entry.value = value;
+    entry.bytes = bytes;
     this.#prune();
     return true;
-  }
-
-  #getExisting(cacheKey: string): T {
-    // SAFETY: has() proved the key exists; undefined remains a valid cached T.
-    return this.#entries.get(cacheKey) as T;
   }
 
   #prune(): void {

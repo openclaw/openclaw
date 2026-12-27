@@ -115,4 +115,26 @@ describe("LruCache", () => {
     cache.set("fourth", "ddd");
     expect([...cache.keys()]).toEqual(["third", "fourth"]);
   });
+
+  it.each([3, 7])(
+    "releases the recorded byte charge when a cached entry's size changes to %i",
+    (weight) => {
+      const cache = new LruCache<{ weight: number }>(10, {
+        maxBytes: 5,
+        sizeOf: (value) => value.weight,
+      });
+      const original = { weight: 5 };
+      cache.set("original", original);
+
+      original.weight = weight;
+      expect(cache.delete("original")).toBe(true);
+
+      cache.set("first", { weight: 3 });
+      cache.set("second", { weight: 2 });
+      expect([...cache.keys()]).toEqual(["first", "second"]);
+
+      cache.set("third", { weight: 2 });
+      expect([...cache.keys()]).toEqual(["second", "third"]);
+    },
+  );
 });
