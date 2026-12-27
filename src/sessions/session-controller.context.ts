@@ -125,7 +125,10 @@ function hasQueuedInput(
     if (!mailbox) {
       continue;
     }
-    if (mailbox.droppedCount > 0) {
+    if (
+      mailbox.droppedCount > 0 &&
+      !(mailbox.claim?.summary && mailbox.claim.inputs.some(isCurrentSessionControllerTurnInput))
+    ) {
       if (!collect) {
         return true;
       }

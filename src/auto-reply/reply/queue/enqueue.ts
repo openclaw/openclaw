@@ -443,13 +443,17 @@ export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
   if (!queue) {
     return false;
   }
-  const inFlight = queue.inFlight;
-  const waiting = queue.items.filter((item) => !inFlight.has(item));
+  const waiting = queue.entries.filter(
+    (item) =>
+      item.source &&
+      item.payload !== "unbound" &&
+      !item.claim &&
+      item.phase !== "consumed" &&
+      !item.retirementRequested &&
+      !isFollowupRunAborted(item.source),
+  );
   if (input && run.goalContinuation && waiting.length) {
-    displaceGoal(
-      input,
-      waiting.flatMap((item) => item.controllerInput ?? []),
-    );
+    displaceGoal(input, waiting);
   }
   return waiting.length > 0;
 }

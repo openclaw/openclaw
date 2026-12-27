@@ -479,7 +479,12 @@ function watchQueuedInputs(parked: ParkedGoal, inputs: SessionControllerInput[] 
       input.claim?.failedBeforeExecution && isStandaloneProgressCardRefresh(input.claim);
     void input.settlement.promise.then(
       () => {
-        if (input.claim?.operation?.result?.kind === "completed" || refused()) {
+        const result = input.claim?.operation?.result;
+        if (
+          result?.kind === "completed" ||
+          (result?.kind === "failed" && result.code === "run_failed") ||
+          refused()
+        ) {
           recheck();
         }
       },
