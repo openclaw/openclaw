@@ -704,6 +704,18 @@ describe("Barnacle maintainer handoffs", () => {
       task: "proof decision",
       since: firstProof,
     });
+    const runs = h.state.workflowRuns;
+    h.state.workflowRuns = [{ ...blockedCi(), created_at: "2026-09-30T00:00:00Z" }];
+    assert.partialDeepStrictEqual((await scan()).maintainerQueue[0], {
+      task: "authorize CI",
+      since: new Date(WARNING).toISOString(),
+    });
+    marker.body = body.replace(
+      ` handback=ready_for_maintainer_look handoff_reviewed_at=${WARNING}`,
+      "",
+    );
+    assert.equal((await scan()).maintainerQueue[0]?.since, "2026-09-30T00:00:00.000Z");
+    h.state.workflowRuns = runs;
     for (const invalid of [
       body.replace(WARNING, RECENT),
       body.replace("lease_comment_id=77", "lease_comment_id=88"),
@@ -992,6 +1004,32 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
   });
 
+  it("keeps the first author label return before a later status and proof cleanup", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    const returned = "2026-10-02T00:00:00Z";
+    const warning = "2026-10-09T00:00:00Z";
+    const refreshed = "2026-10-04T00:00:00Z";
+    h.state.comments[0] = comment(1, noticeBody(h.state.pr), warning);
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = refreshed;
+    marker.body = authorVerdict(
+      refreshed,
+      ` handback=${proofKind} handoff_reviewed_at=${firstProof}`,
+    );
+    h.state.pr.labels = ["stale", "status: 🛠️ actively grinding"];
+    h.state.timeline.push(
+      statusEvent("status: ⏳ waiting on author", returned),
+      statusEvent(DECISION, "2026-10-12T00:00:00Z", "unlabeled"),
+      statusEvent("status: 🛠️ actively grinding", "2026-10-13T00:00:00Z"),
+    );
+    const due = Date.parse(warning) + 7 * DAY;
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(due - 1)).reason, "warning-grace");
+    assert.equal((await scan(due)).action, "close");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the leased ready start beyond eight visible confirmations", async () => {
     const h = harness(handOff(snapshot(), READY, firstProof));
     const marker = h.state.comments.at(-1);
@@ -1135,6 +1173,7 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.pr.head.sha = "b".repeat(40);
     const run = h.state.workflowRuns[0];
     Object.assign(run, { head_sha: h.state.pr.head.sha, created_at: RECENT });
+    h.state.workflowRuns.unshift({ ...run, id: run.id - 1, created_at: OLD });
     const scan = async (at) =>
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     const deadline = Date.parse(RECENT) + 7 * DAY;
@@ -1147,7 +1186,17 @@ describe("Barnacle maintainer handoffs", () => {
     const current = h.state.pr.head.sha;
     const oldReview = reviewHistory(review.created_at);
     review.updated_at = first;
+    const afterPush = (at) =>
+      authorVerdict(at, "")
+        .replaceAll(HEAD, current)
+        .replace(
+          " -->\n<!-- clawsweeper-review-state:",
+          ` prior_head=${HEAD} prior_head_reviewed_at=${review.created_at} -->
+<!-- clawsweeper-review-state:`,
+        );
     review.body = oldReview + authorVerdict(first, "").replaceAll(HEAD, current);
+    assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
+    review.body = oldReview + afterPush(first);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     const cleanup = h.state.timeline.pop();
     h.state.pr.labels.push(DECISION);
@@ -1161,7 +1210,7 @@ describe("Barnacle maintainer handoffs", () => {
         .replace(
           "</details>",
           `- reviewed ${first} sha ${current} :: needs changes before merge. :: none\n</details>`,
-        ) + authorVerdict(review.updated_at, "").replaceAll(HEAD, current);
+        ) + afterPush(review.updated_at);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     review.updated_at = "2026-10-19T00:00:00Z";
     const confirmations = Array.from({ length: 8 }, (_, index) => {

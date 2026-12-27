@@ -510,8 +510,13 @@ function contributorReturn(snapshot, marker, applied, removed = Infinity) {
     ? marker.prior || history.find((review) => !review.returned)?.at
     : marker.at;
   const after = Math.max(applied, latestWait ?? 0);
-  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
-  const handbacks = [snapshot.changeRequestedAt, authorAt].filter(
+  const authorReturns = snapshot.timeline
+    .filter(
+      (entry) =>
+        entry.event === "labeled" && AUTHOR_STATUSES.includes(entry.label?.name?.toLowerCase()),
+    )
+    .map((entry) => time(entry.created_at));
+  const handbacks = [snapshot.changeRequestedAt, ...authorReturns].filter(
     (date) => date > after && date <= removed,
   );
   if (confirming) {
@@ -533,26 +538,24 @@ function matchesHandoff(marker, status) {
 }
 
 function newHeadRelease(snapshot, marker, status, applied, witnesses) {
-  const headAt = witnesses[0]?.at;
   if (marker.head !== snapshot.pr.head.sha) {
-    return matchesHandoff(marker, status) && headAt > Math.max(applied, marker.at)
-      ? { released: headAt }
-      : UNKNOWN_HANDOFF;
+    const witness = witnesses.find(({ at }) => at > Math.max(applied, marker.at));
+    return matchesHandoff(marker, status) && witness ? { released: witness.at } : UNKNOWN_HANDOFF;
   }
   if (
     marker.state !== "needs-changes" ||
     marker.handback ||
-    !marker.previousHeadAt ||
+    !marker.priorHeadAt ||
     !marker.reviews.every((review) => review.returned)
   ) {
     return null;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
-  return headAt > Math.max(applied, marker.previousHeadAt) &&
-    headAt <= firstReview &&
-    witnesses[0].source !== "warning-head"
-    ? { released: headAt }
-    : null;
+  const witness = witnesses.find(
+    ({ at, source }) =>
+      at > Math.max(applied, marker.priorHeadAt) && at <= firstReview && source !== "warning-head",
+  );
+  return witness ? { released: witness.at } : null;
 }
 
 function clearedPrHandoff(snapshot, removed, witnesses) {
@@ -691,10 +694,10 @@ function reminderStart(snapshot, ci, handoff) {
       ? approval
       : handoff.since;
   }
-  if (handoff.task) {
-    return Math.min(ci.since, handoff.since);
+  if (handoff.task && handoff.since <= ci.since) {
+    return handoff.since;
   }
-  if (!handoff.released || handoff.released < ci.since) {
+  if (!handoff.task && (!handoff.released || handoff.released < ci.since)) {
     return ci.since;
   }
   const marker = reviewMarker(snapshot);
