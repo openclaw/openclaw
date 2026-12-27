@@ -53,6 +53,7 @@ export async function refreshPublishedModelRuntimeCatalog(
 export function retainPublishedModelRuntimeOwner(
   owner: PreparedModelRuntimeOwner,
   snapshot: PreparedModelRuntimeSnapshot,
+  turnHandover?: boolean,
 ): PreparedModelRuntimeLease {
   const pluginGeneration = owner.pluginGeneration;
   if (!pluginGeneration) {
@@ -61,6 +62,8 @@ export function retainPublishedModelRuntimeOwner(
   return createPreparedModelRuntimeLease(
     capturePreparedModelRuntimeCatalog(snapshot, snapshot),
     pluginGeneration,
+    undefined,
+    turnHandover,
   );
 }
 

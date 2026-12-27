@@ -331,6 +331,7 @@ async function runEmbeddedAgentForSession(
             acquireRuntime(preparedInput, {
               abortSignal: laneController.abortSignal,
               catalogMode: "static",
+              turnHandover: true,
               ...(!isolatedReadOnly
                 ? {
                     retainIdleRunOwner,

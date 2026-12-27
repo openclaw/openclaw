@@ -307,7 +307,7 @@ export class PluginInstance {
 
   get pinnedWorkCount(): number {
     const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
-      context?.retainedInstances?.includes(this) === true;
+      context?.handsOver === true && context.retainedInstances?.includes(this) === true;
     return (
       [...this.retainedWork].filter(({ handsOver }) => !handsOver).length +
       [...this.consumers.values()].filter(

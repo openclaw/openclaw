@@ -54,6 +54,7 @@ export class PluginInvocationScope {
     retain: (instance: PluginInstanceHandle) => void;
   };
   private readonly parent?: PluginInvocationContext;
+  readonly handsOver: boolean;
   private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
   private released = false;
 
@@ -64,6 +65,7 @@ export class PluginInvocationScope {
       retained?: boolean | ((instance: PluginInstanceHandle) => boolean);
       work?: PluginInvocationScope["work"];
       parent?: PluginInvocationContext;
+      handsOver?: boolean;
       kind?: "work" | "custody";
       registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
     } = {},
@@ -72,6 +74,7 @@ export class PluginInvocationScope {
     this.consumers = options.retained ? new Map() : undefined;
     this.work = options.work;
     this.parent = options.parent ?? pluginInvocationContext.getStore();
+    this.handsOver = options.handsOver ?? this.parent?.handsOver ?? false;
     this.registryByInstance = options.registryByInstance;
     const consumerKind = options.kind ?? "work";
     const invoke = <T>(run: () => T): T => this.run(run);

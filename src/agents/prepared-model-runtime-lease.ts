@@ -232,7 +232,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         withPreparedModelRuntimePolicyConfig(borrowed, input.readPolicyConfig),
         generation,
         undefined,
-        !options.standalone,
+        options.turnHandover,
       );
     }
   }
@@ -478,7 +478,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         snapshot,
         pluginGeneration,
         undefined,
-        !options.standalone,
+        options.turnHandover,
       );
     }
     if (provenance === "run" && options.retainIdleRunOwner) {
@@ -500,7 +500,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
       snapshot,
       pluginGeneration,
       releaseOwner,
-      !options.standalone,
+      options.turnHandover,
     );
     owner.leaseCount = (owner.leaseCount ?? 0) + 1;
     admission.release();

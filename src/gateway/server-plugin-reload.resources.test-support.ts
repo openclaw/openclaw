@@ -5,11 +5,10 @@ import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promis
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
-import { createRuntimePluginWork, retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
+import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugins/plugin-instance.types.js";
-import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -353,6 +352,27 @@ async function verifySelfConsumerReload(
   }
 }
 
+function createFixtureLease(
+  { previousRegistry: pluginRegistry }: Awaited<ReturnType<RecoveryFixtureFactory>>,
+  turnHandover?: boolean,
+) {
+  const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, { pluginRegistry });
+  return scopePreparedModelRuntimeLease(
+    createPreparedModelRuntimeLease(
+      snapshot,
+      {
+        pluginRegistry,
+        pluginMetadataSnapshot: snapshot.metadataSnapshot,
+        remoteCatalog: null,
+        inlineProviderModels: [],
+        configuredCatalogEntries: [],
+      },
+      undefined,
+      turnHandover,
+    ),
+  );
+}
+
 async function verifyOverlappingRetainedWork(createRecoveryFixture: RecoveryFixtureFactory) {
   const reserved = createDeferredCore();
   let registrations = 0;
@@ -532,7 +552,8 @@ export function registerPluginRetainedWorkReloadTests(
     { work: "turn call", turnHandover: true, drainSettled: true, drains: true },
     { work: "call", turnHandover: true, drainSettled: true, drains: false },
     { work: "consumer", turnHandover: true, drainSettled: true, drains: false },
-    { work: "standalone lease", turnHandover: true, drainSettled: true, drains: false },
+    { work: "other lease", turnHandover: true, drainSettled: true, drains: false },
+    { work: "other lease call", turnHandover: true, drainSettled: true, drains: false },
     { work: "other work", turnHandover: true, drainSettled: true, drains: false },
   ])(
     "automatic reload with a held $work, turnHandover=$turnHandover, drainSettled=$drainSettled drains: $drains",
@@ -545,24 +566,22 @@ export function registerPluginRetainedWorkReloadTests(
       });
       const instance = fixture.instance();
       const call = createDeferredCore();
-      const turnWork = createRuntimePluginWork(
-        "prepared-generation-lease",
-        () => {},
-        work !== "standalone lease",
-      );
-      const turn = new PluginInvocationScope(fixture.previousRegistry, [], { work: turnWork });
-      if (work === "turn" || work === "standalone lease") {
-        turnWork.retain(instance);
+      const lease = createFixtureLease(fixture, work.startsWith("turn") || undefined);
+      if (work === "turn" || work === "other lease") {
+        lease.run(() => instance.run(() => {}));
       }
       const releaseOther = work === "other work" ? instance.retainWork() : undefined;
       const consumer = work === "consumer" ? instance.retainConsumer() : undefined;
       const runCall = () => instance.run(() => call.promise);
       const activeCall =
-        work === "call" ? runCall() : work === "turn call" ? turn.run(runCall) : undefined;
+        work === "call"
+          ? runCall()
+          : work === "turn call" || work === "other lease call"
+            ? lease.run(runCall)
+            : undefined;
       const release = () => {
         call.resolve();
-        turn.release();
-        turnWork.release();
+        void lease[Symbol.asyncDispose]();
         releaseOther?.();
         consumer?.release();
       };
@@ -603,20 +622,8 @@ export function registerPluginRetainedWorkReloadTests(
       abortOnCandidateStart: false,
       prepareConfigEffects,
     });
-    const registry = fixture.previousRegistry;
     const instance = fixture.instance();
-    const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, {
-      pluginRegistry: registry,
-    });
-    const lease = scopePreparedModelRuntimeLease(
-      createPreparedModelRuntimeLease(snapshot, {
-        pluginRegistry: registry,
-        pluginMetadataSnapshot: snapshot.metadataSnapshot,
-        remoteCatalog: null,
-        inlineProviderModels: [],
-        configuredCatalogEntries: [],
-      }),
-    );
+    const lease = createFixtureLease(fixture, true);
     const runInTurn = lease.run(() => AsyncLocalStorage.snapshot());
     try {
       runInTurn(() => instance.wrap(() => "plugin used by this turn")());

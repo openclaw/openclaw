@@ -326,7 +326,7 @@ export async function runCliTurnCompactionLifecycle(
                   ],
                 },
                 {
-                  standalone: true,
+                  turnHandover: false,
                   ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
                 },
               );

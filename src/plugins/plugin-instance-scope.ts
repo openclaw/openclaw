@@ -90,6 +90,7 @@ export type PluginInvocationBinding = {
 };
 
 export type PluginInvocationContext = {
+  readonly handsOver?: boolean;
   readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;
   readonly pendingReplacementInstances?: readonly PluginInstanceHandle[];

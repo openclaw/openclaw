@@ -81,6 +81,7 @@ async function runPreparedReplyWithOwner(
       },
       {
         catalogMode: "static",
+        turnHandover: true,
         selectedPluginGeneration: dispatchRuntime.pluginGeneration,
         abortSignal: params.opts?.abortSignal,
       },

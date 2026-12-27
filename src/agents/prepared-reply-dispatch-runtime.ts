@@ -78,6 +78,7 @@ type PreparedReplyDispatchPublicationHost = Readonly<{
   retainOwner: (
     owner: PreparedModelRuntimeOwner,
     snapshot: PreparedModelRuntimeSnapshot,
+    turnHandover?: boolean,
   ) => PreparedModelRuntimeLease;
   isGatewayLifecycleActive: () => boolean;
   getConfiguredOwner: (agentId: string) => PreparedModelRuntimeOwner | undefined;
@@ -196,7 +197,7 @@ export class PreparedReplyDispatchPublicationOwner {
             `prepared reply dispatch runtime owner was not published for ${agentId}`,
           );
         }
-        const lease = this.host.retainOwner(pendingOwner, pendingOwner.snapshot);
+        const lease = this.host.retainOwner(pendingOwner, pendingOwner.snapshot, true);
         try {
           onRuntimeLease(lease);
           const catalog = readCapturedPreparedModelRuntimeCatalog(lease.snapshot);

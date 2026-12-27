@@ -300,8 +300,10 @@ export function createPreparedModelRuntimeLease(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
   onRelease?: () => void,
-  handsOver = true,
+  turnHandover?: boolean,
 ): PreparedModelRuntimeLease {
+  const parent = pluginInvocationContext.getStore();
+  const handsOver = turnHandover ?? parent?.handsOver ?? false;
   const lifetime = ownPreparedPluginGeneration(pluginGeneration);
   const registryByInstance = lifetime.instances;
   const registry = registryByInstance?.values().next().value;
@@ -319,7 +321,8 @@ export function createPreparedModelRuntimeLease(
       ? new PluginInvocationScope(registry, registryByInstance.keys(), {
           retained: (instance) => instance.owner?.record.generationOverlap === true,
           work,
-          parent: pluginInvocationContext.getStore(),
+          parent,
+          handsOver,
           registryByInstance,
         })
       : undefined;

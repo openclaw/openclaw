@@ -427,7 +427,7 @@ export async function compactEmbeddedAgentSessionDirect(
         },
         {
           abortSignal: requestedParams.abortSignal,
-          standalone: true,
+          turnHandover: false,
           deriveRuntimePluginSelections: ({ config, metadataSnapshot }) => {
             const selected = resolveCompactionRuntimeSelection({
               ...requestedParams,
