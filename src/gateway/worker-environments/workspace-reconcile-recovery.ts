@@ -726,7 +726,9 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
       assertBeforeMutation: params.assertCurrent,
     });
     for (const entryPath of cutOffAdditions) {
-      await workspaceRoot.remove(entryPath);
+      await workspaceRoot.move(entryPath, `${entryPath}.openclaw-cut-off-${Date.now()}`, {
+        overwrite: false,
+      });
     }
   }
   await restoreWorkspaceJournalDirectories(recovery);

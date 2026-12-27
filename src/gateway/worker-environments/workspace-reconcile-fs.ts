@@ -117,9 +117,10 @@ export async function removeCutOffWorkspaceFile(params: {
   assertCurrent?: () => void;
 }): Promise<void> {
   const message = params.error instanceof Error ? params.error.message : "";
-  const entry = params.appliedEntries.find((candidate) =>
-    message.includes(`failed to write to '${candidate.path}'`),
+  const matches = params.appliedEntries.filter((candidate) =>
+    message.includes(`failed to write to '${candidate.path}': `),
   );
+  const entry = matches.length === 1 ? matches[0] : undefined;
   if (!entry) {
     return;
   }

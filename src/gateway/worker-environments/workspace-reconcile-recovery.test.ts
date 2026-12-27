@@ -367,7 +367,7 @@ describe("worker workspace reconciliation recovery", () => {
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
-  it("removes a file the save added and the disk cut off, but refuses an existing one", async () => {
+  it("moves a shorter file at a path the save added aside and keeps its bytes, but refuses an existing one", async () => {
     await gitInit(local);
     await writeWorkspaceFiles(local, { "kept.txt": "base kept" });
     const base = await manifestFor(local);
@@ -376,11 +376,17 @@ describe("worker workspace reconciliation recovery", () => {
       "added.bin": "new file, much longer",
     });
     const journal = await applyForRecovery(base);
-    await fs.writeFile(path.join(local, "added.bin"), "new file");
+    await fs.writeFile(path.join(local, "added.bin"), "own edit");
 
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
-    await expectWorkspaceFiles(local, { "kept.txt": "base kept" });
+    await expect(fs.readFile(path.join(local, "kept.txt"), "utf8")).resolves.toBe("base kept");
     await expect(fs.access(path.join(local, "added.bin"))).rejects.toThrow();
+    const [preserved] = (await fs.readdir(local)).filter((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await fs.rm(path.join(local, preserved!));
 
     await applyForRecovery(base);
     await fs.writeFile(path.join(local, "kept.txt"), "new kept");
@@ -435,6 +441,22 @@ describe("worker workspace reconciliation recovery", () => {
     await removeAfter("error: failed to write to 'b.txt': No space left on device");
     await expectWorkspaceFiles(local, { "a.txt": "new a" });
     await expect(fs.access(path.join(local, "b.txt"))).rejects.toThrow();
+  });
+
+  it("leaves a file alone when Git names a longer file that starts with its name", async () => {
+    const files = { notes: "new n", "notes' draft.txt": "new d" };
+    await writeWorkspaceFiles(local, files);
+    await writeWorkspaceFiles(staged, { notes: "new n, longer", "notes' draft.txt": "other d" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+
+    await removeCutOffWorkspaceFile({
+      root: local,
+      stagingRoot: staged,
+      appliedEntries,
+      error: new Error("error: failed to write to 'notes' draft.txt': No space left on device"),
+    });
+
+    await expectWorkspaceFiles(local, files);
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {
