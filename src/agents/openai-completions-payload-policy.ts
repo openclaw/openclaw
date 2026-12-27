@@ -116,7 +116,7 @@ function captureCopiedEdits(
     }
     const prior = asOptionalRecord(original.chat_template_kwargs);
     const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);
-    if (prior && mergedTemplate && input !== prior) {
+    if (prior && mergedTemplate && input !== prior && retainsConfiguredKeys(configured, input)) {
       // The configured option wins on replacement. A clone has no usable
       // identity, so it must keep all configured keys to carry nested edits.
       const edited = { ...mergedTemplate };

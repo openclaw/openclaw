@@ -106,7 +106,7 @@ export function copyWithClearedEffort(target: Record<string, unknown>): Record<s
     configurable: true,
     enumerable: descriptors.reasoning_effort?.enumerable,
   };
-  for (const descriptor of Object.values(descriptors)) {
+  function bindAccessor(descriptor: PropertyDescriptor) {
     if (descriptor.get) {
       descriptor.get = descriptor.get.bind(target);
     }
@@ -114,7 +114,36 @@ export function copyWithClearedEffort(target: Record<string, unknown>): Record<s
       descriptor.set = descriptor.set.bind(target);
     }
   }
-  return Object.create(Object.getPrototypeOf(target), descriptors);
+  for (const descriptor of Object.values(descriptors)) {
+    bindAccessor(descriptor);
+  }
+
+  // A class switch may live on a parent. Bind inherited accessors on a
+  // prototype layer so they neither become own fields nor enter the JSON.
+  const prototype: object | null = Object.getPrototypeOf(target);
+  if (!prototype || prototype === Object.prototype) {
+    return Object.create(prototype, descriptors);
+  }
+  const bound: object = Object.create(prototype);
+  const visited = new Set<object>();
+  const seen = new Set<PropertyKey>();
+  let current: object | null = prototype;
+  while (current && current !== Object.prototype && !visited.has(current)) {
+    visited.add(current);
+    for (const key of Reflect.ownKeys(current)) {
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      if (descriptor?.get || descriptor?.set) {
+        bindAccessor(descriptor);
+        Object.defineProperty(bound, key, descriptor);
+      }
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return Object.create(bound, descriptors);
 }
 
 function patchCopiedPayload(

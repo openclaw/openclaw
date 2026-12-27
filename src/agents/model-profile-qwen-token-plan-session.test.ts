@@ -244,6 +244,76 @@ it.each(["data", "getter"])(
   },
 );
 
+it("keeps inherited switch accessors on the instance that owns them", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "deepseek-v4-pro",
+    provider: "deepseek",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+  });
+  const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
+  const { send } = captureCompletion(model, "high");
+  class Switch {
+    #mode: unknown;
+    get thinking() {
+      return this.#mode;
+    }
+    set thinking(value: unknown) {
+      this.#mode = value;
+    }
+  }
+  class Replacement extends Switch {
+    #effort: unknown = null;
+    constructor() {
+      super();
+      Object.defineProperty(this, "reasoning_effort", {
+        enumerable: true,
+        get: () => this.#effort,
+        set: (value) => {
+          this.#effort = value;
+        },
+      });
+    }
+  }
+  const copy = new Replacement();
+  const sent = await send(stream, async (body) => {
+    assert(body && typeof body === "object");
+    return Object.assign(copy, body, { thinking: { type: "disabled" } });
+  });
+  expect(copy.thinking).toEqual({ type: "enabled" });
+  expect(sent).toHaveProperty("reasoning_effort", null);
+  expect(sent).not.toHaveProperty("thinking");
+});
+
+it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
+  "keeps configured formatting for a partial %s replacement",
+  async (key) => {
+    const template = { enable_thinking: true, language: "en", formatting: { compact: true } };
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: binaryTemplate,
+    });
+    const params =
+      key === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: clearEffort, [key]: template };
+    const stream = configuredTransport(model, "high", params);
+    const { send } = captureCompletion(model, "high");
+    for (const kept of [{}, { language: "en" }, { enable_thinking: true }]) {
+      const sent = await send(stream, (body) => {
+        assert(body && typeof body === "object");
+        return { ...body, chat_template_kwargs: { ...kept, formatting: { compact: false } } };
+      });
+      expect(sent).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
+    }
+  },
+);
+
 it.each(["same", "shallow", "deep", "explicit reset"])(
   "respects provider reconciliation for %s",
   async (style) => {
