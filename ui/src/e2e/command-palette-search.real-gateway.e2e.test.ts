@@ -78,7 +78,7 @@ const excerptFixtures = [
   {
     key: "agent:fifth:excerpt-g",
     label: "Markdown link preview",
-    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/guide?${"track=1&".repeat(15)})`,
+    text: `${"checklist ".repeat(25)}[Read these short notes about safely restoring backups using mdlinkword](https://example.com/run(restore)/guide?${"track=1&".repeat(15)})`,
   },
   {
     key: "agent:fifth:excerpt-i",
@@ -89,6 +89,16 @@ const excerptFixtures = [
     key: "agent:fifth:excerpt-j",
     label: "Opening already fits",
     text: `kestrel protects our meadow. ${"checklist ".repeat(20)}kestrel meadow`,
+  },
+  {
+    key: "agent:fifth:excerpt-k",
+    label: "Distant term order",
+    text: `${"checklist ".repeat(10)}sparrow ${"checklist ".repeat(18)}orchard notes`,
+  },
+  {
+    key: "agent:fifth:excerpt-l",
+    label: "Image address preview",
+    text: `${"checklist ".repeat(25)}![diagram](https://example.com/mdimageword.png)`,
   },
   {
     key: "agent:fifth:excerpt-h",
@@ -941,7 +951,11 @@ suite.define(() => {
                   range.setStart(entry.node, start - entry.start);
                   range.setEnd(entry.node, start - entry.start + needle.length);
                   return [...range.getClientRects()].every(
-                    ({ bottom }) => bottom <= box.bottom + 1,
+                    ({ bottom, right }) =>
+                      bottom <= box.bottom + 1 &&
+                      (element.scrollHeight <= element.clientHeight ||
+                        bottom < box.bottom - 2 ||
+                        right <= box.right - 12),
                   );
                 });
               }, words),
@@ -980,9 +994,14 @@ suite.define(() => {
           ["cjk", "青森", "Interior CJK match", "青森"],
           ["typo", "rotation telemetrizde", "Recovered typo note", "telemetrized", "rotation"],
           ["archived", "archivelate", "Archived backup note", "archivelate"],
+          ["distant", "sparrow orchard", "Distant term order", "sparrow", "orchard"],
+          ["image", "mdimageword", "Image address preview", "mdimageword"],
         ] as const) {
           await searchFor(query);
-          await matchVisible(title, ...words);
+          for (const width of [320, 1280]) {
+            await page.setViewportSize({ width, height: 844 });
+            await matchVisible(title, ...words);
+          }
           await capture(name);
         }
 

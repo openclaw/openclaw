@@ -38,37 +38,19 @@ function destinationSuffix(destination: string, query: string, labelMatched: boo
   return destination && matchQuery(destination, query) && !labelMatched ? ` (${destination})` : "";
 }
 
-function snippetText(tokens: readonly Token[], query: string): string {
-  let text = "";
-  let labelStart = 0;
-  let destination = "";
-  for (const token of tokens) {
-    if (token.type === "link_open") {
-      labelStart = text.length;
-      destination = String(token.attrGet("href") ?? "");
-    } else if (token.type === "link_close") {
-      text += destinationSuffix(
-        destination,
-        query,
-        matchQuery(text.slice(labelStart), query) !== null,
-      );
-    } else {
-      text += token.children
-        ? snippetText(token.children, query)
-        : token.type.endsWith("break")
-          ? " "
-          : token.content;
-    }
-  }
-  return text;
+// The Gateway can cut a snippet inside a link address, which would show raw Markdown.
+function closeCutLink(text: string) {
+  return text.replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
 }
 
 function renderSnippet(text: string, query: string) {
   function renderTokens(tokens: IterableIterator<Token>): {
     parts: JSX.Element[];
+    plain: string;
     matched: boolean;
   } {
     const parts: JSX.Element[] = [];
+    let plain = "";
     let matched = false;
     for (const token of tokens) {
       if (token.nesting === -1) {
@@ -78,6 +60,7 @@ function renderSnippet(text: string, query: string) {
         const content = renderTokens(
           token.type === "image" ? (token.children ?? []).values() : tokens,
         );
+        plain += content.plain;
         matched ||= content.matched;
         switch (token.type) {
           case "strong_open":
@@ -96,6 +79,7 @@ function renderSnippet(text: string, query: string) {
             );
             const suffix = destinationSuffix(destination, query, content.matched);
             parts.push(...content.parts, highlightMatch(suffix, query));
+            plain += suffix;
             matched ||= suffix.length > 0;
             break;
           }
@@ -104,22 +88,25 @@ function renderSnippet(text: string, query: string) {
         }
       } else if (token.type === "code_inline") {
         parts.push(<code>{highlightMatch(token.content, query)}</code>);
+        plain += token.content;
         matched ||= matchQuery(token.content, query) !== null;
       } else if (token.type === "softbreak" || token.type === "hardbreak") {
         parts.push(" ");
+        plain += " ";
       } else {
         parts.push(highlightMatch(token.content, query));
+        plain += token.content;
         matched ||= matchQuery(token.content, query) !== null;
       }
     }
-    return { parts, matched };
+    return { parts, plain, matched };
   }
-  return renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values()).parts;
+  return renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values());
 }
 
 function showsMatch(element: HTMLElement, query: string, recovered = false, complete = false) {
-  const matches = findExcerptMatches(element.textContent ?? "", query, recovered);
-  if (complete && !matches.complete) {
+  const found = findExcerptMatches(element.textContent ?? "", query, recovered);
+  if (complete && !found.complete) {
     return false;
   }
   const nodes: { node: Node; end: number }[] = [];
@@ -139,7 +126,7 @@ function showsMatch(element: HTMLElement, query: string, recovered = false, comp
   const { fontSize, lineHeight } = getComputedStyle(element);
   const lastLine = box.bottom - Number.parseFloat(lineHeight);
   const clipped = element.scrollHeight > element.clientHeight;
-  return matches.ranges.some(({ start, end }) => {
+  return found.matches.some(({ start, end }) => {
     const range = document.createRange();
     range.setStart(...point(start, false));
     range.setEnd(...point(end, true));
@@ -170,7 +157,7 @@ export function CommandPaletteResult(props: {
   const description = createMemo(() =>
     props.item.description
       ? session()
-        ? renderSnippet(props.item.description, props.query)
+        ? renderSnippet(props.item.description, props.query).parts
         : highlightMatch(props.item.description, props.query)
       : undefined,
   );
@@ -178,16 +165,7 @@ export function CommandPaletteResult(props: {
     const hit = props.item.messageHit;
     return hit
       ? cropExcerpt(
-          snippetText(
-            snippetParser.parseInline(
-              hit.snippet
-                .replace(/\s+/gu, " ")
-                .trim()
-                .replace(/(\]\([^()\s]*)(?: …)?$/u, "$1)"),
-              {},
-            ),
-            props.query,
-          ),
+          renderSnippet(closeCutLink(hit.snippet.replace(/\s+/gu, " ").trim()), props.query).plain,
           props.query,
           props.item.messageRecovered,
         )
@@ -208,7 +186,7 @@ export function CommandPaletteResult(props: {
       return () => setOpeningHidesMatch(hidesMatch);
     },
     {
-      targets: () => (openingElement ? [openingElement] : []),
+      targets: () => (openingElement && excerpt() ? [openingElement] : []),
       fonts: true,
       changeTiming: "sync",
     },

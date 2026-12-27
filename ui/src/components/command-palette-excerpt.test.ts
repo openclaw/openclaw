@@ -9,6 +9,7 @@ it.each([
   ["an accent", `${filler}meet at the cafe later`, "café", "cafe later"],
   ["a decomposed accent", `${filler}Mu\u0308nchen travel guide`, "München", "Mu\u0308nchen"],
   ["Greek final sigma", `${filler}περίοδος ος`, "οσ", "ος"],
+  ["Japanese words around a slash", `${filler}東京 / 大阪の旅`, "東京-大阪", "東京 / 大阪"],
   ["text inside a Japanese run", `${filler}前置き日本語テスト完了`, "テスト", "テスト完了"],
   [
     "the words closest together",
@@ -33,7 +34,7 @@ it.each([
   expect(excerpt?.complete).toBe(true);
   expect(excerpt?.text).toMatch(/^… /u);
   expect(excerpt?.text.indexOf(expected)).toBeGreaterThan(0);
-  expect(excerpt?.text.indexOf(expected)).toBeLessThanOrEqual(22);
+  expect(excerpt?.text.indexOf(expected)).toBeLessThanOrEqual(26);
 });
 
 it.each([
@@ -54,19 +55,52 @@ it.each([
   expect(cropExcerpt(text, query)?.complete).toBe(false);
 });
 
-it("reports every place where the whole search matches", () => {
-  const text = `restic protects our photos. ${filler}restic photos`;
-  const { complete, ranges } = findExcerptMatches(text, "restic photos");
+it.each([
+  [
+    "a long gap",
+    `${filler}restic ${"checklist ".repeat(18)}backup`,
+    "restic backup",
+    "restic … backup",
+  ],
+  ["wide letters", `red ${"W".repeat(85)} blue`, "red blue", "red … blue"],
+  [
+    "Japanese words",
+    `${filler}青森県${"完了".repeat(40)}北海道の旅`,
+    "青森 北海道",
+    "青森 … 北海道の旅",
+  ],
+])("shortens %s between matched words", (_name, text, query, expected) => {
+  const excerpt = cropExcerpt(text, query);
+  expect(excerpt?.complete).toBe(true);
+  expect(excerpt?.text).toContain(expected);
+  expect(excerpt!.text.length).toBeLessThanOrEqual(40);
+});
+
+it.each([
+  ["words", `restic protects our photos. ${filler}restic photos`, "restic photos", 2],
+  ["Japanese text", `前置き青森県完了 ${filler}青森`, "青森", 2],
+])("reports the opening match and the later one for %s", (_name, text, query, count) => {
+  const { complete, matches } = findExcerptMatches(text, query);
   expect(complete).toBe(true);
-  expect(ranges.map(({ start, end }) => text.slice(start, end))).toContain(
-    "restic protects our photos",
-  );
-  expect(ranges.map(({ start, end }) => text.slice(start, end))).toContain("restic photos");
+  expect(matches.length).toBeGreaterThanOrEqual(count);
+  expect(matches[0]!.end).toBeLessThan(30);
+  expect(matches.at(-1)!.end).toBe(text.length);
+});
+
+it("keeps an address short before the match", () => {
+  const text = `${filler}(https://example.com/restic.png)`;
+  expect(cropExcerpt(text, "restic")?.text).toBe("…example.com/restic.png)");
+});
+
+it("counts a repeated search word once", () => {
+  const { matches } = findExcerptMatches("a ".repeat(48), "a ".repeat(257));
+  expect(matches).toHaveLength(48);
+  expect(findExcerptMatches("Statuses reported", "status status").matches).toEqual([]);
 });
 
 it("measures only the typed part of a longer word", () => {
-  const { ranges } = findExcerptMatches(`see request_${"a".repeat(80)}`, "req");
-  expect(ranges).toEqual([{ start: 4, end: 7 }]);
+  const { matches } = findExcerptMatches(`see request_${"a".repeat(80)}`, "req");
+  expect(matches).toMatchObject([{ start: 4, end: 7 }]);
 });
 
 it.each([

@@ -1,6 +1,29 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
+import {
+  buildCommandPaletteSessionItems,
+  searchPaletteWords,
+} from "./command-palette-session-search.ts";
+
+it("prefers the message that explains every recovered word", async () => {
+  const hit = (messageId: string, snippet: string) => ({
+    sessionId: "current",
+    sessionKey: "agent:main:rotation",
+    messageId,
+    role: "user" as const,
+    score: 1,
+    snippet,
+    timestamp: 1,
+  });
+  const first = hit("first", "Rotation starts tomorrow.");
+  const whole = hit("whole", "Rotation notes: telemetrized upload.");
+  const found = await searchPaletteWords(
+    "rotation telemetrizde",
+    () => Promise.reject(new Error("unused")),
+    async (prefix) => ({ results: prefix === "rota" ? [first, whole] : [whole], sessions: [] }),
+  );
+  expect(found?.transcriptResult.results).toEqual([whole]);
+});
 
 it("fills a missing title without replacing the listed session or borrowing an older title", () => {
   const row: GatewaySessionRow = {

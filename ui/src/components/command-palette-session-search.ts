@@ -111,6 +111,10 @@ export async function searchPaletteWords(
     (hit) => JSON.stringify([hit.sessionKey, hit.sessionId]),
   );
   const results = [...hits.values()].flatMap((group) => {
+    const whole = group.find((hit) => terms.every((term) => matches(hit.snippet, term)));
+    if (whole) {
+      return [whole];
+    }
     const clues = terms.map((term) => group.find((hit) => matches(hit.snippet, term)));
     return clues.every((hit) => hit !== undefined) ? [clues[0]!] : [];
   });
