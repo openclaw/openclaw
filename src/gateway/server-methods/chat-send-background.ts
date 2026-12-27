@@ -202,7 +202,12 @@ export function scheduleApprovedChatDashboardSessionTitle(
   // The admission ID can still be the run ID on a first send. Never race
   // a byte-only approval against the authoritative commit when one is expected.
   const source =
-    committedInput ?? approvedInput.then((message) => ({ message, anchor: undefined }));
+    committedInput ??
+    approvedInput.then((message) => ({
+      message,
+      anchor: undefined,
+      sessionOccurrence: undefined,
+    }));
   void Promise.race([source, inputFinished.then(() => undefined)])
     .then((commit) => {
       if (!commit) {
@@ -248,6 +253,7 @@ export function scheduleApprovedChatDashboardSessionTitle(
           // A first send can acquire its physical session only during dispatch.
           // Bind it to the prepared occurrence, never to a later read after reset.
           entry:
+            commit.sessionOccurrence ??
             params.entry ??
             (anchor && params.preparedSession?.sessionId === anchor.sessionId
               ? params.preparedSession

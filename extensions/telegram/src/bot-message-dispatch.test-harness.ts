@@ -86,7 +86,9 @@ const appendAssistantMirrorMessageByIdentityHoisted = vi.hoisted(() =>
 );
 const getSessionEntryHoisted = vi.hoisted(() => vi.fn());
 const loadSessionStoreHoisted = vi.hoisted(() => vi.fn());
-const approveTopicInputHoisted = vi.hoisted(() => vi.fn<(raw: string) => string | undefined>());
+const approveTopicInputHoisted = vi.hoisted(() =>
+  vi.fn<(raw: string) => string | undefined | Promise<string | undefined>>(),
+);
 const readLatestAssistantTextByIdentityHoisted = vi.hoisted(() =>
   vi.fn<
     typeof import("openclaw/plugin-sdk/session-transcript-runtime").readLatestAssistantTextByIdentity
@@ -218,16 +220,20 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
           // recorder callback only after dispatch, never while recording metadata.
           if (resolved.replyOptions?.onApprovedChannelInput) {
             const sessionKey = resolved.ctxPayload.SessionKey ?? resolved.route.sessionKey;
-            const stored = (loadSessionStoreHoisted() as Record<string, { sessionId?: string }>)[
-              sessionKey
-            ];
-            const text = approveTopicInputHoisted(
+            const text = await approveTopicInputHoisted(
               resolved.ctxPayload.RawBody ?? resolved.ctxPayload.Body ?? "",
             );
+            const stored = (
+              loadSessionStoreHoisted() as Record<
+                string,
+                { sessionId?: string; lifecycleRevision?: string }
+              >
+            )[sessionKey];
             if (stored?.sessionId && text) {
               resolved.replyOptions.onApprovedChannelInput({
                 sessionKey,
                 sessionId: stored.sessionId,
+                lifecycleRevision: stored.lifecycleRevision,
                 text,
                 sourceTextUnchanged:
                   text === (resolved.ctxPayload.RawBody ?? resolved.ctxPayload.Body ?? "").trim(),

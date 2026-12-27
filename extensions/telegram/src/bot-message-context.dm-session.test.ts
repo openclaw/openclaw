@@ -579,6 +579,7 @@ describe("Telegram recorded session destinations", () => {
       expect(approvedInputs).toHaveBeenCalledExactlyOnceWith({
         sessionKey: privateTopicKey,
         sessionId,
+        lifecycleRevision: entry(privateTopicKey)?.lifecycleRevision,
         text: "Review an invoice",
         sourceTextUnchanged: true,
       });

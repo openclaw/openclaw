@@ -810,7 +810,7 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       await pending;
     }
   });
-  it("does not apply queued messages from before a reset that keeps the session ID", async () => {
+  it("uses the first input committed after rollover and discards queued pre-reset naming", async () => {
     const base = createContext();
     const sessionKey = base.ctxPayload.SessionKey!;
     const storePath = base.turn.storePath;
@@ -868,18 +868,21 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
         bot,
         streamMode: "off",
       });
-      await sdk.prepareSessionEntryPatch({
-        agentId: "default",
-        storePath,
-        sessionKey,
-        prepare: () => ({ lifecycleRevision: "after" }),
-        authority: { kind: "host", assertCurrent() {} },
-        requireWriteSuccess: true,
-      });
-      mockDefaultSessionEntry({
-        sessionId: "same",
-        lifecycleRevision: "after",
-        topicName: "Email",
+      approveTopicInput.mockImplementationOnce(async (text) => {
+        await sdk.prepareSessionEntryPatch({
+          agentId: "default",
+          storePath,
+          sessionKey,
+          prepare: () => ({ lifecycleRevision: "after" }),
+          authority: { kind: "host", assertCurrent() {} },
+          requireWriteSuccess: true,
+        });
+        mockDefaultSessionEntry({
+          sessionId: "same",
+          lifecycleRevision: "after",
+          topicName: "Email",
+        });
+        return text;
       });
       await dispatchWithContext({
         context: turn("Review the current mail task", 3),

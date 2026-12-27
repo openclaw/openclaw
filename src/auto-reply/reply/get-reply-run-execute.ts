@@ -24,7 +24,12 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
+import {
+  isMeaningfulMediaFact,
+  isMediaKind,
+  readPersistedMediaFacts,
+  resolveMediaFactKind,
+} from "../../media/media-facts.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -96,26 +101,6 @@ import {
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
-
-// Never use source paths, file names, or uncommitted media to name a topic.
-function describeCommittedChannelMedia(message: object): string | undefined {
-  const fact = readPersistedMediaFacts(message)?.find(
-    (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
-  );
-  if (!fact) {
-    return undefined;
-  }
-  switch (fact.kind) {
-    case "image":
-    case "audio":
-    case "video":
-    case "document":
-    case "sticker":
-      return `<media:${fact.kind}>`;
-    default:
-      return "<media:attachment>";
-  }
-}
 
 export async function executePreparedReplyRun(
   state: PreparedReplyRunAdmission,
@@ -422,6 +407,7 @@ export async function executePreparedReplyRun(
           sender: persistChannelSender ? buildChannelUserTurnSender(sessionCtx) : undefined,
         }
       : undefined;
+  const approvedInputLifecycleRevision = preparedSessionState.sessionEntry?.lifecycleRevision;
   const userTurnTranscriptRecorder =
     opts?.userTurnTranscriptRecorder ??
     (userTurnInput
@@ -459,15 +445,25 @@ export async function executePreparedReplyRun(
                     normalizeText: (value) => value,
                   });
                   const committedText = approvedText?.trim();
-                  const text =
-                    committedText ||
-                    (messageProvider === "telegram" && replyRoute.chatType === "direct"
-                      ? describeCommittedChannelMedia(message)
-                      : undefined);
+                  let text = committedText;
+                  if (!text && opts.formatApprovedChannelMedia) {
+                    const media = (readPersistedMediaFacts(message) ?? [])
+                      .filter((fact) => fact.source !== "quote" && isMeaningfulMediaFact(fact))
+                      .map((fact) => {
+                        // Persisted kinds need runtime validation. Only pass the bounded
+                        // category to the channel, even if inference used a private path.
+                        const kind = resolveMediaFactKind(fact);
+                        return { kind: isMediaKind(kind) ? kind : undefined };
+                      });
+                    if (media.length > 0) {
+                      text = opts.formatApprovedChannelMedia(media);
+                    }
+                  }
                   if (text) {
                     opts.onApprovedChannelInput?.({
                       sessionKey,
                       sessionId: preparedSessionState.sessionId,
+                      lifecycleRevision: approvedInputLifecycleRevision,
                       text,
                       sourceTextUnchanged:
                         Boolean(committedText) && approvedText === userTurnTranscriptText,

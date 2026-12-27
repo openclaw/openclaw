@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
+import { WorktreeSourceInspectionTimeoutError } from "../agents/worktrees/repository-errors.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -74,6 +75,22 @@ describe("worktrees cli", () => {
       expect(json).toHaveBeenCalledWith(command === "list" ? { worktrees: [record] } : record);
     },
   );
+  it("explains a source timeout without assuming a chat session", async () => {
+    const repo = tempDirs.make("worktree-create-");
+    vi.spyOn(owner, "create").mockRejectedValue(new WorktreeSourceInspectionTimeoutError());
+    const args = ["create", repo];
+    const error = await run(args).catch((cause: unknown) => cause);
+    const lines = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "worktrees", ...args],
+      env: {},
+    });
+    const message =
+      "OpenClaw timed out checking the worktree source after 30 seconds. Wait for disk activity to settle, then retry.";
+    expect(formatCliJsonFailure(error).error.message).toBe(message);
+    expect(lines).toEqual([message]);
+  });
   it("passes explicit force permission to the removal owner", async () => {
     const remove = vi.spyOn(owner, "remove").mockResolvedValue({ removed: true });
     muteOutput(false);

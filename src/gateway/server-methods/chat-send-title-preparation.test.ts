@@ -1,5 +1,6 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   appendReplyMediaFailures,
@@ -598,6 +599,75 @@ it("starts naming collected approved input only after the aggregate identity is 
     await finish();
     await pending;
   });
+});
+
+it("names a rewritten collection using its committed lifecycle after rollover", async () => {
+  await withTitle(
+    { writeConfig: true },
+    async ({ scope, cfg, context, finish, generationStarted }) => {
+      const previousRevision = "before-rollover";
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: scope.lifecycleRevision,
+        updatedAt: 2,
+        displayName: "Previous topic",
+        conversationLabelRefinement: {
+          sessionId: scope.sessionId,
+          lifecycleRevision: previousRevision,
+          remainingMessages: 0,
+        },
+      });
+      const committed = createDeferredCore<UserTurnOriginalInputCommit>();
+      const target = createTestUserTurnTranscriptTarget(scope);
+      const sources = ["First draft", "Second draft"].map((text) =>
+        createUserTurnTranscriptRecorder({
+          input: { text, workContext: { snapshot: { page: "Chat" }, text } },
+          target,
+          onCollectedInputCommitted: committed.resolve,
+        }),
+      );
+      await Promise.all(sources.map((source) => source.resolveMessage()));
+      const aggregate = createUserTurnTranscriptRecorder({
+        input: { text: "First draft\nSecond draft" },
+        pendingInputSources: sources,
+        pendingInputSourcesAreLossless: true,
+        target,
+        beforeMessageWrite: ({ message }) => ({ ...message, content: "Approved summary" }),
+      });
+      const scheduled = createDeferredCore<{ work: Promise<unknown> }>();
+      scheduleApprovedChatDashboardSessionTitle({
+        ...scope,
+        admittedSessionId: scope.sessionId,
+        entry: { lifecycleRevision: previousRevision },
+        cfg,
+        context,
+        request: { rawMessage: "First draft", normalizedAttachments: [] },
+        baseInput: {},
+        approvedInput: Promise.resolve({ role: "user", content: "First draft", timestamp: 1 }),
+        committedInput: committed.promise,
+        inputFinished: new Promise(() => {}),
+        trackTitle: (work) => scheduled.resolve({ work }),
+      });
+      await Promise.resolve();
+      expect(generate).not.toHaveBeenCalled();
+      const persisted = await aggregate.persistApproved();
+      const commit = await committed.promise;
+      expect(commit.anchor.entryId).toBe(persisted?.messageId);
+      expect(commit.sessionOccurrence).toEqual({ lifecycleRevision: scope.lifecycleRevision });
+      expect(commit.message["__openclaw"]?.workContext).toBeUndefined();
+      const { work } = await scheduled.promise;
+      await awaitGateBeforeSettlement(
+        generationStarted,
+        work,
+        "current title inference was skipped",
+      );
+      expect(generate).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userMessage: "Approved summary" }),
+      );
+      await finish("Previous topic");
+      await work;
+    },
+  );
 });
 
 it.each([

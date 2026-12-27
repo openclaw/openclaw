@@ -104,6 +104,26 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
+function formatGatewayEndpoint(args: readonly string[]) {
+  const run = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run");
+  if (run < 0) {
+    return undefined;
+  }
+  const endpoint: string[] = [];
+  for (let index = run + 2; index < args.length; index++) {
+    const arg = args[index]!;
+    if (/^--(?:host|port|context-path|tls-fingerprint)=/u.test(arg)) {
+      return undefined;
+    }
+    if (["--host", "--port", "--context-path", "--tls-fingerprint"].includes(arg)) {
+      endpoint.push(arg, args[++index] ?? "");
+    } else if (arg === "--tls" || arg === "--no-tls") {
+      endpoint.push(arg);
+    }
+  }
+  return endpoint.includes("--host") ? JSON.stringify(endpoint) : undefined;
+}
+
 function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
@@ -421,6 +441,17 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
   }
+  const retainsPrivateWs =
+    process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === undefined &&
+    existingManagedCommand?.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1" &&
+    formatGatewayEndpoint(programArguments) !== undefined &&
+    formatGatewayEndpoint(programArguments) ===
+      formatGatewayEndpoint(existingManagedCommand.programArguments);
+  if (retainsPrivateWs) {
+    environment.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS = "1";
+  }
+  const installedPrivateWsSource =
+    existingManagedCommand?.environmentValueSources?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS ?? "inline";
   if (cloudflareAccess && existingManagedCommand) {
     retainNodeHostCloudflareAccessEnv({
       value: cloudflareAccess,
@@ -486,6 +517,9 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               environment.NODE_EXTRA_CA_CERTS ===
                 existingManagedCommand?.environment?.NODE_EXTRA_CA_CERTS
                 ? { NODE_EXTRA_CA_CERTS: installedCaSource }
+                : {}),
+              ...(retainsPrivateWs && installedPrivateWsSource !== "inline"
+                ? { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: installedPrivateWsSource }
                 : {}),
               OPENCLAW_GATEWAY_TOKEN: "file",
               OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret

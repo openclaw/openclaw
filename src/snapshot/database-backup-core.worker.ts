@@ -333,9 +333,15 @@ export async function pruneOrphanedPostgresCaptures(
 export async function fingerprintPostgresDatabase(params: { client: Client; anchor: Anchor }) {
   const { client, anchor } = params;
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  let success = false;
   try {
-    return fingerprintPostgresGeneration(anchor, await inspectPostgresGeneration(client, anchor));
+    const fingerprint = fingerprintPostgresGeneration(
+      anchor,
+      await inspectPostgresGeneration(client, anchor),
+    );
+    success = true;
+    return fingerprint;
   } finally {
-    await client.query("ROLLBACK");
+    await client.query(success ? "COMMIT" : "ROLLBACK");
   }
 }

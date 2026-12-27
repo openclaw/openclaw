@@ -84,6 +84,33 @@ describeTelegramDispatch("DM topic label recovery", () => {
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: false });
   });
 
+  it("retries a placeholder echo on the next real task without editing the first one", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    generateTopicLabel.mockResolvedValueOnce("New Thread").mockResolvedValueOnce("Invoice review");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const send = (id: string) =>
+      dispatchAndDrainNaming(
+        {
+          context: topicContext("Review the invoice", "New Thread", "default", { MessageSid: id }),
+          bot,
+          streamMode: "off",
+        },
+        { requireEnqueued: true },
+      );
+    await send("1");
+    expect(generateTopicLabel).toHaveBeenCalledOnce();
+    expect(edit).not.toHaveBeenCalled();
+    expect((await getTopicLabelMetadata(123, 777, scope))?.labelState).toBeUndefined();
+    await send("2");
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Invoice review" });
+    expect(await getTopicName(123, 777, scope)).toBe("Invoice review");
+  });
   it("keeps the explicit New Chat name through reassessment and the next task", async () => {
     const base = createContext();
     const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");

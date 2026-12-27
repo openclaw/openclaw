@@ -35,14 +35,13 @@ type TopicLabelSchedulerParams = Pick<
   isRoomEvent: boolean;
   isDispatchSuperseded: () => boolean;
   topicNameScope?: string;
-  topicSessionBeforeDispatch?: string;
-  topicRevisionBeforeDispatch?: string;
   topicEstablishedBeforeDispatch: boolean;
 };
 
 type ApprovedTopicInput = {
   sessionKey: string;
   sessionId: string;
+  lifecycleRevision: string | undefined;
   text: string;
   sourceTextUnchanged?: boolean;
 };
@@ -59,8 +58,6 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     isRoomEvent,
     isDispatchSuperseded,
     topicNameScope,
-    topicSessionBeforeDispatch,
-    topicRevisionBeforeDispatch,
     topicEstablishedBeforeDispatch,
   } = params;
   const scheduleDmTopicLabel = async (input: ApprovedTopicInput) => {
@@ -68,7 +65,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     if (!isDmTopic || !sessionKey || !topicNameScope || isRoomEvent) {
       return;
     }
-    if (input.sessionKey !== sessionKey) {
+    if (input.sessionKey !== sessionKey || isDispatchSuperseded()) {
       return;
     }
     const { CommandSource } = dispatchContext.ctxPayload;
@@ -101,9 +98,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     if (
       !snapshot.entry?.sessionId ||
       snapshot.entry.sessionId !== input.sessionId ||
-      (topicSessionBeforeDispatch &&
-        (snapshot.entry.sessionId !== topicSessionBeforeDispatch ||
-          snapshot.entry.lifecycleRevision !== topicRevisionBeforeDispatch))
+      snapshot.entry.lifecycleRevision !== input.lifecycleRevision
     ) {
       return;
     }
@@ -243,7 +238,8 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         agentId: dispatchContext.route.agentId,
         agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
       });
-      if (!label) {
+      // A model echoing the native placeholder has not supplied a title. Keep the opening eligible for retry.
+      if (!label || (plan.kind === "initial" && label === "New Thread" && isPlaceholder(label))) {
         return;
       }
       // A single coalesced opening can already contain six follow-up messages.

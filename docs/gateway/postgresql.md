@@ -565,7 +565,9 @@ PostgreSQL needs more round trips than SQLite, so keep the server close to the G
 
 ### Observe database work
 
-You can subscribe to Node.js `diagnostics_channel` events: `openclaw.database.statement`, `openclaw.database.slow_statement` and `openclaw.database.request`. Subscribe in each process or worker you want to measure.
+In `pg_stat_database`, successful OpenClaw runtime snapshots count toward `xact_commit`. Failed reads, isolated plugin callbacks, standalone reader statements and offline port snapshots still count toward `xact_rollback`.
+
+Subscribe to `openclaw.database.statement`, `openclaw.database.slow_statement` and `openclaw.database.request` in each Node.js process or worker you measure.
 
 ```js
 import { channel } from "node:diagnostics_channel";
@@ -575,11 +577,11 @@ channel("openclaw.database.statement").subscribe((event) => {
 });
 ```
 
-Statement and request events include `engine`, `threadId`, `outcome` (`"ok"` or `"error"`) and `durationMs`. Statement events add `sql` without its values.
+Events report `engine`, `threadId`, `outcome` (`"ok"` or `"error"`) and `durationMs`. Statements add `sql` without values.
 
 In `pg_stat_activity` and logs with `%a`, store sessions use `<schemaPrefix>:<family>:<pid>`, for example `openclaw:state:1` or `installation_a:agent:1`. Older ported stores can show `openclaw:other:1`. Inherited and pooler-assigned names are preserved.
 
-Set a short, non-secret ASCII label in each DSN to override the prefix. With `application_name=west`, expect `west:state:1`. Update monitoring filters from `application_name = 'west'` to `application_name LIKE 'west:%'`. Only the label is shortened to fit 63 bytes.
+Override the prefix with a short, non-secret ASCII DSN label. For `application_name=west`, expect `west:state:1`. Monitor with `application_name LIKE 'west:%'` instead of `application_name = 'west'`. Only the label shrinks to fit 63 bytes.
 
 ## Roll back to SQLite
 

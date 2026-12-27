@@ -80,7 +80,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
     queuedThreadStarter:
-      prepared.readQueuedThreadStarter && queuedBody
+      prepared.readQueuedThreadStarter && queuedBody !== undefined
         ? {
             body: queuedBody,
             history: !ThreadStarterBody,

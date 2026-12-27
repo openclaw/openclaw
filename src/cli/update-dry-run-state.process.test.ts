@@ -31,7 +31,7 @@ const tempDirs = useStateDatabaseTempDirs();
 const blockedStep = { outcome: "deferred", refusal: { code: "blocked-by-prior-refusal" } };
 const clearedChildEnv = Object.fromEntries(
   (
-    "ALL_PROXY HTTP_PROXY HTTPS_PROXY NODE_ENV NODE_OPTIONS " +
+    "ALL_PROXY FORCE_COLOR HTTP_PROXY HTTPS_PROXY NODE_ENV NODE_OPTIONS " +
     "OPENCLAW_DEBUG_PROXY_ENABLED OPENCLAW_DEBUG_PROXY_REQUIRE OPENCLAW_SUPERVISOR_MODE " +
     "VITEST VITEST_POOL_ID VITEST_WORKER_ID all_proxy http_proxy https_proxy"
   )
@@ -409,7 +409,7 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
   ])(
     "keeps malformed previews artifact-free (DB=$initialized, JSON=$json, channel=$channel)",
     async ({ initialized, json, channel }) => {
-      const { root, stateDir } = await createStateFixture(
+      const { root, configPath, stateDir } = await createStateFixture(
         "openclaw-update-malformed-",
         "{ definitely-not-json\n",
       );
@@ -445,19 +445,22 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         preload,
       );
       expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toContain("Would refuse update:");
+      let refusal = result.stdout;
       if (json) {
         const preview = JSON.parse(result.stdout);
         expect(preview).toMatchObject({
           dryRun: true,
           runId: expect.any(String),
           actions: expect.arrayContaining([expect.any(String)]),
-          notes: expect.arrayContaining([expect.stringContaining("Would refuse update:")]),
+          failures: expect.arrayContaining([expect.objectContaining({ reason: "invalid-config" })]),
         });
         expect(preview.run).toBeUndefined();
+        refusal = preview.notes.find((note: string) => note.startsWith("Would refuse update:"));
       } else {
         expect(result.stdout).toContain("Update dry-run");
       }
+      expect(refusal).toContain(`Would refuse update: configuration is invalid at ${configPath}.`);
+      expect(refusal).toContain(`Fix the syntax error in ${configPath},`);
       expect(result.stderr).not.toContain("DATABASE_INSPECTION");
       for (const artifact of ["update-reports", "logs/support"]) {
         expect(await fs.stat(path.join(stateDir, artifact)).catch(() => undefined)).toBeUndefined();

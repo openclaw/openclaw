@@ -63,6 +63,7 @@ export type UserTurnTranscriptAdmissionReceipt = TranscriptTurnAdmission;
 export type UserTurnOriginalInputCommit = Readonly<{
   message: PersistedUserTurnMessage;
   anchor: TranscriptEntryAnchor;
+  sessionOccurrence?: Pick<SessionEntry, "lifecycleRevision">;
 }>;
 
 export type UserTurnTranscriptAnnotation = Readonly<{

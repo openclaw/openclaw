@@ -220,10 +220,13 @@ export type GetReplyOptions = {
   onApprovedChannelInput?: (input: {
     sessionKey: string;
     sessionId: string;
+    lifecycleRevision: string | undefined;
     text: string;
     /** The committed text equals the exact input presented for approval. */
     sourceTextUnchanged?: boolean;
   }) => void;
+  /** Project only approved media categories, without filenames, paths or captions. */
+  formatApprovedChannelMedia?: (media: readonly Pick<MediaFact, "kind">[]) => string;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.

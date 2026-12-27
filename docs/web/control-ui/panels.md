@@ -80,6 +80,8 @@ Your other draft stays in the original chat.
 
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones and iPads it opens as a full-width sheet.
+- In split view, the dock hides while a pane shows the same conversation. It returns
+  when that pane closes or shows something else.
 - When a panel leaves too little room for the page, the sidebar collapses. It
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
@@ -89,7 +91,12 @@ Your other draft stays in the original chat.
 
 **Add context from another chat.** With the dock open, highlight text in the chat and
 choose **Add to Home agent**. You can add a comment. Home sends the quote with your
-next message. The dock never attaches the current page by itself.
+next message.
+
+**Current page.** Messages you send from the dock tell the agent which page or session
+is open beside it, including the session's title, workspace, and open file. The
+conversation doesn't show this. Commands that start with `/` or `!` don't include the
+current page. Beside an incognito chat, the agent isn't told which chat it is.
 
 ## Plugin conversation docks
 
@@ -99,6 +106,7 @@ Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**
 if it has no title. Select it to inspect the context captured when you sent the message.
+In your agent's main conversation, these labels don't appear.
 
 ## Operator terminal
 

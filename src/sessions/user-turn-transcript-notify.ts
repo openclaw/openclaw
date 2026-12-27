@@ -67,11 +67,20 @@ function projectCollectedInput(
   const media = (readPersistedMediaFacts(source) ?? []).filter((fact) =>
     approvedKeys.has(fact.url ?? fact.path ?? ""),
   );
-  const metadata = source["__openclaw"];
+  const metadata: PersistedUserTurnMessage["__openclaw"] = source["__openclaw"] && {
+    ...source["__openclaw"],
+    media,
+  };
+  if (metadata && !unchanged) {
+    // A rewrite approved the aggregate, not the source's original text or mentions.
+    delete metadata.workContext;
+    delete metadata.appContext;
+    delete metadata.humanMentions;
+  }
   return {
     ...source,
     content: unchanged ? source.content : approved.content,
-    ...(metadata ? { __openclaw: { ...metadata, media } } : {}),
+    ...(metadata ? { __openclaw: metadata } : {}),
   };
 }
 
@@ -104,8 +113,8 @@ export function createCollectedInputCommitNotifier(
       return false;
     }
     notify({
+      ...commit,
       message: projectCollectedInput(source, commit.message, unchanged),
-      anchor: commit.anchor,
       collection: { sourceIndex, sourceCount, sourceContentsUnchanged: unchanged },
     });
     return true;

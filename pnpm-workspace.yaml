@@ -58,7 +58,7 @@ overrides:
   "@aws-sdk/credential-provider-node": 3.972.92
   "@aws-sdk/xml-builder": 3.972.42
   "@hono/node-server": 2.1.11
-  axios: 1.21.1
+  axios: 1.22.0
   fast-uri: 4.2.4
   follow-redirects: 1.16.3
   defu: 6.1.7
@@ -69,6 +69,9 @@ overrides:
   brace-expansion: 5.0.12
   # GHSA-68fv-2mgg-jv7q: source-map-js <1.2.2 event-loop DoS (via css-tree).
   source-map-js: 1.2.4
+  # GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr: domutils <4.1.0 CPU/memory DoS. linkedom,
+  # html-to-text and mailparser still require htmlparser2 10, which pins domutils 3.
+  "htmlparser2@10.1.0>domutils": 4.1.2
   file-type: 22.3.0
   form-data: 4.0.6
   ip-address: 10.7.6

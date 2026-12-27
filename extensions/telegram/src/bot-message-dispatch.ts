@@ -1,5 +1,8 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  formatMediaPlaceholderText,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
@@ -305,8 +308,6 @@ export const dispatchTelegramMessage = async (
   };
 
   let topicNameScope: string | undefined;
-  let topicSessionBeforeDispatch: string | undefined;
-  let topicRevisionBeforeDispatch: string | undefined;
   let topicEstablishedBeforeDispatch = false;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
@@ -322,8 +323,6 @@ export const dispatchTelegramMessage = async (
           dispatchContext.route.agentId,
           sessionKey,
         );
-        topicSessionBeforeDispatch = beforeDispatch.entry?.sessionId;
-        topicRevisionBeforeDispatch = beforeDispatch.entry?.lifecycleRevision;
         topicEstablishedBeforeDispatch = beforeDispatch.entry?.systemSent === true;
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
@@ -356,12 +355,14 @@ export const dispatchTelegramMessage = async (
     isRoomEvent,
     isDispatchSuperseded,
     topicNameScope,
-    topicSessionBeforeDispatch,
-    topicRevisionBeforeDispatch,
     topicEstablishedBeforeDispatch,
   });
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn, scheduleApprovedTopicLabel);
+    turnDispatched = await runTelegramDispatchTurn(
+      turn,
+      scheduleApprovedTopicLabel,
+      isDmTopic ? formatMediaPlaceholderText : undefined,
+    );
   } catch (err) {
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,

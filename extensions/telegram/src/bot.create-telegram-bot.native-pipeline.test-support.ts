@@ -178,6 +178,7 @@ export async function installCommittedTopicReply({
         const approved = {
           sessionKey,
           sessionId,
+          lifecycleRevision: sessionEntry.lifecycleRevision,
           text: message.content.trim(),
           sourceTextUnchanged: message.content === sourceText,
         };

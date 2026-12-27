@@ -1182,10 +1182,23 @@ extension ChatMessageBubble {
         let parts = ChatAssistantMediaContent.ordered(
             in: self.message, text: text, includeThinking: self.displayOptions.contains(.reasoning))
         let gallery = ChatImageViewerItem.gallery(in: self.message.content)
+        var counts: [AssistantTextSegment.Kind: Int] = [:]
+        let offsets = parts.indices.map { index in
+            defer {
+                if index < parts.count - 1, case let .text(prose) = parts[index] {
+                    counts.merge(
+                        AssistantTextSegment.codeCounts(
+                            in: prose, includesThinking: self.displayOptions.contains(.reasoning)),
+                        uniquingKeysWith: +)
+                }
+            }
+            return counts
+        }
         return ForEach(parts.indices, id: \.self) { index in
             switch parts[index] {
             case let .text(prose):
                 self.assistantText(prose, color: color)
+                    .environment(\.openClawChatFragmentCodeOffsets, offsets[index])
             case let .plugin(id, name):
                 self.pluginTile?(id, name)
             case let .attachments(range):
@@ -2078,6 +2091,15 @@ private struct ChatReasoningDisclosure<Content: View>: View {
 }
 #endif
 
+extension AssistantTextSegment {
+    static func codeCounts(in text: String, includesThinking: Bool) -> [Kind: Int] {
+        guard ChatMarkdownBlock.mayHoldCode(text) else { return [:] }
+        return AssistantTextParser.segments(from: text, includeThinking: includesThinking).reduce(into: [:]) {
+            $0[$1.kind, default: 0] += ChatMarkdownBlock.codeCount(in: $1.text)
+        }
+    }
+}
+
 extension AssistantTextSegment.Kind {
     @MainActor @ViewBuilder
     fileprivate func render(
@@ -2102,11 +2124,15 @@ private struct ChatAssistantTextBody: View {
     let markdownVariant: ChatMarkdownVariant
     let includesThinking: Bool
     let textColor: Color
+    #if os(iOS)
+    @Environment(\.openClawChatFragmentCodeOffsets) private var offsets
+    #endif
 
     var body: some View {
         let segments = AssistantTextParser.segments(from: self.text, includeThinking: self.includesThinking)
         return VStack(alignment: .leading, spacing: 10) {
-            ForEach(segments) { segment in
+            ForEach(Array(segments.enumerated()), id: \.element.id) { entry in
+                let segment = entry.element
                 segment.kind.render(defaultColor: self.textColor) { color in
                     ChatMarkdownRenderer(
                         text: segment.text,
@@ -2117,6 +2143,14 @@ private struct ChatAssistantTextBody: View {
                         isComplete: true)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .environment(\.openClawChatCodeIsReasoning, segment.kind == .thinking)
+                    .environment(
+                        \.openClawChatCodeOffset,
+                        self.offsets[segment.kind, default: 0] + segments[..<entry.offset]
+                            .filter { $0.kind == segment.kind }
+                            .reduce(0) { $0 + ChatMarkdownBlock.codeCount(in: $1.text) })
+                #endif
             }
         }
     }
@@ -2205,6 +2239,14 @@ struct ChatStreamingAssistantTextBody: View {
                         reveal: reveal)
                         .chatMarkdownFileLinks()
                 }
+                #if os(iOS)
+                .transformEnvironment(\.openClawChatCodeIsReasoning) {
+                        if !self.isListItem { $0 = segment.kind == .thinking }
+                    }
+                    .chatCodeOffset(self.snapshot.segments[..<entry.offset]
+                        .filter { $0.kind == segment.kind }
+                        .reduce(0) { $0 + $1.markdown.blocks.reduce(0) { $0 + $1.codeCount } })
+                #endif
             }
         }
     }

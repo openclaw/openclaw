@@ -3,6 +3,7 @@ import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { generateUUID } from "../../../lib/uuid.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
 import {
@@ -32,6 +33,7 @@ import {
 } from "./webrtc-support.ts";
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
+const NO_ACTIVE_RESPONSE_CANCEL_ERROR = "Cancellation failed: no active response found";
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const utf8Encoder = new TextEncoder();
 
@@ -43,6 +45,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
   private closed = false;
   private responseState: "idle" | "requested" | "active" = "idle";
+  private outputAudioPlaying = false;
+  private stopCancelEventId: string | null = null;
   private responseCreatePending = false;
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -253,6 +257,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
+  stopAnswer(): void {
+    if (this.responseState === "active") {
+      this.stopCancelEventId = `openclaw-stop-cancel-${generateUUID()}`;
+      this.send({ type: "response.cancel", event_id: this.stopCancelEventId });
+    }
+    if (this.outputAudioPlaying) {
+      this.send({ type: "output_audio_buffer.clear" });
+    }
+  }
+
   private send(event: unknown): void {
     if (this.channel?.readyState === "open") {
       this.channel.send(JSON.stringify(event));
@@ -376,6 +390,13 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       case "input_audio_buffer.speech_stopped":
         this.ctx.callbacks.onStatus?.("thinking", "Processing speech");
         return;
+      case "output_audio_buffer.started":
+        this.outputAudioPlaying = true;
+        return;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        this.outputAudioPlaying = false;
+        return;
       case "response.created":
         this.responseState = "active";
         this.responseOutcomes.start(event.response?.id);
@@ -417,6 +438,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       case "error":
       case "conversation.item.input_audio_transcription.failed":
+        if (
+          event.type === "error" &&
+          this.stopCancelEventId !== null &&
+          isRecord(event.error) &&
+          event.error.event_id === this.stopCancelEventId &&
+          event.error.message === NO_ACTIVE_RESPONSE_CANCEL_ERROR
+        ) {
+          this.stopCancelEventId = null;
+          return;
+        }
         if (event.type === "error" && this.responseState === "requested") {
           this.responseState = "idle";
         }

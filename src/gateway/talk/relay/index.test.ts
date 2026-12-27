@@ -3289,6 +3289,37 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    { label: "its chat cuts off the answer the voice is speaking", interrupts: true },
+    { label: "another chat lets the voice finish", chat: "agent:main:other", interrupts: false },
+    {
+      label: "its chat cuts off a finished answer the browser is still playing",
+      generated: true,
+      interrupts: true,
+    },
+    {
+      label: "its chat leaves a finished answer alone once the browser has played it",
+      generated: true,
+      played: true,
+      interrupts: false,
+    },
+  ])("Stop in $label", async ({ chat = "agent:main:main", generated, played, interrupts }) => {
+    const { captured, bridge, session } = await createRunRelay({}, { register: false });
+    providerEvent(captured.request, "response.created", { responseId: "answer-1" });
+    captured.request?.onAudio(Buffer.from("the first of many sentences"));
+    captured.request?.onMark?.("answer-1-mark");
+    if (generated) {
+      captured.request?.onResponseDone?.({ status: "completed", responseId: "answer-1" });
+    }
+    if (played) {
+      acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName: "answer-1-mark" });
+    }
+    stopChat(chat);
+    expect(bridge.handleBargeIn.mock.calls).toEqual(
+      interrupts ? [[{ audioPlaybackActive: true, force: true }]] : [],
+    );
+  });
+
   it("after Stop in its chat, settles a lookup as cancelled when the provider cannot stay silent", async () => {
     const submitToolResult = vi.fn();
     const { captured, ...fixture } = await createRunRelay({
