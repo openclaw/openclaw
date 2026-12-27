@@ -219,7 +219,6 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     }
     await updatePayloadUsage(async (payloads, usage, totals) => {
       if (totals === OUTBOX_BACKFILL_PENDING) {
-        // No charges exist yet. The first writer will account for the surviving rows.
         for (const { key, recoveryScope } of owned) {
           const row: unknown = await requestResult(payloads.get(key));
           if (
