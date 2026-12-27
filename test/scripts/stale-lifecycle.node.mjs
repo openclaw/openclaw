@@ -890,6 +890,31 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
   });
 
+  it("bounds a confirmed ready review by the uninterrupted label interval", async () => {
+    const published = "2026-10-01T10:00:00.000Z";
+    const labeled = "2026-10-01T10:01:00.000Z";
+    const confirmed = "2026-10-05T10:00:00.000Z";
+    const h = harness(handOff(snapshot(), READY, published));
+    h.state.timeline[0].created_at = labeled;
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = confirmed;
+    marker.body = reviewHistory(published, "passed.") + marker.body.replace(published, confirmed);
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    const due = Date.parse(labeled) + 7 * DAY;
+    assert.deepEqual(await scan(due - 1), []);
+    assert.partialDeepStrictEqual((await scan(due))[0], {
+      since: labeled,
+      task: "review",
+      priority: "remind",
+    });
+    h.state.timeline.unshift(statusEvent(READY, "2026-10-01T10:00:30Z", "unlabeled"));
+    assert.deepEqual(await scan(due), []);
+    h.state.timeline.shift();
+    h.state.timeline[0].actor = human;
+    assert.deepEqual(await scan(due), []);
+  });
+
   it("dates an unchanged status from the first review of the new head across refreshes", async () => {
     const seed = handOff(snapshot(), READY);
     seed.workflowRuns[0].created_at = "2026-09-05T00:00:00Z";
@@ -978,6 +1003,27 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
     h.state.pr.labels = ["stale"];
     h.state.timeline.push(statusEvent(DECISION, new Date(NOW).toISOString(), "unlabeled"));
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    const review = h.state.comments.at(-1);
+    const first = "2026-10-15T00:00:00Z";
+    const current = h.state.pr.head.sha;
+    const oldReview = reviewHistory(review.created_at);
+    review.updated_at = first;
+    review.body = oldReview + authorVerdict(first, "").replaceAll(HEAD, current);
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    const cleanup = h.state.timeline.pop();
+    h.state.pr.labels.push(DECISION);
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    h.state.pr.labels.pop();
+    h.state.timeline.push(cleanup);
+    review.updated_at = "2026-10-17T00:00:00Z";
+    review.body =
+      oldReview
+        .replace("total=1", "total=2")
+        .replace(
+          "</details>",
+          `- reviewed ${first} sha ${current} :: needs changes before merge. :: none\n</details>`,
+        ) + authorVerdict(review.updated_at, "").replaceAll(HEAD, current);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).action, "warn");
     h.state.comments.push(comment(100, noticeBody(h.state.pr), new Date(deadline).toISOString()));

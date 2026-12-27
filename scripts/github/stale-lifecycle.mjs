@@ -250,6 +250,7 @@ function reviewMarker(snapshot) {
   }
   return {
     ...assignment,
+    ...reviewHistory(latest.body, version.head, time(version.reviewed)),
     originalAt: warningWasEdited(snapshot, latest) ? 0 : time(latest.created_at),
     state: state[1],
     head: state[3],
@@ -341,16 +342,19 @@ function issueHandoff(snapshot) {
   return owner.task || owner.protection ? owner : { released };
 }
 
-function previousReviews(marker) {
-  const history = marker.body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
+function reviewHistory(body, head, reviewedAt) {
+  let before = reviewedAt;
+  const history = body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
   const entries = history?.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1) ?? [];
   const reviews = [];
-  let before = marker.at;
   for (const line of entries.toReversed()) {
     const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
     const at = time(entry?.[1]);
-    if (!entry || !at || at >= before || entry[2] !== marker.head) {
+    if (!entry || !at || at >= before) {
       break;
+    }
+    if (entry[2] !== head) {
+      return { reviews, previousHeadAt: at };
     }
     reviews.push({
       at,
@@ -360,7 +364,7 @@ function previousReviews(marker) {
     });
     before = at;
   }
-  return reviews;
+  return { reviews };
 }
 
 function assignedBySweeper(snapshot, status, at) {
@@ -375,7 +379,7 @@ function assignedBySweeper(snapshot, status, at) {
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
-  const reviews = previousReviews(marker);
+  const { reviews } = marker;
   const outgoing = marker.at > end && typedOutgoing(snapshot, marker, status, since, end);
   if (outgoing) {
     first = marker.prior;
@@ -395,7 +399,10 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
           break;
         }
         if (review.at <= since) {
-          return since;
+          if (reviewInInterval(snapshot, status, review.at, since)) {
+            return since;
+          }
+          break;
         }
       }
     }
@@ -405,7 +412,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     if (review.at > end) {
       continue;
     }
-    if (!review.ready || review.at < since) {
+    if (!review.ready || !reviewInInterval(snapshot, status, review.at, since)) {
       break;
     }
     first = review.at;
@@ -414,15 +421,17 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
 }
 
 function typedOutgoing(snapshot, marker, status, applied, removed = Infinity) {
-  if (
-    marker.handback !== status ||
-    marker.prior < time(snapshot.pr.created_at) ||
-    marker.prior > removed ||
-    marker.at < applied
-  ) {
-    return false;
-  }
-  if (marker.prior >= applied) {
+  return (
+    marker.handback === status &&
+    marker.prior >= time(snapshot.pr.created_at) &&
+    marker.prior <= removed &&
+    marker.at >= applied &&
+    reviewInInterval(snapshot, status, marker.prior, applied)
+  );
+}
+
+function reviewInInterval(snapshot, status, reviewed, applied) {
+  if (reviewed >= applied) {
     return true;
   }
   return (
@@ -431,7 +440,7 @@ function typedOutgoing(snapshot, marker, status, applied, removed = Infinity) {
       (entry) =>
         entry.event === "unlabeled" &&
         entry.label?.name?.toLowerCase() === status &&
-        time(entry.created_at) >= marker.prior &&
+        time(entry.created_at) >= reviewed &&
         time(entry.created_at) <= applied,
     )
   );
@@ -439,7 +448,7 @@ function typedOutgoing(snapshot, marker, status, applied, removed = Infinity) {
 
 function contributorReturn(snapshot, marker, applied, removed = Infinity) {
   const confirming = marker.state === "needs-changes" && marker.at > applied;
-  const history = confirming ? previousReviews(marker) : [];
+  const history = confirming ? marker.reviews : [];
   const latestWait = confirming
     ? marker.prior || history.find((review) => !review.returned)?.at
     : marker.at;
@@ -466,11 +475,27 @@ function matchesHandoff(marker, status) {
     : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
 }
 
-function newHeadRelease(marker, status, applied, witnesses) {
+function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   const headAt = witnesses[0]?.at;
-  return matchesHandoff(marker, status) && headAt > Math.max(applied, marker.at)
+  if (marker.head !== snapshot.pr.head.sha) {
+    return matchesHandoff(marker, status) && headAt > Math.max(applied, marker.at)
+      ? { released: headAt }
+      : UNKNOWN_HANDOFF;
+  }
+  if (
+    marker.state !== "needs-changes" ||
+    marker.handback ||
+    !marker.previousHeadAt ||
+    !marker.reviews.every((review) => review.returned)
+  ) {
+    return null;
+  }
+  const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
+  return headAt > Math.max(applied, marker.previousHeadAt) &&
+    headAt <= firstReview &&
+    witnesses[0].source !== "warning-head"
     ? { released: headAt }
-    : UNKNOWN_HANDOFF;
+    : null;
 }
 
 function clearedPrHandoff(snapshot, removed, witnesses) {
@@ -489,8 +514,9 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
   if (!applied || applied >= removed || !marker) {
     return UNKNOWN_HANDOFF;
   }
-  if (marker.head !== snapshot.pr.head.sha) {
-    return newHeadRelease(marker, status, applied, witnesses);
+  const push = newHeadRelease(snapshot, marker, status, applied, witnesses);
+  if (push) {
+    return push;
   }
   if (
     marker.ownership === "unassigned" &&
@@ -502,7 +528,7 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
     return {};
   }
   const verified = matchesHandoff(marker, status) && marker.at <= removed;
-  const history = previousReviews(marker);
+  const history = marker.reviews;
   const published = history.find((review) => review.at <= applied);
   const confirmedReturn =
     typedOutgoing(snapshot, marker, status, applied, removed) ||
@@ -550,8 +576,9 @@ function labelHandoff(snapshot, witnesses) {
     return unknown;
   }
   const handoffAt = Math.max(since, marker.at);
-  if (marker.head !== pr.head.sha) {
-    return newHeadRelease(marker, status, since, witnesses);
+  const push = newHeadRelease(snapshot, marker, status, since, witnesses);
+  if (push) {
+    return push;
   }
   if (
     marker.state === "needs-changes" &&
