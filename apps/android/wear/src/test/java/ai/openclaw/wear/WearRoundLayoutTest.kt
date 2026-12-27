@@ -1,5 +1,6 @@
 package ai.openclaw.wear
 
+import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.app.Application
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -32,6 +34,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.material3.AppScaffold
@@ -62,7 +65,7 @@ class WearRoundLayoutTest {
   private var snapshot by mutableStateOf<WearConversationSnapshot?>(null)
   private var loading by mutableStateOf(true)
   private var refreshes = 0
-  private var backgroundTalk = false
+  private var backgroundTalk by mutableStateOf(false)
   private var backgroundTalkBlocked = false
   private var notificationSettingsOpened = 0
   private var reduceMotion = false
@@ -178,6 +181,32 @@ class WearRoundLayoutTest {
     compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Background Live"))
     compose.onNodeWithText("Needs notifications", useUnmergedTree = true).assertDoesNotExist()
     compose.onNodeWithText("Open notification settings").assertDoesNotExist()
+  }
+
+  @Test fun backgroundLiveCanOnlyBeTurnedOffDuringACall() {
+    snapshot = WearScreenshotFixture.snapshot.copy(realtimeTalk = WearRealtimeTalkSnapshot(active = true))
+    loading = false
+    backgroundTalk = true
+    show(WearHomePage.Controls, actionBusy = true)
+    val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+    val setting = hasText("Background Live")
+    list.performScrollToNode(setting)
+    val button = compose.onNode(setting and hasText("On")).assertIsDisplayed()
+    val offset =
+      button
+        .fetchSemanticsNode()
+        .boundsInRoot.center.y -
+        compose
+          .onRoot()
+          .fetchSemanticsNode()
+          .boundsInRoot.center.y
+    list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, offset) }
+    button.performTouchInput { click() }
+    capture("controls-live-withdrawal")
+    assertEquals("Tapping Background Live must turn it off", false, backgroundTalk)
+    val off = compose.onNode(setting and hasText("Off")).assertIsDisplayed().assertIsNotEnabled()
+    off.performTouchInput { click() }
+    assertEquals("A second tap must not enable background capture", false, backgroundTalk)
   }
 
   @Test fun removingSelectedPulseReturnsToChat() {
@@ -364,6 +393,7 @@ class WearRoundLayoutTest {
   private fun show(
     page: WearHomePage,
     savedState: Bundle? = null,
+    actionBusy: Boolean = false,
   ) {
     if (savedState == null) {
       previousAnimationScale = Settings.Global.getFloat(RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
@@ -388,13 +418,14 @@ class WearRoundLayoutTest {
               realtimeMouthLevel = 0f,
               realtimePlaybackFailure = null,
               realtimeThinkingOverride = false,
-              actionBusy = false,
+              actionBusy = actionBusy,
               inputEnabled = true,
               canAbort = false,
               themeMode = themeMode,
               autoSpeak = false,
               backgroundTalk = backgroundTalk,
               backgroundTalkBlocked = backgroundTalkBlocked,
+              onBackgroundTalkChange = { backgroundTalk = it },
               notificationsGranted = true,
               initialPage = page,
               voiceSwipeHintEnabled = false,

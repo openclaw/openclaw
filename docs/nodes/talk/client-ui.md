@@ -53,8 +53,11 @@ background audio; an unfinished startup stops if backgrounded. See [Watch setup 
 ## Wear OS
 
 To keep talking when the watch screen turns off, open **Controls** and turn on
-**Background Live** before starting a call. It’s off by default. The watch remembers
-your choice for future calls. Turning it on doesn’t start the microphone.
+**Background Live** before starting a call. It’s off by default. Your choice applies
+to future calls until you turn it off. Turning it on doesn’t start the microphone.
+
+You can turn **Background Live** off during a call. The call continues in the
+foreground and ends when you leave the app. To turn it back on, end the call first.
 
 To end the call from the watch face, tap OpenClaw’s ongoing activity to return
 to the app. Tap **Live** again, or tap the active microphone in **Thread**.

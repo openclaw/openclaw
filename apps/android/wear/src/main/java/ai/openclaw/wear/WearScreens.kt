@@ -394,6 +394,7 @@ internal fun OpenClawWearScreens(
               autoSpeak = autoSpeak,
               backgroundTalk = backgroundTalk,
               backgroundTalkBlocked = backgroundTalkBlocked,
+              realtimeActive = realtimeActive,
               notificationsGranted = notificationsGranted,
               actionBusy = actionBusy,
               refreshEnabled = refreshEnabled,
@@ -1178,6 +1179,7 @@ private fun ControlsPage(
   autoSpeak: Boolean,
   backgroundTalk: Boolean,
   backgroundTalkBlocked: Boolean,
+  realtimeActive: Boolean,
   notificationsGranted: Boolean,
   actionBusy: Boolean,
   refreshEnabled: Boolean,
@@ -1260,7 +1262,7 @@ private fun ControlsPage(
             },
           ),
         selected = backgroundTalk && !backgroundTalkBlocked,
-        enabled = !actionBusy,
+        enabled = if (realtimeActive) backgroundTalk else !actionBusy,
         onClick = { onBackgroundTalkChange(!backgroundTalk) },
       )
     }
