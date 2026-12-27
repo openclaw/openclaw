@@ -102,11 +102,13 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 
 If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
 
-| Key                                               | Type             | Default   | Effect                                                                   |
-| ------------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------ |
-| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds for session title generation, shared across model attempts. |
-| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                      |
-| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                  |
+| Key                                               | Type             | Default   | Effect                                                                          |
+| ------------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------------- |
+| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds per title attempt when unset; one shared deadline when configured. |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                             |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                         |
+
+Without a title timeout override, a title request that fails while the opening reply is running can retry after that reply finishes. Setting `timeouts.session-title` gives setup, model attempts and that retry wait one shared deadline.
 
 By default, worktree creation waits up to 30 seconds for a title, and opening a discussion waits up to 10 seconds. When you set `timeouts.session-title`, both wait for that budget plus 5 seconds, up to the platform timer limit. If the wait ends first, the session can still receive its title later.
 
