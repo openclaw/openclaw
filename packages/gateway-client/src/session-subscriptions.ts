@@ -178,10 +178,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         !opening &&
         (entry.approvalRequest?.ready === entry.ready ||
           entry.plainFallback ||
-          (owner &&
-            (owner.initialHistory || owner.opening?.timeoutMs || entry.admission === "pending")) ||
+          owner ||
           (signal && entry.earlyApproval?.signal === signal) ||
-          pending.some((listener) => !listener.opening && listener.deadline !== undefined))
+          pending.some((listener) => listener.deadline !== undefined))
       ) {
         waiter.deadline = joinDeadline;
       }
