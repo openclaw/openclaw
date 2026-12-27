@@ -448,7 +448,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           });
           await fs.mkdir(shared.sandboxWorkspaceDir, { recursive: true });
           const stat = fs.stat.bind(fs);
-          using _owner = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+          const owner = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
             const result = await stat(...args);
             if (args[0] === shared.workspaceRoot && result && typeof result.uid === "number") {
               Reflect.set(result, "uid", result.uid + 1);
@@ -462,6 +462,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
               /would change the container user/u,
             );
           } finally {
+            owner.mockRestore();
             defaults.sandbox = previous;
           }
         }
