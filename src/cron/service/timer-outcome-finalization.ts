@@ -383,6 +383,9 @@ export async function finalizeCompletedCronRunOutcomes(
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
+          if (outcome.hadPotentialSideEffects) {
+            eventContext = { ...eventContext, hadPotentialSideEffects: true };
+          }
           if (quietTrigger) {
             eventContext = { ...eventContext, quietTrigger: true };
           }
@@ -396,7 +399,7 @@ export async function finalizeCompletedCronRunOutcomes(
           emit(
             state,
             cronRunResultEvent(plan.job, outcome),
-            outcome.executionStarted === false
+            outcome.executionStarted === false && !plan.pendingTransientRetry
               ? { ...eventContext, runNotStarted: true }
               : eventContext,
           );

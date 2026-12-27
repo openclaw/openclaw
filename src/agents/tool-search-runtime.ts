@@ -46,6 +46,7 @@ import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
 } from "./tool-execution-error.js";
+import { isReplaySafeToolCall } from "./tool-mutation.js";
 import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
 import {
@@ -687,11 +688,11 @@ export class ToolSearchRuntime {
     });
     const signal = options?.signal ?? this.ctx.abortSignal;
     const pluginMeta = entry.source === "openclaw" ? getPluginToolMeta(entry.tool) : undefined;
+    const native =
+      entry.source === "openclaw" && !pluginMeta && !getChannelAgentToolMeta(entry.tool as never);
     const replaySafe = pluginMeta
       ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
-      : entry.source === "openclaw" &&
-        !getChannelAgentToolMeta(entry.tool as never) &&
-        isAgentToolReplaySafe(entry.tool);
+      : native && isAgentToolReplaySafe(entry.tool);
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -701,6 +702,9 @@ export class ToolSearchRuntime {
       toolCallId,
       parentToolCallId: options?.parentToolCallId,
       replaySafe,
+      ...(native
+        ? { isPreparedRead: (args: unknown) => isReplaySafeToolCall(entry.tool.name, args) }
+        : {}),
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,

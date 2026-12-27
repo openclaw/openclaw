@@ -1,4 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   currentPluginWorkPendingReplacements,
   currentPluginWorkHoldsPendingReplacement,
@@ -54,6 +55,30 @@ export function assertPreparedModelRuntimeAdmissionCanWait(
     }
     if (held.length) {
       selfHolds.set(error, { held });
+    }
+    throw error;
+  }
+}
+
+const rejectedReplacements = new WeakSet<Promise<unknown>>();
+
+export function noteRejectedOwnerReplacement(pending: Promise<unknown>) {
+  rejectedReplacements.add(pending);
+}
+
+export async function waitForPreparedOwner(
+  pending: Promise<unknown>,
+  signal?: AbortSignal,
+  observe?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>,
+) {
+  try {
+    await racePromiseWithAbortSignal(pending, signal);
+  } catch (error) {
+    if (observe && !signal?.aborted && rejectedReplacements.has(pending)) {
+      await observe(
+        pending.then(() => undefined),
+        signal,
+      );
     }
     throw error;
   }

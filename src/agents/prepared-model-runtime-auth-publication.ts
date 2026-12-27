@@ -2,6 +2,7 @@ import { toStringifiedError } from "@openclaw/normalization-core/error-coercion"
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
+import { noteRejectedOwnerReplacement } from "./prepared-model-runtime-admission.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   capturePreparedModelRuntimeRefreshError,
@@ -240,6 +241,9 @@ export class PreparedModelRuntimeAuthPublicationOwner {
 
   rejectAdopted(gateId: PreparedModelRuntimeReplacementGateId, error: Error): void {
     if (this.#transaction?.adoptedBy === gateId) {
+      for (const gate of this.#transaction.ownerGates.values()) {
+        noteRejectedOwnerReplacement(gate.promise);
+      }
       this.reject(this.#transaction, error);
     }
   }

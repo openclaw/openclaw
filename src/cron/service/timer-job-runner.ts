@@ -6,8 +6,10 @@ import {
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
+  resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -20,6 +22,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
 import type { CronRunReceiptHandle } from "../store/run-receipt.types.js";
 import type { CronAgentExecutionStarted, CronJob, CronRunErrorClassification } from "../types.js";
@@ -37,6 +40,7 @@ import {
   abortErrorMessage,
   cronAbortErrorClassification,
   isSetupTimeoutErrorText,
+  normalizeCronRunErrorText,
 } from "./execution-errors.js";
 import type { CronIdleAdmissionSource, CronServiceState } from "./state.js";
 import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
@@ -239,6 +243,21 @@ async function deliverPrimaryWebhook(
   }
 }
 
+export function cronRunFailureOutcome(error: unknown): CronCoreRunOutcome {
+  return {
+    status: "error",
+    error: normalizeCronRunErrorText(error),
+    ...(isOperatorAuthorityUnavailable(error)
+      ? {
+          executionStarted: false,
+          errorClassification: { kind: "reason" as const, reason: "server_error" as const },
+        }
+      : {}),
+    interruptedByRestart:
+      resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
+  };
+}
+
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
@@ -247,6 +266,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let firedTrigger: CronCoreRunOutcome["triggerEval"];
+  let rejectedPublication: { cause: unknown } | undefined;
   let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
@@ -454,6 +475,20 @@ async function executeJobCoreWithTimeoutUnfinalized(
             }
           : undefined,
       assertRunCurrent,
+      onTriggerEvaluated: (outcome) => {
+        firedTrigger = outcome;
+      },
+      waitForReplacement: async (pending, signal) => {
+        rejectedPublication = undefined;
+        try {
+          await pending;
+        } catch (error) {
+          if (!signal?.aborted && !runAbortController.signal.aborted) {
+            rejectedPublication = { cause: error };
+          }
+          throw error;
+        }
+      },
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
         tryStart: providerRunSlot.tryStart,
@@ -480,7 +515,48 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
-      const result = await corePromise;
+      let rejectedBeforePayload = false;
+      const result = await corePromise.catch((error: unknown) => {
+        if (
+          !firedTrigger &&
+          !hadPotentialSideEffects &&
+          !(rejectedPublication && rejectedPublication.cause === error)
+        ) {
+          throw error;
+        }
+        rejectedBeforePayload = true;
+        return cronRunFailureOutcome(error);
+      });
+      if (hadPotentialSideEffects && result.status !== "ok") {
+        result.hadPotentialSideEffects = true;
+      }
+      if (result.status === "error") {
+        result.triggerEval ??= firedTrigger;
+        if (
+          rejectedPublication &&
+          !runAbortController.signal.aborted &&
+          !result.executionStarted &&
+          (result.error === normalizeCronRunErrorText(rejectedPublication.cause) ||
+            result.error === String(rejectedPublication.cause))
+        ) {
+          const classification = result.errorClassification;
+          const reason = classification?.kind === "reason" ? classification.reason : undefined;
+          const hint = resolveCronExecutionRetryHint({
+            error: result.error,
+            executionStarted: false,
+            classifiedReason: reason === "unknown" ? undefined : reason,
+          });
+          if (!classification || (reason && (reason === "unknown" || hint.retryable))) {
+            rejectedBeforePayload = true;
+            result.executionStarted = false;
+            if (!hint.retryable) {
+              result.errorClassification = { kind: "transient-preflight" };
+            } else if (reason === "unknown") {
+              result.errorClassification = undefined;
+            }
+          }
+        }
+      }
       if (learning) {
         if (hadPotentialSideEffects) {
           result.hadPotentialSideEffects = true;
@@ -488,6 +564,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         settleLearningReport(result, learning);
       }
       progress.completedCoreResult = result;
+      if (rejectedBeforePayload) {
+        return result;
+      }
       return await deliverPrimaryWebhook(
         state,
         job,
@@ -540,6 +619,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
             watchdog,
           );
+      if (!completed && firedTrigger) {
+        result.triggerEval ??= firedTrigger;
+      }
       if (
         !cancelled &&
         !completed &&

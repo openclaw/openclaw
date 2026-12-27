@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -112,3 +113,81 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["command", true],
+  ["command", false],
+  ["evaluation", true],
+  ["evaluation", false],
+  ["replacement", false],
+  ["returned replacement", false],
+] as const)("keeps trigger effect evidence on %s rejection (wrote: %s)", async (stage, wrote) => {
+  const store = await makeStorePath();
+  const start = Date.parse("2026-08-20T12:00:00Z");
+  const clock = createGatewaySchedulerClock(start);
+  const sendCronWebhook = vi.fn(async () => ({ status: "delivered" as const }));
+  const runCommandJob = vi.fn(async () => {
+    throw new GatewayOperatorAccessUnavailableError();
+  });
+  const { cron, state } = createCronServiceWithStateForTest(
+    cronTestDeps({
+      storePath: store.storePath,
+      nowMs: () => start,
+      scheduler: createTestGatewayScheduler(clock.clock),
+      cronConfig: { triggers: { enabled: true } },
+      evaluateCronTrigger: async ({ onPotentialSideEffects }) => {
+        if (wrote) {
+          onPotentialSideEffects?.();
+        }
+        if (stage === "evaluation") {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        return { kind: "evaluated", fire: true };
+      },
+      runCommandJob,
+      runIsolatedAgentJob: async ({ waitForReplacement }) => {
+        const failure = new Error("publication rejected");
+        const wait = waitForReplacement?.(Promise.reject(failure));
+        if (stage === "returned replacement") {
+          await wait?.catch(() => undefined);
+          return {
+            status: "error",
+            executionStarted: false,
+            error: String(failure),
+            errorClassification: { kind: "reason", reason: "unknown" },
+          };
+        }
+        await wait;
+        return { status: "ok" };
+      },
+      sendCronWebhook,
+    }),
+  );
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({
+        schedule: stage.endsWith("replacement")
+          ? { kind: "at", at: new Date(start).toISOString() }
+          : { kind: "every", everyMs: 3_600_000, anchorMs: start },
+        ...(stage.endsWith("replacement")
+          ? { payload: { kind: "agentTurn" as const, message: "check" } }
+          : {
+              trigger: { script: "return {fire:true}" },
+              payload: { kind: "command" as const, argv: ["true"] },
+            }),
+        delivery: { mode: "webhook", to: "https://example.invalid/primary" },
+        failureAlert: false,
+      }),
+    );
+    await onTimer(state);
+    expect(sendCronWebhook).not.toHaveBeenCalled();
+    expect(runCommandJob).toHaveBeenCalledTimes(stage === "command" ? 1 : 0);
+    expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(start + (wrote ? 3_600_000 : 30_000));
+    expect(cron.getJob(job.id)?.state.triggerEvalCount ?? 0).toBe(stage === "command" ? 1 : 0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+    await store.cleanup();
+  }
+});

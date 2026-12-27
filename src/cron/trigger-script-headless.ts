@@ -1,3 +1,5 @@
+import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
+import { isInertAgentToolGate } from "../agents/agent-tool-availability.js";
 import { bindAgentToolSourceExecutionGuard } from "../agents/agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../agents/agent-tools.abort.js";
 import { rewrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
@@ -26,18 +28,44 @@ export function createCronScriptToolExecutor(
   caller: Parameters<typeof withGatewayToolCallerIdentity>[0],
   assertActive: () => void,
   signal: AbortSignal,
+  onPotentialSideEffects?: () => void,
 ): NonNullable<ToolSearchToolContext["executeTool"]> {
   return (call) =>
     withGatewayToolCallerIdentity(caller, async () => {
       assertActive();
+      // SAFETY: Headless registration and preparation retain AnyAgentTool instances.
+      const source = call.tool as AnyAgentTool;
       const tool = wrapToolWithAbortSignal(
-        rewrapToolWithBeforeToolCallHook(
-          // SAFETY: Headless registration and preparation retain AnyAgentTool instances.
-          bindAgentToolSourceExecutionGuard(call.tool as AnyAgentTool, assertActive),
-        ),
+        rewrapToolWithBeforeToolCallHook(bindAgentToolSourceExecutionGuard(source, assertActive)),
         signal,
       );
-      const result = await tool.execute(call.toolCallId, call.input, call.signal, call.onUpdate);
+      const report =
+        call.replaySafe || isInertAgentToolGate(source) ? undefined : onPotentialSideEffects;
+      const prepare = report && getInternalToolExecutionPreparer(tool);
+      const execute = async () => {
+        if (!prepare) {
+          report?.();
+          return await tool.execute(call.toolCallId, call.input, call.signal, call.onUpdate);
+        }
+        const prepared = await prepare({
+          toolCallId: call.toolCallId,
+          args: call.input,
+          signal: call.signal,
+          onUpdate: call.onUpdate,
+        });
+        try {
+          if (prepared.kind === "immediate") {
+            if (prepared.outcome.kind === "error") {
+              throw prepared.outcome.error;
+            }
+            return prepared.outcome.result;
+          }
+          return await prepared.execute(call.isPreparedRead?.(prepared.args) ? undefined : report);
+        } finally {
+          prepared.dispose();
+        }
+      };
+      const result = await execute();
       assertActive();
       return await call.acceptResultBeforeProjection(result);
     });

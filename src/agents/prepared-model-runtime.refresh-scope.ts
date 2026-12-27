@@ -210,6 +210,20 @@ export function resolveSafeRefreshAgentIds(
   return agentIds;
 }
 
+export function noteCatalogRecoveryJoin(
+  recovery: PreparedModelRuntimeOwner["catalogRecovery"],
+  replacement: PreparedModelRuntimeReplacement,
+  scheduled: boolean,
+) {
+  if (!recovery || recovery.replacementGateId !== replacement.gateId) {
+    return false;
+  }
+  if (scheduled) {
+    recovery.scheduledAttempted = true;
+  }
+  return true;
+}
+
 export function createPreparedModelRuntimeRecovery(host: {
   owners: Map<string, PreparedModelRuntimeOwner>;
   canRecover: () => boolean;
@@ -297,10 +311,12 @@ export function createPreparedModelRuntimeRecovery(host: {
     agentId,
     demand = "interactive",
     abortSignal,
+    waitForReplacement,
   }: {
     agentId: string;
     demand?: "interactive" | "scheduled";
     abortSignal?: AbortSignal;
+    waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
   }): Promise<void> {
     if (abortSignal?.aborted) {
       throw createAbortError("Prepared reply dispatch admission aborted", {
@@ -316,44 +332,57 @@ export function createPreparedModelRuntimeRecovery(host: {
       return;
     }
     const assertLifetime = host.captureLifetime();
+    const waitForPublication = (promise: Promise<void>) => {
+      const pending = racePromiseWithAbortSignal(promise, abortSignal);
+      return waitForReplacement ? waitForReplacement(pending, abortSignal) : pending;
+    };
     if (recovery.pending) {
       assertPreparedModelRuntimeAdmissionCanWait();
       if (demand === "scheduled") {
         recovery.scheduledAttempted = true;
       }
-      await racePromiseWithAbortSignal(recovery.pending, abortSignal);
+      await waitForPublication(recovery.pending);
       assertLifetime();
       return;
     }
     const replacement = host.getAdmissionReplacement();
     if (replacement && !replacement.degraded) {
       assertPreparedModelRuntimeAdmissionCanWait();
-      const joinsRecovery = recovery.replacementGateId === replacement.gateId;
-      if (demand === "scheduled" && joinsRecovery) {
-        recovery.scheduledAttempted = true;
-      }
-      await racePromiseWithAbortSignal(replacement.promise, abortSignal);
+      const joinsRecovery = noteCatalogRecoveryJoin(recovery, replacement, demand === "scheduled");
+      await waitForPublication(replacement.promise);
       assertLifetime();
       if (joinsRecovery) {
         return;
       }
-      return await ensureGatewayPreparedModelRuntimeReady({ agentId, demand, abortSignal });
+      return await ensureGatewayPreparedModelRuntimeReady({
+        agentId,
+        demand,
+        abortSignal,
+        waitForReplacement,
+      });
     }
-    if (
-      !owner.needsRefresh ||
-      owner.refreshError !== recovery.error ||
-      (demand === "scheduled" && recovery.scheduledAttempted)
-    ) {
+    if (!owner.needsRefresh || owner.refreshError !== recovery.error) {
+      return;
+    }
+    const spent = demand === "scheduled" && recovery.scheduledAttempted;
+    if (spent && !waitForReplacement) {
       return;
     }
     const now = Date.now();
     const retryAfter = hasPendingGatewayRestart()
       ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS
       : recovery.retryAfter;
-    if (now < retryAfter) {
-      throw new PreparedModelRuntimeRecoveryError(agentId, "backoff", retryAfter, {
-        cause: recovery.error,
-      });
+    if (spent || now < retryAfter) {
+      const error = new PreparedModelRuntimeRecoveryError(
+        agentId,
+        spent ? "attempt-failed" : "backoff",
+        retryAfter,
+        { cause: recovery.error },
+      );
+      if (waitForReplacement) {
+        return waitForReplacement(Promise.reject(error), abortSignal);
+      }
+      throw error;
     }
     assertPreparedModelRuntimeAdmissionCanWait(owner);
     if (demand === "scheduled") {
@@ -397,7 +426,7 @@ export function createPreparedModelRuntimeRecovery(host: {
       });
     recovery.pending = publication;
     recovery.replacementGateId = host.getReplacement()?.gateId;
-    await racePromiseWithAbortSignal(publication, abortSignal);
+    await waitForPublication(publication);
     assertLifetime();
   }
 

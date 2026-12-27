@@ -110,11 +110,18 @@ export function resolveCronNextRunWithLowerBound(params: {
 
 export function holdsFailureNotificationForRetry(
   job: CronJob,
-  result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
+  result: {
+    error?: string;
+    errorClassification?: CronRunErrorClassification;
+    failureNotificationDetail?: CronFailureNotificationDetail;
+  },
   category: CronRetryOn | undefined,
 ): boolean {
   if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
     return result.failureNotificationDetail.catalogUnavailable;
+  }
+  if (result.errorClassification?.kind === "transient-preflight") {
+    return true;
   }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;

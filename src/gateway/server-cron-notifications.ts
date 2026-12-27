@@ -665,6 +665,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -711,11 +712,16 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         agentId,
         jobId: job.id,
         runStartedAt: params.evt.runAtMs,
+        idempotencyKey: params.hadPotentialSideEffects
+          ? `cron-failure-alert:prestart:${createCronExecutionId(job.id, params.evt.runAtMs)}`
+          : undefined,
         conversation: { sessionKey },
         payloads: [
           {
             text: redactSensitiveText(
-              `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+              params.hadPotentialSideEffects
+                ? `Automation "${job.name}" ${params.evt.status === "skipped" ? "skipped" : "failed"}\n${params.evt.triggerFired ? "The trigger ran. " : ""}This run may have made changes. Check Automation history to see what happened before taking further action.`
+                : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
             ),
           },
         ],

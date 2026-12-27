@@ -407,7 +407,8 @@ describe("cron trigger evaluation", () => {
   it("skips a manual payload when active hours end during its condition", async () => {
     vi.setSystemTime(new Date("2026-11-29T11:21:55Z"));
     const h = await createHarness({
-      evaluateCronTrigger: async () => {
+      evaluateCronTrigger: async ({ onPotentialSideEffects }) => {
+        onPotentialSideEffects?.();
         vi.setSystemTime(new Date("2026-11-29T11:22:07Z"));
         return evaluated(true);
       },
@@ -419,6 +420,10 @@ describe("cron trigger evaluation", () => {
     await h.cron.run(job.id, "force");
 
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
+    expect(
+      h.eventContexts[h.events.findIndex((event) => event.action === "finished")]
+        ?.hadPotentialSideEffects,
+    ).toBe(true);
     expect(readHistory(h.storePath, job.id)).toMatchObject([
       { status: "skipped", triggerFired: true, summary: "Outside this automation's active hours" },
     ]);

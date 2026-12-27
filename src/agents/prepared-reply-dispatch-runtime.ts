@@ -2,7 +2,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
-import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
+import {
+  assertPreparedModelRuntimeAdmissionCanWait,
+  waitForPreparedOwner,
+} from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
@@ -71,6 +74,7 @@ type PreparedReplyDispatchLoadParams = {
   agentId: string;
   abortSignal?: AbortSignal;
   demand?: "interactive" | "scheduled";
+  waitForReplacement?: (pending: Promise<void>, signal?: AbortSignal) => Promise<void>;
   onRuntimeLease?: (lease: PreparedModelRuntimeLease) => void;
 };
 
@@ -167,11 +171,20 @@ export class PreparedReplyDispatchPublicationOwner {
       if (!demandPrepared) {
         await this.host.ensureReady(params);
         demandPrepared = true;
+        if (!replacement || !params.waitForReplacement) {
+          continue;
+        }
+      }
+      if (replacement && params.waitForReplacement) {
+        await params.waitForReplacement(
+          racePromiseWithAbortSignal(replacement, abortSignal),
+          abortSignal,
+        );
         continue;
       }
       const pending = replacement ?? pendingOwner?.pending;
       if (pending) {
-        await racePromiseWithAbortSignal<void | PreparedModelRuntimeSnapshot>(pending, abortSignal);
+        await waitForPreparedOwner(pending, abortSignal, params.waitForReplacement);
         continue;
       }
       const runtime = this.#publication.find((candidate) => candidate.agentId === agentId);

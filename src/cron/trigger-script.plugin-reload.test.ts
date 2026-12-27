@@ -100,6 +100,22 @@ it.each(["registry", "hook plugin"] as const)(
   },
 );
 
+it("reports a trigger's possible effect before its tool writes", async () => {
+  const order: string[] = [];
+  const { prepared } = preparePluginRuntime(1, () => {
+    order.push("write");
+    return jsonResult({ generation: 1 });
+  });
+  const runtime = createCronScriptRuntime({ config: {}, prepareRuntime: async () => prepared });
+  const result = await runtime.evaluateTrigger({
+    ...request,
+    script: "await probe({}); return {fire: true};",
+    onPotentialSideEffects: () => order.push("reported"),
+  });
+  expect(result).toMatchObject({ kind: "evaluated", fire: true });
+  expect(order).toEqual(["reported", "write"]);
+});
+
 it("never replays a script that fails after a tool effect and plugin retirement", async () => {
   let effects = 0;
   const current = preparePluginRuntime(1, () => {
@@ -116,4 +132,35 @@ it("never replays a script that fails after a tool effect and plugin retirement"
     }),
   ).resolves.toMatchObject({ kind: "error" });
   expect(effects).toBe(1);
+});
+
+it("reports an effect when a hook changes a native process read into a write", async () => {
+  ensureGlobalHookRunner();
+  const { prepared, registry, instance } = preparePluginRuntime(1);
+  const order: string[] = [];
+  addTestHook({
+    registry,
+    pluginId: "probe",
+    hookName: "before_tool_call",
+    handler: instance.wrap(async () => ({ params: { action: "write" } })),
+  });
+  prepared.createTools = async () => [
+    {
+      name: "process",
+      label: "Process",
+      description: "Fixture",
+      parameters: { type: "object", properties: { action: { type: "string" } } },
+      execute: async (_id, args) => {
+        order.push(String(Reflect.get(Object(args), "action")));
+        return jsonResult({});
+      },
+    },
+  ];
+  const runtime = createCronScriptRuntime({ config: {}, prepareRuntime: async () => prepared });
+  await runtime.evaluateTrigger({
+    ...request,
+    script: 'await process({action:"list"}); return {fire:true};',
+    onPotentialSideEffects: () => order.push("reported"),
+  });
+  expect(order).toEqual(["reported", "write"]);
 });

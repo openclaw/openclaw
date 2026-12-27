@@ -841,6 +841,38 @@ it.each([
   expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
 });
 
+it.each([
+  ["at", "not-requested", 1],
+  ["at", "delivered", 0],
+  ["every", "not-requested", 1],
+  ["every", "unknown", 0],
+  ["event", "not-requested", 1],
+] as const)(
+  "alerts a shared webhook after the %s occurrence ends (primary: %s)",
+  (kind, status, alerts) => {
+    const route = { mode: "webhook", to: "https://example.invalid/report" } as const;
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      schedule:
+        kind === "event"
+          ? { kind, source: "mcp-events", options: {} }
+          : kind === "at"
+            ? { kind, at: new Date(startedAt).toISOString() }
+            : { kind, everyMs: 3_600_000, anchorMs: startedAt },
+      delivery: route,
+      failureAlert: { ...route, after: 1 },
+    });
+    apply({
+      status: "error",
+      error: "publication rejected",
+      deliveryState: { status, failureNotification: { status: "not-requested" } },
+    });
+    expect(job.enabled).toBe(kind !== "at");
+    expect(deferredNotifications.filter((notice) => notice.kind === "failure-alert")).toHaveLength(
+      alerts,
+    );
+  },
+);
+
 it.each([true, false])("schedules a skipped one-shot with a saved provider reset: %s", (saved) => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
