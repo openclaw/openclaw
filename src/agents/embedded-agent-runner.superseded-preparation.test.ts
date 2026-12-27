@@ -553,7 +553,7 @@ it.each([
   120_000,
 );
 
-it.each(["direct-limit", "direct-limit-superseded"] as const)(
+it.each(["direct-limit", "direct-limit-superseded", "fallback", "both-limited"] as const)(
   "keeps a pending tool attachment once during %s",
   async (scenario) => {
     const attachment = "https://example.test/result.png";
@@ -563,7 +563,11 @@ it.each(["direct-limit", "direct-limit-superseded"] as const)(
       attachment,
     });
     expect(error).toBeUndefined();
-    expect(requestAccounts).toEqual(["first", "first", "second"]);
+    expect(requestAccounts).toEqual(
+      scenario === "both-limited"
+        ? ["first", "first", "second", "third"]
+        : ["first", "first", "second"],
+    );
     expect(toolRuns).toBe(1);
     expect(result?.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([attachment]);
     expect(result?.meta.agentMeta?.terminalReceipt?.successfulToolNames).toContain(

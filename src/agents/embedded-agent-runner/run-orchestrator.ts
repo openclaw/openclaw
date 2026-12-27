@@ -398,7 +398,6 @@ async function runEmbeddedAgentForSession(
               preparedModelRuntimeOwnerSnapshot,
             );
             const runPrepared = async () => {
-              params = refresh.withDeliveryCallbacks(params);
               const preparedAgentId = workspaceResolution.agentId;
               const resolvedWorkspace = workspaceResolution.workspaceDir;
               const progressController = createEmbeddedRunProgressController({

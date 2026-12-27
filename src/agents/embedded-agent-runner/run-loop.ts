@@ -324,11 +324,11 @@ export async function runPreparedEmbeddedLoop(
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
-        runParams: {
+        runParams: refresh.withDeliveryCallbacks({
           ...params,
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
           onContextAccountingEvent: accounting.onContextAccountingEvent,
-        },
+        }),
       };
       const terminalBase = (activeErrorContext: { provider: string; model: string }) => ({
         rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
@@ -604,6 +604,9 @@ export async function runPreparedEmbeddedLoop(
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;
+        if (recovery.rateLimitHandoff) {
+          refresh.retainAttempt(attempt, recovery.rateLimitHandoff);
+        }
         const assistantFailureOutcome = await handleEmbeddedAssistantFailure({
           runInput: admittedRunInput,
           providerOutcomes:
@@ -635,10 +638,7 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
-          nextHandoff = recovery.profileHandoff;
-          if (nextHandoff) {
-            refresh.retainAttempt(attempt);
-          }
+          nextHandoff = recovery.rateLimitHandoff;
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;

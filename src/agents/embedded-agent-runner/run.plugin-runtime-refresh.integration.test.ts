@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -14,6 +14,12 @@ import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedAcquireAgentRunPreparedModelRuntime as acquire,
   mockedBuildEmbeddedRunPayloads as buildPayloads,
+  mockedEnsureAuthProfileStore,
+  mockedEnsureAuthProfileStoreWithoutExternalProfiles,
+  mockedGetApiKeyForModel,
+  mockedIsFailoverAssistantError,
+  mockedIsRateLimitAssistantError,
+  mockedResolveAuthProfileOrder,
   mockedRunEmbeddedAttempt as attempt,
   createOverflowRunParams,
   useOpenAIPlatformAuthFixture,
@@ -106,19 +112,22 @@ function expectOneLifecycleEvent(events: ReturnType<typeof vi.fn>, phase: string
     ),
   ).toHaveLength(1);
 }
-function settledWrite(): EmbeddedRunAttemptResult["messagesSnapshot"] {
-  const id = "committed-write";
-  const args = { path: "receipt.txt", content: "AMBER-731" };
+function settledTool(message?: string): EmbeddedRunAttemptResult["messagesSnapshot"] {
+  const name = message ? "message" : "write";
+  const id = `committed-${name}`;
+  const args = message
+    ? { action: "send", message }
+    : { path: "receipt.txt", content: "AMBER-731" };
   return [
     buildEmbeddedRunnerAssistant({
       stopReason: "toolUse",
-      content: [{ type: "toolCall", id, name: "write", arguments: args }],
+      content: [{ type: "toolCall", id, name, arguments: args }],
     }),
     {
       role: "toolResult",
       toolCallId: id,
-      toolName: "write",
-      content: [{ type: "text", text: "Created receipt AMBER-731." }],
+      toolName: name,
+      content: [{ type: "text", text: message ? "Sent." : "Created receipt AMBER-731." }],
       isError: false,
       timestamp: 2,
     },
@@ -290,7 +299,7 @@ it("retains settled native work from an overloaded attempt through a later plugi
   useOpenAIPlatformAuthFixture();
   const originalPrompt = "write the receipt, reload the plugin, then report the receipt ID";
   const originalMessage = userMessage(originalPrompt);
-  const settledMessages = settledWrite();
+  const settledMessages = settledTool();
   const refreshedMessage = assistant("Plugin refreshed; receipt verification remains.");
   attempt.mockResolvedValueOnce(
     emptyAttempt({
@@ -664,7 +673,7 @@ it("does not readmit completed work after a provider-shaped handoff failure", as
   expectOneLifecycleEvent(onAgentEvent, "error");
 });
 it.each([false, true])("requires producer-owned finalization context (%s)", async (hasContext) => {
-  const messages = settledWrite();
+  const messages = settledTool();
   const handoffError = new Error(
     hasContext
       ? "Attempt ended without an answer."
@@ -726,6 +735,20 @@ it.each([false, true])("requires producer-owned finalization context (%s)", asyn
 
 it.each([
   { name: "another target", otherRoute: true, toolOnly: false, mirror: false },
+  {
+    name: "an account retry",
+    accountRetry: true,
+    otherRoute: false,
+    toolOnly: false,
+    mirror: false,
+  },
+  {
+    name: "an account retry to another target",
+    accountRetry: true,
+    otherRoute: true,
+    toolOnly: false,
+    mirror: false,
+  },
   { name: "source mirrors", otherRoute: false, toolOnly: false, mirror: true },
   {
     name: "tool-only source with owned media",
@@ -766,14 +789,65 @@ it.each([
   const partials: string[] = [];
   const blocks: BlockReplyPayload[] = [];
   const reasoning: string[] = [];
-  queueRefresh({
+  const delivery: Parameters<typeof makeAttemptResult>[0] = {
     ...delivered(duplicate, scenario.otherRoute ? "telegram:999" : "telegram:123"),
     sourceReplyDelivered: scenario.toolOnly ? true : undefined,
     didDeliverSourceReplyViaMessageTool: scenario.toolOnly,
     messagingToolSourceReplyPayloads: scenario.toolOnly
       ? [{ text, mediaUrls: [mediaUrl], sourceReplyFinal: true, idempotencyKey: "source-send" }]
       : [],
-  });
+  };
+  const retry = "accountRetry" in scenario;
+  if (retry) {
+    const { registerAgentRunContext, clearAgentRunContext } =
+      await import("../../infra/agent-run-registry.js");
+    const { runId, provider, model } = fixtureRunParams();
+    registerAgentRunContext(runId, {});
+    onTestFinished(() => {
+      clearAgentRunContext(runId);
+    });
+    const ids = ["first", "second"].map((name) => `${provider}:${name}`);
+    const auth = {
+      version: 1,
+      profiles: Object.fromEntries(
+        ids.map((id) => [id, { type: "api_key" as const, provider, key: `synthetic-${id}` }]),
+      ),
+    };
+    mockedEnsureAuthProfileStore.mockReturnValue(auth);
+    mockedEnsureAuthProfileStoreWithoutExternalProfiles.mockReturnValue(auth);
+    mockedResolveAuthProfileOrder.mockReturnValue(ids);
+    mockedGetApiKeyForModel.mockImplementation(async (params) => ({
+      apiKey: `synthetic-${params?.profileId}`,
+      profileId: params?.profileId,
+      source: "test",
+      mode: "api-key",
+    }));
+    const rejected = buildEmbeddedRunnerAssistant({
+      provider,
+      model,
+      stopReason: "error",
+      content: [],
+      errorType: "usage_limit_reached",
+      errorMessage: "HTTP 429: Monthly usage limit reached",
+    });
+    const isRejection = (value: unknown) => value === rejected;
+    mockedIsFailoverAssistantError.mockImplementation(isRejection);
+    mockedIsRateLimitAssistantError.mockImplementation(isRejection);
+    attempt.mockImplementationOnce(async (params) => {
+      const original = userMessage(params.prompt);
+      params.onUserMessagePersisted?.(original);
+      return emptyAttempt({
+        ...delivery,
+        messagesSnapshot: [original, ...settledTool(text), rejected],
+        toolMetas: [{ toolName: "message", toolCallId: "committed-message", isError: false }],
+        lastAssistant: rejected,
+        currentAttemptAssistant: rejected,
+        itemLifecycle: completedItem,
+      });
+    });
+  } else {
+    queueRefresh(delivery);
+  }
   attempt.mockImplementationOnce(async (params) => {
     await params.onPartialReply?.({ text: prefix });
     const prefixDeliveries = partials.length;
@@ -816,6 +890,9 @@ it.each([
   buildPayloads.mockReturnValue([{ text: "Final verification complete." }]);
   const result = await run({
     prompt: "send the result, reload, then continue verification",
+    ...(retry
+      ? { modelFallbacksOverride: ["fixture-provider/backup"], isFinalFallbackAttempt: false }
+      : {}),
     messageChannel: "telegram",
     messageProvider: "telegram",
     messageTo: "telegram:123",
@@ -833,8 +910,15 @@ it.each([
       reasoning.push(reasoningText ?? "");
     },
   });
-  expect(result.meta.error).toBeUndefined();
+  if (retry) {
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(mockedGetApiKeyForModel.mock.calls.map(([params]) => params?.profileId)).toEqual([
+      "fixture-provider:first",
+      "fixture-provider:second",
+    ]);
+  }
   expect(attempt).toHaveBeenCalledTimes(2);
+  expect(result.meta.error).toBeUndefined();
 });
 
 it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {
@@ -851,7 +935,7 @@ it("refreshes the prepared model runtime generation and continues a settled mid-
   });
   const firstMessages = [
     userMessage("finish the migration"),
-    ...settledWrite(),
+    ...settledTool(),
     supersededAssistant,
   ];
   attempt.mockImplementationOnce(async (params) => {
@@ -901,7 +985,7 @@ it("bounds prepared model runtime supersession refreshes", async () => {
     return emptyAttempt({
       messagesSnapshot: [
         userMessage("finish the migration"),
-        ...settledWrite(),
+        ...settledTool(),
         supersededAssistant,
       ],
       toolMetas: succeeded("write"),

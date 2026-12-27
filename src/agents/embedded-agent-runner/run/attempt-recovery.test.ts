@@ -925,6 +925,8 @@ describe("recoverEmbeddedRunAttempt", () => {
     it.each([
       { errorMessage: "429 Organization-wide usage limit reached" },
       { errorMessage: "429 Organization-wide monthly usage limit reached" },
+      { errorMessage: "429 Organization-wide monthly allowance exhausted" },
+      { errorMessage: "429 Project monthly limit reached" },
       {
         errorMessage: "HTTP 429: Usage limit reached",
         errorBody: JSON.stringify({ detail: "Organization-wide monthly usage limit reached" }),
@@ -1035,6 +1037,7 @@ describe("recoverEmbeddedRunAttempt", () => {
         const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
         expect(fixture.recovery).toEqual({
           action: "proceed",
+          rateLimitHandoff: getAgentRunContext(runId)?.transcriptContinuation,
           settledToolContinuation: "model_fallback",
         });
         expect(sleepWithAbort).not.toHaveBeenCalled();

@@ -18,9 +18,13 @@ const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
 
 it.each([
   ["Organization-wide monthly usage limit reached", true],
+  ["Organization-wide monthly allowance exhausted", true],
+  ["Project monthly limit reached", true],
   ["Project daily request limit", true],
   ["Workspace's weekly quota exceeded", true],
   ["Monthly usage limit reached", false],
+  ["Your monthly allowance is exhausted", false],
+  ["Project limitations apply", false],
   ["This account has reached its monthly quota for the project", false],
 ] as const)("recognizes shared rate limits in %s", (message, shared) => {
   expect(hasSharedRateLimitEvidence(message)).toBe(shared);

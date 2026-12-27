@@ -9,6 +9,8 @@ import {
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
   currentMessagingToolText,
@@ -42,6 +44,15 @@ export type EmbeddedPluginRuntimeRefresh = ReturnType<
 >;
 
 type AttemptNormalizationInput = Parameters<typeof normalizeEmbeddedRunAttempt>[0];
+type TranscriptHandoff = NonNullable<AgentRunContext["transcriptContinuation"]>;
+const deliveryByHandoff = new WeakMap<
+  TranscriptHandoff,
+  {
+    pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>;
+    successfulToolNames: Set<string>;
+    delivered: AttemptDeliveryState;
+  }
+>();
 type ContinuationInput = Pick<
   AttemptNormalizationInput,
   "runInput" | "sessionPromptState" | "usageAccumulator" | "provider" | "modelId"
@@ -57,9 +68,14 @@ function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): str
 export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
-  const pendingToolMedia = createPendingToolMediaCarry();
-  const successfulToolNames = new Set<string>();
-  let delivered: AttemptDeliveryState | undefined;
+  const currentDelivery = () => {
+    const handoff = getAgentRunContext(callbacks.runId)?.transcriptContinuation;
+    return handoff && deliveryByHandoff.get(handoff);
+  };
+  const inherited = currentDelivery();
+  const pendingToolMedia = inherited?.pendingToolMedia ?? createPendingToolMediaCarry();
+  const successfulToolNames = inherited?.successfulToolNames ?? new Set<string>();
+  let delivered = inherited?.delivered;
   let continuation: RunEmbeddedAgentParamsWithSessionFile | undefined;
   let supersededRuntimeRetries = 0;
   const refresh = createAgentPluginRuntimeRefresh({
@@ -70,12 +86,18 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     refresh.close();
   };
 
-  function retainAttempt(attempt: ReturnType<typeof normalizeEmbeddedRunAttemptResult>) {
+  function retainAttempt(
+    attempt: ReturnType<typeof normalizeEmbeddedRunAttemptResult>,
+    handoff?: TranscriptHandoff,
+  ) {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
     delivered = copyAttemptDeliveryState(attempt);
     pendingToolMedia.capture(attempt);
+    if (handoff) {
+      deliveryByHandoff.set(handoff, { pendingToolMedia, successfulToolNames, delivered });
+    }
   }
 
   function buildContinuation(
@@ -326,8 +348,10 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       supersededRuntimeRetries = 0;
       delivered = undefined;
-      pendingToolMedia.clear();
-      successfulToolNames.clear();
+      if (currentDelivery()?.pendingToolMedia !== pendingToolMedia) {
+        pendingToolMedia.clear();
+        successfulToolNames.clear();
+      }
     },
   };
 }

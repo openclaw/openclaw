@@ -133,7 +133,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   | {
       action: "proceed";
       settledToolContinuation?: SettledToolContinuation;
-      profileHandoff?: AgentRunContext["transcriptContinuation"];
+      rateLimitHandoff?: AgentRunContext["transcriptContinuation"];
       providerRefusalHandoff?: true;
     }
 > {
@@ -913,7 +913,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
-        profileHandoff: rotateProfile ? continuation : undefined,
+        rateLimitHandoff: canFallback && failureReason === "rate_limit" ? continuation : undefined,
         settledToolContinuation: rotateProfile
           ? "profile_then_model"
           : canFallback
