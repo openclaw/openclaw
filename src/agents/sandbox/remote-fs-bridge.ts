@@ -242,10 +242,17 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return omitOpenClawIdKeys(
+    const entries = parseDirectoryEntries(result.stdout.toString("utf8"));
+    const visibleEntries = omitOpenClawIdKeys(
       path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
-      parseDirectoryEntries(result.stdout.toString("utf8")),
+      entries,
     );
+    if (params.requireComplete === true && visibleEntries.length !== entries.length) {
+      throw new Error(
+        `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
+      );
+    }
+    return visibleEntries;
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {

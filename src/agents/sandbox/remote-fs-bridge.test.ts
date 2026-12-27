@@ -123,6 +123,9 @@ describe("remote pinned read sources", () => {
       await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([
         { name: "status.json", isDirectory: false, isFile: true },
       ]);
+      await expect(
+        bridge.readDirectory!({ filePath: "alias", requireComplete: true }),
+      ).rejects.toThrow("protected entries are omitted");
       await contents("openclaw-id/gateway-v2.key", "fixture");
     },
   );

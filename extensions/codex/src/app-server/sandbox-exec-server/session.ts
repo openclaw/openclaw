@@ -560,6 +560,26 @@ export class CodexSandboxExecSession {
     filePath: string,
     expectedPolicyPath: string,
   ): Promise<DirectoryEntry[]> {
+    const normalizedFilePath = pathPosix.normalize(filePath);
+    if (normalizedFilePath !== "/") {
+      const basename = pathPosix.basename(normalizedFilePath);
+      const parentPath = pathPosix.dirname(normalizedFilePath);
+      let parentPolicyPath: string | undefined;
+      try {
+        parentPolicyPath = await this.execServer.fsBridge.resolveCopySourcePolicyPath?.({
+          filePath: parentPath,
+        });
+      } catch {
+        parentPolicyPath = undefined;
+      }
+      if (
+        parentPolicyPath !== undefined &&
+        pathPosix.join(parentPolicyPath, basename) !==
+          normalizeSandboxAbsolutePath(expectedPolicyPath, "listing policy path")
+      ) {
+        return [];
+      }
+    }
     const readDirectory = this.execServer.fsBridge.readDirectory?.bind(this.execServer.fsBridge);
     if (!readDirectory) {
       throw new Error(
@@ -569,6 +589,7 @@ export class CodexSandboxExecSession {
     const entries = await readDirectory({
       filePath,
       expectedPolicyPath,
+      requireComplete: true,
     });
     return entries.map((entry) => ({
       fileName: entry.name,

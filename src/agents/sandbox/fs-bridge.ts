@@ -181,10 +181,14 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return omitOpenClawIdKeys(
-      canonicalHostPath,
-      parseDirectoryEntries(result.stdout.toString("utf8")),
-    );
+    const entries = parseDirectoryEntries(result.stdout.toString("utf8"));
+    const visibleEntries = omitOpenClawIdKeys(canonicalHostPath, entries);
+    if (params.requireComplete === true && visibleEntries.length !== entries.length) {
+      throw new Error(
+        `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
+      );
+    }
+    return visibleEntries;
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -206,6 +210,16 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         normalizeContainerPathCore(expectedPolicyPath)
     ) {
       throw new Error(`Sandbox file changed after authorization: ${source.containerPath}`);
+    }
+    if (resolvedSource) {
+      const sourceStat = await this.stat({
+        filePath: params.sourcePath,
+        cwd: params.cwd,
+        signal: params.signal,
+      });
+      if (!sourceStat || sourceStat.type !== "file") {
+        throw new Error(`Cannot copy unsupported filesystem entry: ${source.containerPath}`);
+      }
     }
     const copySource = resolvedSource?.target ?? source;
     const sourcePinned = resolvedSource

@@ -150,6 +150,46 @@ describe("sandbox fs bridge anchored ops", () => {
     ).resolves.toEqual([{ name: "child.txt", isDirectory: false }]);
   });
 
+  it("refuses incomplete listings when copy requires a complete directory", async () => {
+    await fs.mkdir(path.join(workspaceDir, "openclaw-id"), { recursive: true });
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerArg(args, 1) === "readdir"
+        ? dockerExecResult(
+            JSON.stringify([
+              { name: "gateway-v2.key", isDirectory: false, isFile: true },
+              { name: "status.json", isDirectory: false, isFile: true },
+            ]),
+          )
+        : run(args, options),
+    );
+    await expect(bridge.readDirectory!({ filePath: "openclaw-id" })).resolves.toEqual([
+      { name: "status.json", isDirectory: false, isFile: true },
+    ]);
+    await expect(
+      bridge.readDirectory!({ filePath: "openclaw-id", requireComplete: true }),
+    ).rejects.toThrow("protected entries are omitted");
+  });
+
+  it("rejects final file symlink copy sources when the expected policy path is supplied", async () => {
+    mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias-leaf.txt" });
+    expect(expectedPolicyPath).toBe("/workspace/from.txt");
+    const statSpy = vi.spyOn(bridge, "stat").mockResolvedValue({
+      type: "other",
+      size: 1,
+      mtimeMs: 1,
+    });
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "alias-leaf.txt",
+        destinationPath: "leaf-copy.txt",
+        expectedPolicyPath,
+      }),
+    ).rejects.toThrow("unsupported filesystem entry");
+    statSpy.mockRestore();
+  });
+
   it("rejects growth after opening the descriptor", async () => {
     const openRootFile = mockedOpenRootFile.getMockImplementation()!;
     mockedOpenRootFile.mockImplementationOnce(async (params) => {
