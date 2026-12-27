@@ -414,6 +414,20 @@ describe("connect cli", () => {
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 
+  it("keeps the missing-target guidance when connect --service has no target", async () => {
+    mocks.findNodeServiceConfigMismatch.mockResolvedValue(
+      "The node service reads its config from /srv/node/openclaw.json",
+    );
+    try {
+      await expect(runConnect(["--service"])).resolves.toBeUndefined();
+      expect(failureOutput()).toContain("Connect target is required.");
+      expect(failureOutput()).not.toContain("/srv/node/openclaw.json");
+      expect(mocks.findNodeServiceConfigMismatch).not.toHaveBeenCalled();
+    } finally {
+      mocks.findNodeServiceConfigMismatch.mockResolvedValue(undefined);
+    }
+  });
+
   it("stops before pairing when the node service reads another config file", async () => {
     mocks.findNodeServiceConfigMismatch.mockResolvedValueOnce(
       "The node service reads its config from /srv/node/openclaw.json",

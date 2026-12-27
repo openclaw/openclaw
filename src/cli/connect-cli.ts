@@ -265,7 +265,10 @@ export function registerConnectCli(program: Command): void {
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
         }
-        const configMismatch = opts.service ? await findNodeServiceConfigMismatch() : undefined;
+        const configMismatch =
+          opts.service && (target || opts.targetFile)
+            ? await findNodeServiceConfigMismatch()
+            : undefined;
         if (configMismatch) {
           throw new Error(configMismatch);
         }

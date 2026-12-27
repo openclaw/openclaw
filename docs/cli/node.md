@@ -198,7 +198,8 @@ variable afterwards so a later Gateway install in the same window doesn't clear 
 If the node service reads its config from a file set with `OPENCLAW_CONFIG_PATH`, set the same
 path when you reinstall the node or change its settings. A reinstall or `openclaw connect --service`
 from a shell that uses a different config file stops without changing the service and shows the
-command to run. To move the node to another config file, run `openclaw node uninstall`, then run
+command to run. The check can't see a path that a wrapper sets, or a relative path when the unit
+doesn't settle its working directory; for those setups, check the path before you reinstall. To move the node to another config file, run `openclaw node uninstall`, then run
 `openclaw node install` with the new path, or without the variable for the default config. If the
 path is set in an environment file the service reads, such as `node.systemd.env` in the state
 directory, change it in that file.
