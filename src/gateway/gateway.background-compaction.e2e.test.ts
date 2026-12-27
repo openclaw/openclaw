@@ -21,6 +21,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
 const WINDOW = 200_000;
@@ -1024,6 +1025,7 @@ it("saves notes that a restart stopped beside an idle summary before it replaces
   expect(stored(key)?.idleSummary).toBeUndefined();
   notes = "write";
   vi.useRealTimers();
+  markGatewayRestartDraining();
   await chat.restart();
   promptCacheKeepWarmState.held.clear();
   requests.length = 0;
