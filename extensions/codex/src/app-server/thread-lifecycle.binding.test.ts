@@ -2891,7 +2891,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         trustedInternalHandoff: {
           kind: "subagent-completion",
           sourceSessionKey: "agent:main:subagent:helper",
-          targetSessionKey: params.sessionKey,
+          targetSessionKey: "agent:main:session-1",
           targetSessionId: params.sessionId,
           provider: params.provider,
           model: params.modelId,
