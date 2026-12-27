@@ -318,11 +318,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       });
       return subscription;
     } catch (error) {
-      const abandoned = signal && entry.earlyApproval?.signal === signal;
+      const renewal = includeApprovals && entry.handles.size;
       if (
-        abandoned ||
+        (signal && entry.earlyApproval?.signal === signal) ||
         (interrupted && entry.admission === "uncertain") ||
-        ((opening || (waiter.deadline && !entry.plainFallback)) && isSentTimeout(error))
+        ((opening || (waiter.deadline && !entry.plainFallback && !renewal)) && isSentTimeout(error))
       ) {
         entry.admission = "uncertain";
         entry.cleanupRequired ??= waiter;
@@ -547,6 +547,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
             entry.ready = Promise.resolve(result);
             return result;
           });
+          entry.ready = entry.plainFallback;
         }
         return entry.plainFallback;
       }
@@ -790,12 +791,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     if (owner && opening) {
       owner.shareUntil = performance.now() + Math.min(remaining, timeoutMs);
     }
-    const fixed = initialHistory && Number.isFinite(remaining);
+    const fixed = Number.isFinite(remaining) && (initialHistory || entry.admission === "active");
+    const freshWindow = opening ? "afterHello" : true;
     const initialHistoryResponseWindow = fixed
       ? start !== undefined && { beforeHelloMs: remaining }
-      : opening
-        ? "afterHello"
-        : true;
+      : freshWindow;
     const notify = owner ? start || fixed || (opening && signal) : entry.plainFallback;
     return this.#client.request<
       SessionMessageSubscriptionResponse & {
