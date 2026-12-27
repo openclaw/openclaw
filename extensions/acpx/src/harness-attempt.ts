@@ -32,6 +32,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -160,6 +161,19 @@ const dropUnfinishedTag = (text: string) =>
   );
 const untaggedAgyText = (text: string) =>
   stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
+// The shared rule reads the token's place among the tags, so apply it to the text as sent.
+const isSilentAgyText = (text: string) =>
+  prepareAgentRunTerminalReply({
+    rawText: text.replace(/(^|>)(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|<|$))/iu, "$1$2"),
+  }).terminalReply.disposition === "silent";
+const mayBecomeSilentAgyText = (text: string) => {
+  const settled = dropUnfinishedTag(text);
+  return (
+    isSilentAgyText(settled) ||
+    // Reasoning after the token makes it ordinary text.
+    (!/NO_REPLY\s*<(?!\/)/iu.test(settled) && mayBecomeAcpSilentText(untaggedAgyText(settled)))
+  );
+};
 // The second line may still be streaming, so any prefix of it counts.
 const matchAgyNotice = (text: string) => {
   const notice = AGY_TWO_LINE_NOTICE.exec(text);
@@ -187,6 +201,9 @@ const mayBecomeAgyError = (body: string) => {
   if (body.startsWith(AGY_EXHAUSTED_START)) {
     return " attempts".startsWith(body.slice(AGY_EXHAUSTED_START.length).replace(/^\d+/, ""));
   }
+  if (body.includes("\n")) {
+    return false;
+  }
   const wrapped = body.startsWith(AGY_TRANSPORT_START);
   const rest = wrapped
     ? body.slice(AGY_TRANSPORT_START.length).replace(/^\w+/, "")
@@ -196,8 +213,12 @@ const mayBecomeAgyError = (body: string) => {
     ? ", HTTP 000): ".startsWith(shape) || shape.startsWith(", HTTP 000): ")
     : rest !== body && " (code 000): ".startsWith(shape);
 };
-const agyErrorProgress = (body: string) => {
-  if (isAgyError(body) || AGY_WRAPPED_ERROR.test(body)) {
+// A line break ends an error, so whatever follows on later lines cannot undo it.
+const agyErrorProgress = (notice: string) => {
+  const body = notice.replace(/^⚠ ?/, "").trimEnd();
+  const lines = body.split("\n");
+  const errors = [lines[0] ?? "", lines.slice(0, 2).join("\n")].map((error) => error.trimEnd());
+  if (errors.some((error) => isAgyError(error) || AGY_WRAPPED_ERROR.test(error))) {
     return "done";
   }
   return mayBecomeAgyError(body) ? "open" : "no";
@@ -205,11 +226,10 @@ const agyErrorProgress = (body: string) => {
 // A silent wake-up can share the error's message, so drop it to leave the error last.
 const dropSilenceAfterAgyError = (text: string, streaming = false) => {
   const isSilence = (suffix: string) => {
-    const untagged = untaggedAgyText(suffix);
     return (
-      isSilentReplyText(plainSilentLine(untagged)) ||
-      (!untagged.trim() && suffix.includes("</")) ||
-      (streaming && mayBecomeAcpSilentText(dropUnfinishedTag(untagged)))
+      isSilentAgyText(suffix) ||
+      (!untaggedAgyText(suffix).trim() && suffix.includes("</")) ||
+      (streaming && mayBecomeSilentAgyText(suffix))
     );
   };
   // Reasoning in the wake-up can hold its own "⚠" line, so try every one.
@@ -230,9 +250,11 @@ const dropSilenceAfterAgyError = (text: string, streaming = false) => {
   }
   return text;
 };
-const dropAgyError = (text: string) => {
+const dropAgyErrors = (text: string): string => {
   const notice = matchAgyNotice(text);
-  return notice && isAgyError(notice[1] ?? "") ? text.slice(0, notice.index).trimEnd() : text;
+  return notice && isAgyError(notice[1] ?? "")
+    ? dropAgyErrors(text.slice(0, notice.index).trimEnd())
+    : text;
 };
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
@@ -704,7 +726,7 @@ export async function runAcpHarnessAttempt(params: {
   let requestTextStart = 0;
   let antigravity = false;
   const isSilentSegment = (value: string) =>
-    isSilentReplyText(plainSilentLine(antigravity ? untaggedAgyText(value) : value));
+    antigravity ? isSilentAgyText(value) : isSilentReplyText(plainSilentLine(value));
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -722,16 +744,17 @@ export async function runAcpHarnessAttempt(params: {
     if (!notice) {
       return joined;
     }
-    const visible = joined.slice(0, notice.index).trimEnd();
+    const visible = dropAgyErrors(joined.slice(0, notice.index).trimEnd());
     return isSilentSegment(visible) ? "" : visible;
   };
   // A usage update can arrive inside an error or before a new reply. Text after it stays in the
   // segment, with the place recorded here, until it completes the error or rules it out.
   let openJoins: number[] = [];
+  let openErrorStart = 0;
   const classifySegment = () => {
-    segmentMayBeSilent = mayBecomeAcpSilentText(
-      antigravity ? dropUnfinishedTag(untaggedAgyText(segmentText)) : segmentText,
-    );
+    segmentMayBeSilent = antigravity
+      ? mayBecomeSilentAgyText(segmentText)
+      : mayBecomeAcpSilentText(segmentText);
   };
   const splitJoins = () => {
     const source = segmentText;
@@ -751,14 +774,13 @@ export async function runAcpHarnessAttempt(params: {
     }
   };
   const joinsAgyError = (next: string) => {
-    const before = matchAgyNotice(segmentText)?.[1];
-    const body = matchAgyNotice(segmentText + next)?.[1];
-    return (
-      before !== undefined &&
-      body?.startsWith(before) === true &&
-      agyErrorProgress(before) === "open" &&
-      agyErrorProgress(body) !== "no"
-    );
+    const notice = matchAgyNotice(segmentText);
+    if (!notice) {
+      return false;
+    }
+    openErrorStart = segmentText.indexOf("⚠", notice.index);
+    const open = segmentText.slice(openErrorStart);
+    return agyErrorProgress(open) === "open" && agyErrorProgress(open + next) !== "no";
   };
   const finishSegment = () => {
     settleJoins();
@@ -1791,7 +1813,7 @@ export async function runAcpHarnessAttempt(params: {
         publishedLength = 0;
         replace = hasPublishedAssistantText;
         const supersededText = (
-          antigravity ? dropAgyError(preToolFallbackText) : preToolFallbackText
+          antigravity ? dropAgyErrors(preToolFallbackText) : preToolFallbackText
         ).trimEnd();
         const handoffItemId = lastCommentaryItemId;
         lastCommentaryItemId = undefined;
@@ -2016,7 +2038,7 @@ export async function runAcpHarnessAttempt(params: {
             segmentMessageId = event.messageId ?? segmentMessageId;
             segmentText += event.text;
             if (openJoins.length) {
-              const progress = agyErrorProgress(matchAgyNotice(segmentText)?.[1] ?? "-");
+              const progress = agyErrorProgress(segmentText.slice(openErrorStart));
               if (progress === "no") {
                 splitJoins();
                 segmentMessageId = event.messageId;
@@ -2038,7 +2060,7 @@ export async function runAcpHarnessAttempt(params: {
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
-          const finishedText = antigravity ? dropAgyError(text) : text;
+          const finishedText = antigravity ? dropAgyErrors(text) : text;
           const commentary = (
             !segmentText || !segmentMayBeSilent ? visibleText() : finishedText
           ).trim();
@@ -2102,7 +2124,7 @@ export async function runAcpHarnessAttempt(params: {
       if (!text) {
         preToolFallbackText = "";
       }
-      text = reply.slice(0, notice.index).trimEnd();
+      text = dropAgyErrors(reply.slice(0, notice.index).trimEnd());
       if (isSilentSegment(text)) {
         sawSilentSegment = true;
         text = "";
