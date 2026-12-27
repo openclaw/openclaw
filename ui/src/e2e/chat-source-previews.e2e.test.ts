@@ -9,10 +9,7 @@ import {
   twoFrames,
 } from "./chat-presentation.test-support.ts";
 import { sourcePreviewFixture, sourcePreviewHistory } from "./chat-source-previews.test-support.ts";
-import {
-  controlUiE2eBuiltModuleRequest,
-  failControlUiModuleForDocuments,
-} from "./control-ui-built-module.test-support.ts";
+import * as chunks from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
   holdModuleResponse,
@@ -28,18 +25,17 @@ const modes = [
   { name: "mobile", width: 390, height: 844, colorScheme: "light" as const, favicons: false },
 ];
 
-const matcherModule = () => controlUiE2eBuiltModuleRequest("ui/src/lib/chat/source-previews.ts");
+const asset = chunks.controlUiE2eBuiltModuleRequest;
+const matcherModule = () => asset("ui/src/lib/chat/source-previews.ts");
+const cardModule = () => asset("ui/src/pages/chat/components/chat-source-previews.tsx");
+const chatUrl = () => controlUiSessionUrl(suite.server.baseUrl, sourcePreviewFixture.sessionKey);
 
-async function sourceSpace(page: Page) {
-  return page.locator('.chat-bubble[data-entry-id="source-preview-6"]').evaluate(async (answer) => {
+const sourceSpace = (page: Page) =>
+  page.locator('.chat-bubble[data-entry-id="source-preview-6"]').evaluate(async (answer) => {
     await document.fonts.ready;
     const footer = answer.closest(".chat-group")?.querySelector(".chat-group-footer");
-    if (!footer) {
-      throw new Error("Missing answer footer");
-    }
-    return footer.getBoundingClientRect().top - answer.getBoundingClientRect().bottom;
+    return footer && footer.getBoundingClientRect().top - answer.getBoundingClientRect().bottom;
   });
-}
 
 async function verifySources(page: Page, mode: (typeof modes)[number]) {
   const { name, width, favicons } = mode;
@@ -75,15 +71,11 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
     historyMessages: sourcePreviewHistory(sessionUrl),
   });
   const matcher = await holdModuleResponse(page, matcherModule());
-  const viewer = await holdModuleResponse(
-    page,
-    controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-source-previews.tsx"),
-  );
-  await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.sessionKey), {
-    waitUntil: "commit",
-  });
+  const viewer = await holdModuleResponse(page, cardModule());
+  await page.goto(chatUrl(), { waitUntil: "commit" });
   await matcher.request;
   const reserved = await sourceSpace(page);
+  expect(reserved).toBeGreaterThan(0);
   matcher.release();
   await viewer.request;
   expect(await sourceSpace(page)).toBe(reserved);
@@ -172,22 +164,24 @@ async function verifySources(page: Page, mode: (typeof modes)[number]) {
 }
 
 suite.define(() => {
-  it("keeps the answer in place when a newer build has retired its optional matcher", async () => {
+  it.each([false, true])("recovers sources without reload (online: %s)", async (online) => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
-      const failure = await failControlUiModuleForDocuments(page, matcherModule());
-      const session = controlUiSessionUrl(suite.server.baseUrl, sourcePreviewFixture.sessionKey);
-      await installMockGateway(page, { historyMessages: sourcePreviewHistory(session) });
+      const matcher = matcherModule();
+      const failure = await chunks.failControlUiModuleForDocuments(page, matcher);
+      await installMockGateway(page, { historyMessages: sourcePreviewHistory(chatUrl()) });
       const probe = page.waitForResponse(
         (response) => response.request().headers()["x-openclaw-reachability-probe"] === "1",
       );
-      await page.goto(session);
+      await page.goto(chatUrl());
       await (await probe).finished();
       await twoFrames(page);
       await page.getByText("Pack a repair kit", { exact: false }).first().waitFor();
       expect(failure.documentCount()).toBe(1);
-      expect(
-        await page.locator(".lazy-view-error, .chat-source-reservation, .chat-source-card").count(),
-      ).toBe(0);
+      const stale = page.locator(".lazy-view-error, .chat-source-reservation, .chat-source-card");
+      expect(await stale.count()).toBe(0);
+      await page.unroute(matcher);
+      await page.evaluate((send) => send && window.dispatchEvent(new Event("online")), online);
+      await polledCount(page.locator(".chat-source-card")).toBe(2);
     });
   });
 

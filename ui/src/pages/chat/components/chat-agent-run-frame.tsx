@@ -12,6 +12,7 @@ import {
   Match,
   merge,
   onSettled,
+  refresh,
   Repeat,
   runWithOwner,
   Show,
@@ -22,12 +23,16 @@ import {
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
 import { parseGitHubLinkTarget } from "../../../components/github-link-target.ts";
+import { normalizeMarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { parseLocalMarkdownSessionUrl } from "../../../components/markdown-session-links.ts";
+import { normalizeMarkdownInput, parseMarkdownTokens } from "../../../components/markdown.ts";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import type { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
@@ -357,19 +362,14 @@ function sourceKey(url: unknown) {
 function prepareSources(input: Parameters<typeof extractChatSourcePreviews>[0]) {
   const { answer, groups, runId, basePath, sessionPublicOrigin: publicOrigin } = input;
   const text = extractTextCached(answer) ?? "";
-  if (!/https?:|www\.|\][(:]/iu.test(text)) {
+  if (text.length > 30_000 || !/https?:|www\.|\][(:]/iu.test(text)) {
     return null;
   }
   const results = groups
-    .filter((g) => g.runId === runId)
-    .flatMap((g) => g.messages)
-    .flatMap(({ message }) => (message == null ? [] : extractToolCardsCached(message)))
-    .filter(
-      (c) =>
-        c.runId === runId &&
-        (c.name === "web_search" || c.name === "web_fetch") &&
-        resolveToolCardOutcome(c, false) === "succeeded",
-    );
+    .flatMap((group) => (group.runId === runId ? group.messages : []))
+    .flatMap(({ message }) => (message ? extractToolCardsCached(message) : []))
+    .filter(({ name }) => name === "web_search" || name === "web_fetch")
+    .filter((card) => card.runId === runId && resolveToolCardOutcome(card, false) === "succeeded");
   const count = () => {
     const recorded = new Map<string, string>();
     for (const { name, details, outputText } of results) {
@@ -389,8 +389,10 @@ function prepareSources(input: Parameters<typeof extractChatSourcePreviews>[0]) 
     }
     const links = new Set<string>();
     const scope = { basePath, publicOrigin };
-    for (const [raw] of text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"#)]+/giu)) {
-      const key = sourceKey(raw.replace(/^www\./iu, "http://www.").replace(/[.,;!?]+$/u, ""));
+    const options = normalizeMarkdownRenderOptions();
+    const tokens = parseMarkdownTokens(normalizeMarkdownInput(text), options);
+    for (const child of tokens.flatMap((token) => token.children ?? [])) {
+      const key = child.type === "link_open" && sourceKey(child.attrGet("href"));
       const url = key && recorded.get(key);
       if (url && !parseGitHubLinkTarget(url) && !parseLocalMarkdownSessionUrl(url, scope)) {
         links.add(url);
@@ -420,11 +422,9 @@ function SourcePreviewSpace(props: { count: () => number }) {
         <div class="chat-source-strip__cards">
           <Repeat count={count()}>
             {() => (
-              <div class="chat-source-strip__item">
-                <div class="chat-source-reservation__card">
-                  <span class="chat-source-card__title">&nbsp;</span>
-                  <span class="chat-source-card__domain">&nbsp;</span>
-                </div>
+              <div class="chat-source-strip__item chat-source-reservation__card">
+                <span class="chat-source-card__title">&nbsp;</span>
+                <span class="chat-source-card__domain">&nbsp;</span>
               </div>
             )}
           </Repeat>
@@ -573,6 +573,9 @@ function RunFrame(props: FrameProps) {
     <Show when={state().sourcePreviews}>
       {(input) => {
         const match = createMemo(loadSourceMatcher);
+        const retry = () => void refresh(match);
+        createTimeout(retry, () => (match() ? undefined : 1_000));
+        onSettled(() => listen(window, "online", retry));
         const sources = createMemo(() => match()?.(input()) ?? []);
         return (
           <ChatLazyBoundary fallback={<SourcePreviewSpace count={input().count} />}>

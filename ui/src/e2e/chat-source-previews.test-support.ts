@@ -4,12 +4,13 @@ export const sourcePreviewFixture = {
   sessionKey: "agent:main:dashboard:source-previews",
   runId: "source-preview-research",
   checklistUrl: "https://cycling.example.com/weekend-checklist",
-  forecastUrl: "https://weather.example.org/weekend",
+  forecastUrl: "https://weather.example.org/weekend_(local)",
   checklistTitle: "Weekend packing checklist",
   forecastTitle: "Weekend cycling forecast",
   answer:
     "Pack a repair kit, lights, and a waterproof layer from the [weekend checklist](https://cycling.example.com/weekend-checklist). " +
-    "Check the [wind and rain forecast](https://weather.example.org/weekend) before leaving. Related [original checklist](https://cycling.example.com/start), [search note](https://notes.example.org/search) and [page note](https://notes.example.org/page).",
+    "Check the [wind and rain forecast](https://weather.example.org/weekend_(local)) before leaving. Related [original checklist](https://cycling.example.com/start), [search note](https://notes.example.org/search) and [page note](https://notes.example.org/page)." +
+    "\n\n~~~\nhttps://rentals.example.com/\nhttps://notes.example.org/other\n~~~",
 };
 
 export function sourcePreviewHistory(sessionUrl: string) {
@@ -49,6 +50,7 @@ export function sourcePreviewHistory(sessionUrl: string) {
         title: wrapWebContent("City bike rentals", "web_search"),
         url: "https://rentals.example.com/",
       },
+      { url: "https://notes.example.org/other" },
       { title: wrapWebContent("Trip planning session", "web_search"), url: sessionUrl },
       {
         title: wrapWebContent("Route planner issue", "web_search"),
