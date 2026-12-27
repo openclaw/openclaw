@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import pMap from "p-map";
 import {
   resolveAgentDir,
@@ -64,7 +65,6 @@ import {
 import { type SecretRefResolveCache, resolveSecretRefString } from "../../secrets/resolve.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
-import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
 import {
@@ -685,6 +685,7 @@ function isEmbeddingCheckTarget(params: {
   const configured = params.selection.model?.trim();
   if (
     !configured ||
+    !params.selection.enabled ||
     target.profileId ||
     target.mode === "oauth" ||
     target.onVerified ||
@@ -720,30 +721,10 @@ async function runEmbeddingCheck(params: {
 }): Promise<number[][]> {
   const { createEmbeddingProvider } =
     await import("../../plugin-sdk/memory-core-bundled-runtime.js");
-  const timeout = new AbortController();
-  const signal = params.abortSignal
-    ? AbortSignal.any([params.abortSignal, timeout.signal])
-    : timeout.signal;
-  const cancelDeadline = scheduleAbsoluteDeadline(
-    performance.now() + params.timeoutMs,
-    () => timeout.abort(new DOMException("The embeddings check timed out.", "TimeoutError")),
-    () => performance.now(),
-  );
-  let stopWaiting = () => {};
-  const aborted = new Promise<never>((_, reject) => {
-    const abort = () =>
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new Error("The embeddings check was cancelled."),
-      );
-    signal.addEventListener("abort", abort, { once: true });
-    stopWaiting = () => signal.removeEventListener("abort", abort);
-    if (signal.aborted) {
-      abort();
-    }
-  });
-  aborted.catch(() => {});
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(Math.ceil(params.timeoutMs)),
+    ...(params.abortSignal ? [params.abortSignal] : []),
+  ]);
   const creating = createEmbeddingProvider({
     config: params.config,
     agentDir: params.agentDir,
@@ -755,25 +736,24 @@ async function runEmbeddingCheck(params: {
     documentInputType: params.selection.documentInputType,
     outputDimensionality: params.selection.outputDimensionality,
   });
+  const created = await racePromiseWithAbortSignal(
+    creating,
+    signal,
+    (aborted) => aborted.reason,
+  ).catch((err: unknown) => {
+    void creating.then((late) => late.provider?.close?.()).catch(() => {});
+    throw err;
+  });
+  if (!created.provider) {
+    throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
+  }
   try {
-    const created = await Promise.race([creating, aborted]).catch(async (err: unknown) => {
-      void creating.then((late) => late.provider?.close?.()).catch(() => {});
-      throw err;
+    return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
+      inputType: "query",
+      signal,
     });
-    if (!created.provider) {
-      throw new Error(created.providerUnavailableReason ?? "No embedding provider available.");
-    }
-    try {
-      return await created.provider.embedBatch([CONNECTION_CHECK_PROMPT], {
-        inputType: "query",
-        signal,
-      });
-    } finally {
-      await Promise.resolve(created.provider.close?.()).catch(() => {});
-    }
   } finally {
-    stopWaiting();
-    cancelDeadline();
+    await Promise.resolve(created.provider.close?.()).catch(() => {});
   }
 }
 

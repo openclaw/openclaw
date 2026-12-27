@@ -196,6 +196,7 @@ export function resolveMemorySearchEmbeddingSelection(cfg: OpenClawConfig, agent
     ? defaults
     : undefined;
   return {
+    enabled: overrides?.enabled ?? defaults?.enabled ?? true,
     provider,
     model:
       overrides?.model ??

@@ -125,6 +125,7 @@ it("checks the Memory embedding model with an embeddings request when its creden
     memoryModel?: string;
     primary?: string;
     proxy?: boolean;
+    memoryDisabled?: boolean;
   }): OpenClawConfig => ({
     ...(params.primary ? { agents: { defaults: { model: params.primary } } } : {}),
     models: {
@@ -144,7 +145,13 @@ it("checks the Memory embedding model with an embeddings request when its creden
         },
       },
     },
-    memory: { search: { provider: "embedding", model: params.memoryModel ?? "bge-m3" } },
+    memory: {
+      search: {
+        provider: "embedding",
+        model: params.memoryModel ?? "bge-m3",
+        ...(params.memoryDisabled ? { enabled: false } : {}),
+      },
+    },
   });
   const check = async (probeConfig: OpenClawConfig, options: Partial<ProbeParams["options"]>) => {
     requests.length = 0;
@@ -169,6 +176,7 @@ it("checks the Memory embedding model with an embeddings request when its creden
     for (const keepsChat of [
       cfg({ apiKey: "configured-embedding-key", primary: "embedding/bge-m3" }),
       cfg({ apiKey: "configured-embedding-key", proxy: true }),
+      cfg({ apiKey: "configured-embedding-key", memoryDisabled: true }),
     ]) {
       expect(await check(keepsChat, { includeDirectKeys: true })).toMatchObject([
         { source: "models.json", status: "ok" },
