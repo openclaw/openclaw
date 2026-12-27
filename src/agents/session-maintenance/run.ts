@@ -49,6 +49,11 @@ import {
   loadSessionStoreRuntime,
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
+import {
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "../prompt-cache-idle-summary-store.js";
+import { promptCacheKeepWarmCandidateKey } from "../prompt-cache-keep-warm-candidates.js";
 import { createSessionMaintenanceOwner } from "./coordinator.js";
 
 const log = createSubsystemLogger("agents/session-maintenance");
@@ -409,33 +414,32 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
-                              const { readHeldSummaryNotes, settleSummaryNotes } =
-                                await import("../prompt-cache-keep-warm.js");
-                              const candidate = {
-                                agentId: sourceTarget.agentId ?? followupRun.run.agentId,
-                                sessionKey,
-                                storePath: prepared.storePath,
+                              const agentId = sourceTarget.agentId ?? followupRun.run.agentId;
+                              const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
+                              const target = {
+                                ...sourceTarget,
+                                agentId,
+                                sessionId: request.sessionId,
                               };
-                              const notes = await readHeldSummaryNotes(candidate, operationSignal);
-                              assertTurnCurrent();
+                              const held = restoreHeldIdleSummary({
+                                key,
+                                target,
+                                entry,
+                                row: { agentId, sessionKey, storePath: prepared.storePath },
+                                config: prepared.cfg,
+                              });
                               const compactionPending =
                                 request.compactionPending ??
-                                (notes === "due" &&
-                                request.earlySummaryReady === (entry.compactionCount ?? 0)
-                                  ? true
-                                  : undefined);
-                              if (
-                                !compactionPending &&
-                                notes === "saved" &&
-                                entry.memoryFlush?.kind !== "failed"
-                              ) {
+                                (held?.notesDue &&
+                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                              if (held && !held.notesDue && !compactionPending) {
                                 return;
                               }
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
-                                compactionPending,
+                                ...(compactionPending ? { compactionPending } : {}),
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -450,7 +454,7 @@ export function scheduleSessionMaintenance(
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
                               if (compactionPending && !notesFailed) {
-                                await settleSummaryNotes(candidate, operationSignal);
+                                await settleIdleSummaryNotes(key, target);
                               }
                             });
                           } finally {

@@ -59,6 +59,18 @@ export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
     : Promise.resolve();
 }
 
+/** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
+export async function settleIdleSummaryNotes(
+  key: string,
+  target: SessionTranscriptTargetBinding,
+): Promise<void> {
+  const idle = promptCacheKeepWarmState.held.get(key, target);
+  if (idle?.notesDue) {
+    delete idle.notesDue;
+    await persistIdleSummary(idle);
+  }
+}
+
 /** Removes a summary no longer held from its session row. */
 export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
   return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
@@ -82,7 +94,7 @@ function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry: { idleSummary?: unknown } | undefined;
+  entry: { idleSummary?: unknown; memoryFlush?: SessionEntry["memoryFlush"] } | undefined;
   row: SessionRow;
   config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
@@ -109,7 +121,11 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = { ...stored, row };
+  const idle: PromptCacheIdleCompaction = {
+    ...stored,
+    row,
+    ...(entry?.memoryFlush?.kind === "failed" ? { notesDue: true } : {}),
+  };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

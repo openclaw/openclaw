@@ -913,6 +913,35 @@ it.each(["is stale", "is stale after a restart"])(
   180_000,
 );
 
+it.each([false, true])(
+  "saves the notes that failed beside an idle summary before it applies it (restarted: %s)",
+  async (restarted) => {
+    contextWindow = 400_000;
+    await start("memory");
+    const key = `agent:main:idle-notes-failed-${restarted}`;
+    summaries = "write";
+    notes = "fail";
+    await fill(key, 250_000);
+    const { idle } = await runIdleSummary(key);
+    await idle;
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+    await waitForSessionMaintenance(key);
+    await send(key, "Asked with the summary ready", 345_000);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 2 }));
+    await waitForSessionMaintenance(key);
+    if (restarted) {
+      await chat.restart();
+      promptCacheKeepWarmState.held.clear();
+    }
+    notes = "write";
+    requests.length = 0;
+    await send(key, "Asked at the trigger", 5_000);
+    expect(requests).toEqual(["notes", "answer"]);
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
 it("saves notes again when an early summary replaces an idle one", async () => {
   contextWindow = 400_000;
   await start("memory");

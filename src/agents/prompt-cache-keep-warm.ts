@@ -1018,6 +1018,7 @@ async function scheduleIdleMemoryFlush(
   cfg: OpenClawConfig,
   candidate: Candidate,
   entry: SessionEntry,
+  idle: PromptCacheIdleCompaction,
   turn: {
     model: { provider: string; model: string; authProfileId?: string };
     requester: SessionForkRequester;
@@ -1070,6 +1071,7 @@ async function scheduleIdleMemoryFlush(
     compactionPending: true,
   });
   if (request) {
+    idle.notesDue = true;
     runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
   }
 }
@@ -1373,7 +1375,7 @@ async function processCandidate(
     if (current === candidate) {
       await hold();
       if (summarize) {
-        await scheduleIdleMemoryFlush(cfg, candidate, entry, {
+        await scheduleIdleMemoryFlush(cfg, candidate, entry, idle, {
           model,
           requester,
           personalProfile,
@@ -1741,33 +1743,6 @@ export async function startEarlySummary(
   }
   state.early.set(key, early);
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
-}
-
-/** Whether the notes of the history that the held summary replaces are saved. */
-export async function readHeldSummaryNotes(
-  candidate: Omit<Candidate, "dueAtMs">,
-  signal: AbortSignal,
-): Promise<"due" | "saved" | undefined> {
-  const source = { ...candidate, dueAtMs: 0 };
-  const session = await readCandidateSession(source, signal);
-  const held = session && restoreCandidateSummary(getRuntimeConfig(), source, session);
-  if (!held) {
-    return undefined;
-  }
-  return held.notesDue ? "due" : "saved";
-}
-
-/** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
-export async function settleSummaryNotes(
-  candidate: Omit<Candidate, "dueAtMs">,
-  signal: AbortSignal,
-): Promise<void> {
-  const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
-  const idle = session && state.held.get(session.key, session.target);
-  if (idle?.notesDue) {
-    delete idle.notesDue;
-    await persistIdleSummary(idle);
-  }
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
