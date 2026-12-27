@@ -7,6 +7,7 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
@@ -144,7 +145,7 @@ export async function settleEmbeddedAttemptStream(input: {
   const snapshot = activeSession.messages.slice();
   const preCompactionSnapshot = wasCompacting ? null : snapshot;
   const preCompactionSessionId = activeSession.sessionId;
-  const aggregateTimeoutMs = 60_000;
+  const aggregateTimeoutMs = resolveTimeoutMs("agents.attempt-stream-settle.aggregate", 60_000);
 
   try {
     if (input.onBlockReplyFlush) {
@@ -163,7 +164,7 @@ export async function settleEmbeddedAttemptStream(input: {
         runAbortSignal: input.runAbortSignal,
         onTimeout: () => {
           log.warn(
-            `block-reply flush did not settle within ${RUN_LIVENESS_JOIN_TIMEOUT_MS}ms; ` +
+            `block-reply flush did not settle within ${resolveTimeoutMs("agents.run-liveness-join", RUN_LIVENESS_JOIN_TIMEOUT_MS)}ms; ` +
               `proceeding with settlement: runId=${attempt.runId}`,
           );
         },

@@ -5,6 +5,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import pLimit from "p-limit";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { formatHostForUrl } from "./net/hostname.js";
 import { isTailnetIPv4 } from "./tailnet.js";
@@ -494,7 +495,8 @@ async function discoverViaAvahi(
 export async function discoverGatewayBeacons(
   opts: GatewayBonjourDiscoverOpts = {},
 ): Promise<GatewayBonjourBeacon[]> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs =
+    opts.timeoutMs ?? resolveTimeoutMs("infra.bonjour-discovery", DEFAULT_TIMEOUT_MS);
   const platform = process.platform;
   const wideAreaDomain = resolveWideAreaDiscoveryDomain({ configDomain: opts.wideAreaDomain });
   const domains = ["local.", ...(wideAreaDomain ? [wideAreaDomain] : [])];

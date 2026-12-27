@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -25,7 +26,8 @@ import {
 import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identity.js";
 
 const DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS = 5 * 60_000;
-const DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS = 10 * 60_000;
+const getDefaultPluginLifecycleWaitMs = () =>
+  resolveTimeoutMs("plugins.plugin-lifecycle-lease.plugin-lifecycle-wait", 10 * 60_000);
 
 export type PluginMetadataLeaseContext = {
   databasePath: string;
@@ -220,13 +222,13 @@ export async function withPluginArtifactCleanupLease<T>(
   assertCurrent();
   return await withPluginLifecycleLeaseDemand(
     context.admission.databasePath,
-    DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS,
+    getDefaultPluginLifecycleWaitMs(),
     (markAcquired) =>
       withOpenClawStateLeaseAsync(
         {
           ...PLUGIN_LIFECYCLE_LEASE_IDENTITY,
           leaseMs: DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
-          waitMs: DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS,
+          waitMs: getDefaultPluginLifecycleWaitMs(),
           signal: options.signal,
           processBound: true,
           heartbeat: "worker",
@@ -312,7 +314,7 @@ export async function withPluginLifecycleLease<T>(
     return await runWithLease(active.lease);
   }
 
-  const waitMs = options.waitMs ?? DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS;
+  const waitMs = options.waitMs ?? getDefaultPluginLifecycleWaitMs();
   return await withPluginLifecycleLeaseDemand(databasePath, waitMs, (markAcquired) =>
     withOpenClawStateLease(
       {
@@ -399,7 +401,7 @@ export async function withPluginLifecycleLeaseAsync<T>(
     return runWithLease(active.lease);
   }
   const context = captureOpenClawStateWorkerContext({ env, path: databasePath });
-  const waitMs = options.waitMs ?? DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS;
+  const waitMs = options.waitMs ?? getDefaultPluginLifecycleWaitMs();
   return withPluginLifecycleLeaseDemand(databasePath, waitMs, (markAcquired) =>
     withOpenClawStateLeaseAsync(
       {

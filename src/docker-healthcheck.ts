@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { parseGatewayPortEnvValue, resolveGatewayPort } from "./config/paths.js";
+import { resolveTimeoutMs } from "./config/timeout-defaults.js";
 import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
 import { isMainModule } from "./infra/is-main.js";
 
@@ -43,7 +44,7 @@ export async function probeDockerGatewayHealth(): Promise<boolean> {
       host: "127.0.0.1",
       port,
       pathname: "/healthz",
-      timeoutMs: 3_000,
+      timeoutMs: resolveTimeoutMs("docker-healthcheck.probe-docker-gateway-health", 3_000),
     });
     return result !== null && result.statusCode >= 200 && result.statusCode < 300;
   } catch {

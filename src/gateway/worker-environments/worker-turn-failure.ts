@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { logWarn } from "../../logger.js";
 import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -93,7 +94,12 @@ export async function prepareWorkerTurnFailure(
         await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
       }
       const signal = AbortSignal.any([
-        AbortSignal.timeout(WORKER_ADMISSION_DEADLINE_MS),
+        AbortSignal.timeout(
+          resolveTimeoutMs(
+            "worker.worker-connection-contract.worker-admission-deadline",
+            WORKER_ADMISSION_DEADLINE_MS,
+          ),
+        ),
         ...(abortSignal ? [abortSignal] : []),
       ]);
       await options.waitForAdmissionNode({ placement, signal, assertCurrent });
@@ -218,7 +224,10 @@ export async function failHandedOffTurn(params: {
   if (params.terminal && terminalRecovery) {
     const observedAtMs = params.terminal.observedAtMs;
     params.terminal.registerRecovery(async (assertCurrent) => {
-      if (Date.now() - observedAtMs < TERMINAL_WORKER_CLEANUP_GRACE_MS) {
+      if (
+        Date.now() - observedAtMs <
+        resolveTimeoutMs("gateway.terminal-worker-cleanup-grace", TERMINAL_WORKER_CLEANUP_GRACE_MS)
+      ) {
         return undefined;
       }
       const recorded = await recordFailure(assertCurrent);

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 
@@ -97,10 +98,13 @@ export async function prepareHostedStopExecutor(params: {
       detail: diagnostic,
     });
   });
-  timeout = setTimeout(() => {
-    readiness.reject(new Error("Native stop executor preparation timed out"));
-    cancel();
-  }, 5_000);
+  timeout = setTimeout(
+    () => {
+      readiness.reject(new Error("Native stop executor preparation timed out"));
+      cancel();
+    },
+    resolveTimeoutMs("daemon.hosted-stop-executor", 5_000),
+  );
   try {
     child.stdin.write(script);
     const pid = await readiness.promise;
@@ -125,7 +129,7 @@ export async function prepareHostedStopExecutor(params: {
         }
         committed = true;
         child.stdin.write("stop\n");
-        timeout = setTimeout(cancel, 5_000);
+        timeout = setTimeout(cancel, resolveTimeoutMs("daemon.hosted-stop-executor", 5_000));
         return result.promise;
       },
     };

@@ -1,6 +1,7 @@
 import { clearSessionQueues } from "../auto-reply/reply/queue/cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { runExclusiveSessionStoreWrite } from "../config/sessions/store-writer.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   captureSessionTarget,
   interruptSessionControllerEffects,
@@ -92,7 +93,10 @@ export async function runWorkerPlacementHandoff<T>(
       }
       const released = await interruptSessionControllerEffects({
         target: controllerTarget,
-        timeoutMs: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "sessions.session-controller-contracts.session-controller-drain",
+          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        ),
       });
       if (!released) {
         throw new Error(
@@ -100,7 +104,10 @@ export async function runWorkerPlacementHandoff<T>(
         );
       }
       await params.placements.waitForTurnClaimRelease(sessionId, {
-        timeoutMs: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "sessions.session-controller-contracts.session-controller-drain",
+          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+        ),
         signal,
       });
       await runExclusiveSessionStoreWrite(target.storePath, async () => {}, { reentrant: true });

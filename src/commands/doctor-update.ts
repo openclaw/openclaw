@@ -3,6 +3,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-owner.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -16,7 +17,7 @@ async function resolveComparablePath(target: string): Promise<string> {
 
 async function detectOpenClawGitCheckout(root: string): Promise<"git" | "not-git" | "unknown"> {
   const res = await runCommandWithTimeout(["git", "-C", root, "rev-parse", "--show-toplevel"], {
-    timeoutMs: 5000,
+    timeoutMs: resolveTimeoutMs("commands.doctor-update.detect-open-claw-git-checkout", 5000),
   }).catch(() => null);
   if (!res) {
     return "unknown";
@@ -76,7 +77,7 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
     let readinessUnverified = false;
     await updateCommand({
       sourceUpdate: { root: params.root },
-      timeout: String(UPDATE_RUNNER_TIMEOUT_MS / 1000),
+      timeout: String(resolveTimeoutMs("infra.update-runner", UPDATE_RUNNER_TIMEOUT_MS) / 1000),
       onResult: (result) => {
         readinessUnverified =
           result.status === "skipped" &&

@@ -14,8 +14,8 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
 import { writeLauncher } from "./launcher.js";
+import { prepareTimeoutMs } from "./prepare-timeout.js";
 import { runCheckRelease } from "./release-commands.js";
-import { PREPARE_DEADLINE_MS } from "./run.js";
 import * as store from "./store.js";
 
 export async function publishAppRelease(
@@ -30,7 +30,7 @@ export async function publishAppRelease(
     throw new Error("Only a release seeded by its desktop app can replace its Gateway's release.");
   }
   const runId = randomUUID();
-  const lock = await store.acquireUpdateLock({ runId, deadlineMs: PREPARE_DEADLINE_MS }, prefix);
+  const lock = await store.acquireUpdateLock({ runId, deadlineMs: prepareTimeoutMs() }, prefix);
   if (!lock.acquired) {
     throw new Error(`Update ${lock.lock.runId} is already running.`);
   }
@@ -68,7 +68,7 @@ export async function publishAppRelease(
       await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
       release = await store.publishStaging(staging);
     }
-    const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
+    const verdict = await runCheckRelease(release, process.execPath, env, prepareTimeoutMs());
     if (!verdict.ok) {
       throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
     }

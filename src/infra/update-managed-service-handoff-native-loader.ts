@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.ts";
 import {
   readWindowsProcessStartTimeSync,
@@ -44,7 +45,9 @@ export function readStagedWindowsProcessBirth(
   pid: number,
   env: NodeJS.ProcessEnv,
 ): number | "dead" | null {
-  const deadline = performance.now() + WINDOWS_PROCESS_START_TIMEOUT_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("infra.windows-process-start.total", WINDOWS_PROCESS_START_TIMEOUT_MS);
   const addon = fileURLToPath(new URL("./proc-safe-native.node", import.meta.url));
   try {
     if (fs.realpathSync(addon) === addon) {

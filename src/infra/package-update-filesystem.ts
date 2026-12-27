@@ -7,6 +7,7 @@ import {
 } from "@openclaw/fs-safe/atomic";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
@@ -609,7 +610,8 @@ export async function discardPackageUpdateBackup(
   label: string,
   globalRoot: string,
   assertCaller = () => {},
-  cleanupDeadlineAtMs = performance.now() + UPDATE_CLEANUP_BUDGET_MS,
+  cleanupDeadlineAtMs = performance.now() +
+    resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS),
 ): Promise<string | null> {
   const assertCurrent = retainMutationAuthority(assertCaller);
   assertCurrent();
@@ -655,7 +657,7 @@ export async function discardPackageUpdateBackup(
     if (error !== cleanupExpired && !isRemovalIoError(error)) {
       throw error;
     }
-    const expiredMessage = `cleanup budget expired after ${UPDATE_CLEANUP_BUDGET_MS}ms; preserved ${label} at ${backupPath} for delayed cleanup${error === cleanupExpired ? "" : `; ${formatErrorMessage(error)}`}`;
+    const expiredMessage = `cleanup budget expired after ${resolveTimeoutMs("infra.update-cleanup-budget", UPDATE_CLEANUP_BUDGET_MS)}ms; preserved ${label} at ${backupPath} for delayed cleanup${error === cleanupExpired ? "" : `; ${formatErrorMessage(error)}`}`;
     if (error === cleanupExpired || performance.now() >= cleanupDeadlineAtMs) {
       return fsSync.lstatSync(backup, { throwIfNoEntry: false }) ? expiredMessage : null;
     }

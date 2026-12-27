@@ -1,5 +1,6 @@
 import { isHttpLoopback, isHttpsOrHttpLoopback } from "@openclaw/net-policy/url-protocol";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
@@ -52,7 +53,7 @@ export async function resolveMcpOAuthCallbackRelay(
     auditContext: "mcp-oauth-client-metadata",
     requireHttps: true,
     maxRedirects: 0,
-    timeoutMs: 5_000,
+    timeoutMs: resolveTimeoutMs("agents.mcp-oauth-callback-relay.mcp-o-auth-callback-relay", 5_000),
     useEnvProxyForEligibleUrls: true,
     signal,
   };

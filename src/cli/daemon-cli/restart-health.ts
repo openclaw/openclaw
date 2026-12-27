@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
 import type { GatewayService } from "../../daemon/service.js";
@@ -164,8 +165,11 @@ export async function waitForGatewayHealthyRestart(
   const STOPPED_FREE_THRESHOLD = 6;
   const stoppedFreeGraceMs =
     process.platform === "win32"
-      ? WINDOWS_STOPPED_FREE_EARLY_EXIT_GRACE_MS
-      : STOPPED_FREE_EARLY_EXIT_GRACE_MS;
+      ? resolveTimeoutMs(
+          "cli.windows-stopped-free-early-exit-grace",
+          WINDOWS_STOPPED_FREE_EARLY_EXIT_GRACE_MS,
+        )
+      : resolveTimeoutMs("cli.stopped-free-early-exit-grace", STOPPED_FREE_EARLY_EXIT_GRACE_MS);
   const minAttemptForEarlyExit = Math.min(
     Math.ceil(stoppedFreeGraceMs / delayMs),
     Math.floor(attempts / 2),

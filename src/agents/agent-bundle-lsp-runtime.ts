@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { toErrorObject } from "../infra/errors.js";
@@ -261,7 +262,10 @@ function sendRequest(
   };
   const pending = session.pendingRequests.add(id, {
     value: undefined,
-    timeoutMs: method === "shutdown" ? LSP_SHUTDOWN_GRACE_MS : 10_000,
+    timeoutMs:
+      method === "shutdown"
+        ? resolveTimeoutMs("agents.lsp-shutdown-grace", LSP_SHUTDOWN_GRACE_MS)
+        : resolveTimeoutMs("agents.agent-bundle-lsp.send-request", 10_000),
     timeoutError: () => new Error(`LSP request ${method} timed out`),
     dispose: () => signal?.removeEventListener("abort", onAbort),
   });
@@ -385,7 +389,10 @@ function disposeSession(session: LspSession): Promise<void> {
     session.pendingRequests.rejectAll(lspSessionDisposedError());
     try {
       await closeOwnedStdioProcess(session.process, {
-        graceMs: LSP_PROCESS_TREE_KILL_GRACE_MS,
+        graceMs: resolveTimeoutMs(
+          "agents.lsp-process-tree-kill-grace",
+          LSP_PROCESS_TREE_KILL_GRACE_MS,
+        ),
         force: session.forceClose,
       });
     } catch (error) {

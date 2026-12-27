@@ -22,6 +22,7 @@ import { getAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-clea
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import { captureOpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type { SessionBranchSummaryReadRequest } from "./session-accessor.sqlite-branches.js";
 import { readSessionActorProjectionReceipt } from "./session-actor-replica.js";
 import { observeSessionHistoryRead } from "./session-history-read-spans.js";
@@ -180,7 +181,7 @@ export function retainSessionHistoryWorkerDatabase(
       signal,
       onRequest,
       {
-        timeoutMs = 60_000,
+        timeoutMs = resolveTimeoutMs("sessions.transcript.read", 60_000),
         pointRead,
         diagnosticOperation,
         onReadTiming,
@@ -398,7 +399,13 @@ export function retainSessionHistoryWorkerDatabase(
                       },
                     );
                   },
-                  Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
+                  Math.min(
+                    resolveTimeoutMs(
+                      "config.session-transcript-worker-resources.session-read-capacity-wait",
+                      SESSION_READ_CAPACITY_WAIT_MS,
+                    ),
+                    remaining,
+                  ),
                   requestSignal,
                 );
               },
@@ -533,7 +540,7 @@ export async function runProcessHeldHistoryTask(
         },
         {
           diagnosticOperation: "cli-process-history",
-          timeoutMs: 60_000,
+          timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
           onRequest,
           signal,
           onExecutionSettled: ({ retired }) => {

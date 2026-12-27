@@ -7,6 +7,7 @@ import { maxBytesForKind, type MediaKind } from "@openclaw/media-core/constants"
 import { extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
@@ -530,9 +531,14 @@ export async function resolvePlaybackTranscode(
     if (!inspection.remux) {
       return preparing;
     }
-    const result = await raceWithTimeout(job, PLAYBACK_REMUX_WAIT_MS, () => preparing, {
-      signal: params.signal,
-    });
+    const result = await raceWithTimeout(
+      job,
+      resolveTimeoutMs("media.playback-remux-wait", PLAYBACK_REMUX_WAIT_MS),
+      () => preparing,
+      {
+        signal: params.signal,
+      },
+    );
     params.assertCurrent?.();
     return result;
   };

@@ -9,6 +9,7 @@ import {
   resolveCapabilityModelRefForProviders,
 } from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
@@ -542,7 +543,7 @@ export async function loadMediaToolReferences<T>(params: {
         const timeout =
           params.toolName === "music_generate" && !params.sandbox
             ? buildTimeoutAbortSignal({
-                timeoutMs: 30_000,
+                timeoutMs: resolveTimeoutMs("agents.media-tool", 30_000),
                 operation: "music-generate.reference-fetch",
                 ...(params.signal ? { signal: params.signal } : {}),
                 ...(reference.isHttpUrl ? { url: resolvedPath ?? resolvedInput } : {}),
@@ -558,9 +559,21 @@ export async function loadMediaToolReferences<T>(params: {
                 }
               : { localRoots, ssrfPolicy: params.ssrfPolicy }),
             ...(params.toolName === "image_generate" && reference.isHttpUrl
-              ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
+              ? {
+                  readIdleTimeoutMs: resolveTimeoutMs(
+                    "agents.media-tool.remote-media-read-idle",
+                    REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                  ),
+                }
               : {}),
-            ...(reference.isHttpUrl ? { bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } : {}),
+            ...(reference.isHttpUrl
+              ? {
+                  bodyTimeoutMs: resolveTimeoutMs(
+                    "media.fetch.total",
+                    DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                  ),
+                }
+              : {}),
             ...(timeout?.signal || params.signal
               ? { requestInit: { signal: timeout?.signal ?? params.signal } }
               : {}),

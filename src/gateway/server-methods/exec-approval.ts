@@ -25,7 +25,7 @@ import {
 } from "../../infra/exec-approval-text-sanitize.js";
 import { normalizeExecAsk, normalizeExecSecurity } from "../../infra/exec-approvals-core.js";
 import {
-  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
+  defaultExecApprovalTimeoutMs,
   normalizeExecApprovalUnavailableDecisions,
   resolveExecApprovalRequestAllowedDecisions,
   resolveExecApprovalUnavailableDecisions,
@@ -132,7 +132,7 @@ export function createExecApprovalHandlers(
         };
         const p = params;
         const twoPhase = p.twoPhase === true;
-        const timeoutMs = p.timeoutMs ?? DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
+        const timeoutMs = p.timeoutMs ?? defaultExecApprovalTimeoutMs();
         const explicitId = p.id ?? null;
         const host = normalizeOptionalString(p.host) ?? "";
         const nodeId = normalizeOptionalString(p.nodeId) ?? "";

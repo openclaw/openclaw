@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { root as openRoot } from "@openclaw/fs-safe/root";
 import * as tar from "tar/raw";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { collectNodeBootstrapDependencies } from "../src/gateway/worker-environments/node-bootstrap-dependencies.js";
 import { verifyInstalledRuntimeImageInputs } from "./lib/installed-runtime-image-inputs.mjs";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
@@ -502,7 +503,7 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
       ],
       env: { ...process.env, TMPDIR: workspace, TMP: workspace, TEMP: workspace },
       stdio: ["ignore", "inherit", "inherit"],
-      timeoutMs: 120_000,
+      timeoutMs: resolveTimeoutMs("install.package.extract", 120_000),
       requireProcessTreeExit: true,
     });
     settled = true;

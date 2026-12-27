@@ -3,6 +3,7 @@ import { allListenersOwnedByRuntimePid } from "../cli/daemon-cli/restart-port-ow
 import { getCliPluginInvocationResources } from "../cli/runtime-cleanup-scope.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   findServiceOwnershipRefusal,
@@ -611,7 +612,9 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                 try {
                   await settle(async () => {
                     try {
-                      stopDeadline = performance.now() + GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+                      stopDeadline =
+                        performance.now() +
+                        resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS);
                       const stopService = () =>
                         maybeStopManagedServiceBeforeMutableUpdate({
                           updateInstallKind: "package",

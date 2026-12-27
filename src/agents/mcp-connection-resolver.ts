@@ -3,6 +3,7 @@ import { filterStringRecord, isRecord } from "@openclaw/normalization-core/recor
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import { resolveConfiguredMcpTransport } from "../config/mcp-config-normalize.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { logWarn } from "../logger.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -57,7 +58,7 @@ function retainResolverObservation(
       try {
         await raceWithTimeout(
           Promise.resolve(authority.revalidate()),
-          MCP_CONNECTION_RESOLVER_TIMEOUT_MS,
+          getMcpConnectionResolverTimeoutMs(),
           () => {
             throw new McpResolverTimeoutError();
           },
@@ -89,7 +90,8 @@ type McpServerConnectionResolverEntry = OpenClawPluginMcpServerConnectionResolve
   pluginId: string;
 };
 
-const MCP_CONNECTION_RESOLVER_TIMEOUT_MS = 10_000;
+const getMcpConnectionResolverTimeoutMs = () =>
+  resolveTimeoutMs("agents.mcp-connection-resolver", 10_000);
 export const MCP_CONNECTION_REVALIDATE_MS = 5 * 60 * 1000;
 
 let connectionDigestKey: Buffer | undefined;
@@ -220,7 +222,7 @@ export async function resolveRequesterScopedMcpConnections(params: {
     ...(messageChannel ? { messageChannel } : {}),
     ...(params.retainAuthority ? { requireLiveAuthority: true as const } : {}),
   };
-  const timeoutMs = MCP_CONNECTION_RESOLVER_TIMEOUT_MS;
+  const timeoutMs = getMcpConnectionResolverTimeoutMs();
   const sortedNames = [...params.serverNames].toSorted((a, b) => a.localeCompare(b));
   const settled = await Promise.all(
     sortedNames.map(async (serverName) => {

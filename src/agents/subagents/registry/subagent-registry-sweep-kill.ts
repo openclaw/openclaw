@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import {
@@ -225,7 +226,10 @@ export async function reconcileDurableSubagentKillIntent(params: {
           Promise.all(capture.queuedInputs.map((input) => input.settlement.promise)).then(
             () => undefined,
           ),
-          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
         );
         if (!queuedInputsSettled) {
           throw new Error("Durable subagent kill queued input cleanup exceeded its drain deadline");
@@ -238,7 +242,10 @@ export async function reconcileDurableSubagentKillIntent(params: {
         }
         const settled = await waitForSessionControllerSettlement(
           capture.settled,
-          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
         );
         if (!settled) {
           throw new Error("Durable subagent kill source settlement exceeded its drain deadline");

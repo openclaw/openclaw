@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   collectReplyMediaEntries,
   recordReplyPayloadMediaSelectionChange,
@@ -54,7 +55,9 @@ export function composeReplyDispatchBeforeDeliver(
       return existing;
     }
     const options = typeof input === "function" ? undefined : input.options;
-    const timeoutMs = options?.timeoutMs ?? DEFAULT_BEFORE_DELIVER_TIMEOUT_MS;
+    const timeoutMs =
+      options?.timeoutMs ??
+      resolveTimeoutMs("auto-reply.before-deliver", DEFAULT_BEFORE_DELIVER_TIMEOUT_MS);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new RangeError("beforeDeliver timeoutMs must be a positive finite number");
     }

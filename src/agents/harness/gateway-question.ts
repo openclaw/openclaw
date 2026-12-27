@@ -4,6 +4,7 @@ import {
   MessageInjectionRequesterMismatchError,
   withQuestionInputAssertion,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -51,7 +52,7 @@ import {
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
 
-const QUESTION_RPC_GRACE_MS = 10_000;
+const getQuestionRpcGraceMs = () => resolveTimeoutMs("agents.question-rpc-grace", 10_000);
 
 type PendingAgentGatewayQuestion = {
   kind: "gateway";
@@ -530,7 +531,7 @@ export async function cancelPendingAgentQuestionForSession(params: {
     try {
       await state.gatewayCall(
         "question.resolve",
-        { timeoutMs: QUESTION_RPC_GRACE_MS },
+        { timeoutMs: getQuestionRpcGraceMs() },
         { id: state.questionId, cancel: true, resolvedBy: params.resolvedBy },
         ...(reservation.extra ? ([reservation.extra] as const) : []),
       );
@@ -661,7 +662,7 @@ async function runScopedAgentHarnessQuestion(
     try {
       return (await gatewayCall(
         "question.resolve",
-        { timeoutMs: QUESTION_RPC_GRACE_MS },
+        { timeoutMs: getQuestionRpcGraceMs() },
         { id: questionId, cancel: true, resolvedBy },
       )) as QuestionWaitAnswerResult;
     } catch (error) {
@@ -671,8 +672,8 @@ async function runScopedAgentHarnessQuestion(
       try {
         const result = (await gatewayCall(
           "question.waitAnswer",
-          { timeoutMs: QUESTION_RPC_GRACE_MS },
-          { id: questionId, timeoutMs: 1_000 },
+          { timeoutMs: getQuestionRpcGraceMs() },
+          { id: questionId, timeoutMs: resolveTimeoutMs("agents.gateway-question", 1_000) },
         )) as QuestionWaitAnswerResult;
         return result.status === "answered" ? result : undefined;
       } catch {
@@ -713,7 +714,7 @@ async function runScopedAgentHarnessQuestion(
     });
     const answer = gatewayCall(
       "question.waitAnswer",
-      { timeoutMs: params.timeoutMs + QUESTION_RPC_GRACE_MS },
+      { timeoutMs: params.timeoutMs + getQuestionRpcGraceMs() },
       { id: questionId, timeoutMs: params.timeoutMs, includeResolutionId: true },
       params.signal ? { signal: params.signal } : undefined,
     ).finally(prompt.close) as Promise<QuestionWaitAnswerResult>;

@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
+import {
+  defaultExecApprovalTimeoutMs,
+  execApprovalTransportTimeoutMs,
+} from "../infra/exec-approvals-core.js";
 import type { ExecApprovalDecision, ExecApprovalRequestPayload } from "../infra/exec-approvals.js";
+import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -37,6 +42,7 @@ describe("ExecApprovalManager", () => {
   });
   afterEach(async () => {
     await scheduled.scheduler.stop();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -234,6 +240,47 @@ describe("ExecApprovalManager", () => {
     expect(await manager.resolve(unbound.id, "allow-always")).toBe(true);
     expect(manager.projectDecisionIfActive(unbound.id, "allow-always")).toBe("allow-always");
   });
+
+  it.each([
+    ["plugin", 2_500, 2_500],
+    ["plugin", 300_000, 300_000],
+    ["plugin", 700_000, 600_000],
+    ["exec", 4_000, 4_000],
+    ["exec", 2_000_000, 2_000_000],
+  ] as const)(
+    "schedules the %s approval preference %i at %i ms",
+    async (kind, configured, expected) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ ["approvals." + kind]: configured }));
+      const timeout =
+        kind === "plugin" ? resolvePluginApprovalTimeoutMs() : defaultExecApprovalTimeoutMs();
+      const { record, decisionPromise } =
+        kind === "plugin"
+          ? await (async () => {
+              const { manager } = createManager<PluginApprovalRequestPayload>({
+                approvalKind: "plugin",
+              });
+              const pluginRecord = manager.create(
+                { title: "Test request", description: "Review the proposed action" },
+                timeout,
+                "plugin:timeout",
+              );
+              return {
+                record: pluginRecord,
+                decisionPromise: (await manager.register(pluginRecord, timeout)).decision,
+              };
+            })()
+          : await register(createManager().manager, "approval", timeout);
+      expect(record.expiresAtMs).toBe(1_000 + expected);
+      if (kind === "exec") {
+        expect(execApprovalTransportTimeoutMs()).toBe(expected + 10_000);
+      } else {
+        expect(resolvePluginApprovalTimeoutMs(123)).toBe(123);
+      }
+      vi.mocked(Date.now).mockReturnValue(record.expiresAtMs);
+      await runTimer(deadlineTimers(scheduled.wakes, [expected])[0]);
+      await expect(decisionPromise).resolves.toBeNull();
+    },
+  );
 
   it("schedules the remaining deadline after registration preparation", async () => {
     const { manager } = createManager();

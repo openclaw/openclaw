@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessCommand } from "@openclaw/proc-safe/inspect";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isBunRuntime, isNodeRuntime } from "../../daemon/runtime-binary.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
@@ -13,7 +14,10 @@ const REDACTED_ARGUMENTS_ENTITLEMENT =
   /\[Key\] com\.apple\.private\.no-read-procargs\s*\[Value\]\s*\[Bool\] true|<key>com\.apple\.private\.no-read-procargs<\/key>\s*<true\/>/u;
 
 function readDarwinImagePath(pid: number): string | undefined {
-  const options = { encoding: "utf8", timeout: 2_000 } as const;
+  const options = {
+    encoding: "utf8",
+    timeout: resolveTimeoutMs("process.darwin-process-command.darwin-image-path", 2_000),
+  } as const;
   const mapping = spawnSync(
     "/usr/sbin/lsof",
     ["-a", "-p", String(pid), "-d", "txt", "-Fn"],
@@ -32,7 +36,7 @@ function isRedactedSystemImage(image: string): boolean {
   }
   const result = spawnSync("/usr/bin/codesign", ["-d", "--entitlements", "-", image], {
     encoding: "utf8",
-    timeout: 2_000,
+    timeout: resolveTimeoutMs("process.darwin-process-command.is-redacted-system-image", 2_000),
   });
   return result.status === 0 && REDACTED_ARGUMENTS_ENTITLEMENT.test(result.stdout);
 }

@@ -5,6 +5,7 @@ import {
   prepareSessionSourceEffect,
   type PreparedSessionSourceEffect,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type {
   FsSafeCopyRead,
   FsSafeCopyReply,
@@ -97,7 +98,7 @@ async function read(
   const pool = (runtime.pool ??= new WorkerTaskPool<FsSafeCopyRead, FsSafeCopyReply>({
     workerUrl: workerUrl(),
     workerClass: "reader",
-    idleTimeoutMs: 30_000,
+    idleTimeoutMs: resolveTimeoutMs("agents.filesystem-native.idle", 30_000),
   }));
   const reply = await pool.run(command, {
     inputBytes:
@@ -107,7 +108,7 @@ async function read(
           ? Buffer.byteLength(command.path)
           : command.paths.reduce((bytes, pathname) => bytes + Buffer.byteLength(pathname), 0),
     signal: options.signal,
-    timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
   });
   assertActive(options);
   checkReply(reply);
@@ -149,8 +150,8 @@ async function write(command: FsSafeCopyWrite, options: WorktreeFilesystemOption
           source.assertCurrent();
         },
         signal: options.signal,
-        timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
-        killGraceMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
+        killGraceMs: resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
         killProcessTree: true,
         requireProcessTreeExtinction: true,
         maxOutputBytes: 64 * 1024,

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
@@ -80,23 +81,26 @@ export async function withFileMutationQueueKeysResolution<T>(
       };
       const firstPredecessor = predecessors[0];
       const timer = firstPredecessor
-        ? setTimeout(() => {
-            const now = Date.now();
-            const blocker =
-              predecessors.find(({ tail }) => tail.runningSince() !== undefined) ??
-              firstPredecessor;
-            const holderAgeMs = now - (blocker.tail.runningSince() ?? queuedAt);
-            log.warn("File queue wait expired", {
-              keyHash: createHash("sha256").update(blocker.key).digest("hex").slice(0, 16),
-              holderAgeMs,
-              waitMs: now - queuedAt,
-            });
-            timeout.abort(
-              new ToolInputError(
-                `The file is busy with an earlier operation that has not finished (running for ${Math.floor(holderAgeMs / 1000)} seconds). Retry later, work on another file, or ask the operator to restart the Gateway if this persists.`,
-              ),
-            );
-          }, FILE_QUEUE_WAIT_MS)
+        ? setTimeout(
+            () => {
+              const now = Date.now();
+              const blocker =
+                predecessors.find(({ tail }) => tail.runningSince() !== undefined) ??
+                firstPredecessor;
+              const holderAgeMs = now - (blocker.tail.runningSince() ?? queuedAt);
+              log.warn("File queue wait expired", {
+                keyHash: createHash("sha256").update(blocker.key).digest("hex").slice(0, 16),
+                holderAgeMs,
+                waitMs: now - queuedAt,
+              });
+              timeout.abort(
+                new ToolInputError(
+                  `The file is busy with an earlier operation that has not finished (running for ${Math.floor(holderAgeMs / 1000)} seconds). Retry later, work on another file, or ask the operator to restart the Gateway if this persists.`,
+                ),
+              );
+            },
+            resolveTimeoutMs("agents.file-queue-wait", FILE_QUEUE_WAIT_MS),
+          )
         : undefined;
       operation = enqueueKeyedTask({
         tails: {

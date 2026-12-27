@@ -8,6 +8,7 @@ import {
   getPublishedConfigRuntimeEnvState,
 } from "../config/config-env-vars.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { redactKnownPathPrefixesForSupport } from "../logging/diagnostic-support-redaction.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { isPlainCommandExitFailure, runExec } from "../process/exec.js";
@@ -187,7 +188,7 @@ export async function resolveOcmUpdateManager() {
   const command = async (args: string[]) => {
     const { stdout } = await runExec(executable, ["upgrade", "job", ...args, "--json"], {
       baseEnv: env,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("infra.ocm-update-client.command", 30_000),
       maxBuffer: 64 * 1024,
       logOutput: false,
     }).catch((error: unknown) => {

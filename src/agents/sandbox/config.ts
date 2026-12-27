@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
@@ -173,7 +174,10 @@ function resolveSandboxBrowserConfig(
     autoStart: agentBrowser?.autoStart ?? globalBrowser?.autoStart ?? true,
     autoStartTimeoutMs: resolveTimerTimeoutMs(
       agentBrowser?.autoStartTimeoutMs ?? globalBrowser?.autoStartTimeoutMs,
-      DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
+      resolveTimeoutMs(
+        "agents.sandbox.browser-startup",
+        DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
+      ),
     ),
     binds: bindsConfigured ? binds : undefined,
   };

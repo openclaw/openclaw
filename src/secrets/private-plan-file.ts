@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import {
   buildEncodedPowerShellArgs,
@@ -289,7 +290,10 @@ export async function createPrivateWindowsPlanFile(
       input,
       logOutput: false,
       maxBuffer: 64 * 1024,
-      timeoutMs: WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "infra.windows-powershell-cold-spawn",
+        WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      ),
     });
   } catch (error) {
     if (String(error).includes(WINDOWS_PLAN_FILE_EXISTS_MARKER)) {

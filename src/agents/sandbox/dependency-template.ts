@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -174,7 +175,9 @@ export async function retireSandboxDependencyBuilder(
       phases.mark(`${DEPENDENCY_PHASE}.retire.target`);
       await validateSandboxContainerEngineTarget(engine, entry.backendTarget);
       assertCurrent();
-      const signal = AbortSignal.timeout(120_000);
+      const signal = AbortSignal.timeout(
+        resolveTimeoutMs("agents.sandbox.template-fetch", 120_000),
+      );
       phases.mark(`${DEPENDENCY_PHASE}.retire.inspect`);
       const captured = started?.containerName === entry.containerName ? started : undefined;
       let id: string | null = captured?.containerId ?? null;
@@ -306,7 +309,9 @@ export async function prepareSandboxDependencyTemplate(params: {
         started = { containerName, containerId, cgroup };
       }
       assertCurrent();
-      const installTimeout = AbortSignal.timeout(15 * 60_000);
+      const installTimeout = AbortSignal.timeout(
+        resolveTimeoutMs("agents.sandbox.template-install", 15 * 60_000),
+      );
       timeout = installTimeout;
       phases.mark(`${DEPENDENCY_PHASE}.install`);
       const installed = await timeWorktreePreparationPhase("setup", () =>

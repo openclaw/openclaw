@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { AdmissionDiagnostics } from "../infra/diagnostics-timeline.js";
 
 export const SESSION_WATCHDOG_WARNING_MS = 120_000;
@@ -67,7 +68,12 @@ export function decideSessionWatchdog(
       action:
         snapshot.recovery.status === "blocked" ||
         (snapshot.recovery.status === "pending" &&
-          now >= snapshot.recovery.startedAtMs + SESSION_WATCHDOG_CLEANUP_MS)
+          now >=
+            snapshot.recovery.startedAtMs +
+              resolveTimeoutMs(
+                "sessions.session-controller-watchdog-state.session-watchdog-cleanup",
+                SESSION_WATCHDOG_CLEANUP_MS,
+              ))
           ? "blocked"
           : "observe",
       reason: snapshot.recovery.status === "settled" ? "owner_settled" : "cleanup_pending",

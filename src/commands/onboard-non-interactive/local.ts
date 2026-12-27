@@ -9,6 +9,7 @@ import { formatCliJsonFailure } from "../../cli/failure-output.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import { logConfigUpdated } from "../../config/logging.js";
 import { isDefaultStateDir, resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
 import { resolveGatewayAuthToken } from "../../gateway/auth-token-resolution.js";
@@ -564,7 +565,9 @@ export async function finishNonInteractiveLocalSetup(
     };
     const startupTiming = opts.installDaemon
       ? resolveGatewayStartupTiming()
-      : { deadlineMs: 15_000 };
+      : {
+          deadlineMs: resolveTimeoutMs("commands.local.finish-non-interactive-local-setup", 15_000),
+        };
     const probeAuth = await resolveGatewayHealthProbeAuth(nextConfig);
     const probeParams = {
       url: links.wsUrl,
@@ -626,7 +629,10 @@ export async function finishNonInteractiveLocalSetup(
         await healthCommandNonExiting(
           {
             json: false,
-            timeoutMs: opts.installDaemon && process.platform === "win32" ? 90_000 : 10_000,
+            timeoutMs:
+              opts.installDaemon && process.platform === "win32"
+                ? resolveTimeoutMs("commands.onboard.local", 90_000)
+                : resolveTimeoutMs("commands.onboard.local", 10_000),
             config: nextConfig,
             localPortOverride: gatewayResult.port,
             token: probeAuth.token,

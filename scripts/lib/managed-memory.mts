@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { hasUnjoinedWork, type RunManagedCommandOptions } from "./managed-child-process.mts";
+import { resolveTimeoutMs } from "./managed-cleanup-handoff.mts";
 import { resolveManagedMemoryEntrypointUrl } from "./managed-memory-entrypoint.mts";
 
 export async function runLinuxMemoryCommand(
@@ -14,10 +15,11 @@ export async function runLinuxMemoryCommand(
   const { memoryLimitBytes, onMemoryScope, ...command } = options;
   const unit = "openclaw-check-" + randomUUID() + ".scope";
   options.signal?.throwIfAborted();
-  const control = (args: string[]) =>
+  const controlTimeout = resolveTimeoutMs("process.memory-scope-control", 5_000);
+  const control = (args: string[], budgetMs = controlTimeout) =>
     spawnSync("systemctl", ["--user", ...args, unit], {
       encoding: "utf8",
-      timeout: 5_000,
+      timeout: budgetMs,
       killSignal: "SIGKILL",
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -37,15 +39,13 @@ export async function runLinuxMemoryCommand(
   const cleanupScope = async (failure: unknown) => {
     control(["kill", "--kill-whom=all", "--signal=SIGKILL"]);
     control(["stop"]);
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + resolveTimeoutMs("process.memory-scope-empty", 5_000);
     let empty: boolean;
     do {
-      const state = control([
-        "show",
-        "--property=LoadState",
-        "--property=ActiveState",
-        "--property=ControlGroup",
-      ]);
+      const state = control(
+        ["show", "--property=LoadState", "--property=ActiveState", "--property=ControlGroup"],
+        Math.max(1, Math.min(controlTimeout, deadline - Date.now())),
+      );
       const fields = Object.fromEntries(
         (state.stdout ?? "")
           .trim()

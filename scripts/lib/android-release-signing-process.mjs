@@ -1,9 +1,24 @@
 import { execFileSync } from "node:child_process";
 
-const ANDROID_SIGNING_TIMEOUT_MS = 120_000;
+function resolveTimeoutMs(key, fallbackMs) {
+  if (!process.env.OPENCLAW_TIMEOUTS) {
+    return fallbackMs;
+  }
+  try {
+    const values = JSON.parse(process.env.OPENCLAW_TIMEOUTS);
+    const value =
+      values && typeof values === "object" && !Array.isArray(values) && Object.hasOwn(values, key)
+        ? values[key]
+        : undefined;
+    return Number.isSafeInteger(value) && value > 0 && value <= 2_147_000_000 ? value : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
+}
 
 export function runAndroidSigningCommandSync(command, args, options = {}) {
-  const timeoutMs = options.timeoutMs ?? ANDROID_SIGNING_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ?? resolveTimeoutMs("release.android-signing-command", 120_000);
   try {
     return execFileSync(command, args, {
       cwd: options.cwd,

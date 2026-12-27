@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { UPDATE_RUN_DRIVER_LIMIT } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
@@ -337,8 +338,9 @@ export function recordUpdateRunStep(
     : {
         ...options,
         busyTimeoutMs: Math.min(
-          options.busyTimeoutMs ?? UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
-          UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
+          options.busyTimeoutMs ??
+            resolveTimeoutMs("infra.update-run-bookkeeping", UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS),
+          resolveTimeoutMs("infra.update-run-bookkeeping", UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS),
         ),
       };
   try {

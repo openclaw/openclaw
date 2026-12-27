@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import {
   withOpenClawStateLeaseAsync,
@@ -21,7 +22,7 @@ export async function withMcpLifecycleLease<T>(
       scope: MCP_LIFECYCLE_LEASE_SCOPE,
       key: name.trim(),
       leaseMs: MCP_LIFECYCLE_LEASE_MS,
-      waitMs: MCP_LIFECYCLE_WAIT_MS,
+      waitMs: resolveTimeoutMs("agents.mcp-lifecycle-wait", MCP_LIFECYCLE_WAIT_MS),
       leaseLabel: "Template MCP lifecycle lease",
       operationLabel: "templates.mcp.lifecycle.lease",
     },

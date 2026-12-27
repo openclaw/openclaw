@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { workspaceQuiescenceArguments } from "../gateway/worker-environments/workspace-quiescence-scripts.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
@@ -21,7 +22,8 @@ import {
   type NodeWorkerProcessIdentity,
 } from "./node-worker-process-identity.js";
 
-const DEFAULT_CONTROL_TIMEOUT_MS = 120_000;
+const getDefaultControlTimeoutMs = () =>
+  resolveTimeoutMs("node-host.node-worker-workspace-quiescence.control", 120_000);
 
 function workspaceQuiescenceWorkerArgv(
   root: string,
@@ -81,7 +83,7 @@ export class NodeWorkerWorkspaceQuiescence {
     const observe = <T>(operation: Promise<T>) =>
       withTimeout(
         racePromiseWithAbortSignal(operation, signal),
-        context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS,
+        context.input.timeoutMs ?? getDefaultControlTimeoutMs(),
         { message: "workspace quiescence control timed out; custody remains retained" },
       );
     const assertCurrent = () => {
@@ -164,7 +166,7 @@ export class NodeWorkerWorkspaceQuiescence {
     const recoveryTimeoutMs = Math.max(
       1,
       ...this.controls.values(),
-      ...leases.map((lease) => lease.context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS),
+      ...leases.map((lease) => lease.context.input.timeoutMs ?? getDefaultControlTimeoutMs()),
     );
     const outcomes = await withTimeout(
       Promise.allSettled([...this.controls.keys(), ...leases.map((lease) => this.release(lease))]),
@@ -205,7 +207,7 @@ export class NodeWorkerWorkspaceQuiescence {
     if (this.idle === lease) {
       this.idle = undefined;
     }
-    this.controls.set(lease.done, lease.context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS);
+    this.controls.set(lease.done, lease.context.input.timeoutMs ?? getDefaultControlTimeoutMs());
     void lease.done.then(() => this.controls.delete(lease.done));
     if (lease.child.connected) {
       lease.child.send({ type: "workspace-quiescence-retire", nonce: lease.nonce });
@@ -374,7 +376,7 @@ export class NodeWorkerWorkspaceQuiescence {
     const scopeKey = "workspace-quiescence-control:" + runId;
     const cleanup = this.supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" });
     const completed = createDeferredCore();
-    this.controls.set(completed.promise, context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS);
+    this.controls.set(completed.promise, context.input.timeoutMs ?? getDefaultControlTimeoutMs());
     void completed.promise.catch(() => undefined);
     let releaseWorkspace: (() => void) | undefined;
     const finishControl = async () => {
@@ -399,7 +401,7 @@ export class NodeWorkerWorkspaceQuiescence {
         env: context.env,
         exactEnv: true,
         stdinMode: "pipe-closed",
-        timeoutMs: context.input.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS,
+        timeoutMs: context.input.timeoutMs ?? getDefaultControlTimeoutMs(),
         maxCapturedOutputChars: 16_384,
       });
       const result = await run.wait();

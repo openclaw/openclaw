@@ -11,6 +11,7 @@ import {
   startMcpOAuthAuthorization,
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
@@ -181,7 +182,7 @@ async function loginMcpServer(
         callbackServer = await startOAuthLoopbackCallbackServer({
           redirectUrl: session.redirectUrl,
           expectedState: session.state,
-          timeoutMs: MCP_OAUTH_CALLBACK_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs("cli.mcp-oauth-callback", MCP_OAUTH_CALLBACK_TIMEOUT_MS),
           signal: owner.signal,
         });
       } catch (error) {

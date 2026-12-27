@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { formatLine } from "./output.js";
@@ -82,7 +83,7 @@ async function runSystemdServiceAction(
     const timeout =
       effective !== undefined && Number.isFinite(effective)
         ? effective
-        : GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+        : resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS);
     if (effective === undefined || !Number.isFinite(effective)) {
       warn(
         `Gateway service stop timeout is ${effective === undefined ? "unverified" : "unbounded"}; limiting the systemctl stop command to ${timeout + 5_000}ms. Operator policy is unchanged.`,

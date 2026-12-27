@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import {
@@ -31,7 +32,11 @@ export async function prepareMediaAttachment(
   const result =
     input.base64.length < 256 * 1024
       ? await prepareAttachment(input)
-      : await pool.run(input, { inputBytes: input.base64.length * 2, signal, timeoutMs: 180_000 });
+      : await pool.run(input, {
+          inputBytes: input.base64.length * 2,
+          signal,
+          timeoutMs: resolveTimeoutMs("media.attachment-processor.media-attachment", 180_000),
+        });
   signal?.throwIfAborted();
   return result;
 }

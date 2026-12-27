@@ -10,6 +10,7 @@ import { resolveChannelAccountSnapshot } from "../../channels/plugins/status.js"
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
 import { normalizeRuntimeChannelAccountSnapshots } from "../../channels/status/read-model.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { callGateway } from "../../gateway/call.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
 import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
@@ -29,8 +30,11 @@ async function readGatewayChannelStatus(signal?: AbortSignal) {
   try {
     return await callGateway({
       method: "channels.status",
-      params: { probe: false, timeoutMs: 5_000 },
-      timeoutMs: 5_000,
+      params: {
+        probe: false,
+        timeoutMs: resolveTimeoutMs("commands.list.gateway-channel-status", 5_000),
+      },
+      timeoutMs: resolveTimeoutMs("commands.list.gateway-channel-status", 5_000),
       signal,
     });
   } catch {

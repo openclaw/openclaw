@@ -1,4 +1,7 @@
-import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  resolvePackageTimeoutMs,
+  resolveTimerTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRetainedOperation, type RetainedOperation } from "./retained-operation.js";
@@ -297,13 +300,14 @@ export function armWorkerTaskTimeout<Input, Output>(
   }
   clearTimeout(task.timer);
   const now = performance.now();
+  const fallbackMs = resolvePackageTimeoutMs("worker.task", 60_000);
   task.deadline = Math.min(
     task.options.hostTimeout !== "owner" && task.options.timeoutMs !== undefined
       ? (task.deadline ??
           (task.options.timeoutFrom === "dispatch" ? now : task.enqueuedAt) +
-            resolveTimerTimeoutMs(task.options.timeoutMs, 60_000))
+            resolveTimerTimeoutMs(task.options.timeoutMs, fallbackMs))
       : Infinity,
-    now + resolveTimerTimeoutMs(timeoutMs, 60_000),
+    now + resolveTimerTimeoutMs(timeoutMs, fallbackMs),
   );
   task.timer = setTimeout(onTimeout, Math.max(0, task.deadline - now), task);
 }

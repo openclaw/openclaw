@@ -1,6 +1,29 @@
 #!/bin/bash
 
 
+installer_timeout_ms() {
+  local value=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    if command -v jq >/dev/null 2>&1; then
+      value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000)' 2>/dev/null)" || value=""
+    elif command -v python3 >/dev/null 2>&1; then
+      value="$(python3 -I -c 'import json, os, sys
+v = json.loads(os.environ["OPENCLAW_TIMEOUTS"])[sys.argv[1]]
+if type(v) in (int, float) and 0 < v <= 2147000000 and int(v) == v:
+    print(int(v))' "$1" 2>/dev/null)" || value=""
+    elif command -v node >/dev/null 2>&1; then
+      value="$(NODE_OPTIONS='' node -e 'const v = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; if (Number.isSafeInteger(v) && v > 0 && v <= 2147000000) console.log(v)' "$1" 2>/dev/null)" || value=""
+    fi
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+
+installer_timeout_seconds() {
+  local ms
+  ms="$(installer_timeout_ms "$1" "$(($2 * 1000))")"
+  printf '%s\n' "$(((ms + 999) / 1000))"
+}
+
 can_refresh_stopped_gateway() {
 
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
@@ -43,31 +66,33 @@ download_file() {
     local url="$1"
     local output="$2"
     local redirect_mode="${3:-follow}"
+    local network_timeout
+    network_timeout="$(installer_timeout_seconds update.network "$UPDATE_NETWORK_TIMEOUT_SECONDS")"
     if [[ -z "$DOWNLOADER" ]]; then
         detect_downloader
     fi
     if [[ "$DOWNLOADER" == "curl" ]]; then
         if [[ "$redirect_mode" == "deny" ]]; then
             curl -fsSL --max-redirs 0 --proto '=https' --tlsv1.2 \
-                --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
-                --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+                --connect-timeout "$network_timeout" \
+                --speed-limit 1 --speed-time "$network_timeout" \
                 --retry 3 --retry-delay 1 --retry-connrefused \
                 -o "$output" "$url"
             return
         fi
 
         curl -fsSL --proto '=https' --tlsv1.2 \
-            --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
-            --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
+            --connect-timeout "$network_timeout" \
+            --speed-limit 1 --speed-time "$network_timeout" \
             --retry 3 --retry-delay 1 --retry-connrefused \
             -o "$output" "$url"
         return
     fi
     if [[ "$redirect_mode" == "deny" ]]; then
-        wget -q --max-redirect=0 --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$UPDATE_NETWORK_TIMEOUT_SECONDS" -O "$output" "$url"
+        wget -q --max-redirect=0 --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$network_timeout" -O "$output" "$url"
         return
     fi
-    wget -q --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$UPDATE_NETWORK_TIMEOUT_SECONDS" -O "$output" "$url"
+    wget -q --https-only --secure-protocol=TLSv1_2 --tries=3 --timeout="$network_timeout" -O "$output" "$url"
 }
 
 warn_node_security_patch() {

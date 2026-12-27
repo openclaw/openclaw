@@ -439,6 +439,8 @@ RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharin
 # Adds ~50MB. Only the CLI is installed — no Docker daemon.
 # Required for agents.defaults.sandbox to function in Docker deployments.
 ARG OPENCLAW_INSTALL_DOCKER_CLI=""
+ARG DOCKER_GPG_CONNECT_TIMEOUT_SECONDS=10
+ARG DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS=120
 ARG OPENCLAW_DOCKER_GPG_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=openclaw-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
@@ -451,8 +453,17 @@ RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharin
       # Require exactly one primary key (`pub` in --with-colons; subkeys use `sub`) so we
       # never pin the first fingerprint while apt trusts extra keys from the same file.
       # Update OPENCLAW_DOCKER_GPG_FINGERPRINT when Docker rotates release keys.
-      curl -fsSL --connect-timeout 10 --max-time 120 \
-        https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc && \
+      for seconds in "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS"; do \
+        case "$seconds" in ""|*[!0-9]*) exit 1 ;; esac; \
+        [ "$seconds" -gt 0 ] && [ "$seconds" -le 2147000 ] || exit 1; \
+      done && \
+      if [ "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS:$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS" = "10:120" ]; then \
+        curl -fsSL --connect-timeout 10 --max-time 120 \
+          https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc; \
+      else \
+        curl -fsSL --connect-timeout "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" --max-time "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS" \
+          https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc; \
+      fi && \
       expected_fingerprint="$(printf '%s' "$OPENCLAW_DOCKER_GPG_FINGERPRINT" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')" && \
       docker_gpg_pub_count="$(gpg --batch --show-keys --with-colons /tmp/docker.gpg.asc | awk -F: '$1 == "pub" { c++ } END { print c+0 }')" && \
       if [ "$docker_gpg_pub_count" != "1" ]; then \

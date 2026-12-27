@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { deleteMediaBuffer, saveMediaStream, type SavedMedia } from "../media/store.js";
 import { discardPreparedInboundMedia } from "./chat-attachments.js";
 import { sendGatewayAuthFailure, sendJson } from "./http-common.js";
@@ -75,7 +76,10 @@ export function reserveChatVideo(
     }
   };
   const slot: Slot = { id, ticket, index, connection, binding, size, busy: false, dispose };
-  const timer = setTimeout(dispose, 5 * 60_000);
+  const timer = setTimeout(
+    dispose,
+    resolveTimeoutMs("gateway.chat-video-upload.reserve-chat-video", 5 * 60_000),
+  );
   timer.unref();
   slots.set(id, slot);
   tickets.set(ticket, slot);

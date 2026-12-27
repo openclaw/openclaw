@@ -10,6 +10,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeThinkLevel } from "../../auto-reply/thinking.js";
 import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { AgentConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronAgentConfig } from "./run-config.js";
@@ -151,7 +152,7 @@ async function resolveCronThinkingCatalog(params: {
   });
   const refreshed = await raceWithTimeout(
     hydration.then(normalizeThinkingCatalogProviders),
-    CRON_THINKING_HYDRATION_WAIT_MS,
+    resolveTimeoutMs("cron.cron-thinking-hydration-wait", CRON_THINKING_HYDRATION_WAIT_MS),
     () => undefined,
     { ref: false },
   );

@@ -100,7 +100,12 @@ export function bindGatewayLifecycleRequest(
     if (!runtime) {
       throw lifecycleUnavailable(request.method);
     }
-    let timeoutMs = request.timeoutMs === null ? undefined : (request.timeoutMs ?? 10_000);
+    let timeoutMs =
+      request.timeoutMs === null
+        ? undefined
+        : (request.timeoutMs ??
+          (request.config ?? context?.getRuntimeConfig?.())?.gateway?.callTimeoutMs ??
+          10_000);
     if (request.prepareDispatchCurrent) {
       const owner = resolver && getCanonicalGatewayContextResolver(resolver);
       const lifetime = owner ? getGatewayContextLifetime(owner).signal : undefined;

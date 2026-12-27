@@ -12,6 +12,7 @@ import {
   upsertAcpSessionMeta,
 } from "../acp/runtime/session-meta.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -24,7 +25,7 @@ async function runAcpCleanupStep(
       op()
         .then(() => ({ status: "ok" as const }))
         .catch((error: unknown) => ({ status: "error" as const, error })),
-    ACP_RUNTIME_CLEANUP_TIMEOUT_MS,
+    resolveTimeoutMs("gateway.acp-runtime-cleanup", ACP_RUNTIME_CLEANUP_TIMEOUT_MS),
     () => ({ status: "timeout" as const }),
   );
 }

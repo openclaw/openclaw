@@ -1,4 +1,5 @@
 import { Option, type Command } from "commander";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
 import { isDevicesMachineOutput } from "./devices-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
@@ -85,7 +86,11 @@ export function registerDevicesCli(program: Command) {
       )
       .option("--token <token>", "Gateway token (if required)")
       .option("--password <password>", "Gateway password (password auth)")
-      .option("--timeout <ms>", "Timeout in ms", String(DEFAULT_DEVICES_TIMEOUT_MS))
+      .option(
+        "--timeout <ms>",
+        "Timeout in ms",
+        String(resolveTimeoutMs("cli.devices-cli.devices", DEFAULT_DEVICES_TIMEOUT_MS)),
+      )
       .option("--json", "Output JSON", false);
   }
 

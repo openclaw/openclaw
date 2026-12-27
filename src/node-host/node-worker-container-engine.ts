@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { LINUX_CA_BUNDLE_PATHS } from "../bootstrap/node-startup-env.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { runExec } from "../process/exec.js";
@@ -79,7 +80,7 @@ function missingContainer(error: unknown): boolean {
 async function runContainerCommand(
   engine: Pick<NodeWorkerContainerEngine, "id" | "command" | "env">,
   args: string[],
-  timeoutMs = 15_000,
+  timeoutMs = resolveTimeoutMs("node-host.node-worker-container-engine.container-command", 15_000),
 ): Promise<string> {
   try {
     const result = await runExec(engine.command, args, {
@@ -104,7 +105,9 @@ async function resolveContainerEngineTarget(
   options: { pinned?: boolean } = {},
 ): Promise<Pick<NodeWorkerContainerEngine, "target" | "env">> {
   const env = engine.env ?? process.env;
-  const timeoutMs = options.pinned ? CONTAINER_REVALIDATION_TIMEOUT_MS : 5_000;
+  const timeoutMs = options.pinned
+    ? resolveTimeoutMs("node-host.container-revalidation", CONTAINER_REVALIDATION_TIMEOUT_MS)
+    : resolveTimeoutMs("node-host.node-worker-container-engine.container-engine-target", 5_000);
   if (engine.id === "docker") {
     const endpoint =
       env.DOCKER_HOST?.trim() ||

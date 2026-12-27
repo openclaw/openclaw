@@ -131,6 +131,38 @@ async function settleRunner(
   expect(requireJob(state, job.id).state.runningAtMs).toBeUndefined();
 }
 
+it.each([
+  [undefined, 3_600_000],
+  [1_237, 1_237],
+  [4_000_001, 4_000_001],
+] as const)(
+  "bounds a running agent turn with cron.agentTurnTimeoutMs=%s",
+  async (configured, deadline) => {
+    const job = dueJob("agent-default-timeout", {
+      payload: { kind: "agentTurn", message: "work" },
+    });
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.(attribution(job.id)),
+    );
+    const state = createCronRegressionState({
+      ...fixtures.makeStorePath(),
+      cronConfig: { jobTimeoutMs: 321, agentTurnTimeoutMs: configured },
+      runIsolatedAgentJob: runner.run,
+    });
+    const run = executeJobCoreWithTimeout(state, job, { migrationPending: false });
+    try {
+      const signal = await runner.started.promise;
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+    } finally {
+      runner.result.resolve(done);
+      await run;
+    }
+  },
+);
+
 it.each([false, true])(
   "bounds session adoption without charging lane wait to the payload (lane wait: %s)",
   async (waiting) => {
@@ -183,32 +215,39 @@ it.each([false, true])(
   },
 );
 
-it("keeps a saved one-shot reminder when its outbound delivery times out", async () => {
-  const job = sessionEventJob("saved-reminder", {
-    schedule: { kind: "at", at: new Date(SCHEDULED_AT).toISOString() },
-  });
-  const runner = pendingRunner();
-  const { state, advance, jobState } = await fixture(job, {
-    runSessionEvent: async ({ onExecutionStarted, onReplyCommitted, abortSignal }) => {
-      onExecutionStarted?.(attribution(job.id));
-      onReplyCommitted?.(done);
-      runner.started.resolve(abortSignal);
-      return runner.result.promise;
-    },
-  });
-  const timer = onTimer(state);
-  try {
-    await runner.started.promise;
-    await advance(600_001);
-    await timer;
-    expect(jobState()).toMatchObject({ lastRunStatus: "ok", lastDeliveryStatus: "unknown" });
-    expect(jobState().nextRunAtMs).toBeUndefined();
-  } finally {
-    stop(state);
-    runner.result.resolve(done);
-    await drain(timer, runner.result.promise);
-  }
-});
+it.each([undefined, 1_237, 700_003])(
+  "keeps a saved one-shot reminder when delivery reaches cron.jobTimeoutMs=%s",
+  async (configured) => {
+    const job = sessionEventJob("saved-reminder", {
+      schedule: { kind: "at", at: new Date(SCHEDULED_AT).toISOString() },
+    });
+    const runner = pendingRunner();
+    const { state, advance, jobState } = await fixture(job, {
+      cronConfig: { jobTimeoutMs: configured, agentTurnTimeoutMs: 321 },
+      runSessionEvent: async ({ onExecutionStarted, onReplyCommitted, abortSignal }) => {
+        onExecutionStarted?.(attribution(job.id));
+        onReplyCommitted?.(done);
+        runner.started.resolve(abortSignal);
+        return runner.result.promise;
+      },
+    });
+    const timer = onTimer(state);
+    try {
+      const signal = await runner.started.promise;
+      await advance((configured ?? 600_000) - 1);
+      expect(signal?.aborted).toBe(false);
+      await advance(1);
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      await timer;
+      expect(jobState()).toMatchObject({ lastRunStatus: "ok", lastDeliveryStatus: "unknown" });
+      expect(jobState().nextRunAtMs).toBeUndefined();
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+    }
+  },
+);
 
 it.each(["announce", "webhook"] as const)(
   "states a confirmed scheduler deadline only on human alerts after a started run hangs (%s)",

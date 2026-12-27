@@ -12,6 +12,7 @@ import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/share
 import { cloneEnvWithPlatformSemantics } from "../../config/env-vars.js";
 import { createConfigIO } from "../../config/io.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../config/version.js";
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
@@ -156,7 +157,8 @@ async function inspectUpdateAdmission(
     delete env.OPENCLAW_COMPATIBILITY_HOST_VERSION;
     delete env.OPENCLAW_BUNDLED_PLUGINS_DIR;
     return await withOwnedManagedUpdateEnv(env, async () => {
-      const timeoutMs = context.request.timeoutMs ?? 120_000;
+      const timeoutMs =
+        context.request.timeoutMs ?? resolveTimeoutMs("cli.update-command-admit", 120_000);
       const readConfigSnapshot = async (coreOnly = false) => {
         const deferredPluginMigrations = coreOnly
           ? undefined

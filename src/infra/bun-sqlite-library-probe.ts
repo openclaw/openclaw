@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { BUN_SQLITE_LIBRARY_PROBE_SOURCE } from "./bun-sqlite-library-probe.generated.js";
 import { runtimeProcessScriptEntrypoints } from "./runtime-process-manifest.js";
 import { materializeRuntimeProcessScriptFile } from "./runtime-process-script-file.js";
@@ -45,7 +46,7 @@ export function probeBunSqliteLibrary(candidate: string): SqliteLibraryProbe {
         env: resolveRuntimeScriptEnv(env),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: 5_000,
+        timeout: resolveTimeoutMs("infra.bun-sqlite-library-probe.probe-bun-sqlite-library", 5_000),
         killSignal: "SIGKILL",
         maxBuffer: 4_096,
       },

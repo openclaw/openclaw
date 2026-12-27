@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   runServiceInspectionGuard,
   withServiceInspectionBudget,
@@ -23,7 +24,10 @@ export async function createSystemdCommandQuery(
 ) {
   return await withServiceInspectionBudget(async (budget) => {
     const manager = "org.freedesktop.systemd1";
-    const SYSTEMD_MANAGER_QUERY_TIMEOUT_MS = 5_000;
+    const SYSTEMD_MANAGER_QUERY_TIMEOUT_MS = resolveTimeoutMs(
+      "daemon.systemd-command-query.systemd-manager-query",
+      5_000,
+    );
     const timeoutMs =
       opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : SYSTEMD_MANAGER_QUERY_TIMEOUT_MS;
     const deadlineAt = budget.now() + Math.min(timeoutMs, opts?.checkDeadline?.() ?? timeoutMs);

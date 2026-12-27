@@ -30,6 +30,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
@@ -440,7 +441,10 @@ function writeUnsentQueue(entries: readonly TuiQueuedEntry[]): void {
 export async function drainAndStopTuiSafely(tui: DrainableTui): Promise<void> {
   if (typeof tui.terminal?.drainInput === "function") {
     try {
-      await tui.terminal.drainInput(TUI_SHUTDOWN_DRAIN_MAX_MS, TUI_SHUTDOWN_DRAIN_IDLE_MS);
+      await tui.terminal.drainInput(
+        resolveTimeoutMs("tui.tui-shutdown-drain-max", TUI_SHUTDOWN_DRAIN_MAX_MS),
+        resolveTimeoutMs("tui.tui-shutdown-drain-idle", TUI_SHUTDOWN_DRAIN_IDLE_MS),
+      );
     } catch {}
   }
   stopTuiSafely(() => tui.stop());
@@ -1980,7 +1984,9 @@ async function runConfiguredTui(
           reportClipboardNotice("clipboard image exceeds size limit");
           return;
         }
-        const oscFallback = await osc5522Clipboard.readClipboardImage({ okTimeoutMs: 400 });
+        const oscFallback = await osc5522Clipboard.readClipboardImage({
+          okTimeoutMs: resolveTimeoutMs("tui.ok", 400),
+        });
         if (isCancelled()) {
           return;
         }

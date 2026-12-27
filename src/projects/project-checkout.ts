@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { insideGitCheckout, runGit } from "../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   OpenClawStateLeaseError,
   type OpenClawStateAsyncLeaseContext,
@@ -38,7 +39,9 @@ export async function withProjectCheckoutLifecycle<T>(
         key: repoRoot,
         signal: options.signal,
         leaseMs: PROJECT_CHECKOUT_LEASE_MS,
-        waitMs: options.waitMs ?? PROJECT_CHECKOUT_WAIT_MS,
+        waitMs:
+          options.waitMs ??
+          resolveTimeoutMs("projects.project-checkout-wait", PROJECT_CHECKOUT_WAIT_MS),
         leaseLabel: "project checkout lease",
         operationLabel: options.operation ?? "projects.checkout.lifecycle",
       },

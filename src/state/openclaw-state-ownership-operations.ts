@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
 import {
   acquireStateDatabaseSchemaLease,
@@ -116,12 +117,14 @@ function repairMalformedOwnershipClaim(
   }
   let walMaintenance: SqliteWalMaintenance | undefined;
   try {
-    database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
+    database.exec(
+      `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)};`,
+    );
     assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
     walMaintenance =
       existing?.walMaintenance ??
       configureStateSqliteWalMaintenance(database, {
-        busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         checkpointIntervalMs: 0,
         checkpointMode: "TRUNCATE",
         databaseLabel: "OpenClaw shared state ownership",
@@ -134,7 +137,7 @@ function repairMalformedOwnershipClaim(
         return claimOwnershipRow(database, databasePath, managerId, true);
       },
       {
-        busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+        busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         databaseLabel: databasePath,
         operationLabel: "state.ownership.repair",
       },

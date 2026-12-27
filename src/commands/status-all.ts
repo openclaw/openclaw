@@ -9,6 +9,7 @@ import { resolveNodeExecEligibility } from "../agents/exec-defaults.js";
 import { withProgress, type ProgressReporter } from "../cli/progress.js";
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readLastGatewayErrorLine } from "../daemon/diagnostics.js";
 import {
   resolveGatewayLogPaths,
@@ -176,7 +177,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
   const diagnosticsParams = {
     config: overview.cfg,
     gatewayProbeDeadlineMs: params.gatewayProbeDeadlineMs,
-    timeoutMs: Math.min(5000, params.timeoutMs ?? 10_000),
+    timeoutMs: Math.min(
+      5000,
+      params.timeoutMs ?? resolveTimeoutMs("commands.status-all.local-diagnosis", 10_000),
+    ),
     gatewayReachable,
     ...(gatewayCallOverrides ? { callOverrides: gatewayCallOverrides } : {}),
   };
@@ -187,7 +191,10 @@ async function resolveStatusAllLocalDiagnosis(params: {
       : await Promise.all([
           resolveStatusGatewayHealthSafe({
             ...diagnosticsParams,
-            timeoutMs: Math.min(8000, params.timeoutMs ?? 10_000),
+            timeoutMs: Math.min(
+              8000,
+              params.timeoutMs ?? resolveTimeoutMs("commands.status-all", 10_000),
+            ),
             gatewayProbeError: gatewayProbe?.error ?? null,
           }),
           resolveStatusGatewayDiagnosticsSafe(diagnosticsParams),

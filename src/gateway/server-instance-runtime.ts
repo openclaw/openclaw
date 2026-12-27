@@ -3,6 +3,7 @@ import type { AgentWaitParams } from "../../packages/gateway-protocol/src/index.
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { withoutGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   GATEWAY_NATIVE_APPROVAL_METHODS,
   type GatewayNativeApprovalMethod,
@@ -298,7 +299,9 @@ export function createGatewayInstanceRuntime(
         completionRetention: LIFECYCLE_NOTICE_COMPLETION_RETENTION,
         onPlatformSendDispatch: async () => assertNoticeCurrent(),
         assertDirectAdapterHandoff: assertNoticeCurrent,
-        abortSignal: AbortSignal.timeout(10_000),
+        abortSignal: AbortSignal.timeout(
+          resolveTimeoutMs("gateway.server-instance.send-notice", 10_000),
+        ),
       });
       if (result.deliveryStatus === "failed" || result.deliveryStatus === "partial_failed") {
         throw new Error(result.error ?? "lifecycle notice delivery failed");

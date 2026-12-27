@@ -8,6 +8,7 @@ import {
   type ConversationSendResult,
   type ConversationTurnResult,
 } from "../../../packages/gateway-protocol/src/schema/agent.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawToolsOptions } from "../openclaw-tools.types.js";
@@ -108,7 +109,7 @@ function conversationMessageExecutor(
         await cancel(
           "conversations.turn.cancel",
           { agentId, turnId: operationId },
-          { timeoutMs: 5_000 },
+          { timeoutMs: resolveTimeoutMs("agents.conversation-tools.on-signal-abort", 5_000) },
         );
       };
     }

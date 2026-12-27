@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
@@ -36,7 +37,11 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
     audioFormat: params.audioFormat ?? "pcm16-24khz",
   });
   const runInBackground = captureCurrentPluginBackgroundRunner();
-  const invoke = (action: string, payload: Record<string, unknown> = {}, timeoutMs = 5_000) =>
+  const invoke = (
+    action: string,
+    payload: Record<string, unknown> = {},
+    timeoutMs = resolveTimeoutMs("meeting-bot.realtime-node-audio-transport.invoke", 5_000),
+  ) =>
     runInBackground(() =>
       params.runtime.nodes.invoke({
         nodeId: params.nodeId,
@@ -81,7 +86,11 @@ export function createNodeMeetingRealtimeAudioTransport(params: {
             break;
           }
           try {
-            const raw = await invoke("pullAudio", { timeoutMs: 250 }, 2_000);
+            const raw = await invoke(
+              "pullAudio",
+              { timeoutMs: resolveTimeoutMs("meeting-bot.realtime-node-audio-transport", 250) },
+              2_000,
+            );
             if (stopped) {
               break;
             }

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { canAccessSync } from "./path-existence.js";
 
 type BrewResolutionOptions = {
@@ -68,9 +69,9 @@ export async function resolveBrewOpenClawPath(inputPath: string): Promise<string
       return null;
     }
     const { runCommandWithTimeout } = await import("../process/exec.js");
-    const result = await runCommandWithTimeout([brew, "--prefix"], { timeoutMs: 5_000 }).catch(
-      () => null,
-    );
+    const result = await runCommandWithTimeout([brew, "--prefix"], {
+      timeoutMs: resolveTimeoutMs("infra.brew", 5_000),
+    }).catch(() => null);
     if (result?.code !== 0 || result.stdout.trim() !== prefix) {
       return null;
     }

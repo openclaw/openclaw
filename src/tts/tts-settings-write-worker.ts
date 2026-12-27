@@ -1,6 +1,7 @@
 import path from "node:path";
 import { finallyRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import {
   captureRetainedNativeWorkerSource,
@@ -41,7 +42,7 @@ function prepareWrite(
           workerUrl: resolveRuntimeProcessEntrypointUrl("ttsPreferences"),
           maxWorkers: 1,
           maxPendingTasks: 256,
-          idleTimeoutMs: 60_000,
+          idleTimeoutMs: resolveTimeoutMs("tts.tts-settings-write.idle", 60_000),
         },
         { retainedTransport: true, nativeSource: source },
       ),

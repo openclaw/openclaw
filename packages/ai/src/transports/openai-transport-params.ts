@@ -1,4 +1,5 @@
 import type { CacheRetention, Context, Model, ModelRequestHeaders } from "@openclaw/llm-core";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
@@ -313,8 +314,25 @@ export function buildOpenAIClientHeaders(
   );
 }
 
-export function buildOpenAISdkClientOptions(model: Model): { timeout?: number; maxRetries: 0 } {
-  const timeout = resolveModelRequestTimeoutMs(model);
+const OPENAI_SDK_DEFAULT_TIMEOUT_MS = 600_000;
+
+function resolveOpenAISdkTimeoutMs(model: Model, timeoutMs?: number): number | undefined {
+  const requested = resolveModelRequestTimeoutMs(model, timeoutMs);
+  if (requested !== undefined) {
+    return requested;
+  }
+  const configured = resolvePackageTimeoutMs(
+    "ai.openai-sdk-request",
+    OPENAI_SDK_DEFAULT_TIMEOUT_MS,
+  );
+  return configured === OPENAI_SDK_DEFAULT_TIMEOUT_MS ? undefined : configured;
+}
+
+export function buildOpenAISdkClientOptions(
+  model: Model,
+  timeoutMs?: number,
+): { timeout?: number; maxRetries: 0 } {
+  const timeout = resolveOpenAISdkTimeoutMs(model, timeoutMs);
   return { ...(timeout === undefined ? {} : { timeout }), maxRetries: 0 };
 }
 
@@ -330,7 +348,7 @@ export function buildOpenAISdkRequestOptions(
       headers?: Record<string, string>;
     }
   | undefined {
-  const timeout = resolveModelRequestTimeoutMs(model, options?.timeoutMs);
+  const timeout = resolveOpenAISdkTimeoutMs(model, options?.timeoutMs);
   const headers =
     options?.stream === true && usesNativeOpenAICodexResponsesBackend(model)
       ? { Accept: "text/event-stream" }

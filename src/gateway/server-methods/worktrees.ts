@@ -38,6 +38,7 @@ import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { resolveRecordedProjectByRoot } from "../../projects/project-registry.js";
@@ -458,7 +459,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     const deadline = new AbortController();
     const timer = setTimeout(
       () => deadline.abort(new Error("Worktree restore timed out")),
-      WORKTREE_CHECKOUT_TIMEOUT_MS,
+      resolveTimeoutMs("agents.worktree-checkout", WORKTREE_CHECKOUT_TIMEOUT_MS),
     );
     timer.unref();
     try {

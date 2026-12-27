@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { VERSION } from "../version.js";
@@ -269,7 +270,7 @@ async function stageDurableCopy(env: NodeJS.ProcessEnv, replacement: DurableServ
   const target = await resolveGlobalInstallTarget({
     manager: "npm",
     runCommand: runCommandWithTimeout,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("daemon.durable-service-entrypoint.stage-durable-copy", 30_000),
     env: installEnv,
   });
   await fs.mkdir(replacement.globalRoot, { recursive: true });
@@ -334,7 +335,7 @@ async function stageDurableCopy(env: NodeJS.ProcessEnv, replacement: DurableServ
         stepIndex: 0,
         totalSteps: 0,
       }),
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("daemon.durable-service-entrypoint.stage-durable-copy", 30_000),
     workTimeoutMs: null,
     env: installEnv,
     beforeActivate: async () => {

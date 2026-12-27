@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   isDeletedAgentDatabasePath,
   matchesAgentDatabaseReadCandidatePath,
@@ -94,19 +95,22 @@ function armReadHandleIdleClose(pathname: string, entry: AuthProfileReadHandle):
     return;
   }
   const timer = runInDetachedAsyncContext(() =>
-    setTimeout(() => {
-      if (authProfileReadDatabases.get(pathname) !== entry || entry.idleTimer !== timer) {
-        return;
-      }
-      try {
-        closeAuthProfileReadDatabase(pathname);
-      } catch (error) {
-        timer.refresh();
-        process.emitWarning(`Failed to close idle auth profile reader: ${String(error)}`, {
-          type: "AuthProfileReadPoolError",
-        });
-      }
-    }, AUTH_PROFILE_READ_IDLE_MS),
+    setTimeout(
+      () => {
+        if (authProfileReadDatabases.get(pathname) !== entry || entry.idleTimer !== timer) {
+          return;
+        }
+        try {
+          closeAuthProfileReadDatabase(pathname);
+        } catch (error) {
+          timer.refresh();
+          process.emitWarning(`Failed to close idle auth profile reader: ${String(error)}`, {
+            type: "AuthProfileReadPoolError",
+          });
+        }
+      },
+      resolveTimeoutMs("agents.auth-profile-read-idle", AUTH_PROFILE_READ_IDLE_MS),
+    ),
   );
   timer.unref();
   entry.idleTimer = timer;
@@ -167,7 +171,7 @@ export function acquireAuthProfileReadDatabase(
   let db: DatabaseSync;
   try {
     db = openReadOnlyDatabase(resolvedPath, {
-      timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
     });
   } catch (error) {
     if (

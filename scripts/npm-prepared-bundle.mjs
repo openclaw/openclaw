@@ -29,7 +29,7 @@ import {
   CORE_PACKAGE_POLICY,
 } from "./lib/npm-core-release-packages.mjs";
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
-import { isRecord } from "./lib/record-shared.mjs";
+import { isRecord, resolveTimeoutMs } from "./lib/record-shared.mjs";
 import { resolveReleaseTagPackageIdentity } from "./lib/release-version.mjs";
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 
@@ -820,7 +820,7 @@ function runPackagePack(directory, destination, releaseRef, prepareRoot) {
         : {}),
     },
     stdio: "inherit",
-    timeout: 30 * 60 * 1000,
+    timeout: resolveTimeoutMs("release.npm.package-pack", 30 * 60 * 1000),
   };
   if (prepareRoot) {
     execFileSync("pnpm", ["run", "prepack"], options);

@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import { readBestEffortConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { callGatewayCli } from "../../gateway/call.js";
 import { probeGateway } from "../../gateway/probe.js";
 import {
@@ -50,7 +51,10 @@ async function assertUnmanagedGatewayRestartEnabled(port: number): Promise<void>
       token: normalizeOptionalString(process.env.OPENCLAW_GATEWAY_TOKEN),
       password: normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PASSWORD),
     },
-    timeoutMs: 1_000,
+    timeoutMs: resolveTimeoutMs(
+      "cli.lifecycle-unmanaged.assert-unmanaged-gateway-restart-enabled",
+      1_000,
+    ),
   }).catch(() => null);
 
   if (!probe?.ok) {
@@ -169,7 +173,7 @@ export async function signalGatewayRestart(
           : { reason: "gateway.restart", skipDeferral: true },
         localPortOverride: port,
         ignoreEnvUrlOverride: true,
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs("cli.lifecycle-unmanaged", 10_000),
       });
       if (ownerId) {
         expectDefined(result.pid === pid ? result : undefined, "invalid restart acknowledgement");

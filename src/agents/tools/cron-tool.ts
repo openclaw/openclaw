@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveCronCreationDelivery } from "../../cron/delivery-context.js";
 import { resolveCronDefaultDeliveryDestination } from "../../cron/delivery-defaults.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
@@ -15,7 +16,7 @@ import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
-import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
+import { execApprovalTransportTimeoutMs } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import {
   isCronSessionKey,
@@ -213,8 +214,8 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         timeoutMs:
           parsedGatewayOpts.timeoutMs ??
           (action === "add" || action === "update"
-            ? DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000
-            : 60_000),
+            ? execApprovalTransportTimeoutMs()
+            : resolveTimeoutMs("agents.cron-tool.request", 60_000)),
       };
       const runtimeConfig = getRuntimeConfig();
       const { alias } = resolveMainSessionAlias(runtimeConfig);
@@ -665,14 +666,19 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               const id = requireCronJobIdParam(params);
               const runMode = params.runMode === "force" ? "force" : "due";
               const waitTimeoutMs = Math.min(
-                parsedGatewayOpts.timeoutMs ?? 60_000,
-                CRON_RUN_MAX_WAIT_MS,
+                parsedGatewayOpts.timeoutMs ?? resolveTimeoutMs("agents.cron-tool.enqueue", 60_000),
+                resolveTimeoutMs("agents.cron-run-max-wait", CRON_RUN_MAX_WAIT_MS),
               );
               let result: Record<string, unknown>;
               try {
                 result = await callGateway(
                   "cron.run",
-                  { ...gatewayOpts, timeoutMs: waitTimeoutMs + CRON_RUN_ENQUEUE_TIMEOUT_MS },
+                  {
+                    ...gatewayOpts,
+                    timeoutMs:
+                      waitTimeoutMs +
+                      resolveTimeoutMs("agents.cron-run-enqueue", CRON_RUN_ENQUEUE_TIMEOUT_MS),
+                  },
                   { id, mode: runMode, waitTimeoutMs },
                 );
               } catch (error) {

@@ -189,7 +189,11 @@ describe("worker-owned startup recovery", () => {
       ...(action === "exhausted"
         ? { schedule: { kind: "at", at: new Date(now).toISOString() } as const }
         : {}),
-      payload: { kind: "agentTurn", message: "resume the recorded work", timeoutSeconds: 10 },
+      payload: {
+        kind: "agentTurn",
+        message: "resume the recorded work",
+        ...(action === "finish" ? {} : { timeoutSeconds: 10 }),
+      },
     });
     const store = await recoveryStore([entry]);
     const receiptId = createCronScheduledRunId(store.storeKey, entry.id, now);
@@ -231,6 +235,7 @@ describe("worker-owned startup recovery", () => {
           storeKey: store.storeKey,
           snapshot: {
             nowMs: now + 3_000,
+            cronConfig: { agentTurnTimeoutMs: 9_000 },
             outcomes: [
               {
                 jobId: entry.id,
@@ -254,7 +259,9 @@ describe("worker-owned startup recovery", () => {
                   : undefined,
                 interruptedByRestart,
                 sessionId: "original-session",
-                remainingTimeoutMs: action === "exhausted" ? 0 : 8_000,
+                ...(action === "finish"
+                  ? {}
+                  : { remainingTimeoutMs: action === "exhausted" ? 0 : 8_000 }),
                 deliveryState: {
                   status: "not-requested",
                   failureNotification: { status: "not-requested" },
@@ -343,7 +350,7 @@ describe("worker-owned startup recovery", () => {
         phase: "running",
         sessionId: "original-session",
       });
-      expect(resolveCronJobTimeoutMs(resumed[0]!.job)).toBe(8_000);
+      expect(resolveCronJobTimeoutMs(resumed[0]!.job, { agentTurnTimeoutMs: 100 })).toBe(8_000);
       expect((await drain()).launches).toEqual([]);
       await settle(first, true);
       expect(

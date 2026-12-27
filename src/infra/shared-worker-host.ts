@@ -12,6 +12,7 @@ import {
   type RetainedNativeWorker,
   type RetainedOperation,
 } from "@openclaw/worker-runtime/lifecycle";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { getDatabaseProcessRole } from "./database-engine/admission-scope.js";
@@ -509,7 +510,8 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
         const now = performance.now();
-        this.stopRecoveryDeadlineAt = now + ENDPOINT_STOP_MAX_WAIT_MS;
+        this.stopRecoveryDeadlineAt =
+          now + resolveTimeoutMs("infra.endpoint-stop-max-wait", ENDPOINT_STOP_MAX_WAIT_MS);
         this.host.send({ type: "stop", id: this.id });
         this.armStopDeadline(now);
       } else {
@@ -522,7 +524,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   private armStopDeadline(now = performance.now()): void {
     clearTimeout(this.stopDeadline);
     this.stopDeadlineAt = Math.min(
-      now + ENDPOINT_STOP_DEADLINE_MS,
+      now + resolveTimeoutMs("infra.endpoint-stop-deadline", ENDPOINT_STOP_DEADLINE_MS),
       this.stopRecoveryDeadlineAt ?? Infinity,
     );
     this.stopDeadline = setTimeout(() => {

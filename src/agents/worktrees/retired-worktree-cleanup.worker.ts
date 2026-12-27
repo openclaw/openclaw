@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { isPathInside } from "@openclaw/fs-safe/path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createHostIoPressureProbe } from "../../infra/host-io-pressure.js";
 import { isWorktreePermissionError, RetiredCheckoutInUseError } from "./removal-errors.js";
@@ -211,7 +212,10 @@ async function cleanup(): Promise<void> {
         return;
       }
     }
-    const deadline = process.platform === "linux" ? performance.now() + 30_000 : Infinity;
+    const deadline =
+      process.platform === "linux"
+        ? performance.now() + resolveTimeoutMs("agents.retired-worktree-cleanup", 30_000)
+        : Infinity;
     if (!(await remove(directory, deadline))) {
       process.exitCode = pressured ? RETIRED_CHECKOUT_PRESSURE : RETIRED_CHECKOUT_YIELD;
     }

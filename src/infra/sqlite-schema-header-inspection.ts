@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { setSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
@@ -37,7 +38,10 @@ export async function inspectSqliteSchemaHeaderInProcess(
     try {
       return withSqliteSourceReadDatabase(canonicalPath, "source", (database) => {
         try {
-          setSqliteBusyTimeout(database, SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS);
+          setSqliteBusyTimeout(
+            database,
+            resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS),
+          );
           return readSqliteSchemaHeader(database, agentSchemaVersionForOwnership);
         } catch (error) {
           readError = error;

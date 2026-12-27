@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { safeRealpathSync } from "@openclaw/fs-safe/path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   readGitMetadataDirectories,
   readGitObjectStorageDependencies,
@@ -47,7 +48,10 @@ function gitOptions(root: string, storage = readGitMetadataDirectories(root)) {
 }
 
 function dependencyInspectionBudget(operation: "source" | "purge") {
-  const budgetMs = operation === "source" ? WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS : 5_000;
+  const budgetMs =
+    operation === "source"
+      ? resolveTimeoutMs("agents.worktree-source-inspection", WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS)
+      : resolveTimeoutMs("agents.eviction.budget", 5_000);
   const deadline = performance.now() + budgetMs;
   return () => {
     if (performance.now() < deadline) {

@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import {
   bindGatewayContextResolver,
@@ -138,7 +139,9 @@ const subagentLifecycleController = new SubagentLifecycleController({
   ...contextCleanup,
   runs: subagentRuns,
   resumedRuns,
-  subagentAnnounceTimeoutMs: SUBAGENT_ANNOUNCE_TIMEOUT_MS,
+  get subagentAnnounceTimeoutMs() {
+    return resolveTimeoutMs("agents.subagent-announce", SUBAGENT_ANNOUNCE_TIMEOUT_MS);
+  },
   getRuntimeConfig,
   clearPendingLifecycleError,
   countPendingDescendantRuns,

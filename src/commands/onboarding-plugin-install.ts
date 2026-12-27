@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -77,7 +78,13 @@ type InstallOutcome<T> =
   | { status: "timed_out" }
   | { status: "completed"; result: T; capabilityConsent: ArtifactConsent };
 const ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
-const ONBOARDING_PLUGIN_INSTALL_WATCHDOG_TIMEOUT_MS = ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS + 5_000;
+function pluginInstallTimeoutMs(cfg: OpenClawConfig) {
+  return resolveTimeoutMs(
+    "commands.onboarding-plugin-install",
+    ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS,
+    cfg,
+  );
+}
 
 type OnboardingPluginInstallParams = OnboardingPluginInstallOptions & {
   onCapabilityConsent: PluginCapabilityConsentHandler;
@@ -254,14 +261,16 @@ async function reportPluginInstallTimeout(
     [
       t("wizard.plugins.installTimedOut", {
         spec: safeSpec,
-        duration: t("common.minutes", { count: ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS / 60_000 }),
+        duration: t("common.minutes", {
+          count: pluginInstallTimeoutMs(params.cfg) / 60_000,
+        }),
       }),
       t("wizard.plugins.returningToSelection"),
     ].join("\n"),
     t("wizard.plugins.installTitle"),
   );
   params.runtime.error?.(
-    `Plugin install timed out after ${ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS}ms: ${safeSpec}`,
+    `Plugin install timed out after ${pluginInstallTimeoutMs(params.cfg)}ms: ${safeSpec}`,
   );
   return incompletePluginInstall(params.cfg, params.entry.pluginId, "timed_out");
 }
@@ -402,11 +411,14 @@ function startPluginInstallProgress(params: RemoteInstallParams, safeLabel: stri
   };
 }
 
-async function runInstallWatchdog<T>(install: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function runInstallWatchdog<T>(
+  timeoutMs: number,
+  install: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
   const ownedInstallPromise = install(controller.signal);
   try {
-    return await withTimeout(ownedInstallPromise, ONBOARDING_PLUGIN_INSTALL_WATCHDOG_TIMEOUT_MS);
+    return await withTimeout(ownedInstallPromise, timeoutMs + 5_000);
   } catch (error) {
     if (isTimeoutError(error)) {
       controller.abort();
@@ -449,9 +461,10 @@ async function installPluginWithProgress(
     logInstallWarning(params, message, true);
     renderedTrustWarning = true;
   };
+  const timeoutMs = pluginInstallTimeoutMs(params.cfg);
   const installOptions = () => ({
     config: params.cfg,
-    timeoutMs: ONBOARDING_PLUGIN_INSTALL_TIMEOUT_MS,
+    timeoutMs,
     expectedPluginId: params.entry.pluginId,
     expectedIntegrity: params.entry.install.expectedIntegrity,
     extensionsDir: resolveDefaultPluginExtensionsDir(),
@@ -492,7 +505,7 @@ async function installPluginWithProgress(
         renderTrustWarning(failureWarning);
       }
     } else {
-      result = await runInstallWatchdog((signal) => {
+      result = await runInstallWatchdog(timeoutMs, (signal) => {
         const options = { ...installOptions(), signal };
         return source.kind === "npm-pack"
           ? installPluginFromNpmPackArchive({ ...options, archivePath: source.archivePath })

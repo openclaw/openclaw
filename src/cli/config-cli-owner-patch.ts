@@ -5,6 +5,7 @@ import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
 import { collectBaseArrayPaths, formatConfigPatchPath } from "../config/patch-replace-paths.js";
 import { resolveConfigPath } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveIdentityPathViaExistingAncestorSync as identity } from "../infra/path-existence.js";
@@ -36,7 +37,9 @@ async function confirmSavedConfig(requestOwner: OwnerRequest, error: unknown): P
   if (typeof hash !== "string" || !hash) {
     return false;
   }
-  const signal = AbortSignal.timeout(CONFIG_APPLY_CONFIRM_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(
+    resolveTimeoutMs("cli.config-apply-confirm", CONFIG_APPLY_CONFIRM_TIMEOUT_MS),
+  );
   try {
     while (!signal.aborted) {
       const revision = await requestOwner<{

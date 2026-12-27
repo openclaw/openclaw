@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { NodeWorkerWorkspaceExecResult } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
 import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
@@ -12,7 +13,9 @@ export function createNodeWorkspaceTransferCommand(
   ) => {
     const result = await exec({
       ...command,
-      timeoutMs: command.timeoutMs ?? 10 * 60_000,
+      timeoutMs:
+        command.timeoutMs ??
+        resolveTimeoutMs("gateway.node-workspace-transfer-command", 10 * 60_000),
       argv: ["openclaw-internal-workspace-transfer"],
       transfer: input,
       transportRetry: "never",

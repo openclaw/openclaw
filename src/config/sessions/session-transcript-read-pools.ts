@@ -16,6 +16,7 @@ import {
   resolveWorkerPoolSize,
 } from "../../infra/worker-pool-sizing.js";
 import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type {
   SessionHistoryWorkerInput,
   SessionTranscriptWorkerReply,
@@ -42,7 +43,10 @@ export function createSessionTranscriptHistoryPool(
         workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
         maxWorkers: typeof maxWorkers === "number" ? maxWorkers : maxWorkers(),
         idleTimeoutMs: 0,
-        burstIdleTimeoutMs: 30_000,
+        burstIdleTimeoutMs: resolveTimeoutMs(
+          "config.session-transcript-read-pools.burst-idle",
+          30_000,
+        ),
         onRotationComplete() {
           canCloseNativeResources = undefined;
           onRotationComplete?.();

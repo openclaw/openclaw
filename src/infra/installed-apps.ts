@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import pLimit from "p-limit";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 const execFileAsync = promisify(execFile);
 const PLIST_READ_CONCURRENCY = 8;
@@ -67,7 +68,11 @@ async function readBundleIdWithPlutil(appPath: string): Promise<string | undefin
     const { stdout } = await execFileAsync(
       "/usr/bin/plutil",
       ["-extract", "CFBundleIdentifier", "raw", "-expect", "string", plistPath],
-      { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: PLIST_READ_TIMEOUT_MS },
+      {
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024,
+        timeout: resolveTimeoutMs("infra.plist-read", PLIST_READ_TIMEOUT_MS),
+      },
     );
     return stdout.trim() || undefined;
   } catch {

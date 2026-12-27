@@ -57,6 +57,7 @@ import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-
 import { resolveSessionLifecycleTimestampsAsync } from "../config/sessions/lifecycle-read.js";
 import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveProjectedAgentRunProgressState } from "../infra/agent-run-registry.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -186,9 +187,12 @@ async function loadStatusSessionCostLine(params: {
         endMs: now,
         dayBucket: { mode: "utc-offset", utcOffsetMinutes: -date.getTimezoneOffset() },
         requestRefresh: false,
-        maxPublicationWaitMs: STATUS_SESSION_COST_PUBLICATION_WAIT_MS,
+        maxPublicationWaitMs: resolveTimeoutMs(
+          "status.status-session-cost-publication-wait",
+          STATUS_SESSION_COST_PUBLICATION_WAIT_MS,
+        ),
       }),
-      STATUS_SESSION_COST_TIMEOUT_MS,
+      resolveTimeoutMs("status.status-session-cost", STATUS_SESSION_COST_TIMEOUT_MS),
       { message: "session cost timeout" },
     );
     const summary = loaded.cacheStatus.status === "fresh" ? loaded.summaries[0] : null;
@@ -506,7 +510,9 @@ export async function buildStatusReplyParts(
       normalizedUsageAuth?.startsWith("token"))
       ? (async () => {
           try {
-            const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
+            const usageSummaryTimeoutMs = useCodexSyntheticUsage
+              ? resolveTimeoutMs("status.usage-summary", 8000)
+              : resolveTimeoutMs("status.usage-summary", 3500);
             const usageSummary = await loadProviderUsageSummary({
               timeoutMs: usageSummaryTimeoutMs,
               providers: [currentUsageProvider],

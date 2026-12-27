@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { resolve } from "node:path";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import {
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
@@ -39,7 +40,6 @@ import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { resolveTsgoTimeoutMs } from "./run-tsgo.mts";
 const repoRoot = fs.realpathSync.native(resolveRepoRoot(import.meta.url));
-const DEFAULT_NODE_STEP_ABORT_KILL_GRACE_MS = 1_000;
 type NodeStepParams = {
   bin?: string;
   shell?: boolean;
@@ -131,7 +131,9 @@ export async function runNodeStep(
         : (params.signal ?? params.abortController?.signal),
     abortKillGraceMs: Math.max(
       0,
-      Math.floor(params.abortKillGraceMs ?? DEFAULT_NODE_STEP_ABORT_KILL_GRACE_MS),
+      Math.floor(
+        params.abortKillGraceMs ?? resolveTimeoutMs("build.extension.compiler-shutdown", 1_000),
+      ),
     ),
     onSignal(signal) {
       nodeStepParentSignal ??= signal;
@@ -375,7 +377,9 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: 
           env: compilerEnv,
           signal,
           timeoutMs: Math.min(
-            unit.id === "plugin-sdk" ? resolveBoundaryRootShimsTimeoutMs() : 300_000,
+            unit.id === "plugin-sdk"
+              ? resolveBoundaryRootShimsTimeoutMs()
+              : resolveTimeoutMs("build.extension.root-shims", 300_000, compilerEnv),
             compilerTimeoutMs ?? Number.POSITIVE_INFINITY,
           ),
           onStdoutLine(line: string) {

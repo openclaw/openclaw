@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { raceWithTimeout, sleepWithAbort } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { tryListenOnPort } from "../../infra/ports-probe.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { runCommandBuffered } from "../../process/exec.js";
@@ -22,7 +23,7 @@ const MANAGED_DISPLAY_FIRST = 99;
 const MANAGED_DISPLAY_LAST = 199;
 const RESTART_LIMIT = 3;
 const RESTART_WINDOW_MS = 5 * 60_000;
-const MANAGED_READINESS_TIMEOUT_MS = 15_000;
+const getManagedReadinessTimeoutMs = () => resolveTimeoutMs("gateway.managed-readiness", 15_000);
 const MANAGED_READINESS_POLL_MS = 100;
 const STDERR_TAIL_CHARS = 4_096;
 
@@ -290,7 +291,7 @@ export function createManagedLinuxDesktop(
       const filtered = await runCommandBuffered(["tigervncpasswd", "-f"], {
         input: Buffer.from(password),
         maxOutputBytes: { stdout: 64, stderr: 4_096 },
-        timeoutMs: 10_000,
+        timeoutMs: resolveTimeoutMs("gateway.managed-linux.resources", 10_000),
       });
       if (filtered.termination !== "exit" || filtered.code !== 0 || filtered.stdout.length === 0) {
         const detail = filtered.error?.message ?? filtered.stderr.toString("utf8").trim();
@@ -332,7 +333,7 @@ export function createManagedLinuxDesktop(
   };
 
   const waitUntilReady = async (active: ManagedResources) => {
-    const deadline = Date.now() + MANAGED_READINESS_TIMEOUT_MS;
+    const deadline = Date.now() + getManagedReadinessTimeoutMs();
     let lastProbe = "unreachable";
     for (;;) {
       if (stopping) {
@@ -341,7 +342,7 @@ export function createManagedLinuxDesktop(
       const probe = await probeRfbServer({
         host: "127.0.0.1",
         port: active.port,
-        timeoutMs: 1_000,
+        timeoutMs: resolveTimeoutMs("gateway.managed-linux.wait-until-ready", 1_000),
         vncPassword: active.password,
       });
       if (probe.kind === "auth-rejected") {
@@ -360,7 +361,7 @@ export function createManagedLinuxDesktop(
     }
     assertStartupCurrent();
     throw new Error(
-      `managed Linux desktop did not become ready on 127.0.0.1:${active.port} within ${MANAGED_READINESS_TIMEOUT_MS}ms (last check: ${lastProbe})`,
+      `managed Linux desktop did not become ready on 127.0.0.1:${active.port} within ${getManagedReadinessTimeoutMs()}ms (last check: ${lastProbe})`,
     );
   };
 
@@ -509,7 +510,7 @@ export function createManagedLinuxDesktop(
             throw new Error(describeExit("Xtigervnc", exit));
           }),
         ]),
-        MANAGED_READINESS_TIMEOUT_MS,
+        getManagedReadinessTimeoutMs(),
         () => {
           throw new Error("managed Linux desktop D-Bus session did not become ready");
         },

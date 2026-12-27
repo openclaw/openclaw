@@ -44,6 +44,7 @@ import {
 } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { applySessionPatchProjection } from "../config/sessions/session-accessor.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   mergeAssistantText,
   resolveAssistantTextInput,
@@ -877,10 +878,13 @@ export class EmbeddedTuiBackend implements TuiBackend {
 
   private scheduleChatError(runId: string, run: LocalRunState, errorMessage?: string) {
     this.clearPendingLifecycleError(runId);
-    const timer = setTimeout(() => {
-      this.pendingLifecycleErrors.delete(runId);
-      this.emitChatTerminal(runId, run, "error", errorMessage, "provisional");
-    }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+    const timer = setTimeout(
+      () => {
+        this.pendingLifecycleErrors.delete(runId);
+        this.emitChatTerminal(runId, run, "error", errorMessage, "provisional");
+      },
+      resolveTimeoutMs("agents.terminal-retry-grace", AGENT_RUN_TERMINAL_RETRY_GRACE_MS),
+    );
     timer.unref?.();
     this.pendingLifecycleErrors.set(runId, timer);
   }

@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveIsNixMode, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import {
@@ -135,7 +136,7 @@ async function launchctlGetenv(name: string): Promise<string | undefined> {
   try {
     const result = await runExec("/bin/launchctl", ["getenv", name], {
       logOutput: false,
-      timeoutMs: DOCTOR_LAUNCHCTL_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("commands.doctor-launchctl", DOCTOR_LAUNCHCTL_TIMEOUT_MS),
     });
     return normalizeOptionalString(result.stdout);
   } catch {

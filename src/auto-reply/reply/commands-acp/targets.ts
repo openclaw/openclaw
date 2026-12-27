@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { AcpSessionTarget } from "../../../acp/control-plane/manager.types.js";
 import { resolveAcpSessionTarget } from "../../../acp/control-plane/manager.utils.js";
 import { bindAgentToolGatewayRequest } from "../../../agents/tools/in-process-gateway.js";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import { admitOperatorAgent } from "../../../gateway/operator-admission.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -30,7 +31,7 @@ async function resolveSessionKeyByToken(
         allowMissing: true,
         agentId: parseAgentSessionKey(token)?.agentId ?? commandParams.agentId,
       },
-      timeoutMs: 8_000,
+      timeoutMs: resolveTimeoutMs("auto-reply.targets.session-key-by-token", 8_000),
     });
     const key = normalizeOptionalString(resolved?.key);
     if (key) {

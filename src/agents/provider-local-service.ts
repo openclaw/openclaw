@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
@@ -425,7 +426,7 @@ async function probeHealth(
       configuredLocalOriginBaseUrl: url,
       init: { headers: egressHeaders },
       signal: signal ?? undefined,
-      timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("agents.provider-local-service.probe", DEFAULT_PROBE_TIMEOUT_MS),
       policy: { allowPrivateNetwork: true },
       maxRedirects: 20,
       capture: false,
@@ -530,7 +531,7 @@ async function startAndWaitForLocalService(params: {
 
   const readyTimeoutMs = resolvePositiveTimerTimeoutMs(
     service.readyTimeoutMs,
-    DEFAULT_READY_TIMEOUT_MS,
+    resolveTimeoutMs("agents.provider-local-service.ready", DEFAULT_READY_TIMEOUT_MS),
   );
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {

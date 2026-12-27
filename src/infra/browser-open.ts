@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
 import { detectBinary } from "./detect-binary.js";
@@ -98,7 +99,9 @@ async function openBrowserPath(
       child.unref();
       return true;
     }
-    const result = await runCommandWithTimeout(command, { timeoutMs: 5_000 });
+    const result = await runCommandWithTimeout(command, {
+      timeoutMs: resolveTimeoutMs("infra.browser-open.open-browser-path", 5_000),
+    });
     return result.code === 0 && result.termination === "exit";
   } catch {
     return false;

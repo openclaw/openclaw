@@ -18,6 +18,7 @@ export function createOpenAIProviderClient(
   optionsHeaders?: ModelRequestHeaders,
   onResponse?: StreamOptions["onResponse"],
   fetchOptions?: ModelFetchOptions,
+  timeoutMs?: number,
 ): OpenAI {
   if (optionsHeaders) {
     Object.assign(headers, optionsHeaders);
@@ -40,9 +41,9 @@ export function createOpenAIProviderClient(
     baseURL: resolveOpenAIClientBaseUrl(model, baseUrl),
     dangerouslyAllowBrowser: true,
     defaultHeaders,
-    maxRetries: 0,
+    ...buildOpenAISdkClientOptions(model, timeoutMs),
     fetch: withOpenAIErrorResponseHook(
-      buildGuardedModelFetch(model, undefined, fetchOptions),
+      buildGuardedModelFetch(model, timeoutMs, fetchOptions),
       onResponse,
       model,
     ),

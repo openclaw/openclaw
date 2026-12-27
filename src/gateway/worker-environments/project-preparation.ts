@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256File } from "../../infra/directory-durability.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { WorkerRecipePreparation } from "../../plugins/capability-provider.types.js";
@@ -68,7 +69,7 @@ export async function readWorkerProjectEnvironmentRecipe(
   return resolveEnvironmentRecipe(async (file) => {
     const tree = await requireGit(project.root, ["ls-tree", "-z", project.baseCommit, "--", file], {
       signal,
-      timeoutMs: 30_000,
+      timeoutMs: resolveTimeoutMs("gateway.project-preparation", 30_000),
     });
     const entry = /^(100644|100755) blob ([a-f0-9]{40}(?:[a-f0-9]{24})?)\t[^\0]+\0$/u.exec(tree);
     if (!entry?.[2]) {
@@ -77,7 +78,10 @@ export async function readWorkerProjectEnvironmentRecipe(
     const blob = entry[2];
     const content =
       file.endsWith("devcontainer.json") || file === "package.json"
-        ? await requireGit(project.root, ["cat-file", "blob", blob], { signal, timeoutMs: 30_000 })
+        ? await requireGit(project.root, ["cat-file", "blob", blob], {
+            signal,
+            timeoutMs: resolveTimeoutMs("gateway.project-preparation", 30_000),
+          })
         : undefined;
     return {
       blob,

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { WorkspaceHashMemo } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { workspaceQuiescenceArgv } from "../gateway/worker-environments/workspace-quiescence-scripts.js";
 import { pathEntryExists } from "../infra/path-existence.js";
@@ -268,7 +269,7 @@ export class NodeWorkerPreparedWorkspaceRuntime {
             const acquired = await control({
               action: "acquire",
               nonce: randomBytes(16).toString("hex"),
-              timeoutMs: 12 * 60_000,
+              timeoutMs: resolveTimeoutMs("node-host.node-worker-prepared-workspace", 12 * 60_000),
             });
             const nonce = /^quiesced ([a-f0-9]{32})$/u.exec(acquired.trim())?.[1];
             if (!nonce) {
@@ -317,7 +318,10 @@ export class NodeWorkerPreparedWorkspaceRuntime {
               await control({
                 action: "renew",
                 nonce,
-                timeoutMs: 12 * 60_000,
+                timeoutMs: resolveTimeoutMs(
+                  "node-host.node-worker-prepared-workspace",
+                  12 * 60_000,
+                ),
                 validationMode: "final",
               });
               await verifyHead();

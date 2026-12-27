@@ -22,6 +22,7 @@ import { normalizeModelCatalogProviderId } from "@openclaw/model-catalog-core/mo
 import { ModelInferenceCapabilitiesSchema } from "@openclaw/model-catalog-core/model-inference-capabilities";
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import type { ModelCatalogModel } from "../packages/model-catalog-core/src/model-catalog-types.js";
 import type {
   RemoteModelCatalogBundle,
@@ -90,7 +91,6 @@ const MODEL_CATALOG_MIN_VERSION = "2026.7.0";
 const MODEL_CATALOG_MIN_MODELS = 200;
 
 const SCRIPT_LABEL = "publish-model-catalog";
-const PRICING_FETCH_TIMEOUT_MS = 60_000;
 const MAX_PRICING_CATALOG_BYTES = 5 * 1024 * 1024;
 const MODELS_DEV_CONDITIONS_URL = "https://models.opencode.ai/experimental/v2.0/api.json";
 const MAX_MODELS_DEV_CATALOG_BYTES = 32 * 1024 * 1024;
@@ -652,7 +652,7 @@ function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelC
     if (!source) {
       source = fetchImpl(url, {
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(resolveTimeoutMs("catalog.pricing.fetch", 60_000)),
       })
         .then((response) =>
           readJsonResponse(

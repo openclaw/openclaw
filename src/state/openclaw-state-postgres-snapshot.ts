@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -45,7 +46,10 @@ export async function openPostgresStateReadSnapshot(
       setup.signal.throwIfAborted();
       signal.removeEventListener("abort", abortSetup);
       ready.resolve(value);
-      return { input: await release.promise, timeoutMs: 300_000 };
+      return {
+        input: await release.promise,
+        timeoutMs: resolveTimeoutMs("state.openclaw-state-postgres-snapshot.on-request", 300_000),
+      };
     },
   });
   const result = task.result.then((reply) => {

@@ -6,6 +6,7 @@ import { ConfigMutationConflictError, replaceConfigFile } from "../config/config
 import { readConfigFileSnapshot } from "../config/io.js";
 import { logConfigUpdated } from "../config/logging.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { preserveGatewaySshRemotePort } from "../gateway/connection-details.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
@@ -201,7 +202,7 @@ export async function runNonInteractiveSetup(
         key: "global",
         database: { scope: "shared" },
         leaseMs: 5 * 60_000,
-        waitMs: 10 * 60_000,
+        waitMs: resolveTimeoutMs("commands.onboard-non-interactive.wait", 10 * 60_000),
         leaseLabel: "non-interactive onboarding lease",
         operationLabel: "onboarding.non-interactive.lease",
       },

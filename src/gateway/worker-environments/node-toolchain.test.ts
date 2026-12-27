@@ -8,18 +8,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
 import { snapshotNodeWorkerEnv } from "../../node-host/node-worker-environment.js";
-import {
-  DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
-  BUNDLE_NODE_TOOLCHAIN_SETUP_SH,
-  NODE_TOOLCHAIN_INSTALL_SH,
-} from "./node-toolchain.js";
+import { createNodeToolchainSetup, nodeToolchainInstallScript } from "./node-toolchain.js";
 import { createProjectSeedScript } from "./project-seed-script.js";
 import { createProjectSetupScript } from "./project-setup-script.js";
 import { REPOSITORY_NODE_REQUIREMENT_SOURCE } from "./repository-node-requirement.generated.js";
 import { resolveRepositoryNodeRequirement } from "./repository-node-requirement.js";
-import { PREPARE_REPOSITORY_NODE_JS } from "./repository-node-toolchain.js";
+import { createPrepareRepositoryNodeScript } from "./repository-node-toolchain.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
 const requireModule = createRequire(import.meta.url);
 const resolveBuiltNodeRequirement: typeof resolveRepositoryNodeRequirement = runInNewContext(
   REPOSITORY_NODE_REQUIREMENT_SOURCE,
@@ -56,6 +53,8 @@ function fixture(
   write(path.join(bin, "curl"), downloadScript);
   const env = { ...process.env, HOME: root, PATH: bin + path.delimiter + process.env.PATH };
   const home = path.join(root, "session-home");
+  const spawns = vi.fn(spawnSync);
+  const signals = vi.fn((ms: number) => AbortSignal.timeout(ms));
   function checkout(
     version: string,
     releases: string[],
@@ -76,10 +75,13 @@ function fixture(
       home: string,
       root: string,
       reusePrepared: boolean,
-    ) => Promise<string> = runInNewContext(`(${PREPARE_REPOSITORY_NODE_JS})`, {
-      require: requireModule,
+    ) => Promise<string> = runInNewContext(`(${createPrepareRepositoryNodeScript()})`, {
+      require: Object.assign(
+        (id: string) => (id === "node:child_process" ? { spawnSync: spawns } : requireModule(id)),
+        { resolve: requireModule.resolve },
+      ),
       process: { platform: "linux", arch: "x64", execPath: process.execPath, env },
-      AbortSignal,
+      AbortSignal: { timeout: signals },
       fetch: async (url: string) => {
         fetchUrls.push(url);
         return new Response(
@@ -91,7 +93,7 @@ function fixture(
     });
     return (reusePrepared = false) => install(workspace, home, root, reusePrepared);
   }
-  return { root, bin, digest, env, home, checkout };
+  return { root, bin, digest, env, home, checkout, spawns, signals };
 }
 
 function workerCorepack(root: string) {
@@ -137,7 +139,7 @@ exports.runMain = ([command, ...args]) => {
 
 it("installs verified bytes, reuses them offline, and repairs a damaged installation", () => {
   const f = fixture();
-  const script = `${NODE_TOOLCHAIN_INSTALL_SH}\nopenclaw_install_node "22.21.1" "${f.digest}"\n`;
+  const script = `${nodeToolchainInstallScript()}\nopenclaw_install_node "22.21.1" "${f.digest}"\n`;
   const install = () => run("sh", ["-s"], f.env, script);
   const bin = install();
   expect(run(path.join(bin, "node"), ["--version"], process.env)).toBe("v22.21.1");
@@ -173,7 +175,7 @@ it.each(["npm", "corepack"])(
       }
     }
     const env = { ...f.env, PATH: f.bin };
-    expect(run("/bin/sh", ["-s"], env, BUNDLE_NODE_TOOLCHAIN_SETUP_SH)).toBe("");
+    expect(run("/bin/sh", ["-s"], env, createNodeToolchainSetup(false))).toBe("");
     expect(fs.existsSync(path.join(f.root, "download-attempt"))).toBe(false);
     const input = {
       namespace: "gateway",
@@ -183,7 +185,7 @@ it.each(["npm", "corepack"])(
       cacheKey: "d".repeat(64),
     };
     for (const script of [
-      DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
+      createNodeToolchainSetup(true),
       createProjectSeedScript(input),
       createProjectSetupScript(input),
     ]) {
@@ -198,7 +200,7 @@ it("rejects a default-release archive whose digest differs from the source pin",
   const f = fixture();
   write(path.join(f.bin, "node"), "#!/bin/sh\nexit 1\n");
   const result = spawnSync("sh", ["-s"], {
-    input: DEFAULT_NODE_TOOLCHAIN_SETUP_SH,
+    input: createNodeToolchainSetup(true),
     env: f.env,
     encoding: "utf8",
   });
@@ -209,28 +211,61 @@ it("rejects a default-release archive whose digest differs from the source pin",
   expect(fs.readdirSync(path.join(f.root, ".openclaw-worker", "toolchains", "node"))).toEqual([]);
 });
 
-it("resolves a repository .nvmrc=24 declaration and gives session commands its PATH", async () => {
-  const f = fixture(
-    Object.fromEntries(
-      ["node", "npm", "npx", "corepack"].map((name) => [name, "#!/bin/sh\necho v24.22.1\n"]),
-    ),
-  );
-  const fetchUrls: string[] = [];
-  const { home } = f;
-  const prepare = f.checkout("24\n", ["26.12.1", "24.21.0", "24.22.1"], undefined, fetchUrls);
-  const setupPath = await prepare();
-  expect(fetchUrls).toEqual([
-    "https://nodejs.org/dist/index.json",
-    "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
-  ]);
-  expect(run("node", ["--version"], { PATH: setupPath })).toBe("v24.22.1");
-  expect(process.execPath).not.toBe(fs.realpathSync(path.join(home, ".local", "bin", "node")));
-  const session = snapshotNodeWorkerEnv({ PATH: "/runtime/bin" }, home);
-  expect(session.HOME).toBe(home);
-  if (process.platform === "linux") {
-    expect(session.PATH).toBe(path.join(home, ".local", "bin") + ":/runtime/bin");
-  }
-});
+it.each([
+  ["default", 120_000, 660_000, 60_000],
+  ["shorter", 15_000, 16_000, 17_000],
+  ["longer", 900_000, 910_000, 920_000],
+] as const)(
+  "prepares the repository Node version and PATH with configured budget %s",
+  async (scenario, metadataMs, installMs, corepackMs) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      scenario === "default"
+        ? undefined
+        : JSON.stringify({
+            "gateway.repository-node-toolchain.release-metadata": metadataMs,
+            "gateway.repository-node-toolchain.install": installMs,
+            "gateway.repository-node-toolchain.corepack-enable": corepackMs,
+          }),
+    );
+    const f = fixture(
+      Object.fromEntries(
+        ["node", "npm", "npx", "corepack"].map((name) => [name, "#!/bin/sh\necho v24.22.1\n"]),
+      ),
+    );
+    const fetchUrls: string[] = [];
+    const { home, signals, spawns } = f;
+    const prepare = f.checkout(
+      "24\n",
+      ["26.12.1", "24.21.0", "24.22.1"],
+      "pnpm@10.11.0",
+      fetchUrls,
+    );
+    const setupPath = await prepare();
+    expect(signals.mock.calls).toEqual([[metadataMs], [metadataMs]]);
+    expect(spawns).toHaveBeenCalledWith(
+      "sh",
+      expect.arrayContaining(["-s"]),
+      expect.objectContaining({ timeout: installMs }),
+    );
+    expect(spawns).toHaveBeenCalledWith(
+      path.join(home, ".local", "bin", "corepack"),
+      expect.arrayContaining(["enable"]),
+      expect.objectContaining({ timeout: corepackMs }),
+    );
+    expect(fetchUrls).toEqual([
+      "https://nodejs.org/dist/index.json",
+      "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
+    ]);
+    expect(run("node", ["--version"], { PATH: setupPath })).toBe("v24.22.1");
+    expect(process.execPath).not.toBe(fs.realpathSync(path.join(home, ".local", "bin", "node")));
+    const session = snapshotNodeWorkerEnv({ PATH: "/runtime/bin" }, home);
+    expect(session.HOME).toBe(home);
+    if (process.platform === "linux") {
+      expect(session.PATH).toBe(path.join(home, ".local", "bin") + ":/runtime/bin");
+    }
+  },
+);
 
 it.each([
   ["16.8.0", "worker"],

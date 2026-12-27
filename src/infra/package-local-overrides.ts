@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isMissingPathError } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { root as openFsRoot } from "./fs-safe.js";
@@ -137,7 +138,7 @@ function createLocalOverrideMutations(
           params.sourcePath,
           params.relativePath,
         ],
-        { timeout: 30_000, windowsHide: true },
+        { timeout: resolveTimeoutMs("infra.package-local-overrides", 30_000), windowsHide: true },
         (failure, output) => resolve({ error: failure, stdout: output }),
       );
     });

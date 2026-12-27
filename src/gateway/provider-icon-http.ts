@@ -4,6 +4,7 @@ import path from "node:path";
 import pLimit from "p-limit";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { resolveConfigPath } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
@@ -27,7 +28,7 @@ import { providerIconFingerprint } from "./provider-presentation.js";
 export const PROVIDER_ICON_MAX_BYTES = 2 * 1024 * 1024;
 export const PROVIDER_ICON_MAX_SIDE = 4096;
 const MAX_PIXELS = 16 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 5000;
+const getFetchTimeoutMs = () => resolveTimeoutMs("gateway.provider-icon-http.fetch", 5000);
 const REMOTE_CACHE_MS = 5 * 60 * 1000;
 const processor = createImageProcessorWithPixelLimits({
   inputPixels: MAX_PIXELS,
@@ -74,9 +75,9 @@ async function loadIcon(icon: ProviderIcon): Promise<HttpImageRepresentation | n
         maxBytes: PROVIDER_ICON_MAX_BYTES,
         maxRedirects: 3,
         requireHttps: true,
-        timeoutMs: FETCH_TIMEOUT_MS,
-        responseHeaderTimeoutMs: FETCH_TIMEOUT_MS,
-        readIdleTimeoutMs: FETCH_TIMEOUT_MS,
+        timeoutMs: getFetchTimeoutMs(),
+        responseHeaderTimeoutMs: getFetchTimeoutMs(),
+        readIdleTimeoutMs: getFetchTimeoutMs(),
       });
       return await normalizeIcon(loaded.buffer);
     }

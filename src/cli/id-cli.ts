@@ -10,6 +10,7 @@ import {
   type RebindSignRefusal,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { RebindCommitResult } from "../gateway/openclaw-id/service-rebind.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatRecoveryCommand } from "./command-format.js";
@@ -38,7 +39,11 @@ function addIdGatewayOptions(command: Command) {
   return command
     .option("--url <url>", "Gateway WebSocket URL (must be this machine's Gateway)")
     .option("--token <token>", "Gateway token (if required)")
-    .option("--timeout <ms>", "Timeout in ms", String(DEFAULT_TIMEOUT_MS))
+    .option(
+      "--timeout <ms>",
+      "Timeout in ms",
+      String(resolveTimeoutMs("cli.id-cli", DEFAULT_TIMEOUT_MS)),
+    )
     .option("--json", "Output JSON", false);
 }
 
@@ -262,7 +267,7 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
 }
 
 async function waitForPublication(opts: IdCliOpts, bindingSeq: number) {
-  const deadline = Date.now() + PUBLICATION_WAIT_MS;
+  const deadline = Date.now() + resolveTimeoutMs("cli.publication-wait", PUBLICATION_WAIT_MS);
   while (Date.now() < deadline) {
     const link = await readPeopleLink(opts);
     if ((link?.binding?.publishedBindingSeq ?? 0) >= bindingSeq) {

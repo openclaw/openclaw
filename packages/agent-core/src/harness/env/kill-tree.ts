@@ -1,10 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { opendirSync, readFileSync } from "node:fs";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 
-const DEFAULT_GRACE_MS = 3000;
 const MAX_GRACE_MS = 60_000;
-const TASKKILL_COMPLETION_TIMEOUT_MS = 3000;
-const UNIX_PROCESS_TREE_TIMEOUT_MS = 500;
 const MAX_UNIX_PROCESS_TREE_PIDS = 4096;
 const MAX_UNIX_PROCESS_TREE_DEPTH = 128;
 
@@ -185,7 +183,7 @@ export function signalPtySessionTree(pid: number, signal: "SIGTERM" | "SIGKILL")
 
 function normalizeGraceMs(value?: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    return DEFAULT_GRACE_MS;
+    return Math.min(MAX_GRACE_MS, resolvePackageTimeoutMs("agent.process-terminate-grace", 3_000));
   }
   return Math.max(0, Math.min(MAX_GRACE_MS, Math.floor(value)));
 }
@@ -228,7 +226,7 @@ function readPsOutput(args: string[]): string | undefined {
   try {
     const result = spawnSync("ps", args, {
       encoding: "utf8",
-      timeout: 500,
+      timeout: resolvePackageTimeoutMs("agent.process-list", 500),
     });
     return result.error || result.status !== 0 ? undefined : result.stdout;
   } catch {
@@ -377,7 +375,7 @@ function collectUnixProcessTree(rootPid: number): UnixProcessTree | undefined {
   const descendants: UnixProcessEntry[] = [];
   const seen = new Set<number>([rootPid]);
   let taskReads = 0;
-  const deadline = Date.now() + UNIX_PROCESS_TREE_TIMEOUT_MS;
+  const deadline = Date.now() + resolvePackageTimeoutMs("agent.process-tree-scan", 500);
   const rootIdentity = readUnixProcessIdentity(rootPid, deadline);
   if (!rootIdentity || Date.now() >= deadline) {
     return undefined;
@@ -516,7 +514,10 @@ function runTaskkill(args: string[], onExit?: (code: number | null) => void): Pr
       onExit?.(code);
       resolve();
     };
-    const completionTimer = setTimeout(() => finish(null), TASKKILL_COMPLETION_TIMEOUT_MS);
+    const completionTimer = setTimeout(
+      () => finish(null),
+      resolvePackageTimeoutMs("agent.windows-taskkill", 3_000),
+    );
     completionTimer.unref?.();
     try {
       const child = spawn("taskkill", args, {

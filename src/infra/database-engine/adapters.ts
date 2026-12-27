@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { getNodeSqliteKysely } from "../kysely-sync.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
@@ -51,8 +52,11 @@ export const databaseEngineAdapters: {
           {
             reuse: store.reusePostgresConnection,
             readOnly: store.input.readOnly,
-            lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
-            statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
+            lockTimeoutMs: resolveTimeoutMs("infra.postgres-lock", POSTGRES_LOCK_TIMEOUT_MS),
+            statementTimeoutMs: resolveTimeoutMs(
+              "infra.postgres-statement",
+              POSTGRES_STATEMENT_TIMEOUT_MS,
+            ),
           },
         );
       } catch (error) {

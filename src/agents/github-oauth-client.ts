@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -18,7 +19,8 @@ const GITHUB_OAUTH_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_tok
 const GITHUB_OAUTH_VERIFICATION_URL = "https://github.com/login/device";
 
 const GITHUB_OAUTH_SCOPE = "repo workflow read:org gist offline_access";
-const GITHUB_OAUTH_REQUEST_TIMEOUT_MS = 30_000;
+const getGithubOauthRequestTimeoutMs = () =>
+  resolveTimeoutMs("agents.github-oauth-request", 30_000);
 const GITHUB_OAUTH_RESPONSE_MAX_BYTES = 16 * 1024;
 const GITHUB_OAUTH_STRING_MAX_CHARS = 2 * 1024;
 const GITHUB_OAUTH_SCOPE_MAX_CHARS = 4 * 1024;
@@ -197,7 +199,7 @@ async function postGitHubOAuthForm(
   surface: string,
   options: GitHubOAuthRequestOptions,
 ): Promise<{ response: Response; body: Record<string, unknown> }> {
-  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, GITHUB_OAUTH_REQUEST_TIMEOUT_MS, 1);
+  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, getGithubOauthRequestTimeoutMs(), 1);
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let dispatched = false;
@@ -266,7 +268,7 @@ export async function verifyGitHubCredential(
     const create = async (): Promise<GitHubCredentialVerificationResult> => {
       const timeoutMs = resolveTimerTimeoutMs(
         options.timeoutMs,
-        GITHUB_OAUTH_REQUEST_TIMEOUT_MS,
+        getGithubOauthRequestTimeoutMs(),
         1,
       );
       const timeout = AbortSignal.timeout(timeoutMs);

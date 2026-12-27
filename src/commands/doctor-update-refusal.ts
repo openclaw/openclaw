@@ -3,6 +3,7 @@ import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { formatCliCommand } from "../cli/command-format.js";
 import { renderGatewayServiceStartHints } from "../cli/daemon-cli/shared.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveLaunchAgentLabel } from "../daemon/launchd-label.js";
 import { executeGitCommand } from "../infra/git-exec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -37,7 +38,7 @@ async function readParentStartTime(parentPid: number): Promise<number | null> {
   }
   const result = await runCommandWithTimeout(["ps", "-o", "lstart=", "-p", String(parentPid)], {
     baseEnv: { ...resolveDiagnosticProcessEnv(process.env), LC_ALL: "C", TZ: "UTC" },
-    timeoutMs: 1000,
+    timeoutMs: resolveTimeoutMs("commands.doctor-update-refusal.parent-start-time", 1000),
   });
   const startedAt = Date.parse(`${result.stdout.trim()} UTC`);
   return result.code === 0 && result.termination === "exit" && Number.isFinite(startedAt)

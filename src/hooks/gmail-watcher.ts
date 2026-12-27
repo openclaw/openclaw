@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { computeBackoff } from "../infra/backoff.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
@@ -43,7 +44,7 @@ async function startGmailWatch(
   const invocation = resolveGogServeInvocation(buildGogWatchStartArgs(cfg), executable);
   try {
     const result = await runCommandWithTimeout([invocation.command, ...invocation.args], {
-      timeoutMs: 120_000,
+      timeoutMs: resolveTimeoutMs("hooks.gmail-watcher.gmail-watch", 120_000),
       signal: options.signal,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
@@ -197,19 +198,22 @@ function settleProcess(proc: ChildProcess): Promise<void> {
         settle();
       }
     };
-    const finalTimeout = setTimeout(() => {
-      if (!settled) {
-        log.warn("gog process did not exit after SIGKILL; giving up");
-        settle();
-      }
-    }, 8_000);
+    const finalTimeout = setTimeout(
+      () => {
+        if (!settled) {
+          log.warn("gog process did not exit after SIGKILL; giving up");
+          settle();
+        }
+      },
+      resolveTimeoutMs("hooks.gmail-watcher.kill", 8_000),
+    );
 
     proc.on("exit", settleAfterEscalation);
     proc.on("close", settleAfterEscalation);
     proc.on("error", settleAfterEscalation);
 
     if (typeof proc.pid === "number") {
-      const graceMs = 3_000;
+      const graceMs = resolveTimeoutMs("hooks.gmail-watcher.stop", 3_000);
       killProcessTree(proc.pid, {
         graceMs,
         detached: process.platform !== "win32",

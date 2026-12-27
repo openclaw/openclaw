@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { createConfigIO } from "../config/io.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { callGateway } from "../gateway/call.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
@@ -16,7 +17,8 @@ import {
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 
-const RPC_TIMEOUT_MS = 10_000;
+const getRpcTimeoutMs = () =>
+  resolveTimeoutMs("commands.database-migration-quiescence.rpc", 10_000);
 const RENEWAL_MARGIN_MS = 2_000;
 const RENEW_AFTER_MS = 30_000;
 const LEASE_TTL_MS = 120_000;
@@ -84,7 +86,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
       env,
       requireInspection: true,
       signal: controller.signal,
-      timeoutMs: RPC_TIMEOUT_MS,
+      timeoutMs: getRpcTimeoutMs(),
     });
     if (!owner?.ownerId || !Number.isFinite(owner.startTime)) {
       throw new Error("Migration requires an inspected local Gateway owner and process identity.");
@@ -179,7 +181,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
         mode: GATEWAY_CLIENT_MODES.BACKEND,
         requireLocalBackendSharedAuth: true,
         scopes: ["operator.admin"],
-        timeoutMs: RPC_TIMEOUT_MS,
+        timeoutMs: getRpcTimeoutMs(),
         signal: controller.signal,
         assertDispatchCurrent: () => {
           if (expiresAtMs) {
@@ -187,7 +189,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
             if (
               method === "gateway.suspend.prepare" &&
               Math.min(expiresAtMs - Date.now(), monotonicExpiry - performance.now()) <
-                RPC_TIMEOUT_MS + RENEWAL_MARGIN_MS
+                getRpcTimeoutMs() + RENEWAL_MARGIN_MS
             ) {
               throw abort(new Error("Migration suspension renewal lacks safe dispatch runway."));
             }
@@ -208,7 +210,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
       const expiry = result.expiresAtMs!;
       const remaining = expiry - Date.now();
       if (
-        remaining < RPC_TIMEOUT_MS + RENEWAL_MARGIN_MS ||
+        remaining < getRpcTimeoutMs() + RENEWAL_MARGIN_MS ||
         remaining > LEASE_TTL_MS ||
         performance.now() - startedAt >= remaining
       ) {

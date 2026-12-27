@@ -37,6 +37,21 @@ function configured(
 type LocalityCase = { params: TimeoutParams; expected: number; cron?: number };
 
 describe("LLM watchdog policy", () => {
+  it("keeps idle, first event and scheduled waits distinct and honors tighter run limits", () => {
+    const cfg = {
+      timeouts: {
+        "model.cloud.idle": 450_000,
+        "model.cloud.first-event": 4_000,
+        "model.cron.idle": 180_000,
+      },
+    };
+    const params = { model: cloud, cfg, runTimeoutMs: 600_000 };
+    expectBudgets(params, 450_000, 4_000);
+    expectBudgets({ ...params, runTimeoutMs: 1_000 }, 1_000);
+    expectBudgets({ ...params, modelRequestTimeoutMs: 29_000 }, 29_000);
+    expect(resolveLlmIdleTimeoutMs({ ...params, trigger: "cron" })).toBe(180_000);
+  });
+
   it.each([30, 0])("keeps finite and unlimited budgets (%s)", (seconds) => {
     const cfg = defaults(seconds);
     const runTimeoutMs = resolveAgentTimeoutMs({ cfg });

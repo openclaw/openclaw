@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { isRecord } from "./lib/record-shared.mjs";
+import { isRecord, resolveTimeoutMs } from "./lib/record-shared.mjs";
 
 const outputNames = new Map([
   ["openclaw", "openclaw_publication"],
@@ -16,7 +16,6 @@ const payloadKeys = [
   "source_repository",
   "source_commit",
 ];
-const registryReadbackWindowMs = 5 * 60_000;
 
 function validatePublication(value) {
   if (
@@ -75,13 +74,17 @@ export async function recordPublication(packageName, tarball, sourceCommit, outp
 
 async function dispatchPublication(publication, token) {
   const spec = `${publication.package_name}@${publication.package_version}`;
-  const deadline = Date.now() + registryReadbackWindowMs;
+  const deadline = Date.now() + resolveTimeoutMs("release.gateway-registry-readback", 300_000);
+  const attemptMs = resolveTimeoutMs("release.gateway-registry-request", 30_000);
   let registry;
   for (let delayMs = 5_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {
     try {
       registry = await fetch(
         `https://registry.npmjs.org/${encodeURIComponent(publication.package_name)}/${encodeURIComponent(publication.package_version)}`,
-        { redirect: "error", signal: AbortSignal.timeout(30_000) },
+        {
+          redirect: "error",
+          signal: AbortSignal.timeout(Math.min(attemptMs, Math.max(1, deadline - Date.now()))),
+        },
       );
     } catch {
       throw new Error(`Exact registry readback failed for ${spec}; no notification sent.`);
@@ -116,7 +119,9 @@ async function dispatchPublication(publication, token) {
       {
         method: "POST",
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("release.gateway-notification-dispatch", 30_000),
+        ),
         headers: {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${token}`,

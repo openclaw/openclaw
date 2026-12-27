@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
@@ -32,7 +33,9 @@ export async function verifyOpenClawDatabase(target: {
   try {
     source.withSqliteSourceReadDatabase(target.path, "source", (reader) => {
       try {
-        reader.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS}; BEGIN;`);
+        reader.exec(
+          `PRAGMA busy_timeout = ${resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS)}; BEGIN;`,
+        );
         integrity.assertSqliteIntegrity(reader, target.label, { check: target.check });
         reader.exec("ROLLBACK;");
       } catch (error) {

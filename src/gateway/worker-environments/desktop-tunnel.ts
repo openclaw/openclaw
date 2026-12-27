@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withTimeout } from "../../infra/fs-safe.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -33,7 +34,7 @@ import {
 } from "./tunnel-ssh-runner.js";
 
 const PASSWORD_READ_TIMEOUT_MS = 20_000;
-const APP_LAUNCH_TIMEOUT_MS = 30_000;
+const getAppLaunchTimeoutMs = () => resolveTimeoutMs("gateway.app-launch", 30_000);
 const log = createSubsystemLogger("gateway/desktop");
 
 type DesktopAcquireRequest = {
@@ -173,7 +174,9 @@ export function createWorkerDesktopTunnels(deps: {
       if (request.desktop.passwordFilePath) {
         const result = await deps.runner.run(
           desktopSshCommand(prepared, ["cat", request.desktop.passwordFilePath]),
-          workerSshCommandOptions({ timeoutMs: PASSWORD_READ_TIMEOUT_MS }),
+          workerSshCommandOptions({
+            timeoutMs: resolveTimeoutMs("gateway.password-read", PASSWORD_READ_TIMEOUT_MS),
+          }),
         );
         assertCurrent();
         if (!isSuccess(result)) {
@@ -282,7 +285,7 @@ export function createWorkerDesktopTunnels(deps: {
       });
       try {
         assertCurrent();
-        const remainingLaunchMs = Math.max(0, APP_LAUNCH_TIMEOUT_MS - (Date.now() - startedAtMs));
+        const remainingLaunchMs = Math.max(0, getAppLaunchTimeoutMs() - (Date.now() - startedAtMs));
         const result = await deps.runner.run(
           desktopSshCommand(prepared, [request.app.executablePath, ...(request.app.args ?? [])]),
           workerSshCommandOptions({
@@ -298,7 +301,7 @@ export function createWorkerDesktopTunnels(deps: {
       }
     })();
     const timeoutError = new Error("Worker desktop app launcher timed out after 30 seconds");
-    const operation = withTimeout(execution, APP_LAUNCH_TIMEOUT_MS, {
+    const operation = withTimeout(execution, getAppLaunchTimeoutMs(), {
       createError: () => timeoutError,
     }).catch((error: unknown) => {
       if (error === timeoutError) {

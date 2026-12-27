@@ -1,5 +1,6 @@
 import { spawnSync, type SpawnOptions } from "node:child_process";
 import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { findVerifiedGatewayListenerPidsOnPort } from "../infra/gateway-processes.js";
@@ -170,7 +171,9 @@ function createStartupEntryRemovalError(error: unknown): Error {
 export async function waitForScheduledTaskRunningEvidence(
   env: GatewayServiceEnv,
 ): Promise<boolean> {
-  const deadline = performance.now() + SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("daemon.scheduled-task-fallback", SCHEDULED_TASK_FALLBACK_TIMEOUT_MS);
   while (true) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) {
@@ -526,7 +529,9 @@ export async function waitForFallbackTakeoverRuntime(
   previousRuntime: GatewayServiceRuntime,
 ): Promise<GatewayServiceRuntime> {
   let runtime = initialRuntime;
-  const deadline = performance.now() + FALLBACK_TAKEOVER_REPROBE_TIMEOUT_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs("daemon.fallback-takeover-reprobe", FALLBACK_TAKEOVER_REPROBE_TIMEOUT_MS);
   while (runtime.status !== "running" && performance.now() < deadline) {
     await sleep(FALLBACK_TAKEOVER_REPROBE_INTERVAL_MS);
     runtime = await resolveFallbackRuntime(env, installedCommand, "control").catch(
@@ -625,7 +630,12 @@ export async function startStartupEntry(
 
 export async function isScheduledTaskInstalled(args: GatewayServiceEnvArgs): Promise<boolean> {
   const effectiveEnv = args.env ?? (process.env as GatewayServiceEnv);
-  const timeoutMs = args.timeoutMs ?? WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
+  const timeoutMs =
+    args.timeoutMs ??
+    resolveTimeoutMs(
+      "infra.windows-powershell-cold-spawn",
+      WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+    );
   const deadlineMs = performance.now() + timeoutMs;
   const probe = probeScheduledTaskState(resolveTaskName(effectiveEnv), timeoutMs);
   if (probe.status === "unknown") {
@@ -644,7 +654,12 @@ async function resolveListenerBackedScheduledTaskRuntime(
   installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<Pick<GatewayServiceRuntime, "status" | "pid" | "detail"> | null> {
   const inspectionDeadlineMs =
-    deadlineMs ?? performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
+    deadlineMs ??
+    performance.now() +
+      resolveTimeoutMs(
+        "infra.windows-powershell-cold-spawn",
+        WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
+      );
   const observed = await readBoundedScheduledTaskProcess(
     env,
     inspectionDeadlineMs,

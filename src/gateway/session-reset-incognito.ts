@@ -2,6 +2,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { deleteSessionEntryLifecycle, type SessionEntry } from "../config/sessions.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
@@ -47,7 +48,10 @@ async function deleteIncognitoSessionForResetInScope(
       try {
         await withTimeout(
           terminalDrain.drained,
-          SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
           "agent terminal lifecycle drain",
         );
       } catch {

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import {
@@ -20,7 +21,8 @@ import {
   workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 
-const GIT_TIMEOUT_MS = 60_000;
+const getGitTimeoutMs = () =>
+  resolveTimeoutMs("gateway.node-worker-workspace-fallback.git", 60_000);
 const COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 const workspaceSyncLog = createSubsystemLogger("gateway/worker-workspace");
 
@@ -76,7 +78,7 @@ async function localGit(root: string, args: string[]): Promise<string> {
       ...args,
     ],
     {
-      timeoutMs: GIT_TIMEOUT_MS,
+      timeoutMs: getGitTimeoutMs(),
       maxOutputBytes: 256 * 1024,
       maxCombinedOutputBytes: 512 * 1024,
       outputCapture: "head",
@@ -189,7 +191,7 @@ export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec
         const cleared = await exec({
           argv: ["node", "-e", ""],
           resetWorkspace: true,
-          timeoutMs: GIT_TIMEOUT_MS,
+          timeoutMs: getGitTimeoutMs(),
           transportRetry: "never",
           assertCurrent: request.authorize,
         });
@@ -219,7 +221,7 @@ export function createNodeWorkerWorkspaceFallback(exec: NodeWorkerRepositoryExec
       }
       const author = await resolveWorkerWorkspaceGitAuthor(request, async (argv, gitOptions) =>
         runCommandWithTimeout(argv, {
-          timeoutMs: GIT_TIMEOUT_MS,
+          timeoutMs: getGitTimeoutMs(),
           maxOutputBytes: 1024,
           ...gitOptions,
         }),

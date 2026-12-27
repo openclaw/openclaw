@@ -13,6 +13,7 @@ import type {
 import type { DoctorOptions, DoctorPrompter } from "../commands/doctor-prompter.js";
 import { resolveDoctorRepairMode } from "../commands/doctor-repair-mode.js";
 import { isDefaultInstallIdentity, resolveIsNixMode, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   formatDoctorProgressPhase,
   writeDoctorProgress,
@@ -101,7 +102,7 @@ function readDoctorStartup<T>(
     const signal = resolveCommandProcessSignal();
     return raceWithTimeout(
       () => read(signal),
-      60_000,
+      resolveTimeoutMs("flows.doctor-health-startup", 60_000),
       () => {
         throw new Error(
           `Doctor startup timed out after 60000ms (${phase}). Retry with OPENCLAW_DEBUG=1 openclaw doctor --lint; if it still stalls, capture a Node diagnostic report before retrying repairs.`,

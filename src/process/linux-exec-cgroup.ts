@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
@@ -194,7 +195,7 @@ function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
           }
         }
         let idle = false;
-        const deadline = performance.now() + 250;
+        const deadline = performance.now() + resolveTimeoutMs("process.linux-exec-cgroup", 250);
         let reclaimed = false;
         while (!cleanupLifetime?.signal.aborted) {
           const current =

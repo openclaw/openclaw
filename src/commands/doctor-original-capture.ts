@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -15,7 +16,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveDoctorUpdateAdmission } from "./doctor-maintenance-admission.js";
 
-const ORIGINAL_CAPTURE_TIMEOUT_MS = 20 * 60_000;
+const getOriginalCaptureTimeoutMs = () =>
+  resolveTimeoutMs("commands.original-capture", 20 * 60_000);
 
 export async function preserveDoctorOriginalState(params: {
   root: string | null;
@@ -123,9 +125,9 @@ export async function preserveDoctorOriginalState(params: {
     assertCurrent();
     const { findReusableDoctorCapture } = await import("../infra/doctor-capture-reuse.js");
     const controller = new AbortController();
-    const deadline = performance.now() + ORIGINAL_CAPTURE_TIMEOUT_MS;
+    const deadline = performance.now() + getOriginalCaptureTimeoutMs();
     const timeout = new Error("Original-state capture timed out after 1200 s");
-    const timer = setTimeout(() => controller.abort(timeout), ORIGINAL_CAPTURE_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(timeout), getOriginalCaptureTimeoutMs());
     timer.unref();
     let captured: Awaited<ReturnType<typeof captureUpdateRecoveryBaseline>>;
     let reused: Awaited<ReturnType<typeof findReusableDoctorCapture>>;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runGitBuffered } from "../../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { ownedWorkerBytes } from "../../infra/worker-transfer-bytes.js";
 import { isStagedInputPath, stagedInputDirectoriesFromEntries } from "../../media/staged-inputs.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
@@ -47,7 +48,7 @@ export async function loadStagedWorkerWorkspace(
 > {
   const ref = requireWorkerResultStorageRef(stagedResultRef);
   const rawCommit = await runGitBuffered(root, ["cat-file", "commit", ref], {
-    timeoutMs: PATCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
     maxOutputBytes: STAGED_RESULT_METADATA_LIMIT,
   });
   if (rawCommit.termination === "output-limit") {
@@ -141,7 +142,7 @@ export async function loadStagedWorkerWorkspace(
       ? reconciliationEntries(current.entries, undefined, buildCacheInputs)
       : changedEntries;
   const tree = await runGitBuffered(root, ["ls-tree", "-r", "-z", "--full-tree", ref], {
-    timeoutMs: PATCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
     maxOutputBytes: 2 * MAX_RECONCILIATION_FILE_BYTES,
   });
   if (tree.termination !== "exit" || tree.code !== 0) {
@@ -235,7 +236,7 @@ export async function readStagedWorkerWorkspaceEntries(params: {
 
   const result = await runGitBuffered(params.root, ["cat-file", "--batch"], {
     input: Buffer.from(params.entries.map(({ object }) => `${object.objectId}\n`).join("")),
-    timeoutMs: PATCH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("gateway.workspace-result-git", PATCH_TIMEOUT_MS),
     maxOutputBytes: bytes + params.entries.length * 128 + 1,
   });
   if (result.termination !== "exit" || result.code !== 0) {

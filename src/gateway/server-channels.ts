@@ -20,6 +20,7 @@ import {
   resolveChannelAccountState,
   resolveUnavailableChannelAccountSnapshot,
 } from "../channels/status/account-state.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalMethod } from "../infra/approval-gateway-runtime-methods.js";
@@ -106,7 +107,8 @@ const RESTART_POLICY: BackoffPolicy = {
 };
 const MAX_RESTARTS = 10;
 const CHANNEL_STABLE_RUN_MS = RESTART_POLICY.maxMs;
-const CHANNEL_STOP_ABORT_TIMEOUT_MS = 5_000;
+const getChannelStopAbortTimeoutMs = () =>
+  resolveTimeoutMs("gateway.server-channels.channel-stop-abort", 5_000);
 const CHANNEL_APPROVAL_GATEWAY_RUNTIME_CONTEXT_CAPABILITY = "approval.gateway";
 
 export type ChannelAutostartSuppression = {
@@ -1047,14 +1049,14 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 });
               stopAccountSettled = await waitForChannelStopGracefully(
                 stopAccountAttempt,
-                CHANNEL_STOP_ABORT_TIMEOUT_MS,
+                getChannelStopAbortTimeoutMs(),
               );
               if (!stopAccountSettled) {
                 if (stopAccountStarted) {
                   stopState.cleanup = stopAccountAttempt;
                 }
                 log.warn?.(
-                  `[${id}] stopAccount exceeded ${CHANNEL_STOP_ABORT_TIMEOUT_MS}ms; continuing stop`,
+                  `[${id}] stopAccount exceeded ${getChannelStopAbortTimeoutMs()}ms; continuing stop`,
                 );
               } else {
                 outcome = await stopAccountAttempt;
@@ -1069,12 +1071,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           const stoppedCleanly = await waitForChannelStopGracefully(
             task,
-            CHANNEL_STOP_ABORT_TIMEOUT_MS,
+            getChannelStopAbortTimeoutMs(),
           );
           stopState.settled = stopAccountSettled && stoppedCleanly;
           if (!stoppedCleanly) {
             log.warn?.(
-              `[${id}] channel stop exceeded ${CHANNEL_STOP_ABORT_TIMEOUT_MS}ms after abort; continuing shutdown`,
+              `[${id}] channel stop exceeded ${getChannelStopAbortTimeoutMs()}ms after abort; continuing shutdown`,
             );
           }
           if (
@@ -1094,7 +1096,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           if (!stoppedCleanly && retainCleanupOwner && outcome.status === "fulfilled") {
             const stoppedPatch = {
               restartPending: !manual,
-              lastError: `channel stop timed out after ${CHANNEL_STOP_ABORT_TIMEOUT_MS}ms`,
+              lastError: `channel stop timed out after ${getChannelStopAbortTimeoutMs()}ms`,
             };
             if (manual) {
               setRuntime(channelId, id, {

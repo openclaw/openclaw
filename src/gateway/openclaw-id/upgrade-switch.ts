@@ -11,6 +11,7 @@ import {
   type ClawSuccession,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { OpenClawIdSetupError } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust, SetupRequest } from "./client-trust.js";
@@ -185,7 +186,10 @@ export async function resolveSwitch(
     if (attempt === "blocked" && !pastCutoff) {
       return "switching";
     }
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    const deadline = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(resolveTimeoutMs("gateway.upgrade-switch", 30_000)),
+    ]);
     deadline.throwIfAborted();
     if (attempt !== "initial") {
       const state = await lookup(change, deadline, stateDir);

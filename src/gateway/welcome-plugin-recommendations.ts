@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDefaultClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { scanInstalledApps } from "../infra/installed-apps.js";
@@ -72,7 +73,7 @@ export async function buildWelcomePluginRecommendations(params: {
         scanInstalledApps(),
         loadConfiguredHostedOfficialExternalPluginCatalogEntries(),
       ]),
-      2500,
+      resolveTimeoutMs("gateway.welcome-plugin-recommendations", 2500),
       () => undefined,
     );
     if (!found) {

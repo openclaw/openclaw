@@ -12,6 +12,7 @@ import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-id
 import { resolveSandboxedBridgeMediaPath } from "../agents/sandbox-media-paths.js";
 import { canUploadGitHubPublicationEvidence } from "../agents/sandbox/github-publication.js";
 import type { SandboxContext } from "../agents/sandbox/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import {
@@ -137,7 +138,10 @@ export async function uploadGitHubPublicationEvidence(params: {
       maxRedirects: 0,
       requireHttps: true,
       capture: false,
-      timeoutMs: 60_000,
+      timeoutMs: resolveTimeoutMs(
+        "gateway.github-publication-evidence.upload-git-hub-publication-evidence",
+        60_000,
+      ),
       signal: params.signal,
       beforeRequest: () => {
         params.assertCurrent();

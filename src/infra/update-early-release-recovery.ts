@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { escapeXml } from "../shared/xml.js";
 import { VERSION } from "../version.js";
@@ -50,11 +51,14 @@ export const runRecoveryCommand: RunCommand = (argv, options = {}) =>
     };
     child.stdout.on("data", take(process.stdout));
     child.stderr.on("data", take(process.stderr));
-    const timer = setTimeout(() => {
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {}
-    }, options.timeoutMs ?? 120_000);
+    const timer = setTimeout(
+      () => {
+        try {
+          process.kill(-child.pid!, "SIGKILL");
+        } catch {}
+      },
+      options.timeoutMs ?? resolveTimeoutMs("infra.update-early-release-recovery", 120_000),
+    );
     child.once("error", (error) => {
       clearTimeout(timer);
       resolve({ code: null, output: String(error) });
@@ -156,7 +160,7 @@ export async function runEarlyGitReleaseRecovery(
     run([process.execPath, path.join(root, "openclaw.mjs"), ...args], {
       cwd: root,
       stream: true,
-      timeoutMs: 15 * 60_000,
+      timeoutMs: resolveTimeoutMs("infra.update-early-release-recovery.cli", 15 * 60_000),
     });
   const serve = async (root: string) => {
     const current = unitPort();
@@ -361,7 +365,7 @@ export async function runEarlyGitReleaseRecovery(
       );
     }
     log("waiting for the update that started this recovery to exit");
-    const until = deps.now() + DRIVER_EXIT_TIMEOUT_MS;
+    const until = deps.now() + resolveTimeoutMs("infra.driver-exit", DRIVER_EXIT_TIMEOUT_MS);
     while (deps.driverAlive(plan.driver)) {
       if (deps.now() > until) {
         return abandon("the update that started it did not exit");
@@ -449,7 +453,10 @@ export async function runEarlyGitReleaseRecovery(
       const built = await run(argv, {
         cwd: plan.checkout,
         stream: true,
-        timeoutMs: COMMAND_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "infra.update-early-release-recovery.command",
+          COMMAND_TIMEOUT_MS,
+        ),
       });
       if (!ok(built)) {
         return fail(
@@ -678,7 +685,9 @@ export function defaultRunnerDeps(plan: RecoveryPlan): RunnerDeps {
             config,
             port,
             attempts: 5,
-            deadlineAt: performance.now() + 5000,
+            deadlineAt:
+              performance.now() +
+              resolveTimeoutMs("infra.update-early-release-recovery.deadline-at", 5000),
             delayMs: 1000,
           })
         ).readyz === 200;
@@ -693,7 +702,11 @@ export function defaultRunnerDeps(plan: RecoveryPlan): RunnerDeps {
       });
       return runRecoveryCommand(
         [process.execPath, fileURLToPath(worker), ...earlyReleaseFinishArgs(current, facts)],
-        { cwd: current.checkout, stream: true, timeoutMs: 10 * 60_000 },
+        {
+          cwd: current.checkout,
+          stream: true,
+          timeoutMs: resolveTimeoutMs("infra.update-early-release-recovery.finish", 10 * 60_000),
+        },
       );
     },
     now: Date.now,

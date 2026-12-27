@@ -1,4 +1,5 @@
 import { Option, type Command } from "commander";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { inheritOptionFromParent } from "../command-options.js";
@@ -48,7 +49,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--port <port>", "Local Gateway port")
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (password auth)")
-    .option("--timeout <ms>", "Timeout in ms", "10000")
+    .option("--timeout <ms>", "Timeout in ms", String(resolveTimeoutMs("cli.daemon.status", 10000)))
     .option("--no-probe", "Skip RPC check")
     .option("--require-rpc", "Exit non-zero when the RPC check fails", false)
     .option("--deep", "Scan system-level services", false)

@@ -47,7 +47,7 @@ import {
   createResponsesOutputTracker,
   createResponsesOutputSlotTracker,
   readResponsesOutputIndex,
-  RESPONSES_BOOKKEEPING_TIMEOUT_MS,
+  resolveResponsesBookkeepingTimeoutMs,
   type ResponsesStreamOutputSlot,
 } from "./openai-responses-stream-slots-internal.js";
 import {
@@ -280,6 +280,7 @@ export async function processResponsesStream<TApi extends Api>(
     };
   };
 
+  const bookkeepingTimeoutMs = resolveResponsesBookkeepingTimeoutMs();
   const guardedStream = iterateModelStream(
     withFirstStreamEventTimeout(openaiStream, {
       provider: model.provider,
@@ -299,7 +300,7 @@ export async function processResponsesStream<TApi extends Api>(
       notifyLlmRequestActivity(
         options?.signal,
         outputs.observeEvent(event, outputSlots),
-        RESPONSES_BOOKKEEPING_TIMEOUT_MS,
+        bookkeepingTimeoutMs,
       );
       refused ||=
         event.type === "response.refusal.delta" ||

@@ -4,6 +4,7 @@ import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js
 import { runWithSessionMcpRequestSignal } from "../agents/agent-bundle-mcp-request-context.js";
 import { buildMcpAppSandboxPath, resolveMcpAppSandboxPort } from "../agents/mcp-app-sandbox.js";
 import { getMcpAppViewLease, type McpAppViewLease } from "../agents/mcp-ui-resource.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
@@ -211,7 +212,10 @@ function standaloneHostHtml(): { html: string; scriptHash: string } {
   const serializedConfig = JSON.stringify({
     protocolVersion: MCP_APP_STABLE_PROTOCOL_VERSION,
     viewPath: MCP_APP_STANDALONE_VIEW_PATH,
-    initialLoadTimeoutMs: MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS,
+    initialLoadTimeoutMs: resolveTimeoutMs(
+      "gateway.mcp-app-standalone-initial-load",
+      MCP_APP_STANDALONE_INITIAL_LOAD_TIMEOUT_MS,
+    ),
   });
   const clientSource = `;(${MCP_APP_STANDALONE_HOST_SOURCE})(${serializedConfig});`;
   const escapedSource = clientSource.replaceAll("</script", "<\\/script");

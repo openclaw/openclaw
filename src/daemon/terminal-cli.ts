@@ -8,6 +8,7 @@ import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { normalizeProfileName, resolveProfileStateDir } from "../cli/profile-utils.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { isExecutableFileAsync, resolveExecutablePathAsync } from "../infra/executable-path.js";
@@ -476,7 +477,11 @@ async function installTerminalPath(params: Parameters<typeof installShellPath>[0
       await runExec(
         getWindowsPowerShellExePath(env),
         ["-NoProfile", "-NonInteractive", "-Command", script],
-        { baseEnv: env, timeoutMs: 15000, logOutput: false },
+        {
+          baseEnv: env,
+          timeoutMs: resolveTimeoutMs("daemon.terminal-cli.install-terminal-path", 15000),
+          logOutput: false,
+        },
       );
     } catch (error) {
       if (isRecord(error) && typeof error.stderr === "string" && error.stderr.trim()) {

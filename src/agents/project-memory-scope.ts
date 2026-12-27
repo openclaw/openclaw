@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parseGitUrl } from "./utils/git.js";
@@ -22,7 +23,13 @@ async function resolveUncachedProjectKey(repoRoot: string): Promise<string> {
   try {
     const result = await runCommandWithTimeout(
       ["git", "-C", repoRoot, "config", "--get", "remote.origin.url"],
-      { timeoutMs: GIT_CONFIG_TIMEOUT_MS, env: { GIT_NO_LAZY_FETCH: "1" } },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "agents.project-memory-scope.git-config",
+          GIT_CONFIG_TIMEOUT_MS,
+        ),
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      },
     );
     if (result.code === 0) {
       const source = parseGitUrl(`git:${result.stdout.trim()}`);

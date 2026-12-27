@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resizeToJpeg } from "../media/image-ops.js";
 import { runExec } from "../process/exec.js";
 import { readRegularFile } from "./fs-safe.js";
@@ -16,7 +17,11 @@ async function readAccountAttribute(username: string, attribute: string): Promis
     const { stdout } = await runExec(
       "/usr/bin/dscl",
       [".", "-read", `/Users/${username}`, attribute],
-      { timeoutMs: 1000, maxBuffer: MAX_ACCOUNT_PHOTO_BYTES * 3, logOutput: false },
+      {
+        timeoutMs: resolveTimeoutMs("infra.host-account-avatar.account-attribute", 1000),
+        maxBuffer: MAX_ACCOUNT_PHOTO_BYTES * 3,
+        logOutput: false,
+      },
     );
     const prefix = `${attribute}:`;
     return stdout.startsWith(prefix) ? stdout.slice(prefix.length).trim() : null;

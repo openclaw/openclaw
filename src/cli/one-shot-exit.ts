@@ -1,5 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import { writeSync } from "node:fs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
@@ -167,5 +168,8 @@ function armSettledExitWatchdog(params: NonNullable<typeof settledExitWatchdog>)
 }
 
 export function watchCliExitAfterOutput(onStall: () => void): void {
-  setTimeout(onStall, 10_000).unref();
+  setTimeout(
+    onStall,
+    resolveTimeoutMs("cli.one-shot-exit.watch-cli-exit-after-output", 10_000),
+  ).unref();
 }

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 
 type GatewayStartupTiming = { deadlineMs: number; probeTimeoutMs: number };
@@ -17,8 +18,12 @@ export function resolveGatewayStartupTiming(
 ) {
   const windows = platform === "win32";
   const timing = {
-    deadlineMs: windows ? 3 * DEFAULT_UPDATE_STEP_TIMEOUT_MS : 45_000,
-    probeTimeoutMs: windows ? 15_000 : 10_000,
+    deadlineMs: windows
+      ? 3 * resolveTimeoutMs("infra.update-step", DEFAULT_UPDATE_STEP_TIMEOUT_MS)
+      : resolveTimeoutMs("commands.gateway-startup-timing", 45_000),
+    probeTimeoutMs: windows
+      ? resolveTimeoutMs("commands.gateway-startup.probe", 15_000)
+      : resolveTimeoutMs("commands.gateway-startup.probe", 10_000),
   };
   if (!update) {
     return timing;

@@ -6,6 +6,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
 import type { ModelsAuthOrderUpdateResult } from "../commands/models/auth-order.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { inheritOptionFromParent } from "./command-options.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -29,7 +30,11 @@ function addAccountOptions(command: Command): Command {
     .option("--port <port>", "Local Gateway port")
     .option("--token-file <path>", "Read the Gateway token from a file")
     .option("--password-file <path>", "Read the Gateway password from a file")
-    .option("--timeout <ms>", "Gateway connection and request timeout in ms", "30000")
+    .option(
+      "--timeout <ms>",
+      "Gateway connection and request timeout in ms",
+      String(resolveTimeoutMs("cli.models-cli.add-account-options", 30000)),
+    )
     .option("--json", "Output JSON", false);
 }
 
@@ -90,7 +95,7 @@ export function runAuthModelCommand<T extends object>(
           process.stdin.isTTY && process.stderr.isTTY
             ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
             : undefined,
-        timeoutMs: 25 * 60_000,
+        timeoutMs: resolveTimeoutMs("cli.models-cli", 25 * 60_000),
         onForeignOwner: unsupported.length
           ? async () => {
               throw new Error(

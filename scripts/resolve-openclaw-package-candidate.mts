@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { resolveTimerTimeoutMs } from "../packages/normalization-core/src/number-coercion.ts";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
@@ -34,14 +35,11 @@ import { createPrepublishPluginRegistryArtifact } from "./prepublish-plugin-regi
 
 const ROOT_DIR = resolveRepoRoot(import.meta.url);
 const DEFAULT_OUTPUT_NAME = "openclaw-current.tgz";
-const PACKAGE_URL_DOWNLOAD_TIMEOUT_MS = 60_000;
 const PACKAGE_URL_MAX_BYTES = 250 * 1024 * 1024;
 const PACKAGE_URL_MAX_REDIRECTS = 5;
 export const ARTIFACT_TARBALL_SCAN_MAX_ENTRIES = 10_000;
 const COMMAND_STDOUT_CAPTURE_MAX_CHARS = 8 * 1024 * 1024;
 const COMMAND_STDERR_CAPTURE_MAX_CHARS = 128 * 1024;
-const COMMAND_TIMEOUT_KILL_AFTER_MS = 5_000;
-const FORWARDED_SIGNAL_KILL_AFTER_MS = 250;
 const COMMAND_PROCESS_TREE_EXIT_POLL_MS = 50;
 type ChildSignal = ChildProcess["signalCode"];
 type TimerHandle = ReturnType<typeof setTimeout>;
@@ -140,12 +138,15 @@ for (const signal of Object.keys(SIGNAL_EXIT_CODES) as ForwardedSignal[]) {
     for (const killChild of activeKillers) {
       killChild(signal);
     }
-    forwardedSignalForceKillTimer ??= setTimeout(() => {
-      for (const killChild of activeKillers) {
-        killChild("SIGKILL");
-      }
-      process.exit(forwardedSignalExitCode);
-    }, FORWARDED_SIGNAL_KILL_AFTER_MS);
+    forwardedSignalForceKillTimer ??= setTimeout(
+      () => {
+        for (const killChild of activeKillers) {
+          killChild("SIGKILL");
+        }
+        process.exit(forwardedSignalExitCode);
+      },
+      resolveTimeoutMs("package.candidate.signal-shutdown", 250),
+    );
   });
 }
 export const OPENCLAW_PACKAGE_SPEC_RE =
@@ -307,7 +308,7 @@ function run(command: string, args: readonly string[], options: RunOptions = {})
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(options.timeoutMs);
     const resolvedKillAfterMs = resolveTimerTimeoutMs(
       Number(options.killAfterMs),
-      COMMAND_TIMEOUT_KILL_AFTER_MS,
+      resolveTimeoutMs("package.candidate.shutdown", 5_000),
     );
     const useProcessGroup = process.platform !== "win32";
     const spawnOptions: SpawnOptions = {
@@ -1283,7 +1284,7 @@ async function openPackageDownloadResponse(url: string, options: PackageDownload
   const lookupHost = options.lookupHost ?? defaultLookupHost;
   const timeoutMs = resolveTimerTimeoutMs(
     Number(options.timeoutMs),
-    PACKAGE_URL_DOWNLOAD_TIMEOUT_MS,
+    resolveTimeoutMs("package.candidate.download", 60_000),
   );
   const maxRedirects = options.maxRedirects ?? PACKAGE_URL_MAX_REDIRECTS;
   const trustedSource = options.trustedSource;

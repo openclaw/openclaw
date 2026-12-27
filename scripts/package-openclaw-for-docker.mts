@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveTimeoutMs as resolveStandaloneTimeoutMs } from "../node-runtime-env.mjs";
 import { resolveTimerTimeoutMs } from "../packages/normalization-core/src/number-coercion.ts";
 import {
   booleanFlag,
@@ -38,9 +39,7 @@ const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const DEFAULT_PACKAGE_BUILD_TIMEOUT_MS = 45 * 60 * 1000;
 const DEFAULT_PACKAGE_INVENTORY_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_PACKAGE_TARBALL_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
-const DEFAULT_TIMEOUT_KILL_AFTER_MS = 5_000;
 const PROCESS_GROUP_EXIT_POLL_MS = 25;
-const POST_FORCE_KILL_WAIT_MS = 1_000;
 const DEFAULT_CAPTURED_STDOUT_MAX_BYTES = 1024 * 1024;
 const AI_RUNTIME_PACKAGE = "@openclaw/ai";
 const AI_RUNTIME_BACKUP_DIR = ".openclaw-ai-package-backup";
@@ -138,12 +137,15 @@ for (const signal of Object.keys(SIGNAL_EXIT_CODES) as Array<keyof typeof SIGNAL
     for (const killChild of ACTIVE_CHILD_KILLERS) {
       killChild(signal);
     }
-    setTimeout(() => {
-      for (const killChild of ACTIVE_CHILD_KILLERS) {
-        killChild("SIGKILL");
-      }
-      process.exit(forwardedSignalExitCode);
-    }, DEFAULT_TIMEOUT_KILL_AFTER_MS);
+    setTimeout(
+      () => {
+        for (const killChild of ACTIVE_CHILD_KILLERS) {
+          killChild("SIGKILL");
+        }
+        process.exit(forwardedSignalExitCode);
+      },
+      resolveStandaloneTimeoutMs("package.docker.shutdown", 5_000),
+    );
   });
 }
 
@@ -219,7 +221,7 @@ function run(command: string, args: string[], cwd: string, options: RunOptions =
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(options.timeoutMs);
     const resolvedKillAfterMs = resolveTimerTimeoutMs(
       Number(options.killAfterMs),
-      DEFAULT_TIMEOUT_KILL_AFTER_MS,
+      resolveStandaloneTimeoutMs("package.docker.shutdown", 5_000),
     );
     const useProcessGroup = process.platform !== "win32";
     const env = options.env ?? process.env;
@@ -339,7 +341,9 @@ function run(command: string, args: string[], cwd: string, options: RunOptions =
       }
       if (processGroupAlive()) {
         killChild("SIGKILL");
-        await waitForProcessGroupExit(POST_FORCE_KILL_WAIT_MS);
+        await waitForProcessGroupExit(
+          resolveStandaloneTimeoutMs("package.docker.process-drain", 1_000),
+        );
       }
       finish(error, value);
     };

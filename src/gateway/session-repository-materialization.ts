@@ -10,6 +10,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -522,6 +523,7 @@ async function materializeCapturedRepositoryWorkspace(
                   resolveRuntimeProcessEntrypointUrl("repositoryPublicationRestore"),
                 ),
                 restore.action,
+                String(resolveTimeoutMs("gateway.node-worker.repository-check", 60_000)),
               ],
               { cwd: root, input: restore.input },
             );

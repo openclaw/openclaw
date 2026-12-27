@@ -13,6 +13,7 @@ import type { PreparedConfigRecovery } from "../config/io.types.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { isExistingLegacySessionStore } from "../config/sessions/legacy-store-source.js";
 import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectWithPlugins } from "../config/validation.js";
@@ -445,7 +446,10 @@ export async function readAdmittedConfigSnapshot(params: {
                 },
                 {
                   env: params.env,
-                  admissionTimeoutMs: STARTUP_STATE_ADMISSION_TIMEOUT_MS,
+                  admissionTimeoutMs: resolveTimeoutMs(
+                    "commands.config-preflight-snapshot.startup-state-admission",
+                    STARTUP_STATE_ADMISSION_TIMEOUT_MS,
+                  ),
                   allowStartupRollbackRecovery: true,
                 },
               ),

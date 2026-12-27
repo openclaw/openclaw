@@ -20,6 +20,8 @@ fi
 
 set -euo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/host-timeout.sh"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFESTS="$SCRIPT_DIR/manifests"
 NS="${OPENCLAW_NAMESPACE:-openclaw}"
@@ -216,7 +218,7 @@ kubectl apply -k "$MANIFESTS" -n "$NS"
 kubectl rollout restart deployment/openclaw -n "$NS" 2>/dev/null || true
 echo ""
 echo "Waiting for rollout..."
-kubectl rollout status deployment/openclaw -n "$NS" --timeout=300s
+kubectl rollout status deployment/openclaw -n "$NS" --timeout="$(openclaw_timeout_seconds kubernetes.rollout 300)s"
 echo ""
 echo "Done. Access the gateway:"
 echo "  kubectl port-forward svc/openclaw 18789:18789 -n $NS"

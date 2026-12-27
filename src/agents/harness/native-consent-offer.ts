@@ -5,8 +5,12 @@ import {
   rememberNativeRuntimeConsent,
 } from "../../config/native-runtime-consent.js";
 import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "../../infra/plugin-approvals.js";
+import {
+  resolvePluginApprovalTimeoutMs,
+  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+} from "../../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AdmittedRunContext } from "../admitted-run-context.js";
 import { createGatewayApprovalBroker } from "./gateway-approval-broker.js";
@@ -73,22 +77,23 @@ export async function offerNativeRuntimeConsent(params: {
   const agentName = params.config?.agents?.entries?.[params.agentId]?.name ?? params.agentId;
   let decision: string | null | undefined;
   try {
+    const timeoutMs = resolvePluginApprovalTimeoutMs();
     const requested = await broker.requestApproval({
       title: nativeRuntimeConsentTitle(params.harness.label),
       description: nativeRuntimeConsentDescription(params.harness.label, agentName),
       severity: "warning",
       toolName: params.harness.id,
       allowedDecisions: ["allow-always", "deny"],
-      timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-      transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+      timeoutMs,
+      transportTimeoutMs: timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
       signal: params.signal,
     });
     decision = requested?.id
       ? (
           await broker.waitForApproval({
             approvalId: requested.id,
-            timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-            transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+            timeoutMs,
+            transportTimeoutMs: timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
             signal: params.signal,
           })
         )?.decision
@@ -110,7 +115,8 @@ export async function offerNativeRuntimeConsent(params: {
   });
   // A Gateway applies saved config through its reloader shortly after the write; this
   // turn's preflight and dispatch checks read the runtime config, so wait for it.
-  const deadline = Date.now() + ACTIVATION_TIMEOUT_MS;
+  const deadline =
+    Date.now() + resolveTimeoutMs("agents.native-consent-offer.activation", ACTIVATION_TIMEOUT_MS);
   while (
     !hasRememberedNativeRuntimeConsent(readRuntimeConfig(), params.agentId, params.harness.id)
   ) {

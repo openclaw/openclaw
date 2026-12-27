@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import os from "node:os";
 import { NODE_WORKER_CAPACITY_MAX } from "../../packages/gateway-protocol/src/worker-capacity.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { toErrorObject } from "../infra/errors.js";
 import { NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE } from "../infra/node-commands.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
@@ -13,7 +14,7 @@ import {
 } from "./node-worker-launch-store.js";
 import type { NodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 
-const DEFAULT_CAPACITY_WAIT_MS = 10_000;
+const getDefaultCapacityWaitMs = () => resolveTimeoutMs("node-host.capacity-wait", 10_000);
 const CAPACITY_POLL_MS = 100;
 const log = createSubsystemLogger("node/worker");
 
@@ -90,7 +91,7 @@ export class NodeWorkerCapacity {
     signal?: AbortSignal,
     reclaimIdle?: () => Promise<boolean>,
   ): Promise<Exclude<NodeWorkerLaunchClaimResult, { action: "at-capacity" }>> {
-    const deadlineMs = performance.now() + DEFAULT_CAPACITY_WAIT_MS;
+    const deadlineMs = performance.now() + getDefaultCapacityWaitMs();
     const assertCurrent = () => {
       if (this.closeAbort.signal.aborted) {
         throw new Error("node worker supervisor is closed");
@@ -221,7 +222,7 @@ export class NodeWorkerCapacity {
   ): Promise<boolean> {
     const remainingMs = deadlineMs - performance.now();
     if (remainingMs <= 0) {
-      throw new NodeWorkerCapacityExhaustedError(DEFAULT_CAPACITY_WAIT_MS);
+      throw new NodeWorkerCapacityExhaustedError(getDefaultCapacityWaitMs());
     }
     if (signal?.aborted) {
       throw capacityAbortReason(signal);
@@ -244,7 +245,7 @@ export class NodeWorkerCapacity {
               : capacityAbortReason(waiting),
           );
         } else if (reclaimIdle && performance.now() >= deadlineMs) {
-          reject(new NodeWorkerCapacityExhaustedError(DEFAULT_CAPACITY_WAIT_MS));
+          reject(new NodeWorkerCapacityExhaustedError(getDefaultCapacityWaitMs()));
         } else {
           complete();
         }

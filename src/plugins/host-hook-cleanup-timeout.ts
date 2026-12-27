@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { settlesWithin } from "../shared/settle-within.js";
 
@@ -8,7 +9,10 @@ export class PluginHostCleanupTimeoutError extends Error {}
 export async function withPluginHostCleanupTimeout<T>(
   hookId: string,
   cleanup: () => T | Promise<T>,
-  timeoutMs = PLUGIN_HOST_CLEANUP_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugins.host-hook-cleanup.plugin-host-cleanup",
+    PLUGIN_HOST_CLEANUP_TIMEOUT_MS,
+  ),
 ): Promise<T> {
   const pending = trackAsyncWork(() => Promise.resolve().then(cleanup));
   if (!(await settlesWithin(pending, timeoutMs))) {

@@ -12,6 +12,7 @@ import {
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -526,7 +527,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   await initialSetup?.release();
                   initialSetup = undefined;
                   if (!admissionRecovery.recovered) {
-                    const waitTimeoutMs = Math.min(WORKER_ADMISSION_DEADLINE_MS, turn.timeoutMs);
+                    const waitTimeoutMs = Math.min(
+                      resolveTimeoutMs(
+                        "worker.worker-connection-contract.worker-admission-deadline",
+                        WORKER_ADMISSION_DEADLINE_MS,
+                      ),
+                      turn.timeoutMs,
+                    );
                     if (waitTimeoutMs <= 0) {
                       const unavailable = new WorkerRunnerUnavailableError();
                       unavailable.providerDispatchStarted = false;

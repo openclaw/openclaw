@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { sleepWithAbort } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { getProcessInstanceStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { readDarwinProcessCommand } from "./supervisor/darwin-process-command.js";
@@ -11,7 +12,7 @@ type CapturedProcess = ProcessRow & { startedAt: number; argv: string[] };
 function readProcessCwd(pid: number): string {
   const output = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-F0n"], {
     encoding: "utf8",
-    timeout: 5_000,
+    timeout: resolveTimeoutMs("process.orphaned-process.process-cwd", 5_000),
     maxBuffer: 64 * 1024,
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -32,7 +33,7 @@ function readProcesses(pid?: number): ProcessRow[] {
       [...(pid === undefined ? ["-A"] : ["-p", String(pid)]), "-o", "pid=,ppid=,uid=,comm="],
       {
         encoding: "utf8",
-        timeout: 5_000,
+        timeout: resolveTimeoutMs("process.orphaned-process.processes", 5_000),
         maxBuffer: 4 * 1024 * 1024,
         stdio: ["ignore", "pipe", "ignore"],
       },
@@ -187,7 +188,7 @@ export async function reapOrphanedProcesses(params: {
     };
     const alive = () => [...captured.values()].filter(isCapturedProcessAlive);
     const waitForExit = async () => {
-      const deadline = performance.now() + 5_000;
+      const deadline = performance.now() + resolveTimeoutMs("process.orphaned-process.exit", 5_000);
       while (alive().length > 0 && performance.now() < deadline) {
         await sleepWithAbort(Math.min(25, deadline - performance.now()));
       }

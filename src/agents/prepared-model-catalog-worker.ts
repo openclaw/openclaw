@@ -4,6 +4,7 @@ import {
   serializeConfigResolutionFacts,
 } from "../config/resolution-facts.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -86,7 +87,13 @@ function startCatalogWatchdog(expire: () => void) {
     const now = performance.now();
     idleMs += Math.min(now - lastTickAt, 2 * WATCHDOG_TICK_MS);
     lastTickAt = now;
-    if (idleMs >= PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS) {
+    if (
+      idleMs >=
+      resolveTimeoutMs(
+        "agents.prepared-model-catalog-worker",
+        PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+      )
+    ) {
       expire();
     } else {
       timer = setTimeout(tick, WATCHDOG_TICK_MS);
@@ -524,7 +531,10 @@ export function createPreparedModelCatalogWorker(
           expire = () => {
             const failure = new PreparedModelCatalogAdmissionStalledError(
               progress?.pluginId,
-              PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              resolveTimeoutMs(
+                "agents.prepared-model-catalog-worker",
+                PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              ),
             );
             borrower.notifyRecovery(failure);
             void requestPool!
@@ -605,7 +615,10 @@ export function createPreparedModelCatalogWorker(
             watchdog.stop();
             return {
               input: !stoppedError && params.isCurrent(),
-              timeoutMs: PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              timeoutMs: resolveTimeoutMs(
+                "agents.prepared-model-catalog-worker",
+                PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS,
+              ),
             };
           },
         },

@@ -441,6 +441,8 @@ export const OpenClawSchemaShape = {
   cron: z
     .strictObject({
       enabled: z.boolean().optional(),
+      jobTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
+      agentTurnTimeoutMs: z.number().int().positive().max(MAX_TIMER_TIMEOUT_MS).optional(),
       defaultTools: z.array(z.string().trim().min(1)).optional(),
       skipMissedJobs: z.boolean().optional(),
       labelResults: z.boolean().optional(),

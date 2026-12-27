@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gitEnvironment } from "../../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { executeGitCommand, gitNullConfigPath } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { parseConfiguredProjectGitUrl } from "../../projects/project-git-url.runtime.js";
 import { workerSshCommandOptions } from "./ssh.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 
-const FETCH_TIMEOUT_MS = 10 * 60_000;
+const getFetchTimeoutMs = () => resolveTimeoutMs("gateway.repository-git-pack.fetch", 10 * 60_000);
 
 export async function prepareRepositoryWorkerGitPack(params: {
   url: string;
@@ -36,7 +37,7 @@ export async function prepareRepositoryWorkerGitPack(params: {
   };
   const repository = path.join(params.temporaryRoot, "repository.git");
   const baseEnv = gitEnvironment({
-    ...workerSshCommandOptions({ timeoutMs: FETCH_TIMEOUT_MS }).baseEnv,
+    ...workerSshCommandOptions({ timeoutMs: getFetchTimeoutMs() }).baseEnv,
     HOME: repository,
     XDG_CONFIG_HOME: repository,
     GIT_CONFIG_NOSYSTEM: "1",
@@ -62,7 +63,7 @@ export async function prepareRepositoryWorkerGitPack(params: {
             ])
           : undefined,
         input: "",
-        timeoutMs: FETCH_TIMEOUT_MS,
+        timeoutMs: getFetchTimeoutMs(),
         signal: params.signal,
         beforeRun: assertCurrent,
         killProcessTree: true,

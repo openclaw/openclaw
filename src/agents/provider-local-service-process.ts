@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { sleepWithAbort } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   isChildProcessTreeAlive,
   isChildProcessTreeAliveAsync,
@@ -9,7 +10,8 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 
-const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+const getDefaultProbeTimeoutMs = () =>
+  resolveTimeoutMs("agents.provider-local-service-process.probe", 2_000);
 const PROCESS_TREE_EXIT_POLL_MS = 25;
 
 export type ManagedLocalServiceProcess = {
@@ -117,7 +119,7 @@ export async function stopLocalServiceProcess(owned: ManagedLocalServiceProcess)
     return;
   }
   drainLocalServiceOutput(owned.child);
-  const gracefulDeadline = monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS;
+  const gracefulDeadline = monotonicNow() + getDefaultProbeTimeoutMs();
   if (owned.pendingSignals.size === 0 && (await isLocalServiceProcessTreeAliveAsync(owned))) {
     signalLocalServiceProcess(owned, "SIGTERM");
   }
@@ -127,7 +129,7 @@ export async function stopLocalServiceProcess(owned: ManagedLocalServiceProcess)
       signalLocalServiceProcess(owned, "SIGKILL");
     }
     await Promise.all(owned.pendingSignals.values());
-    await waitForChildProcessTreeExit(owned, monotonicNow() + DEFAULT_PROBE_TIMEOUT_MS);
+    await waitForChildProcessTreeExit(owned, monotonicNow() + getDefaultProbeTimeoutMs());
   }
   if (!(await isLocalServiceProcessSettled(owned))) {
     throw new Error(`Local model service process tree ${owned.child.pid} did not stop`);

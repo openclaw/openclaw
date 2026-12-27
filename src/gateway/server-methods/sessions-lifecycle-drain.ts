@@ -6,6 +6,7 @@ import {
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -102,7 +103,10 @@ function hasAuthoritativeSessionWork(
 export async function prepareSessionLifecycleDrain(
   params: SessionLifecycleParams,
 ): Promise<SessionLifecycleDrain> {
-  const timeoutMs = SESSION_CONTROLLER_DRAIN_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "sessions.session-controller-contracts.session-controller-drain",
+    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  );
   const target = captureSessionTarget({
     storeScope: params.storePath,
     sessionKey: params.sessionKey,

@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
+import { resolveTimeoutMs } from "../../src/config/timeout-defaults.ts";
 import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.ts";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../src/infra/runtime-worker-url.ts";
 
@@ -34,6 +35,7 @@ export async function createDiskSwap(sourceRoot, base) {
     MAX_TIMER_TIMEOUT_MS: 2_147_483_647,
     movePathWithCopyFallback: atomic.movePathWithCopyFallback,
     createUpdateFailureFact: (value) => value,
+    resolveTimeoutMs,
     resolveRuntimeProcessEntrypointUrl,
     resolveRuntimeWorkerThreadExecArgv,
     supportsPathExchange: () => false,

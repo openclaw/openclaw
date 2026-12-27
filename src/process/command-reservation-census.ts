@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 
 const BORN_AFTER_RESERVATION_MS = 15_000;
@@ -73,7 +74,7 @@ function readDarwinProcessBirths(): ProcessBirth[] {
   const census = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,uid=,stat=,lstart="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
-    timeout: 5_000,
+    timeout: resolveTimeoutMs("process.command-reservation-census.darwin-process-births", 5_000),
     maxBuffer: 16 * 1024 * 1024,
   });
   if (census.error || census.status !== 0) {

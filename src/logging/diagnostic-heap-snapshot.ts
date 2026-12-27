@@ -5,6 +5,7 @@ import { writeHeapSnapshot } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNodeInspectorLoggingConflict } from "../../node-runtime-env.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { observeRuntimeProfileCapability } from "../infra/runtime-capabilities.js";
 import { findTrackedWorker } from "../infra/worker-cpu.js";
 import {
@@ -20,7 +21,8 @@ import { createSubsystemLogger } from "./subsystem.js";
 
 const MAX_HEAP_BYTES = 6 * 1024 ** 3;
 const COOLDOWN_MS = 60_000;
-const WORKER_COMMAND_TIMEOUT_MS = 60_000;
+const getWorkerCommandTimeoutMs = () =>
+  resolveTimeoutMs("logging.diagnostic-heap-snapshot.worker-command", 60_000);
 const log = createSubsystemLogger("gateway").child("diagnostics/heap-snapshot");
 let nextCaptureAt = 0;
 
@@ -206,11 +208,11 @@ function createWorkerInspectorSnapshot(
     },
     close: async () => {
       const timeout = new AbortController();
-      const expired = delay(WORKER_COMMAND_TIMEOUT_MS, undefined, { signal: timeout.signal }).then(
-        () => {
-          throw new ProfileFailure("cleanup-failed");
-        },
-      );
+      const expired = delay(getWorkerCommandTimeoutMs(), undefined, {
+        signal: timeout.signal,
+      }).then(() => {
+        throw new ProfileFailure("cleanup-failed");
+      });
       let cleanupFailed = false;
       try {
         await session.post("NodeWorker.disable");
@@ -259,7 +261,7 @@ async function captureWorkerHeapSnapshot(options: CaptureOptions & { threadId: n
       const stopped = AbortSignal.any([
         options.signal,
         exited.signal,
-        AbortSignal.timeout(WORKER_COMMAND_TIMEOUT_MS),
+        AbortSignal.timeout(getWorkerCommandTimeoutMs()),
       ]);
       const onExit = () => exited.abort(new Error(`worker ${threadId} exited during capture`));
       let worker: Worker | undefined;

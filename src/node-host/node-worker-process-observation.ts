@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type {
@@ -88,7 +89,9 @@ export class NodeWorkerProcessObservations {
         throw new Error("Worker process owner changed; refresh the process list.");
       }
     };
-    const timeout = AbortSignal.timeout(10_000);
+    const timeout = AbortSignal.timeout(
+      resolveTimeoutMs("node-host.node-worker-process-observation.observe", 10_000),
+    );
     const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout;
     await racePromiseWithAbortSignal(activeOwner.journalReady, lifetime);
     if (this.pending.size >= 64) {

@@ -1,6 +1,7 @@
 import { classifyFailoverReasonCore } from "../agents/failover/classify-core.js";
 import { isAuthErrorMessage } from "../agents/failover/message-patterns.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
 import type { SetTuiActivityStatus, TuiRunOutcome } from "./tui-activity-status.js";
 import { formatPrimitiveString } from "./tui-formatters.js";
@@ -69,7 +70,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     Number.isFinite(context.streamingWatchdogMs) &&
     context.streamingWatchdogMs >= 0
       ? Math.floor(context.streamingWatchdogMs)
-      : DEFAULT_STREAMING_WATCHDOG_MS;
+      : resolveTimeoutMs("tui.streaming-watchdog", DEFAULT_STREAMING_WATCHDOG_MS);
 
   let lastSessionKey = state.currentSessionKey;
   let reconnectPendingRunId: string | null = null;
@@ -432,12 +433,15 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
 
   const scheduleTerminalLifecycleError = (runId: string, errorMessage: string) => {
     clearPendingTerminalLifecycleError(runId);
-    const timer = setTimeout(() => {
-      pendingTerminalLifecycleErrors.delete(runId);
-      if (renderTerminalRunError({ runId, errorMessage, requireActiveOrPending: true })) {
-        tui.requestRender(true);
-      }
-    }, LIFECYCLE_ERROR_RETRY_GRACE_MS);
+    const timer = setTimeout(
+      () => {
+        pendingTerminalLifecycleErrors.delete(runId);
+        if (renderTerminalRunError({ runId, errorMessage, requireActiveOrPending: true })) {
+          tui.requestRender(true);
+        }
+      },
+      resolveTimeoutMs("tui.lifecycle-error-retry-grace", LIFECYCLE_ERROR_RETRY_GRACE_MS),
+    );
     timer.unref?.();
     pendingTerminalLifecycleErrors.set(runId, timer);
   };

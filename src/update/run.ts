@@ -12,6 +12,7 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
@@ -57,8 +58,9 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
-import { prepareGit, type PrepareResult } from "./prepare-git.js";
+import { prepareGit } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
+import { prepareTimeoutMs } from "./prepare-timeout.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
@@ -85,8 +87,6 @@ import {
   resolveTargetKind,
   type UpdateTarget,
 } from "./target.js";
-
-export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
   return mutateConfigFileWithRetry({
@@ -123,10 +123,13 @@ export async function prepareUpdate(params: {
   onProgress?: (record: UpdateRunRecord) => void;
   signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
-  const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
+  const timeoutMs = params.timeoutMs ?? prepareTimeoutMs();
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
-  const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
+  const toolProbeMs = resolveTimeoutMs("update.tool-probe", 10_000);
+  const probeBudget = () => Math.min(toolProbeMs, remainingMs());
+  const probeGit = (check: typeof describeUnsupportedGit) =>
+    check(runCommandWithTimeout, { timeoutMs: probeBudget() });
   const { channel, sha } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
@@ -190,8 +193,10 @@ export async function prepareUpdate(params: {
   };
   const timedOut = () =>
     fail("timeout", "The update timed out. No new version was activated. Run the update again.");
-  const resolveCandidate = (options: Parameters<typeof resolveTarget>[0]) =>
-    resolveTarget(options).catch((error: unknown) => {
+  const resolveCandidate = (
+    options: Omit<Parameters<typeof resolveTarget>[0], "channel" | "timeoutMs">,
+  ) =>
+    resolveTarget({ ...options, channel, timeoutMs: remainingMs() }).catch((error: unknown) => {
       throw error instanceof UpdatePreMutationError
         ? error
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);
@@ -222,10 +227,8 @@ export async function prepareUpdate(params: {
       if (pin) {
         target = await resolveCandidate({
           kind: "git",
-          channel,
           checkout: params.runningRoot,
           ...(sha ? { sha } : { tag: pin.ref }),
-          timeoutMs: remainingMs(),
         });
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
@@ -294,10 +297,7 @@ export async function prepareUpdate(params: {
           await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
-      const missingGit = await describeUnavailableMacosSystemGit(
-        runCommandWithTimeout,
-        probeOptions(),
-      );
+      const missingGit = await probeGit(describeUnavailableMacosSystemGit);
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
@@ -317,7 +317,7 @@ export async function prepareUpdate(params: {
       }
       const nodeNpm = runsOnBun(node) ? undefined : resolveNodeNpm(node, env);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
-        const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
+        const refusal = await checkNodeNpm(nodeNpm, env, probeBudget());
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
@@ -367,7 +367,7 @@ export async function prepareUpdate(params: {
       await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
-        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
+        const unsupported = await probeGit(describeUnsupportedGit);
         if (unsupported) {
           return await fail("git-version-unsupported", unsupported);
         }
@@ -384,12 +384,10 @@ export async function prepareUpdate(params: {
       }
       target ??= await resolveCandidate({
         kind: firstSwitch ? "git" : targetKind,
-        channel,
         checkout: gitCheckout,
         tag,
         sha:
           sha ?? (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
-        timeoutMs: remainingMs(),
         staging: staging.path,
         npm: nodeNpm,
         onReplaySkipped: async (detail) => {
@@ -462,20 +460,12 @@ export async function prepareUpdate(params: {
         }
       }
       const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
-      const prepared: PrepareResult =
+      const prepared =
         target.kind === "git"
-          ? await prepareGit({
-              ...build,
-              checkout: target.checkout,
-              runningRoot,
-              sha: target.sha,
-              replayedRoot: target.replayedRoot,
-              nodeEngine: target.engines?.node,
-            })
+          ? await prepareGit({ ...target, ...build, runningRoot, nodeEngine: target.engines?.node })
           : await preparePackage({
+              ...target,
               ...build,
-              spec: target.spec,
-              archivePath: target.archivePath,
               npm: nodeNpm ? [nodeNpm.command] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
@@ -571,7 +561,7 @@ export async function prepareUpdate(params: {
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
-          { timeoutMs: 30_000 },
+          { timeoutMs: resolveTimeoutMs("update.run", 30_000) },
         );
         if (repaired.code !== 0) {
           return await fail(
@@ -673,7 +663,7 @@ export async function prepareUpdate(params: {
         if (gitCheckout) {
           await runCommandWithTimeout(
             gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
-            { timeoutMs: 30_000, killProcessTree: true },
+            { timeoutMs: resolveTimeoutMs("update.run", 30_000), killProcessTree: true },
           ).catch(() => undefined);
         }
         await fs

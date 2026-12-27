@@ -5,7 +5,7 @@ import * as receipts from "../../plugins/worker-resource-receipt.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
+import { nodeBootstrapTimeoutMs as resolveNodeBootstrapTimeoutMs } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
 import { DEVICE_WORKER_PROVIDER_ID, usesGatewayWorkerBundle } from "./device-provider-identity.js";
@@ -285,7 +285,7 @@ export function createWorkerProviderLifecycle(
         );
       }
       const nodeBootstrapTimeoutMs = provider.requiresNodeEnrollment
-        ? MAX_NODE_BOOTSTRAP_TIMEOUT_MS
+        ? resolveNodeBootstrapTimeoutMs()
         : undefined;
       const providerTimeoutMs =
         options.providerCallTimeoutMs === undefined

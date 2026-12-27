@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { DesktopHostConfig } from "../../config/types.desktop.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import type { RfbAttachment } from "./attachment.js";
@@ -18,7 +19,7 @@ import { classifyRfbSecurity, probeRfbServer, type RfbProbeResult } from "./rfb-
 import type { DesktopSessionRegistry } from "./session-registry.js";
 
 const DEFAULT_HOST_DESKTOP_PORT = 5900;
-const HOST_DESKTOP_PROBE_TIMEOUT_MS = 1_500;
+const getHostDesktopProbeTimeoutMs = () => resolveTimeoutMs("gateway.host-desktop-probe", 1_500);
 
 export type HostDesktopAcquireResult = {
   attachment: RfbAttachment;
@@ -184,7 +185,7 @@ async function inspectConfiguredHostDesktop(
   const probe = await probeRfbServer({
     host: "127.0.0.1",
     port,
-    timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
+    timeoutMs: getHostDesktopProbeTimeoutMs(),
     signal: authority?.signal,
     assertCurrent: authority?.assertCurrent,
     ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
@@ -287,7 +288,7 @@ export function createHostDesktopSource(params: {
     const probe = await probeRfbServer({
       host: "127.0.0.1",
       port,
-      timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
+      timeoutMs: getHostDesktopProbeTimeoutMs(),
       assertCurrent,
       ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
     });

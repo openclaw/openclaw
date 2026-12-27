@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { deriveDefaultBrowserCdpPortRange } from "../../config/port-defaults.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { isSameSsrFPolicy, type SsrFPolicy } from "../../infra/net/ssrf.js";
 import {
@@ -542,11 +543,14 @@ async function ensureSandboxBrowserContainer(
         cdpIsLoopback: true,
         cdpPortRangeStart: cdpPortRange.start,
         cdpPortRangeEnd: cdpPortRange.end,
-        remoteCdpTimeoutMs: 1500,
-        remoteCdpHandshakeTimeoutMs: 3000,
-        localLaunchTimeoutMs: 15_000,
-        localCdpReadyTimeoutMs: 8_000,
-        actionTimeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+        remoteCdpTimeoutMs: resolveTimeoutMs("agents.browser.remote-cdp", 1500),
+        remoteCdpHandshakeTimeoutMs: resolveTimeoutMs("agents.browser.remote-cdp-handshake", 3000),
+        localLaunchTimeoutMs: resolveTimeoutMs("agents.browser.local-launch", 15_000),
+        localCdpReadyTimeoutMs: resolveTimeoutMs("agents.browser.local-cdp-ready", 8_000),
+        actionTimeoutMs: resolveTimeoutMs(
+          "plugin-sdk.browser-action",
+          DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+        ),
         color: DEFAULT_OPENCLAW_BROWSER_COLOR,
         executablePath: undefined,
         headless,

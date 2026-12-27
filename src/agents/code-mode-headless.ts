@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { codeModeGcAttribution } from "../logging/code-mode-diagnostic.js";
 import { clampNumber } from "../utils.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
@@ -316,7 +317,12 @@ export async function runCodeModeScriptHeadless(params: {
             config: { ...config, timeoutMs },
           },
           {
-            timeoutMs: timeoutMs + CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+            timeoutMs:
+              timeoutMs +
+              resolveTimeoutMs(
+                "agents.code-mode-worker-watchdog-grace",
+                CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
+              ),
             executor: config.executor,
             runtimeConfig,
             signal: abortScope.signal,

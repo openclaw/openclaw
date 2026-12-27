@@ -2,6 +2,7 @@ import { confirm, isCancel } from "@clack/prompts";
 import { selectStyled } from "../../../packages/terminal-core/src/prompt-select-styled.js";
 import { stylePromptMessage } from "../../../packages/terminal-core/src/prompt-style.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
@@ -40,7 +41,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
   const [updateStatus, configSnapshot] = await Promise.all([
     resolveUpdateInstallIdentity({
       root,
-      timeoutMs: timeoutMs ?? 3500,
+      timeoutMs: timeoutMs ?? resolveTimeoutMs("cli.wizard.update-wizard-command", 3500),
     }),
     readUpdateConfigFileSnapshot({ observe: false }),
   ]);

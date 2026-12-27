@@ -2,6 +2,7 @@ import type {
   PluginsCatalogBrowseParams,
   PluginsCatalogBrowseResult,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   fetchClawHubPluginCatalog,
@@ -47,7 +48,7 @@ export async function readArchivedApp(
     return undefined;
   }
 
-  const deadline = AbortSignal.timeout(5_000);
+  const deadline = AbortSignal.timeout(resolveTimeoutMs("gateway.plugins-archived-app", 5_000));
   const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
   const catalog = await fetchClawHubPluginCatalog({
     signal,

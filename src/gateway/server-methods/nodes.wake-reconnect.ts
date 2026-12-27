@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { NodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
@@ -60,7 +61,15 @@ export async function wakeNodeForReconnect(
   }
   if (wake.available) {
     const waitStartedAtMs = Date.now();
-    const reconnectWaitMs = force ? NODE_WAKE_RECONNECT_RETRY_WAIT_MS : NODE_WAKE_RECONNECT_WAIT_MS;
+    const reconnectWaitMs = force
+      ? resolveTimeoutMs(
+          "gateway.node-wake-state.node-wake-reconnect-retry-wait",
+          NODE_WAKE_RECONNECT_RETRY_WAIT_MS,
+        )
+      : resolveTimeoutMs(
+          "gateway.node-wake-state.node-wake-reconnect-wait",
+          NODE_WAKE_RECONNECT_WAIT_MS,
+        );
     const timeoutMs =
       deadlineAtMs === undefined
         ? reconnectWaitMs

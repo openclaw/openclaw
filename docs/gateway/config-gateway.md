@@ -7,7 +7,7 @@ read_when:
 title: "Configuration — gateway"
 ---
 
-How the Gateway listens, who can sign in, and what it exposes. Settings live under `gateway.*`. For other keys, see [Configuration reference](/gateway/configuration-reference).
+Gateway settings. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
 ## Gateway
 
@@ -119,23 +119,27 @@ How the Gateway listens, who can sign in, and what it exposes. Settings live und
 
 <a id="gateway-field-details" />
 
-Keys in the tables below are relative to `gateway.` unless a section says otherwise.
+Keys below are relative to `gateway.` unless noted.
 
 ### Listener and origin
 
-| Key                                    | Default    | Description                                                                                                                                                                                                                                          |
-| -------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                                 | unset      | `local` runs the Gateway; `remote` connects to one. The Gateway refuses to start unless `local`.                                                                                                                                                     |
-| `port`                                 | `18789`    | WebSocket and HTTP port. Precedence: `--port` > `OPENCLAW_GATEWAY_PORT` > `gateway.port` > named-profile default (`19001` for `dev`) > `18789`. `--profile dev` sets `OPENCLAW_GATEWAY_PORT=19001` when it is unset, which overrides `gateway.port`. |
-| `bind`                                 | `loopback` | `auto`, `loopback`, `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4, otherwise loopback), or `custom` (one IPv4 address). Host aliases such as `0.0.0.0` or `localhost` are not accepted values.                                                        |
-| `publicOrigin`                         | unset      | Externally reachable HTTPS origin, without a path, query, or credentials. HTTP is accepted only for `localhost`, `127.0.0.1`, or `[::1]`.                                                                                                            |
-| `trustedProxies`                       | unset      | IPs of reverse proxies that terminate TLS or inject forwarded-client headers. List only proxies you control.                                                                                                                                         |
-| `allowRealIpFallback`                  | `false`    | Accept `X-Real-IP` when `X-Forwarded-For` is missing.                                                                                                                                                                                                |
-| `portals.ingress`, `portals.permanent` | unset      | Private wildcard HTTPS ingress for portals, and apps kept open as portals across restarts (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).               |
+| Key                                    | Default                        | Description                                                                                                                                                                                                                                          |
+| -------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                                 | unset                          | `local` runs the Gateway; `remote` connects to one. The Gateway refuses to start unless `local`.                                                                                                                                                     |
+| `port`                                 | `18789`                        | WebSocket and HTTP port. Precedence: `--port` > `OPENCLAW_GATEWAY_PORT` > `gateway.port` > named-profile default (`19001` for `dev`) > `18789`. `--profile dev` sets `OPENCLAW_GATEWAY_PORT=19001` when it is unset, which overrides `gateway.port`. |
+| `bind`                                 | `loopback`                     | `auto`, `loopback`, `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4, otherwise loopback), or `custom` (one IPv4 address). Host aliases such as `0.0.0.0` or `localhost` are not accepted values.                                                        |
+| `callTimeoutMs`                        | `10000` (agent tools: `30000`) | Gateway RPC deadline. An explicit caller deadline wins.                                                                                                                                                                                              |
+| `agentWaitTimeoutMs`                   | `30000`                        | Default [agent wait](/concepts/agent-loop#timeouts); does not stop the run.                                                                                                                                                                          |
+| `publicOrigin`                         | unset                          | Externally reachable HTTPS origin, without a path, query, or credentials. HTTP is accepted only for `localhost`, `127.0.0.1`, or `[::1]`.                                                                                                            |
+| `trustedProxies`                       | unset                          | IPs of reverse proxies that terminate TLS or inject forwarded-client headers. List only proxies you control.                                                                                                                                         |
+| `allowRealIpFallback`                  | `false`                        | Accept `X-Real-IP` when `X-Forwarded-For` is missing.                                                                                                                                                                                                |
+| `portals.ingress`, `portals.permanent` | unset                          | Private wildcard HTTPS ingress for portals, and apps kept open as portals across restarts (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).               |
 
-`publicOrigin` is used for browser access, links sent to chat, and OAuth callbacks. Per-requester MCP OAuth requires it, with the callback `<publicOrigin>/oauth/mcp/callback`. If the Control UI is served below a path, also set `gateway.controlUi.basePath`.
+Both deadlines accept integer milliseconds (1–2,147,000,000).
 
-With a `tailnet` address or a specific `custom` address, `127.0.0.1` must also be free on the same port. Otherwise startup fails.
+`publicOrigin` serves browsers, chat links, and OAuth. Per-requester MCP OAuth requires `<publicOrigin>/oauth/mcp/callback`. For a Control UI subpath, set `gateway.controlUi.basePath`.
+
+A `tailnet` or specific `custom` address also requires the same port free on `127.0.0.1`.
 
 <Warning>
 In a container, an unset `bind` listens on `0.0.0.0`, so other containers on the network can reach it. Set `bind: "loopback"` to prevent that. Tailscale Serve and Funnel always use loopback. Any other bind requires auth.
@@ -157,7 +161,7 @@ Auth is on by default. Any bind other than loopback requires it. Onboarding gene
 - `mode: "trusted-proxy"` trusts identity headers from `gateway.trustedProxies` and expects a non-loopback proxy. Same-host proxies need `gateway.auth.trustedProxy.allowLoopback = true`. `auth.password` remains available as a local direct fallback; `auth.token` cannot be combined with this mode. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
 - For trusted-proxy Control UI connections, `x-openclaw-scopes` caps the session's scopes.
 - Failed browser sign-ins are always rate-limited, even on loopback.
-- `OPENCLAW_HANDSHAKE_TIMEOUT_MS` overrides the pre-auth WebSocket handshake timeout.
+- `OPENCLAW_HANDSHAKE_TIMEOUT_MS` sets the WebSocket handshake timeout and the minimum default wait for direct calls.
 
 If access is denied, the message or log includes `[access-cause=...]`, and handshake details include `accessCause`. For an inactive record, revoked grant, or invalid profile, the client stops retrying. Select **Connect** once access is back. For `policy-unavailable`, `policy-set-changed`, and `plugin-lifetime-retired`, the Control UI retries after at least 30 seconds.
 

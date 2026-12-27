@@ -1,6 +1,7 @@
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { ConfigSnapshotReadMeasure, ConfigSnapshotReadOptions } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -210,7 +211,7 @@ async function prepareStartupConfig(
       withStateDatabaseColdAdmission(
         {
           databasePath: resolveOpenClawStateSqlitePath(env),
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
         },
         () => {
           initializeNativeOpenClawStateDatabase({ env });

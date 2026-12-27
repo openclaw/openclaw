@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import {
   getAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -111,7 +112,14 @@ export function getSubagentRunStaleAt(entry: SubagentRunLivenessRecord): number 
   const cutoffMs =
     durationMs === undefined
       ? STALE_UNENDED_SUBAGENT_RUN_MS
-      : Math.max(STALE_UNENDED_SUBAGENT_RUN_MS, durationMs + EXPLICIT_TIMEOUT_STALE_GRACE_MS);
+      : Math.max(
+          STALE_UNENDED_SUBAGENT_RUN_MS,
+          durationMs +
+            resolveTimeoutMs(
+              "agents.explicit-timeout-stale-grace",
+              EXPLICIT_TIMEOUT_STALE_GRACE_MS,
+            ),
+        );
   return startedAt + cutoffMs;
 }
 

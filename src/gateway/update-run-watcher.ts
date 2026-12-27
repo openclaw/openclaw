@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
@@ -145,7 +146,9 @@ export function startUpdateRunWatcher(params: {
             (sentinel?.stats?.runId === run.runId &&
               isPendingControlPlaneUpdateRestartSentinel(sentinel)))
         ) {
-          watched.sentinelDeadline ??= scheduler.now() + TERMINAL_SENTINEL_WAIT_MS;
+          watched.sentinelDeadline ??=
+            scheduler.now() +
+            resolveTimeoutMs("gateway.terminal-sentinel-wait", TERMINAL_SENTINEL_WAIT_MS);
           awaitingSentinel = scheduler.now() < watched.sentinelDeadline;
           if (!awaitingSentinel) {
             params.log.warn(`update run ${run.runId} terminal notification remained pending`);

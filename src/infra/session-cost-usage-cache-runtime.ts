@@ -1,4 +1,5 @@
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -766,7 +767,14 @@ function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?:
         : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
     delay = Math.min(
       delay,
-      Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt) - now,
+      Math.min(
+        pending.firstAt +
+          resolveTimeoutMs(
+            "infra.usage-cost-publication-max-wait",
+            USAGE_COST_PUBLICATION_MAX_WAIT_MS,
+          ),
+        quietAt,
+      ) - now,
     );
   }
   return Math.max(0, delay);

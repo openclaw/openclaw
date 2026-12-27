@@ -1,6 +1,7 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { resolveTimeoutMs } from "../../../config/timeout-defaults.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import { settlesWithin } from "../../../shared/settle-within.js";
@@ -25,7 +26,10 @@ async function safeReturnIterator(
   const returnResult = trackCleanup(() => iterator.return?.());
   await settlesWithin(
     Promise.resolve(returnResult).catch(() => undefined),
-    MODEL_CALL_STREAM_RETURN_TIMEOUT_MS,
+    resolveTimeoutMs(
+      "agents.attempt-model-diagnostic-events.model-call-stream-return",
+      MODEL_CALL_STREAM_RETURN_TIMEOUT_MS,
+    ),
   );
 }
 

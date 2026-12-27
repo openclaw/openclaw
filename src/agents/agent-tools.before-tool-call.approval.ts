@@ -1,9 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 /**
  * Owns request/wait routing, embedded approval bridging, deferred approvals,
  * timeout classification, and owner-provided approval outcomes.
  */
-import { isDeepStrictEqual } from "node:util";
-import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
@@ -15,7 +15,7 @@ import {
 } from "../infra/exec-approval-surface.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
-  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  resolvePluginApprovalTimeoutMs,
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
   PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
 } from "../infra/plugin-approvals.js";
@@ -77,7 +77,7 @@ function resolvePluginToolApprovalTimeoutMs(approval: PluginApprovalRequest): nu
     !Number.isFinite(approval.timeoutMs) ||
     approval.timeoutMs <= 0
   ) {
-    return DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
+    return resolvePluginApprovalTimeoutMs();
   }
   return Math.min(Math.floor(approval.timeoutMs), MAX_PLUGIN_APPROVAL_TIMEOUT_MS);
 }
@@ -222,7 +222,7 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
     (addTimerTimeoutGraceMs(
       resolvePluginToolApprovalTimeoutMs(params.approval),
       PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
-    ) ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
+    ) ?? resolvePluginApprovalTimeoutMs() + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
   let pending = true;
   let resolved = false;
   const release = params.ctx?.runId
@@ -252,7 +252,7 @@ async function requestPluginToolApprovalDecision(
   const timeoutMs = resolvePluginToolApprovalTimeoutMs(approval);
   const gatewayTimeoutMs =
     addTimerTimeoutGraceMs(timeoutMs, PLUGIN_APPROVAL_RESPONSE_GRACE_MS) ??
-    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
+    resolvePluginApprovalTimeoutMs() + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(approval);
   const resolveDecision = (decision: unknown): HookOutcome | undefined => {
     const resolution = resolvePermittedPluginApprovalResolution(decision, allowedDecisions);

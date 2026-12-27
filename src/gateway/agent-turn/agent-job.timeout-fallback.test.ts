@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { waitForAgentJob } from "./agent-job.js";
 
@@ -65,6 +66,17 @@ describe("waitForAgentJob timeout fallback", () => {
   });
 
   afterEach(clearAndRestoreTimers);
+
+  it("releases a pending local follow-up poll when its scope drains", async () => {
+    const scope = new AsyncWorkScope();
+    const wait = scope.track(() =>
+      waitForAgentJob({ runId: "local-follow-up-pending", source: "agent", timeoutMs: 600_000 }),
+    );
+    expect(scope.hasPendingWork).toBe(true);
+    await scope.drain();
+    await expect(wait).resolves.toBeNull();
+    expect(scope.hasPendingWork).toBe(false);
+  });
 
   it("includes a slow restored-completion read in the wait deadline", async () => {
     const seen = vi.fn();

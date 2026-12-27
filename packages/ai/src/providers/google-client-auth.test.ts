@@ -71,6 +71,29 @@ describe("Google SDK construction auth", () => {
     });
   });
 
+  it.each([undefined, 123_456])(
+    "carries the effective request budget through both SDKs and their managed fetch (%s)",
+    async (timeoutMs) => {
+      const buildModelFetch = vi.fn(() => globalThis.fetch);
+      configureAiTransportHost({
+        requiresManagedTransport: () => true,
+        resolveModelRequestTimeoutMs: () => 700_000,
+        buildModelFetch,
+      });
+      const options = { apiKey: "test-key", timeoutMs };
+      await streamGoogle(googleModel, context, options).result();
+      await streamGoogleVertex(vertexModel, context, options).result();
+      expect(googleMockState.configs).toHaveLength(2);
+      for (const config of googleMockState.configs) {
+        expect(config).toMatchObject({
+          httpOptions: { timeout: timeoutMs ?? 700_000, fetch: globalThis.fetch },
+        });
+      }
+      expect(buildModelFetch).toHaveBeenCalledWith(googleModel, timeoutMs ?? 700_000);
+      expect(buildModelFetch).toHaveBeenCalledWith(vertexModel, timeoutMs ?? 700_000);
+    },
+  );
+
   it("keeps Vertex on v1 without a configured endpoint", async () => {
     await streamGoogleVertex({ ...vertexModel, baseUrl: "" }, context, {
       apiKey: "test-key",

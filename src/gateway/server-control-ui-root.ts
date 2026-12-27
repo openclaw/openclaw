@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   ensureControlUiAssetsBuilt,
   inspectControlUiRootAssets,
@@ -144,7 +145,7 @@ export function readControlUiRootAsset(
     workerUrl: resolveRuntimeProcessEntrypointUrl("controlUiFile"),
     workerClass: "file-reader",
     workerOptions: { resourceLimits: { maxYoungGenerationSizeMb: 16 } },
-    idleTimeoutMs: 10 * 60_000,
+    idleTimeoutMs: resolveTimeoutMs("gateway.server-control-ui-root.idle", 10 * 60_000),
     maxPendingTasks: 2_048,
     maxPendingBytes: 8 * 1024 * 1024,
   }));

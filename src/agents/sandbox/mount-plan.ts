@@ -1,6 +1,7 @@
 import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
@@ -46,7 +47,11 @@ async function inspectSandboxMounts(params: {
       '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       params.containerName,
     ],
-    { signal: AbortSignal.timeout(5_000) },
+    {
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs("agents.mount-plan.inspect-sandbox-mounts", 5_000),
+      ),
+    },
   );
   const data: unknown = JSON.parse(inspected.stdout);
   if (!isRecord(data)) {
@@ -72,7 +77,9 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
-  const deadline = AbortSignal.timeout(5_000);
+  const deadline = AbortSignal.timeout(
+    resolveTimeoutMs("agents.mount-plan.sandbox-container-only-mounts", 5_000),
+  );
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
@@ -235,7 +242,11 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
   const identity = await execContainer(
     params.engine,
     ["inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.Paused}}", params.containerName],
-    { signal: AbortSignal.timeout(5_000) },
+    {
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs("agents.mount-plan.sandbox-container-shows-workspace-paths", 5_000),
+      ),
+    },
   );
   params.assertCurrent();
   const [id, running, paused] = identity.stdout.trim().split(/\s+/u);

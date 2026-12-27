@@ -36,7 +36,7 @@ options:
 | `--port <port>`         | config  | Local loopback Gateway on this port. Overrides `OPENCLAW_GATEWAY_URL` and `OPENCLAW_GATEWAY_PORT`. Cannot be combined with `--url`. |
 | `--token <token>`       | config  | Gateway token.                                                                                                                      |
 | `--password <password>` | config  | Gateway password.                                                                                                                   |
-| `--timeout <ms>`        | `10000` | How long the CLI waits.                                                                                                             |
+| `--timeout <ms>`        | `10000` | How long the CLI waits. Overrides [gateway.callTimeoutMs](/gateway/config-gateway#gateway-field-details).                           |
 | `--expect-final`        | off     | Wait for the final response of an agent-style call.                                                                                 |
 | `--json`                | off     | Print JSON, with no colors or spinner.                                                                                              |
 
@@ -284,7 +284,7 @@ Takes the [shared options](#shared-options) and:
 | `--expect-url <url>` | none    | Fail if the call would go to a different URL. Use `gateway.url` from `openclaw status --json`. |
 
 By default the CLI requests only the scopes the method needs.
-`openclaw.setup.detect` waits 40 seconds unless you set `--timeout`.
+`openclaw.setup.detect` waits 40 seconds unless you set `gateway.callTimeoutMs` or `--timeout`.
 
 To send a message to a session:
 

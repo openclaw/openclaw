@@ -23,6 +23,7 @@ import {
   redactAuthProbeError,
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
@@ -172,8 +173,11 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
       return;
     }
     const timeoutMs = Math.min(
-      MAX_TIMEOUT_MS,
-      Math.max(MIN_TIMEOUT_MS, params.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      resolveTimeoutMs("gateway.models-probe.max", MAX_TIMEOUT_MS),
+      Math.max(
+        MIN_TIMEOUT_MS,
+        params.timeoutMs ?? resolveTimeoutMs("gateway.models-probe", DEFAULT_TIMEOUT_MS),
+      ),
     );
     try {
       const cfg = context.getRuntimeConfig();

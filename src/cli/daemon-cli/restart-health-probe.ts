@@ -10,6 +10,7 @@ import {
 import { readMissingScopeError } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { createConfigIO } from "../../config/io.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveReadOnlyLocalGatewayAuth } from "../../gateway/call-device-auth.js";
 import { callGateway, isGatewayCredentialsRequiredError } from "../../gateway/call.js";
@@ -55,8 +56,15 @@ export async function readGatewayStartupPhase(params: {
     pathname: "/startupz",
     port: params.port,
     timeoutMs: Math.min(
-      params.timeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS,
-      GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+      params.timeoutMs ??
+        resolveTimeoutMs(
+          "cli.restart-health-probe.gateway-restart-probe",
+          GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+        ),
+      resolveTimeoutMs(
+        "cli.restart-health-probe.gateway-restart-probe",
+        GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+      ),
     ),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -139,7 +147,14 @@ export async function waitForGatewayHttpReadiness(params: {
         host: params.host ?? "127.0.0.1",
         pathname,
         port: params.port,
-        timeoutMs: Math.min(remainingMs, params.probeTimeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+        timeoutMs: Math.min(
+          remainingMs,
+          params.probeTimeoutMs ??
+            resolveTimeoutMs(
+              "cli.restart-health-probe.gateway-restart-probe",
+              GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+            ),
+        ),
         ...(params.signal ? { signal: params.signal } : {}),
       });
     const [health, ready] = await Promise.all([request("/healthz"), request("/readyz")]);
@@ -319,7 +334,12 @@ export async function confirmGatewayReachable(params: {
       assertConnectionCurrent: params.assertCurrent,
       assertDispatchCurrent: params.assertCurrent,
       scopes: [READ_SCOPE],
-      timeoutMs: params.timeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+      timeoutMs:
+        params.timeoutMs ??
+        resolveTimeoutMs(
+          "cli.restart-health-probe.gateway-restart-probe",
+          GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+        ),
       ...(params.signal ? { signal: params.signal } : {}),
       onHelloOk: (hello) => {
         result.gatewayVersion = hello.server.version;
@@ -415,8 +435,15 @@ export async function confirmGatewayReachable(params: {
         port: params.port,
         pathname: "/readyz",
         timeoutMs: Math.min(
-          params.timeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS,
-          GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+          params.timeoutMs ??
+            resolveTimeoutMs(
+              "cli.restart-health-probe.gateway-restart-probe",
+              GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+            ),
+          resolveTimeoutMs(
+            "cli.restart-health-probe.gateway-restart-probe",
+            GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+          ),
         ),
         signal: params.signal,
       });
@@ -449,8 +476,15 @@ export async function confirmGatewayReachable(params: {
           port: params.port,
           pathname,
           timeoutMs: Math.min(
-            params.timeoutMs ?? GATEWAY_RESTART_PROBE_TIMEOUT_MS,
-            GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+            params.timeoutMs ??
+              resolveTimeoutMs(
+                "cli.restart-health-probe.gateway-restart-probe",
+                GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+              ),
+            resolveTimeoutMs(
+              "cli.restart-health-probe.gateway-restart-probe",
+              GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+            ),
           ),
           signal: params.signal,
         });

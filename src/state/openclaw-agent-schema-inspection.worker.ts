@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
   withDatabaseEngineSelection,
@@ -66,7 +67,10 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
           input.pathname,
           "source",
           (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
-          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: !input.inspectInPlace },
+          {
+            timeout: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+            waitForAdmission: !input.inspectInPlace,
+          },
         );
       } else {
         inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {
@@ -122,7 +126,10 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         ? readSqliteDatabaseIntegrityVerification(input.pathname)
         : undefined;
     const inspect = (database: DatabaseSync) => {
-      setSqliteBusyTimeout(database, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+      setSqliteBusyTimeout(
+        database,
+        resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
+      );
       if (input.requireStartupMigrationReadiness) {
         configureSqliteMaintenanceCache(database);
       }

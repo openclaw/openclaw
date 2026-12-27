@@ -6,6 +6,7 @@ import {
   enrollmentChallengeBytes,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
@@ -142,7 +143,8 @@ export function createDeviceEnrollment(inputs: {
       assertCurrent: () => void,
       signal?: AbortSignal,
       actor: MembershipActor = { kind: "owner" },
-      approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS,
+      approvalExpiresAtMs = Date.now() +
+        Math.min(APPROVAL_WAIT_MS, resolveTimeoutMs("gateway.approval-wait", APPROVAL_WAIT_MS)),
     ): Promise<DeviceApproval> {
       const member = actor.kind === "member" ? actor : undefined;
       const candidate = pending(member?.accountId, operationId);
@@ -173,7 +175,10 @@ export function createDeviceEnrollment(inputs: {
             entry.request.clawId,
             holder,
             entry.id,
-            AbortSignal.any([signal ?? AbortSignal.timeout(10000), deadline]),
+            AbortSignal.any([
+              signal ?? AbortSignal.timeout(resolveTimeoutMs("gateway.device-enrollment", 10000)),
+              deadline,
+            ]),
             operationId,
           );
         } catch (error) {

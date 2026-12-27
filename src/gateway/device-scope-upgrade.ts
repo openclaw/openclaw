@@ -1,5 +1,6 @@
 import type { ScopeUpgradeResult } from "../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { getPairedDevice, getPendingDevicePairing } from "../infra/device-pairing.js";
@@ -8,7 +9,7 @@ import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/as
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 
-const TERMINAL_GRACE_MS = 15_000;
+const getTerminalGraceMs = () => resolveTimeoutMs("gateway.terminal-grace", 15_000);
 const DURABLE_RECONCILE_INTERVAL_MS = 250;
 
 type UpgradeOwner = {
@@ -132,7 +133,7 @@ export class ScopeUpgradeCoordinator {
     entry.expiresAtMs = params.expiresAtMs;
     this.scheduleCleanup(
       entry,
-      Math.max(0, entry.expiresAtMs + TERMINAL_GRACE_MS - this.scheduler.now()),
+      Math.max(0, entry.expiresAtMs + getTerminalGraceMs() - this.scheduler.now()),
     );
     this.entries.set(entry.requestId, entry);
     return true;
@@ -241,7 +242,7 @@ export class ScopeUpgradeCoordinator {
     };
   }
 
-  private scheduleCleanup(entry: UpgradeEntry, delayMs = TERMINAL_GRACE_MS): void {
+  private scheduleCleanup(entry: UpgradeEntry, delayMs = getTerminalGraceMs()): void {
     this.scheduler.schedule({
       id: `device-scope-upgrade:${entry.requestId}`,
       delayMs,

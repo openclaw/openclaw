@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveNpmCommand } from "../../infra/npm-command.js";
 import { applyNpmDependencySourceDefaults } from "../../infra/safe-package-install.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -45,7 +46,7 @@ export async function prepareNodeBootstrapInstallLock(
       {
         cwd: project,
         baseEnv: resolveRuntimeScriptEnv(env),
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("gateway.node-bootstrap-install-lock", 120_000),
         maxOutputBytes: 64 * 1024,
       },
     );

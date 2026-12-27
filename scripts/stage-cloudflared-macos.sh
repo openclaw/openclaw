@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+stage_timeout_seconds() {
+  if [[ -z "${OPENCLAW_TIMEOUTS:-}" ]]; then printf '%s\n' "$2"; return; fi
+  node -e 'let value; try { value = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; } catch {}
+    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? Math.ceil(value / 1000) : process.argv[2])' "$1" "$2"
+}
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT_DIR/scripts/lib/cloudflared-macos.json"
 ARCH="${1:-}"
@@ -27,7 +33,7 @@ verified_download() {
     [[ "$actual" != "$expected" ]] || return 0
   fi
   curl --fail --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 \
+    --connect-timeout "$(stage_timeout_seconds build.cloudflared-connect 15)" --max-time "$(stage_timeout_seconds build.cloudflared-download 180)" --retry 3 --retry-delay 2 \
     --output "$WORK/$name" "$url"
   actual="$(shasum -a 256 "$WORK/$name" | awk '{print $1}')"
   if [[ "$actual" != "$expected" ]]; then

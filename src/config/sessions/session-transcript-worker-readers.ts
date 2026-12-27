@@ -4,6 +4,7 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
@@ -365,12 +366,18 @@ const readers: Readers & ThisType<ReaderContext> = {
           request.length <= SESSION_SEARCH_COLD_FILTER_BATCH_SIZE &&
           request.every((key): key is string => typeof key === "string")
         ) {
-          return { input: await filterCandidates(request), timeoutMs: 60_000 };
+          return {
+            input: await filterCandidates(request),
+            timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
+          };
         }
         if (request !== "transcript-index-status") {
           throw new Error("Unexpected transcript search status request");
         }
-        return { input: await readIndexStatus(signal), timeoutMs: 60_000 };
+        return {
+          input: await readIndexStatus(signal),
+          timeoutMs: resolveTimeoutMs("sessions.transcript.read", 60_000),
+        };
       },
       { diagnosticOperation: "transcript-search" },
     );

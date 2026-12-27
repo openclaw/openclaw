@@ -2,6 +2,7 @@ import {
   validateQuestionRequestParams,
   type Question,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type {
   CommunicationApproval,
   CommunicationEndpoint,
@@ -157,7 +158,7 @@ export async function requestSessionCommunicationApproval(params: {
   const question = manager.request({
     agentId: params.approval.endpoint.agentId,
     sessionKey: params.approval.endpoint.sessionKey,
-    timeoutMs: 15 * 60 * 1000,
+    timeoutMs: resolveTimeoutMs("gateway.session-communication-approval", 15 * 60 * 1000),
     requesterRun: params.requesterRun,
     registerHumanInputWait: params.registerHumanInputWait,
     authorizeClient,

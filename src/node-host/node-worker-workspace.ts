@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { takeWorkspaceHashMemo } from "../gateway/worker-environments/workspace-hash-memo.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { tightenPrivateDirRootSync } from "../infra/private-dir-mode.js";
@@ -712,7 +713,9 @@ export class NodeWorkerWorkspaceRuntime {
           containerIsolation: this.containerIsolation,
           isolation,
           signal,
-          timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          timeoutMs:
+            input.timeoutMs ??
+            resolveTimeoutMs("node-host.node-worker-workspace", DEFAULT_TIMEOUT_MS),
           assertCurrent: assertProcessCurrent,
           retainWorkspace: () =>
             this.beginWorkspaceOperation(input.gatewayNamespace, generationKey),

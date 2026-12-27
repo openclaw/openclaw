@@ -58,6 +58,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -477,7 +478,12 @@ export async function prepareSessionWorktree(params: {
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
 }): Promise<SessionWorktreePreparationResult> {
   const { target, commitGuard } = params;
-  const waitBudget = params.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
+  const waitBudget = params.waitBudget ?? {
+    remainingMs: resolveTimeoutMs(
+      "agents.worktree-create-lease-wait",
+      WORKTREE_CREATE_LEASE_WAIT_MS,
+    ),
+  };
   const context = captureWorktreeRunEndContext(process.env);
   const env = { ...process.env, ...context.environment };
   const worktrees = new ManagedWorktreeService({ env, getConfig: () => params.cfg });
@@ -816,7 +822,12 @@ export async function prepareSessionWorktreeCreation(params: {
   onTitleStateChanged: () => void;
 }): ReturnType<PrepareGatewaySessionLifecycle> {
   const { cfg, target: lifecycleTarget, signal, commitGuard, name, baseRef } = params;
-  const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
+  const waitBudget = {
+    remainingMs: resolveTimeoutMs(
+      "agents.worktree-create-lease-wait",
+      WORKTREE_CREATE_LEASE_WAIT_MS,
+    ),
+  };
   commitGuard();
   const request = params.runSetupScript;
   const setup = request && request.allows(lifecycleTarget) ? request : false;

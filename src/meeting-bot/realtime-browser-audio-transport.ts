@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { captureCurrentPluginBackgroundRunner } from "../plugins/plugin-instance-invocation.js";
 import type { RuntimeLogger } from "../plugins/runtime/types.js";
@@ -45,7 +46,9 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
   const runInBackground = captureCurrentPluginBackgroundRunner();
   const callCapture = (action: MeetingBrowserAudioCaptureRequest["action"]) =>
     runMeetingBrowserAct({
-      deadline: performance.now() + 5_000,
+      deadline:
+        performance.now() +
+        resolveTimeoutMs("meeting-bot.realtime-browser-audio-transport.call-capture", 5_000),
       targetId,
       operation: async (timeoutMs) => {
         if (stopped && action !== "stop") {

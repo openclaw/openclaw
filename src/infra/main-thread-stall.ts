@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { versions } from "node:process";
 import { promiseHooks } from "node:v8";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runWithAsyncStore } from "../shared/async-store.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -186,7 +187,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     timing[heartbeatAt] = at;
     const elapsedMs = at - from;
     const delayed =
-      elapsedMs > UNATTRIBUTED_STALL_MS &&
+      elapsedMs > resolveTimeoutMs("infra.unattributed-stall", UNATTRIBUTED_STALL_MS) &&
       !pending.some(
         (stall) => stall.startedAt <= from + HEARTBEAT_MS && stall.endedAt >= at - HEARTBEAT_MS,
       );
@@ -245,7 +246,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
     active = false;
     const elapsedMs = at - timing[startedAt]!;
     timing[delayMaxMs] = Math.max(timing[delayMaxMs]!, elapsedMs);
-    if (elapsedMs >= STALL_MS) {
+    if (elapsedMs >= resolveTimeoutMs("infra.main-thread-stall", STALL_MS)) {
       if (pending.length < MAX_PENDING_STALLS) {
         pending.push({
           elapsedMs,

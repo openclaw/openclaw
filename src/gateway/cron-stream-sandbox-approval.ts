@@ -6,6 +6,7 @@ import {
 import { getSandboxPersistentExecCapability } from "../agents/sandbox/persistent-exec.types.js";
 import { readStreamSandboxContext } from "../agents/sandbox/stream-context.js";
 import type { SandboxContext } from "../agents/sandbox/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { CronStreamPolicyDeniedError } from "../cron/stream-exec-authority.js";
 import type { CronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 
@@ -39,12 +40,12 @@ export async function prepareCronStreamSandboxApproval(params: {
     assertCurrent();
     const engine = await assertDockerPersistentTargetCurrent(
       capability.target,
-      AbortSignal.timeout(30_000),
+      AbortSignal.timeout(resolveTimeoutMs("gateway.cron-stream-sandbox-approval", 30_000)),
     );
     const container = await readDockerPersistentContainer(
       engine,
       capability.containerId,
-      AbortSignal.timeout(30_000),
+      AbortSignal.timeout(resolveTimeoutMs("gateway.cron-stream-sandbox-approval", 30_000)),
     );
     assertCurrent();
     if (container.kind !== "running" || container.startedAt !== capability.containerStartedAt) {
@@ -56,7 +57,11 @@ export async function prepareCronStreamSandboxApproval(params: {
     const image = await execContainer(
       engine,
       ["image", "inspect", "--format", "{{.Id}}", capability.imageReference],
-      { signal: AbortSignal.timeout(30_000) },
+      {
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("gateway.cron-stream-sandbox-approval", 30_000),
+        ),
+      },
     );
     assertCurrent();
     if (image.stdout.trim() !== imageId) {

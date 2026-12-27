@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { inheritOptionFromParent } from "./command-options.js";
@@ -13,13 +14,26 @@ const gatewayRpcRuntimeLoader = createLazyImportLoader<GatewayRpcRuntimeModule>(
   () => import("./gateway-rpc.runtime.js"),
 );
 
-export function addGatewayClientOptions(cmd: Command, defaults?: { timeoutMs?: number }) {
+export function addGatewayClientOptions(
+  cmd: Command,
+  defaults?: { timeoutMs?: number | "gateway" },
+) {
+  const inherit = defaults?.timeoutMs === "gateway";
   return cmd
     .option("--url <url>", "Gateway WebSocket URL (gateway.remote.url in remote mode)")
     .option("--port <port>", "Local Gateway port")
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (if required)")
-    .option("--timeout <ms>", "Timeout in ms", String(defaults?.timeoutMs ?? 30_000))
+    .option(
+      "--timeout <ms>",
+      inherit ? "Timeout in ms (overrides gateway.callTimeoutMs)" : "Timeout in ms",
+      inherit
+        ? undefined
+        : String(
+            defaults?.timeoutMs ??
+              resolveTimeoutMs("cli.gateway-rpc.add-gateway-client-options", 30_000),
+          ),
+    )
     .option("--expect-final", "Wait for final response (agent)", false);
 }
 

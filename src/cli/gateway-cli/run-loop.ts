@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import * as restartTrace from "../../gateway/restart-trace.js";
 import type { GatewayServer } from "../../gateway/server-public.js";
 import type { GatewayInstallationReplacement } from "../../gateway/stale-install.js";
@@ -52,7 +53,7 @@ import {
 import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 import { GatewayUpdateSuccessor } from "./update-successor.js";
 const gatewayLog = createSubsystemLogger("gateway");
-const HARD_EXIT_WATCHDOG_GRACE_MS = 2_000;
+const getHardExitWatchdogGraceMs = () => resolveTimeoutMs("cli.hard-exit-watchdog-grace", 2_000);
 
 export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<number> {
   const ownsProcessLifecycle = params.ownsProcessLifecycle === true;
@@ -235,7 +236,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     } catch (error) {
       stabilityFailure = { error };
     }
-    await cleanup.flushLogs(HARD_EXIT_WATCHDOG_GRACE_MS / 2);
+    await cleanup.flushLogs(getHardExitWatchdogGraceMs() / 2);
     if (foregroundUpdateClosed) {
       return;
     }
@@ -576,7 +577,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     supervisorMode,
     gatewayLog,
     ownsProcessLifecycle,
-    hardExitGraceMs: HARD_EXIT_WATCHDOG_GRACE_MS,
+    hardExitGraceMs: getHardExitWatchdogGraceMs(),
     retireWatchdog: cleanup.retireWatchdog,
     retainCleanup: cleanup.retain,
     hasPendingRequest: () => pendingStartupRequest !== null,
@@ -614,7 +615,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         return;
       }
       const deadlineMs = restartIntent?.requireFreshProcess
-        ? Math.min(budget.timeoutMs, 10_000)
+        ? Math.min(budget.timeoutMs, resolveTimeoutMs("cli.restart.fresh-process-stop", 10_000))
         : budget.timeoutMs;
       shutdownDeadline = performance.now() + deadlineMs;
       forceExitTimer = setTimeout(() => {
@@ -635,7 +636,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       if (ownsProcessLifecycle) {
         forceExitTimer.unref();
         hardExitWatchdog = loopExit.armGatewayShutdownHardExitWatchdog(
-          deadlineMs + HARD_EXIT_WATCHDOG_GRACE_MS,
+          deadlineMs + getHardExitWatchdogGraceMs(),
           gatewayLog,
         );
       }
@@ -755,7 +756,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           );
         }
         await runWithProcessCleanupBudget(
-          budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
+          budget.cleanupBudget(shutdownDeadline, getHardExitWatchdogGraceMs()),
           () =>
             server?.close({
               retainSharedState: true,
@@ -776,7 +777,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         shutdownFailure = cleanup.classifyShutdownFailure(error, shutdownStep);
       } finally {
         await runWithProcessCleanupBudget(
-          budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),
+          budget.cleanupBudget(shutdownDeadline, getHardExitWatchdogGraceMs()),
           async () => {
             await cleanup.stopOwnedProcesses();
             signals.openStore();

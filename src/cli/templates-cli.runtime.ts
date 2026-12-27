@@ -9,6 +9,7 @@ import { readCurrentConfigForPolicyCheck } from "../config/io.js";
 import { listConfiguredMcpServers } from "../config/mcp-config.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertCliInspectionSnapshotSize } from "../infra/sqlite-snapshot-policy.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -471,7 +472,7 @@ async function runTemplatesAddFromSource(
         key: plan.agent.finalId,
         database: { scope: "shared", options: {} },
         leaseMs: 60_000,
-        waitMs: 5_000,
+        waitMs: resolveTimeoutMs("cli.templates-cli.wait", 5_000),
         heartbeat: "worker",
         leaseLabel: "Template add",
         operationLabel: "template.add.lease",

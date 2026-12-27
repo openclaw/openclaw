@@ -1,6 +1,7 @@
 import path from "node:path";
 import { tempWorkspace, withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { writeExternalFileWithinRoot } from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -145,7 +146,7 @@ export async function transcodeAudioBuffer(params: {
     const outPath = tmp.path(`out.${target}`);
     const failure = await runAfconvert(
       ["-f", "caff", "-d", "opus@24000", "-c", "1", inPath, outPath],
-      params.timeoutMs ?? 5000,
+      params.timeoutMs ?? resolveTimeoutMs("media.audio-transcode.transcode-audio-buffer", 5000),
     );
     if (failure !== undefined) {
       return { ok: false, reason: "transcoder-failed", detail: failure };

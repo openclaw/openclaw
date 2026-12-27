@@ -41,7 +41,7 @@ const lockOwner = {
   token: lockToken,
 };
 const lockWait = new Int32Array(new SharedArrayBuffer(4));
-const lockDeadlineMs = Date.now() + 9 * 60 * 1000;
+const lockDeadlineMs = Date.now() + lockTimeoutMs;
 let acquiredLock;
 function encodeLockIdentity(identity) {
   return [
@@ -276,7 +276,7 @@ function acquireWorkspaceLock() {
       } else if (!lockIdentityIsAlive(observed.owner) && reclaimDeadOwner(observed)) {
         continue;
       }
-      Atomics.wait(lockWait, 0, 0, waitMs);
+      Atomics.wait(lockWait, 0, 0, Math.min(waitMs, Math.max(0, lockDeadlineMs - Date.now())));
       waitMs = Math.min(waitMs * 2, 500);
     }
     throw new Error("timed out waiting for workspace mutation lock");

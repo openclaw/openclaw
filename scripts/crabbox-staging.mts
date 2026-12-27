@@ -25,6 +25,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { inflateSync } from "node:zlib";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import {
   crabboxArtifactEvidenceSchema,
   crabboxArtifactIdentitySchema,
@@ -797,8 +798,9 @@ function mirrorLock(path: string, waitForAllocation = false) {
         throw error;
       }
       console.error("[crabbox] waiting for source mirror allocation...");
-      const deadline = performance.now() + 120_000;
-      database.exec("PRAGMA busy_timeout=120000");
+      const timeoutMs = resolveTimeoutMs("crabbox.source-mirror.lock", 120_000);
+      const deadline = performance.now() + timeoutMs;
+      database.exec(`PRAGMA busy_timeout=${timeoutMs}`);
       database.exec("PRAGMA journal_mode=MEMORY");
       const remaining = Math.max(0, Math.ceil(deadline - performance.now()));
       database.exec(`PRAGMA busy_timeout=${remaining}`);

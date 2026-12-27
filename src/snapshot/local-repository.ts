@@ -8,6 +8,7 @@ import {
   sameFileIdentity,
   type FileIdentityStat,
 } from "@openclaw/fs-safe/advanced";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { loadSqliteVecExtension } from "../infra/database-engine/sqlite-vec.js";
 import {
   ensureDurableDirectory,
@@ -35,6 +36,7 @@ import {
   createPrivateSqliteDirectory,
   createPrivateSqliteTempDirectory,
 } from "../infra/sqlite-private-directory.js";
+import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "../infra/sqlite-snapshot-policy.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -658,7 +660,9 @@ async function verifySnapshotDatabaseFile(
         readOnly: true,
       });
       try {
-        database.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
+        database.exec(
+          `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF;`,
+        );
         await loadSqliteVecExtension({ db: database });
         assertSqliteIntegrity(database, artifactPath);
         buildSnapshotValidator(manifest.database)(database, artifactPath);

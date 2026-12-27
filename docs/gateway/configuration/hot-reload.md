@@ -49,7 +49,7 @@ The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and aut
 
 ### What hot-applies vs what needs a restart
 
-Changes to `timeouts` require a Gateway restart.
+Changes to `timeouts`, `gateway.callTimeoutMs`, and `gateway.agentWaitTimeoutMs` require a Gateway restart. Reload connected browser tabs to pick up new client defaults. Changes to `cron.jobTimeoutMs` and `cron.agentTurnTimeoutMs` apply to subsequent runs.
 
 In `hybrid` mode, the Gateway restarts itself when one of these settings changes:
 

@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { toErrorObject } from "../../infra/errors.js";
 
 export const TERMINAL_OPEN_DEADLINE_MS = 30_000;
@@ -17,7 +18,9 @@ type TerminalOpenDeadline = {
 
 export function createTerminalOpenDeadline(): TerminalOpenDeadline {
   return {
-    expiresAtMs: performance.now() + TERMINAL_OPEN_DEADLINE_MS,
+    expiresAtMs:
+      performance.now() +
+      resolveTimeoutMs("gateway.terminal-open-deadline", TERMINAL_OPEN_DEADLINE_MS),
     controller: new AbortController(),
   };
 }

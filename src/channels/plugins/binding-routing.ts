@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { readSessionBindingInspectionConversation } from "../../infra/outbound/session-binding-normalization.js";
@@ -27,7 +28,8 @@ import { ensureConfiguredBindingTargetReady } from "./binding-targets.js";
 import type { ConfiguredBindingResolution } from "./binding-types.js";
 import { resolveConfiguredBinding } from "./configured-binding-registry.js";
 
-const CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS = 30_000;
+const getConfiguredBindingRouteReadyTimeoutMs = () =>
+  resolveTimeoutMs("channels.configured-binding-route-ready", 30_000);
 
 export type ConfiguredBindingRouteResult = {
   bindingResolution: ConfiguredBindingResolution | null;
@@ -278,11 +280,11 @@ export async function ensureConfiguredBindingRouteReady(params: {
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   return await raceWithTimeout(
     ensureConfiguredBindingTargetReady(params),
-    CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS,
+    getConfiguredBindingRouteReadyTimeoutMs(),
     (): { ok: false; error: string } => {
       logVerbose(
         `configured binding route ready check timed out after ${
-          CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS / 1_000
+          getConfiguredBindingRouteReadyTimeoutMs() / 1_000
         }s`,
       );
       return { ok: false, error: "Configured binding route ready check timed out" };

@@ -1,4 +1,5 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createImageProcessor, isAnimatedWebpBuffer } from "../media/image-ops.js";
 import { isAvatarImageMimeType, isRenderableAvatarImageDataUrl } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES, resolveAvatarMime } from "../shared/avatar-policy.js";
@@ -78,7 +79,9 @@ export function readGatewayAvatarNotificationIcon(
   let pending = notificationIcons.get(source);
   if (!pending) {
     pending = (async () => {
-      const signal = AbortSignal.timeout(5_000);
+      const signal = AbortSignal.timeout(
+        resolveTimeoutMs("gateway.assistant-avatar-thumbnail", 5_000),
+      );
       for (const maxSide of [32, 24]) {
         const image = await createAvatarThumbnail(source, maxSide, signal);
         if (image.contentType !== "image/png") {

@@ -2,6 +2,7 @@ import { createPrivateKey, createSign } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { GitHubIdentityFacts } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -186,7 +187,9 @@ export async function prepareAppGitHubIdentity(
       }
       registerSecretValueForRedaction(key);
       let issuedToken: string | undefined;
-      const signal = AbortSignal.timeout(10_000);
+      const signal = AbortSignal.timeout(
+        resolveTimeoutMs("agents.github-app-identity.issue-installation", 10_000),
+      );
       const request = async <T>(
         endpoint: string,
         bearer: string,
@@ -326,7 +329,9 @@ export async function prepareAppGitHubIdentity(
           await fetch(`${apiBaseUrl}/installation/token`, {
             method: "DELETE",
             redirect: "error",
-            signal: AbortSignal.timeout(5_000),
+            signal: AbortSignal.timeout(
+              resolveTimeoutMs("agents.github-app-identity.signal", 5_000),
+            ),
             headers: { authorization: `Bearer ${issuedToken}` },
           }).then(
             (response) => {
@@ -345,7 +350,7 @@ export async function prepareAppGitHubIdentity(
       revocation ??= fetch(`${apiBaseUrl}/installation/token`, {
         method: "DELETE",
         redirect: "error",
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(resolveTimeoutMs("agents.github-app-identity.revoke", 5_000)),
         headers: { authorization: `Bearer ${issued.value.token}` },
       }).then(async (response) => {
         await response.body?.cancel().catch(() => {});

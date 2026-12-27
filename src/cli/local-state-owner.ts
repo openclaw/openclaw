@@ -8,6 +8,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
 import { MODEL_RUN_OUTPUT } from "../gateway/events.js";
@@ -118,7 +119,10 @@ export async function runWithLocalStateOwner<T>(params: {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_CONFIG_PATH: resolveConfigPath(selectedEnv, selectedStateDir),
   };
-  const { params: input, timeoutMs = 600_000 } = params;
+  const {
+    params: input,
+    timeoutMs = resolveTimeoutMs("cli.local-state-owner.with-local-state-owner", 600_000),
+  } = params;
   const scopes: OperatorScope[] = [...(params.scopes ?? ["operator.admin"])];
   const controller = new AbortController();
   const finished = createDeferredCore();

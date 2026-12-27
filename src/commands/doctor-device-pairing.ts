@@ -7,6 +7,7 @@ import {
 } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { loadDeviceAuthTokens } from "../infra/device-auth-store.js";
@@ -71,7 +72,7 @@ async function loadDoctorPairingSnapshot(params: {
       const requestGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
       const payload = await requestGateway<GatewayDevicePairingPayload>({
         method: "device.pair.list",
-        timeoutMs: 5_000,
+        timeoutMs: resolveTimeoutMs("commands.doctor-device-pairing", 5_000),
         sharedStateMode: "read-only",
         config: params.cfg,
       });

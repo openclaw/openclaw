@@ -1,4 +1,5 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   isPendingChatRecovery,
@@ -115,7 +116,7 @@ export function createAgentDatabaseStartupObservation(
       }
       return raceWithTimeout(
         pending.completion,
-        1_000,
+        resolveTimeoutMs("state.agent-database-startup-observation.agent-preparation", 1_000),
         () => {
           throw new AgentDatabaseAdmissionError({
             ...pending.refusal,

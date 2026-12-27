@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
@@ -51,7 +52,7 @@ function readLaunchAgentPidForCleanupSync(serviceTarget: string): number {
   const probe = spawnSync("launchctl", ["print", serviceTarget], {
     env: resolveServiceManagerEnv(),
     encoding: "utf8",
-    timeout: LAUNCHCTL_PROTECTED_PID_TIMEOUT_MS,
+    timeout: resolveTimeoutMs("daemon.launchctl-protected-pid", LAUNCHCTL_PROTECTED_PID_TIMEOUT_MS),
   });
   const result = {
     stdout: probe.stdout ?? "",

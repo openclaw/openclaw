@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { raceWithTimeout } from "@openclaw/retry";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
@@ -123,7 +124,9 @@ export function createSessionMcpRuntimeManagerLifecycle(
     if (!hasServers || store.liveRuntimeSlots.has(slot)) {
       return slot;
     }
-    const cleanupDeadline = performance.now() + CAPACITY_CLEANUP_WAIT_MS;
+    const cleanupDeadline =
+      performance.now() +
+      resolveTimeoutMs("agents.capacity-cleanup-wait", CAPACITY_CLEANUP_WAIT_MS);
     while (store.liveRuntimeSlots.size >= SESSION_MCP_MAX_LIVE_RUNTIMES) {
       const idle = [...store.runtimesBySessionId]
         .filter(([key, runtime]) => {

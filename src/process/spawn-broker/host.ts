@@ -5,6 +5,7 @@ import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { serialize } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   assertChildRuntimeAvailable,
   prepareChildRuntimeFailure,
@@ -392,7 +393,9 @@ class BrokerHost implements SpawnBrokerHost {
     const brokerExited = createDeferredCore();
     let ended = false;
     let ready = false;
-    this.startupDeadline = spawnBrokerStartupNowMs() + SPAWN_BROKER_STARTUP_TIMEOUT_MS;
+    this.startupDeadline =
+      spawnBrokerStartupNowMs() +
+      resolveTimeoutMs("process.spawn-broker-startup", SPAWN_BROKER_STARTUP_TIMEOUT_MS);
     const checkStartup = () => {
       if (!ended && !ready && spawnBrokerStartupNowMs() >= this.startupDeadline) {
         fail(new Error("readiness deadline exceeded after 15000ms"));
@@ -400,7 +403,10 @@ class BrokerHost implements SpawnBrokerHost {
     };
     const startupTimer = this.resourceClaims
       ? undefined
-      : setTimeout(checkStartup, SPAWN_BROKER_STARTUP_TIMEOUT_MS);
+      : setTimeout(
+          checkStartup,
+          resolveTimeoutMs("process.spawn-broker-startup", SPAWN_BROKER_STARTUP_TIMEOUT_MS),
+        );
     this.serviceStartup = checkStartup;
     const fail = (nativeCause?: Error, exited = false) => {
       if (ended) {

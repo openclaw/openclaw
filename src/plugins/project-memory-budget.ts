@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 export const PROJECT_MEMORY_BUDGET_MS = 1_000;
 export const KNOWLEDGE_INDEX_REGISTRATION_ID = "standing-memory-index";
 
@@ -16,7 +17,7 @@ export function formatKnowledgeHookTiming(
 }
 
 export class ProjectMemoryBudget {
-  private remainingMs = PROJECT_MEMORY_BUDGET_MS;
+  private remainingMs = resolveTimeoutMs("plugins.project-memory-budget", PROJECT_MEMORY_BUDGET_MS);
 
   get exhausted(): boolean {
     return this.remainingMs < 1;

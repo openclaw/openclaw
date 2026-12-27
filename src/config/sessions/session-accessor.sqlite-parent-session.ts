@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import type {
   ForkSessionEntryFromParentTargetParams,
   ForkSessionEntryFromParentTargetResult,
@@ -125,7 +126,9 @@ export async function prepareSessionForkTranscript(
         if (!isRebuildingSessionTranscript(error, sourceScope)) {
           throw error;
         }
-        const deadline = AbortSignal.timeout(PROJECTION_RECOVERY_TIMEOUT_MS);
+        const deadline = AbortSignal.timeout(
+          resolveTimeoutMs("config.projection-recovery", PROJECTION_RECOVERY_TIMEOUT_MS),
+        );
         try {
           await recoverSessionTranscriptProjection(sourceScope, deadline, () =>
             params.commitGuard?.(),

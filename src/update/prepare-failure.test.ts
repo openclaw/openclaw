@@ -14,6 +14,7 @@ import { resolveNodeNpm } from "../infra/node-npm.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { pkgQueryResult } from "../infra/update-freebsd-pkg-ownership.test-support.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import * as macosGit from "../infra/update-macos-git.js";
 import {
   prepareManagedHandoffLeaseStore,
   resolveManagedUpdateLeaseDatabasePath,
@@ -45,37 +46,62 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("refuses before staging when npm is neither beside the selected Node nor on PATH", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const runningRoot = path.join(root, "package");
-  await fs.mkdir(runningRoot);
-  try {
-    openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
-    vi.stubEnv("PATH", bin);
-    const { command } = resolveNodeNpm(node, process.env);
-    const npm = path.join("~", path.relative(root, command));
-    const outcome = await prepareUpdate({
-      runId: run.runId,
-      runningRoot,
-      runningVersion: VERSION,
-      channel: "stable",
-      tag: path.join(root, "target.tgz"),
-      node,
-    });
-    expect(outcome).toMatchObject({ status: "failed", reason: "missing-tool" });
-    const record = await getUpdateRunAsync(run.runId);
-    const diagnostic = record?.steps.find((step) => step.step === "outcome")?.detail;
-    expect(record?.origin.nextAction).toContain(npm);
-    expect(record?.origin.nextAction).toContain("Install npm");
-    expect(diagnostic).toContain(`${npm} --version`);
-    expect(diagnostic).toContain("ENOENT");
-    expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
-});
+it.each([
+  { configured: undefined, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
+  { configured: 0, timeoutMs: undefined, gitMs: 10_000, npmMs: 10_000 },
+  { configured: 800, timeoutMs: undefined, gitMs: 800, npmMs: 800 },
+  { configured: 24_000, timeoutMs: undefined, gitMs: 24_000, npmMs: 24_000 },
+  { configured: 24_000, timeoutMs: 6_000, gitMs: 6_000, npmMs: 5_750 },
+])(
+  "uses the tool probe budget (setting=$configured, remaining=$npmMs ms) and refuses before staging when npm is missing",
+  async ({ configured, timeoutMs, gitMs, npmMs }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.tool-probe": configured }));
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const runningRoot = path.join(root, "package");
+    await fs.mkdir(runningRoot);
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      vi.stubEnv("PATH", bin);
+      const { command } = resolveNodeNpm(node, process.env);
+      const npm = path.join("~", path.relative(root, command));
+      const gitProbe = vi.spyOn(macosGit, "describeUnavailableMacosSystemGit");
+      const commands = vi.spyOn(processExec, "runCommandWithTimeout");
+      const start = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(
+        () => start + (gitProbe.mock.calls.length ? 250 : 0),
+      );
+      const outcome = await prepareUpdate({
+        timeoutMs,
+        runId: run.runId,
+        runningRoot,
+        runningVersion: VERSION,
+        channel: "stable",
+        tag: path.join(root, "target.tgz"),
+        node,
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "missing-tool" });
+      expect(gitProbe).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ timeoutMs: gitMs }),
+      );
+      expect(commands).toHaveBeenCalledWith(
+        [command, "--version"],
+        expect.objectContaining({ timeoutMs: npmMs, killProcessTree: true }),
+      );
+      const record = await getUpdateRunAsync(run.runId);
+      const diagnostic = record?.steps.find((step) => step.step === "outcome")?.detail;
+      expect(record?.origin.nextAction).toContain(npm);
+      expect(record?.origin.nextAction).toContain("Install npm");
+      expect(diagnostic).toContain(`${npm} --version`);
+      expect(diagnostic).toContain("ENOENT");
+      expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
 
 it.each([
   { stopped: true, reason: "interrupted", next: "Update interrupted." },

@@ -4,6 +4,7 @@ import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { storeReadsNeedCopies } from "../commands/doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
@@ -342,7 +343,7 @@ async function planAgentDatabaseMaintenance(
           ),
         ),
         {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
           signal: resolveSqliteInspectionSignal() ?? controller.signal,
           beforeResume: () => undefined,
         },

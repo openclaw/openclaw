@@ -1,5 +1,6 @@
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { isLocalProviderBaseUrl } from "../agents/model-provider-local.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -90,7 +91,7 @@ async function requestVerification(
         },
         body: JSON.stringify(params.body),
       },
-      VERIFY_TIMEOUT_MS,
+      resolveTimeoutMs("commands.onboard-custom.verify", VERIFY_TIMEOUT_MS),
     );
     if (res.ok && !isJsonVerificationResponse(res)) {
       const contentType = res.headers.get("content-type") || "missing content-type";

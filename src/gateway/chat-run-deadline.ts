@@ -2,8 +2,10 @@ import {
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
-const DEFAULT_CHAT_RUN_ABORT_GRACE_MS = 60_000;
+const getDefaultChatRunAbortGraceMs = () =>
+  resolveTimeoutMs("gateway.chat-run-abort-grace", 60_000);
 
 export function resolveChatRunExpiresAtMs(params: {
   now: number;
@@ -15,7 +17,7 @@ export function resolveChatRunExpiresAtMs(params: {
   const {
     now,
     timeoutMs,
-    graceMs = DEFAULT_CHAT_RUN_ABORT_GRACE_MS,
+    graceMs = getDefaultChatRunAbortGraceMs(),
     minMs = 2 * 60_000,
     maxMs = 24 * 60 * 60_000,
   } = params;
@@ -37,8 +39,8 @@ export function resolveChatRunExpiresAtMs(params: {
 export function resolveAgentRunExpiresAtMs(params: { now: number; timeoutMs: number }): number {
   return resolveChatRunExpiresAtMs({
     ...params,
-    graceMs: DEFAULT_CHAT_RUN_ABORT_GRACE_MS,
-    minMs: DEFAULT_CHAT_RUN_ABORT_GRACE_MS,
-    maxMs: Math.max(0, params.timeoutMs) + DEFAULT_CHAT_RUN_ABORT_GRACE_MS,
+    graceMs: getDefaultChatRunAbortGraceMs(),
+    minMs: getDefaultChatRunAbortGraceMs(),
+    maxMs: Math.max(0, params.timeoutMs) + getDefaultChatRunAbortGraceMs(),
   });
 }

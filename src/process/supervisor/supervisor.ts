@@ -8,6 +8,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { formatChildRuntimeSpawnWarning } from "../../infra/child-runtime-viability.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -550,11 +551,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return;
         }
         adapter.kill("SIGTERM");
-        forceKillTimer = setTimeout(() => {
-          if (!cleanupSettled) {
-            adapter.kill("SIGKILL");
-          }
-        }, GRACEFUL_CANCEL_TIMEOUT_MS);
+        forceKillTimer = setTimeout(
+          () => {
+            if (!cleanupSettled) {
+              adapter.kill("SIGKILL");
+            }
+          },
+          resolveTimeoutMs("process.graceful-cancel", GRACEFUL_CANCEL_TIMEOUT_MS),
+        );
         forceKillTimer.unref?.();
       };
 

@@ -1,4 +1,5 @@
 import * as net from "node:net";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isWSL2Sync } from "../wsl.js";
 
 const AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 300;
@@ -19,7 +20,10 @@ export function createUndiciAutoSelectFamilyConnectOptions(
   }
   return {
     autoSelectFamily,
-    autoSelectFamilyAttemptTimeout: AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+    autoSelectFamilyAttemptTimeout: resolveTimeoutMs(
+      "infra.auto-select-family-attempt",
+      AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+    ),
   };
 }
 

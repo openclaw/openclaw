@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
@@ -60,7 +61,8 @@ import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-t
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract.js";
 
-const WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS = 15_000;
+const getWindowsForcedProcessExitTimeoutMs = () =>
+  resolveTimeoutMs("daemon.windows-forced-process-exit", 15_000);
 
 class ScheduledTaskStopRefusal extends Error {}
 
@@ -513,7 +515,12 @@ export async function terminateScheduledTaskGatewayListeners(
             dispatched = false;
           }
         }
-        await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
+        await waitForProcessExit(
+          target.pid,
+          dispatched
+            ? resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS)
+            : 0,
+        );
       }
       if (stop && !windows) {
         await stop.end();
@@ -545,7 +552,7 @@ export async function terminateScheduledTaskGatewayListeners(
         throw error;
       }
       for (const pid of ownership.pids) {
-        if (!(await waitForProcessExit(pid, 15_000))) {
+        if (!(await waitForProcessExit(pid, resolveTimeoutMs("daemon.schtasks-exit", 15_000)))) {
           throw new Error("Gateway still alive; refusing another state writer.", { cause: error });
         }
       }
@@ -614,7 +621,15 @@ function probeWindowsTasklistProcessState(pid: number): "alive" | "missing" | "u
   const tasklist = spawnSync(
     getWindowsSystem32ExePath("tasklist.exe"),
     ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
-    { env: resolveServiceManagerEnv(), encoding: "utf8", timeout: 1_500, windowsHide: true },
+    {
+      env: resolveServiceManagerEnv(),
+      encoding: "utf8",
+      timeout: resolveTimeoutMs(
+        "daemon.schtasks-process.probe-windows-tasklist-process-state",
+        1_500,
+      ),
+      windowsHide: true,
+    },
   );
   if (tasklist.error || tasklist.status !== 0) {
     return "unknown";
@@ -663,12 +678,14 @@ export async function stopStalledGatewayStartup(
       await stalled.assertCurrent();
       assertTarget();
       signalStalled("SIGTERM");
-      if (!(await waitForProcessExit(stalled.pid, 300))) {
+      if (
+        !(await waitForProcessExit(stalled.pid, resolveTimeoutMs("daemon.schtasks-stalled", 300)))
+      ) {
         await stalled.assertCurrent();
         assertTarget();
         signalStalled("SIGKILL");
       }
-      if (!(await waitForProcessExit(stalled.pid, WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS))) {
+      if (!(await waitForProcessExit(stalled.pid, getWindowsForcedProcessExitTimeoutMs()))) {
         throw new Error(`Gateway startup pid ${stalled.pid} exit could not be confirmed`);
       }
     }
@@ -681,7 +698,7 @@ export async function terminateGatewayProcessTree(
   assertCurrent?: () => void,
   prepareCurrent?: () => Promise<void>,
 ): Promise<void> {
-  const graceMs = 300;
+  const graceMs = resolveTimeoutMs("daemon.schtasks-process.terminate-gateway-process-tree", 300);
   assertGatewayServiceUpdateCurrent();
   if (prepareCurrent) {
     await prepareCurrent();
@@ -697,7 +714,7 @@ export async function terminateGatewayProcessTree(
     spawnSync(taskkillPath, [...(force ? ["/F"] : []), "/T", "/PID", String(pid)], {
       env: resolveServiceManagerEnv(),
       stdio: "ignore",
-      timeout: 5_000,
+      timeout: resolveTimeoutMs("daemon.schtasks-process.taskkill", 5_000),
       windowsHide: true,
     });
   const graceful = taskkill(false);
@@ -717,7 +734,7 @@ export async function terminateGatewayProcessTree(
     }
     throw new Error(`taskkill could not terminate gateway process ${pid}`);
   }
-  if (!(await waitForProcessExit(pid, WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS))) {
+  if (!(await waitForProcessExit(pid, getWindowsForcedProcessExitTimeoutMs()))) {
     throw new Error(`gateway process ${pid} exit could not be confirmed after taskkill`);
   }
 }

@@ -3,6 +3,7 @@ import { createCompactionNoticePayload } from "../auto-reply/reply/compaction-no
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-output.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -88,7 +89,7 @@ export async function sessionsCompactCommand(
   let result: SessionsCompactResult;
   try {
     result = (await callGatewayFromCliWithTransport("sessions.compact", rpcOpts, params, {
-      defaultTimeoutMs: 10_000,
+      defaultTimeoutMs: resolveTimeoutMs("commands.sessions-compact.command", 10_000),
       signal,
     })) as SessionsCompactResult;
   } catch (err) {

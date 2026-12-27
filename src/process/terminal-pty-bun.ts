@@ -1,4 +1,5 @@
 import { constants } from "node:os";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   signalTerminalPtyTree,
   type TerminalPtyHandle,
@@ -116,7 +117,10 @@ export function spawnBunTerminalPty(
     if (!processExit || outputEnded || exited || eofGrace || (paused && !tearingDown)) {
       return;
     }
-    eofGrace = setTimeout(finish, OUTPUT_EOF_GRACE_MS);
+    eofGrace = setTimeout(
+      finish,
+      resolveTimeoutMs("process.output-eof-grace", OUTPUT_EOF_GRACE_MS),
+    );
   };
 
   const child = bun.spawn([params.file, ...params.args], {

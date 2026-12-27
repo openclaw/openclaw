@@ -12,24 +12,31 @@ import {
   sendMinimalGatewayResponse,
 } from "./minimal-gateway.test-helpers.js";
 
-it("accepts a legacy Gateway's final after 100 seconds without a tick", async () => {
+it.each([
+  { method: "agent", elapsedMs: 100_000, description: "a legacy model final without a tick" },
+  {
+    method: "health",
+    elapsedMs: 60_000,
+    description: "an ordinary configured RPC beyond the client default",
+  },
+])("receives $description after $elapsedMs ms", async ({ method, elapsedMs }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    const accepted = createDeferred();
+    const receivedAcceptance = createDeferred();
     const final = createDeferred<() => void>();
     server.on("connection", (ws) => {
       sendMinimalGatewayConnectChallenge(ws);
       ws.on("message", (data) => {
-        const { id, method } = parseMinimalGatewayRequestFrame(data);
+        const { id, method: requested } = parseMinimalGatewayRequestFrame(data);
         if (!id) {
           return;
         }
-        if (method === "connect") {
+        if (requested === "connect") {
           sendMinimalGatewayResponse(
             ws,
             id,
             buildMinimalGatewayHelloOkPayload({
-              methods: ["agent"],
+              methods: [method],
               policy: {
                 maxPayload: 1_000_000,
                 maxBufferedBytes: 1_000_000,
@@ -37,8 +44,10 @@ it("accepts a legacy Gateway's final after 100 seconds without a tick", async ()
               },
             }),
           );
-        } else if (method === "agent") {
-          sendMinimalGatewayResponse(ws, id, { status: "accepted" });
+        } else if (requested === method) {
+          if (method === "agent") {
+            sendMinimalGatewayResponse(ws, id, { status: "accepted" });
+          }
           final.resolve(() => sendMinimalGatewayResponse(ws, id, { status: "ok" }));
         }
       });
@@ -49,21 +58,44 @@ it("accepts a legacy Gateway's final after 100 seconds without a tick", async ()
       if (typeof address !== "object" || !address) {
         throw new Error("missing test server address");
       }
-      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      if (method === "agent") {
+        vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      }
       const reply = callGateway({
         url: `ws://127.0.0.1:${address.port}`,
         token: "synthetic-test-token",
-        method: "agent",
-        params: { modelRun: true },
-        caps: ["model-run-output"],
-        expectFinal: true,
-        timeoutMs: 120_000,
-        onAccepted: () => accepted.resolve(),
+        method,
+        ...(method === "agent"
+          ? {
+              params: { modelRun: true },
+              caps: ["model-run-output"],
+              expectFinal: true,
+              timeoutMs: 120_000,
+              onAccepted: () => receivedAcceptance.resolve(),
+            }
+          : {
+              config: { gateway: { callTimeoutMs: 75_000 } },
+              onHelloOk: () => {
+                vi.useFakeTimers({
+                  toFake: ["setTimeout", "clearTimeout"],
+                  shouldClearNativeTimers: true,
+                });
+              },
+            }),
       });
-      await Promise.race([accepted.promise, reply]);
-      vi.advanceTimersByTime(100_000);
-      (await final.promise)();
-      await expect(reply).resolves.toEqual({ status: "ok" });
+      const outcome = expect(reply).resolves.toEqual({ status: "ok" });
+      if (method === "agent") {
+        await Promise.race([receivedAcceptance.promise, outcome]);
+      }
+      const sendReply = await Promise.race([
+        final.promise,
+        reply.then(() => {
+          throw new Error("unexpected early response");
+        }),
+      ]);
+      vi.advanceTimersByTime(elapsedMs);
+      sendReply();
+      await outcome;
     } finally {
       vi.useRealTimers();
       await closeMinimalGatewayServer(server);

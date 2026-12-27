@@ -112,6 +112,10 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
   cron: "Global scheduler settings for stored automations, run concurrency, delivery fallback, and run-session retention. Keep defaults unless you are scaling automation volume or integrating external webhook receivers.",
   "cron.enabled":
     "Enables automation execution for stored schedules managed by the gateway. Keep enabled for normal reminder/automation flows, and disable only to pause all automation execution without deleting jobs.",
+  "cron.jobTimeoutMs":
+    "Default time limit in milliseconds for scheduled commands and system events (10 minutes if unset). A command's own timeout takes precedence.",
+  "cron.agentTurnTimeoutMs":
+    "Default time limit in milliseconds for scheduled agent turns (60 minutes if unset). A job's own timeout takes precedence.",
   "cron.defaultTools":
     'Tools added when the automations tool creates or explicitly revises a nonempty toolsAllow list, before creator-policy checks and approval. Unset adds nothing. Use toolsAllowMode: "exact" on that request to opt out; [] remains tool-less. Existing jobs and unrelated edits are unchanged.',
   "cron.skipMissedJobs":

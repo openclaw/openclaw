@@ -18,6 +18,7 @@ import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
@@ -469,7 +470,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               expectFinal: true,
               caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
               signal,
-              timeoutMs: 120_000,
+              timeoutMs: resolveTimeoutMs("cli.model", 120_000),
               clientName: modelOverride
                 ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
                 : GATEWAY_CLIENT_NAMES.CLI,
@@ -483,7 +484,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           method: "infer model run",
           params: {},
           target: "agent model credentials",
-          timeoutMs: 120_000,
+          timeoutMs: resolveTimeoutMs("cli.model", 120_000),
           requireLocalBackendSharedAuth: true,
           onlineAlternative: "Omit --local to run it through the Gateway.",
           onForeignOwner: opts.local

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { ManagedWorktreeBranchesResult } from "../agents/worktrees/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type { GitReadOperations, GitReadOptions } from "./git-read-operations.js";
@@ -55,7 +56,10 @@ export function createBranchReadCache(environment: () => unknown) {
         const controller = new AbortController();
         entry.controller = controller;
         entry.pending = runWithGatewayDetachedWorkContinuation(async () => {
-          const timeout = setTimeout(() => controller.abort(), 2_000);
+          const timeout = setTimeout(
+            () => controller.abort(),
+            resolveTimeoutMs("infra.git-branch-read-cache", 2_000),
+          );
           try {
             const { observation, ...value } = await runGitWorkerOperation(
               {

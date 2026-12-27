@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
@@ -354,11 +355,11 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         turnSourceThreadId: params.delegation.turnSourceThreadId ?? null,
         runId: callerIdentity?.operationalRunInstance?.runId ?? null,
       };
-      const record = manager.create(
-        request,
+      const approvalTimeoutMs = resolveTimeoutMs(
+        "approvals.system-agent",
         SYSTEM_AGENT_APPROVAL_TIMEOUT_MS,
-        `system-agent:${randomUUID()}`,
       );
+      const record = manager.create(request, approvalTimeoutMs, `system-agent:${randomUUID()}`);
       bindApprovalRequesterMetadata({ record, caller: callerIdentity });
       const completion =
         createDeferredCore<NonNullable<Awaited<ReturnType<typeof applyDecision>>>>();
@@ -382,7 +383,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       if (callerIdentity?.approvalSignals?.length) {
         record.approvalSignals = callerIdentity.approvalSignals;
       }
-      await manager.register(record, SYSTEM_AGENT_APPROVAL_TIMEOUT_MS);
+      await manager.register(record, approvalTimeoutMs);
       const requestEvent = buildRequestedApprovalEvent(record, "system-agent");
       const publishApplicationResult = (
         decision: ExecApprovalDecision,

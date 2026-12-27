@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway } from "../gateway/call.js";
 import { buildControlUiSessionEntryUrl } from "../gateway/control-ui-session-entry-path.js";
@@ -33,7 +34,7 @@ import {
 const GUI_HANDOFF_TIMEOUT_MS = 60_000;
 const HEADLESS_HANDOFF_TIMEOUT_MS = 300_000;
 const HANDOFF_POLL_INTERVAL_MS = 1_000;
-const HANDOFF_PROBE_TIMEOUT_MS = 5_000;
+const getHandoffProbeTimeoutMs = () => resolveTimeoutMs("commands.handoff-probe", 5_000);
 
 type BrowserHatchTarget = {
   config: OpenClawConfig;
@@ -196,7 +197,7 @@ export async function runBrowserHatchHandoff(params: {
     getAsyncWorkSignal()?.throwIfAborted();
   }
 
-  const baseline = await probeDashboardPresence(target, HANDOFF_PROBE_TIMEOUT_MS);
+  const baseline = await probeDashboardPresence(target, getHandoffProbeTimeoutMs());
   if (!baseline) {
     return false;
   }
@@ -282,7 +283,11 @@ export async function runBrowserHatchHandoff(params: {
   }
 
   const baselineClientKeys = new Set(baseline);
-  const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
+  const deadline =
+    monotonicNow() +
+    (opened
+      ? resolveTimeoutMs("commands.gui-handoff", GUI_HANDOFF_TIMEOUT_MS)
+      : resolveTimeoutMs("commands.headless-handoff", HEADLESS_HANDOFF_TIMEOUT_MS));
   while (true) {
     const beforeProbeMs = deadline - monotonicNow();
     if (beforeProbeMs <= 0) {
@@ -290,7 +295,7 @@ export async function runBrowserHatchHandoff(params: {
     }
     const result = await probeDashboardPresence(
       target,
-      Math.min(HANDOFF_PROBE_TIMEOUT_MS, beforeProbeMs),
+      Math.min(getHandoffProbeTimeoutMs(), beforeProbeMs),
     );
     if (!result) {
       return false;

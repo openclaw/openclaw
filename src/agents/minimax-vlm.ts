@@ -1,4 +1,5 @@
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { readResponseBodySnippet } from "../infra/http-error-body.js";
 import {
   postJsonRequest,
@@ -98,7 +99,10 @@ export async function minimaxUnderstandImage(params: {
     });
   const url = new URL("/v1/coding_plan/vlm", baseUrl).toString();
 
-  const timeoutMs = resolvePositiveTimerTimeoutMs(params.timeoutMs, DEFAULT_MINIMAX_VLM_TIMEOUT_MS);
+  const timeoutMs = resolvePositiveTimerTimeoutMs(
+    params.timeoutMs,
+    resolveTimeoutMs("agents.minimax-vlm", DEFAULT_MINIMAX_VLM_TIMEOUT_MS),
+  );
 
   const ssrfPolicy = resolveProviderTransportSsrFPolicy({
     baseUrl,

@@ -1,6 +1,7 @@
 import type { DoctorOptions } from "../commands/doctor-prompter.js";
 import { shouldManageGatewayService } from "../commands/doctor-service-repair-policy.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "../commands/doctor/shared/update-phase.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runFinalConfigValidationHealth } from "./doctor-config-validation-findings.js";
 import { hasActiveGatewayExecCredential } from "./doctor-gateway-exec-credential.js";
@@ -591,7 +592,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             const request = {
               method: "status",
               params: { includeChannelSummary: false },
-              timeoutMs: 3000,
+              timeoutMs: resolveTimeoutMs("flows.doctor-health-contributions-final.detect", 3000),
               config: ctx.cfg,
               deviceIdentity: null,
             };

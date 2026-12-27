@@ -4,6 +4,7 @@ import {
   getEmbeddedRunAttachment,
   type ActiveEmbeddedRunAttachment,
 } from "../agents/embedded-agent-runner/run-state.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic.js";
 import {
   getSessionControllerEntryForOperation,
@@ -54,7 +55,11 @@ export async function waitForCapturedSessionNativeAttemptEnd(
             diag.warn(`wait timeout: sessionId=${sessionId} timeoutMs=${timeoutMs}`);
             resolve(false);
           },
-          resolveTimerTimeoutMs(timeoutMs, 100, 100),
+          resolveTimerTimeoutMs(
+            timeoutMs,
+            resolveTimeoutMs("sessions.session-controller-native", 100),
+            100,
+          ),
         );
       }),
     ]);
@@ -67,7 +72,10 @@ export async function waitForCapturedSessionNativeAttemptEnd(
 
 export async function waitForSessionRunEnd(
   sessionId: string,
-  timeoutMs: number | null = 15_000,
+  timeoutMs: number | null = resolveTimeoutMs(
+    "sessions.session-controller-native.session-run-end",
+    15_000,
+  ),
   runId?: string,
 ): Promise<boolean> {
   const ownOperation = runId ? findSessionControllerOperationByRunId(runId) : undefined;

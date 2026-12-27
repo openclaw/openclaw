@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import { selectedOperations } from "../../sessions/session-controller.lifecycle-projections.js";
@@ -80,7 +81,10 @@ export async function waitForTerminalSessionRunSettlement(params: {
   ) {
     return false;
   }
-  const timeoutMs = SESSION_CONTROLLER_DRAIN_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "sessions.session-controller-contracts.session-controller-drain",
+    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  );
   return await racePromiseWithAbortSignal(
     Promise.all([
       settlesWithin(admissions, timeoutMs),

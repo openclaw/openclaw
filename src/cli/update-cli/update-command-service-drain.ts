@@ -4,6 +4,7 @@ import type {
   GatewaySuspendHandoffResult,
   GatewaySuspendPrepareResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   GatewayMaintenanceResidentChangedError,
   GatewayServiceStopUnsafeError,
@@ -41,7 +42,11 @@ export async function withGatewayMaintenanceDrain<T>(
   },
   stop: (guard: { prepareEffect: (beforeCommit: () => void) => Promise<void> }) => Promise<T>,
 ): Promise<T> {
-  const drainBudgetMs = Math.min(params.timeoutMs ?? 30_000, 30_000);
+  const drainBudgetMs = Math.min(
+    params.timeoutMs ??
+      resolveTimeoutMs("cli.update-command-service-drain.gateway-maintenance-drain", 30_000),
+    30_000,
+  );
   const explicitDrain = params.drainPolicy === "interrupt-after-drain";
   const requestId = randomUUID();
   let suspensionId: string | undefined;
@@ -235,7 +240,10 @@ export async function withGatewayMaintenanceDrain<T>(
       localPortOverride: port,
       ignoreEnvUrlOverride: true,
       tlsFingerprint: target.tlsFingerprint,
-      timeoutMs: method === "gateway.suspend.handoff" ? 30_000 : 10_000,
+      timeoutMs:
+        method === "gateway.suspend.handoff"
+          ? resolveTimeoutMs("cli.update.handoff", 30_000)
+          : resolveTimeoutMs("cli.update.drain", 10_000),
       onHelloOk: (hello) => {
         observedBootId = hello.server.bootId;
       },

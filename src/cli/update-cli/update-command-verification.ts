@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveGatewayRestartLogPath } from "../../daemon/restart-logs.js";
 import type { SystemdServiceStartRefusal } from "../../daemon/service-inspection-error.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
@@ -54,7 +55,10 @@ import type { PreManagedServiceStop } from "./update-command-service-context-typ
 export async function readFailedUpdateGatewayState(
   run: UpdateCommandOptions["run"],
   env: NodeJS.ProcessEnv,
-  timeoutMs = GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "cli.restart-health-probe.gateway-restart-probe",
+    GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+  ),
 ): Promise<UpdateRunResult["verification"]> {
   if (!run) {
     return undefined;
@@ -64,7 +68,13 @@ export async function readFailedUpdateGatewayState(
   const deadline =
     run.deadline ??
     createGatewayRestartDeadline({
-      timeoutMs: Math.min(timeoutMs, GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+      timeoutMs: Math.min(
+        timeoutMs,
+        resolveTimeoutMs(
+          "cli.restart-health-probe.gateway-restart-probe",
+          GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+        ),
+      ),
     });
   let runtime: GatewayServiceRuntime | undefined;
   try {
@@ -148,7 +158,12 @@ async function hasObservedGatewayLaunch(
   try {
     const usage = await inspectPortUsage(verified.port, {
       knownRuntimePid: pid,
-      signal: AbortSignal.timeout(GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs(
+          "cli.restart-health-probe.gateway-restart-probe",
+          GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+        ),
+      ),
     });
     return allListenersOwnedByRuntimePid(usage.listeners, pid);
   } catch (error) {

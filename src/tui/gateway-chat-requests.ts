@@ -4,6 +4,7 @@ import {
   GatewayClientRequestTimeoutError,
 } from "../../packages/gateway-client/src/request-error.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sleep } from "../utils/sleep.js";
@@ -169,7 +170,12 @@ export class GatewayChatRequests {
   }
 
   private async requestHistory(opts: TuiHistoryRequest) {
-    const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+    const deadline =
+      performance.now() +
+      resolveTimeoutMs(
+        "tui.gateway-chat-requests.startup-chat-history-retry",
+        STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS,
+      );
     for (;;) {
       this.signal.throwIfAborted();
       try {

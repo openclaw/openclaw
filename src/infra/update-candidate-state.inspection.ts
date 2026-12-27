@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runUtf8CommandWithTimeout } from "../process/exec.js";
@@ -142,7 +143,7 @@ export async function runUpdateStateInspectionWorker(params: {
             ...(params.input.mode === "sqlite-generations" ? { TMPDIR: params.stagingRoot } : {}),
             ...(sourceTsconfigPath ? { TSX_TSCONFIG_PATH: sourceTsconfigPath } : {}),
           },
-          killGraceMs: 500,
+          killGraceMs: resolveTimeoutMs("infra.update-candidate-state-inspection.kill-grace", 500),
           killProcessTree: true,
           maxOutputBytes: {
             stdout: params.maxOutputBytes ?? UPDATE_STATE_STDOUT_BYTES,

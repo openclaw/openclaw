@@ -13,6 +13,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
@@ -106,7 +107,13 @@ export function prepareGatewaySessionLifecycleEvent(
     () =>
       phase === "start"
         ? load()
-        : runSessionReadWithCapacityWait(load, TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS),
+        : runSessionReadWithCapacityWait(
+            load,
+            resolveTimeoutMs(
+              "gateway.terminal-lifecycle-read-capacity-wait",
+              TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS,
+            ),
+          ),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);

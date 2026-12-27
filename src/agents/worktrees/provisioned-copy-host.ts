@@ -3,6 +3,7 @@ import {
   prepareSessionSourceEffect,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type {
   FsSafeCopyReply,
   FsSafeProvisionCopy,
@@ -97,7 +98,7 @@ async function runCopyInWorker(
   const pool = (runtime.pool ??= new WorkerTaskPool<FsSafeProvisionCopy, FsSafeCopyReply>({
     workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
     maxWorkers: 2,
-    idleTimeoutMs: 30_000,
+    idleTimeoutMs: resolveTimeoutMs("agents.provisioned-copy-host.idle", 30_000),
   }));
   const authority = createWorkerMutationAuthority(assertCurrent, options.signal);
   const finishWait = startWorktreePreparationPhase("provisionCopyWait");

@@ -16,6 +16,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntrySummariesInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey, toAgentStoreSessionKey } from "../../routing/session-key.js";
 import {
@@ -174,7 +175,14 @@ export async function drainAgentDeletionRuns(
     const sessionless = sessionlessRuns.map(async (run) => {
       assertCurrent();
       run.abort();
-      if (!(await run.waitForEnd(SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
+      if (
+        !(await run.waitForEnd(
+          resolveTimeoutMs(
+            "sessions.session-controller-contracts.session-controller-drain",
+            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+          ),
+        ))
+      ) {
         throw new Error(
           `Embedded run in session ${run.sessionId} did not end. Wait for the run to end, then retry agents.delete; agent storage has been preserved.`,
         );
@@ -225,7 +233,10 @@ export async function drainAgentDeletionRuns(
           }),
         ),
       ),
-      SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      resolveTimeoutMs(
+        "sessions.session-controller-contracts.session-controller-drain",
+        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      ),
     );
     if (failures.length === 1) {
       throw failures[0];

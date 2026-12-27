@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   MAX_WORKSPACE_HASH_MEMO_BYTES,
   parseRemoteWorkspaceManifestEnvelope,
@@ -203,7 +204,10 @@ export async function runWorkspaceCommand(params: {
       cwd: params.workspaceDir,
       baseEnv,
       ...(params.input === undefined ? {} : { input: params.input }),
-      timeoutMs: TRANSFER_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "node-host.node-worker-workspace-commands.transfer",
+        TRANSFER_TIMEOUT_MS,
+      ),
       signal: params.signal,
       maxOutputBytes,
       maxCombinedOutputBytes: maxOutputBytes + 128 * 1024,
@@ -254,7 +258,12 @@ export async function captureManifest(params: {
       isolation: params.isolation,
       signal: AbortSignal.any([
         ...(params.signal ? [params.signal] : []),
-        AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+        AbortSignal.timeout(
+          resolveTimeoutMs(
+            "node-host.node-worker-workspace-commands.transfer",
+            TRANSFER_TIMEOUT_MS,
+          ),
+        ),
       ]),
     })
   ).trim();
@@ -341,6 +350,19 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     input.input !== undefined
   ) {
     const bindingInput = input.input;
+    const binding: unknown = JSON.parse(bindingInput);
+    const gitTimeoutMs =
+      binding && typeof binding === "object" && "gitTimeoutMs" in binding
+        ? binding.gitTimeoutMs
+        : 30_000;
+    if (
+      typeof gitTimeoutMs !== "number" ||
+      !Number.isSafeInteger(gitTimeoutMs) ||
+      gitTimeoutMs < 1 ||
+      gitTimeoutMs > 2_147_000_000
+    ) {
+      throw new Error("Invalid repository binding timeout");
+    }
     return await params.processes.executeNative(params, async (nativeSignal) => {
       const bindingSignal = AbortSignal.any([nativeSignal, AbortSignal.timeout(timeoutMs)]);
       const bindingEnv = { ...commandEnv };
@@ -372,7 +394,7 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
                   {
                     baseEnv: bindingEnv,
                     signal: bindingSignal,
-                    timeoutMs: Math.min(30_000, timeoutMs),
+                    timeoutMs: Math.min(gitTimeoutMs, timeoutMs),
                     maxOutputBytes: 262_144,
                     beforeRun: params.assertCurrent,
                   },
