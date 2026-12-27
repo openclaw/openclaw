@@ -480,6 +480,8 @@ export function sourceMatches(pr, run) {
   );
 }
 
+const GITHUB_ACTIONS_BOT = 41898282;
+
 function singleSkip(run) {
   return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
 }
@@ -512,13 +514,35 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   ) {
     return unknown;
   }
-  const matching = candidates
+  const sameRepository = pr.base?.repo?.id && pr.base.repo.id === pr.head.repo?.id;
+  const ordered = candidates
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
-  const sameRepository = pr.base?.repo?.id && pr.base.repo.id === pr.head.repo?.id;
-  if (sameRepository && !matching.some(required)) {
-    return {};
+  const approvalCapable = (run) => required(run) || run.actor?.id === GITHUB_ACTIONS_BOT;
+  if (sameRepository && !uniqueSource && ordered.some((run) => !run.pull_requests?.length)) {
+    if (!ordered.some(approvalCapable)) {
+      return {};
+    }
+    const confirmed = ciHandoff({
+      pr,
+      workflowRuns: ordered.filter((run) => run.pull_requests?.length),
+      uniqueSource: true,
+      unexecuted,
+    });
+    if (
+      !confirmed.task &&
+      ordered.some((run) => !run.pull_requests?.length && approvalCapable(run))
+    ) {
+      return { ...unknown, needsSourceCheck: true };
+    }
+    return { ...confirmed, needsSourceCheck: true };
   }
+  const matching = sameRepository
+    ? ordered.filter(
+        (run, index) =>
+          approvalCapable(run) || (index + 1 < ordered.length && required(ordered[index + 1])),
+      )
+    : ordered;
   const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
   if (index < 0) {
     return {};
@@ -580,17 +604,6 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
       needsSourceCheck: Boolean(ambiguous || needsSourceCheck),
     };
   }
-  if (sameRepository) {
-    if (
-      needsSourceCheck &&
-      matching.some((prior) => required(prior) && !prior.pull_requests?.length)
-    ) {
-      return { ...unknown, needsSourceCheck };
-    }
-    const intervals = approvalIntervals.filter((interval) => interval.since);
-    const released = approvalSince ? time(run.created_at) : intervals.at(-1)?.through;
-    return { released, approvalSince, approvalIntervals: intervals, needsSourceCheck };
-  }
   return pr.base?.repo?.id
     ? { forkRun: run, approvalSince, approvalIntervals, needsSourceCheck }
     : {};
@@ -629,9 +642,6 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     }
     const result = execution?.released ? execution : ci;
     const checkOverlap = checkApproval || Boolean(ci.task);
-    if (pr.base?.repo?.id && pr.base.repo.id === pr.head?.repo?.id) {
-      return result;
-    }
     const checkRelease = result.released && pr.base?.repo?.id;
     if (!ci.approvalIntervals?.length || (!checkOverlap && !checkRelease)) {
       return result;

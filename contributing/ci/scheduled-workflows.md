@@ -1029,6 +1029,10 @@ CI approval protection works independently once Barnacle is active.
   release. A newer run that cannot be attributed to this PR does not clear
   its verified approval wait.
   Failed, queued, waiting and skipped runs do not establish an approval block.
+  Ordinary same-repository failures follow normal inactivity. GitHub Actions
+  can also require approval for [workflow-created or updated PRs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+  For those runs and replacements of a recorded approval wait, Barnacle checks
+  execution rather than treating queue creation as the return date.
   A deliberately skipped run needs no execution proof. A verified cancellation
   before execution also leaves ordinary inactivity unchanged. If either ends a
   recorded approval wait, the first replacement starts the new window. Later

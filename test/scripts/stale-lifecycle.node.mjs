@@ -2150,6 +2150,13 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
     h.state.workflowRuns.push({
       ...skip,
+      id: 895,
+      pull_requests: [],
+      created_at: "2026-09-01T00:00:00Z",
+    });
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    h.state.workflowRuns.push({
+      ...skip,
       id: 902,
       conclusion: "failure",
       created_at: new Date(NOW).toISOString(),
@@ -2162,6 +2169,43 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await at(due + 7 * DAY - 1)).reason, "warning-grace");
     assert.equal((await at(due + 7 * DAY)).action, "close");
     assert.deepEqual(h.reads, []);
+  });
+
+  it("waits for same-repository approval execution rather than queue creation", async () => {
+    const h = forkRun(RECENT);
+    h.state.pr.base.repo.id = h.state.pr.head.repo.id;
+    Object.assign(h.run, {
+      actor: { id: 41898282, type: "Bot", login: "github-actions[bot]" },
+      pull_requests: [{ number: 10 }],
+      run_attempt: 1,
+      conclusion: "action_required",
+    });
+    const scan = async (at = NOW) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan()).task, "authorize CI");
+    h.run.conclusion = "failure";
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    assert.equal((await scan(due)).action, "warn");
+    h.run.actor = human;
+    assert.equal((await scan()).action, "close");
+    h.state.workflowRuns.unshift({
+      ...h.run,
+      id: 899,
+      created_at: OLD,
+      conclusion: "action_required",
+    });
+    Object.assign(h.run, { status: "queued", conclusion: null });
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async () => ({ data: { jobs: [], total_count: 0 } });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    Object.assign(h.run, { status: "completed", conclusion: "failure" });
+    actions.listJobsForWorkflowRunAttempt = list;
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await scan(due + 7 * DAY)).action, "close");
   });
 
   it("does not attribute unassociated runs to a shared fork head across base branches", async () => {
