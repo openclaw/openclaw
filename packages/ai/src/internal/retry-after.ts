@@ -1,7 +1,7 @@
 import {
   MAX_GOOGLE_ERROR_DETAILS,
   ownDataValue,
-  readClippedGoogleRetryDetails,
+  readHttpRetryBody,
   visitRetryDetails,
 } from "../utils/provider-failure.js";
 
@@ -396,8 +396,12 @@ export function resolveProviderErrorRetryTiming(
 ): { retryAfterSeconds?: number; resetSeconds?: number } | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
+    // HTTP transports validate the response before the error body becomes
+    // a short, redacted preview. Keep that minimum separate from local backoff.
+    const retryAfterMs = error instanceof Error ? ownDataValue(error, "retryAfterMs") : undefined;
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
+      typeof retryAfterMs === "number" && retryAfterMs >= 0 ? retryAfterMs / 1000 : undefined,
       parseGoogleRetryDelaySeconds(error),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
@@ -436,27 +440,22 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
 }): number | undefined {
   const nowMs = params.nowMs ?? Date.now();
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
-  let body: unknown;
-  try {
-    body = params.bodyText ? JSON.parse(params.bodyText) : undefined;
-  } catch {
-    // A transport may stop reading inside a later quota detail. Never
-    // repair a malformed full response or an unfinished delay.
-    if (params.bodyTruncated && params.bodyText && params.status && params.status >= 400) {
-      const details = readClippedGoogleRetryDetails(params.bodyText, params.status);
-      if (details?.length) {
-        body = { details };
-      }
-    }
+  const body = readHttpRetryBody(params.bodyText ?? "", params.status, params.bodyTruncated);
+  let floor = headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds;
+  if (typeof body === "string") {
+    return maxDefined(floor, parseRetryTextFloorSeconds(body, nowMs));
   }
-  const message =
-    ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
-  return maxDefined(
-    headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    // Framed errors carry the HTTP status separately from the event data.
-    parseGoogleRetryDelaySeconds(body ?? { status: params.status, body: params.bodyText }),
-    parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
-  );
+  const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
+  for (const response of responses) {
+    const message =
+      ownDataValue(ownDataValue(response, "error"), "message") ?? ownDataValue(response, "message");
+    floor = maxDefined(
+      floor,
+      parseGoogleRetryDelaySeconds(response),
+      parseRetryTextFloorSeconds(message, nowMs),
+    );
+  }
+  return floor;
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {

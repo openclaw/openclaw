@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
+import { resolveHttpResponseRetryFloorSeconds } from "../internal/retry-after.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import { resolveProviderContext, PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -35,7 +36,6 @@ import type {
   ToolCall,
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
-import { readClippedGoogleRetryDetails } from "../utils/provider-failure.js";
 import {
   buildGoogleInteractionsParams,
   normalizeGoogleInteractionsToolChoice,
@@ -455,8 +455,13 @@ export const streamGoogleInteractions: StreamFunction<
       if (!response.ok) {
         const snippet = await readProviderErrorSnippet(response, "Google Interactions API");
         const errorText = snippet?.text ?? "";
-        const details = snippet?.truncated
-          ? readClippedGoogleRetryDetails(errorText, response.status)
+        const retrySeconds = snippet?.truncated
+          ? resolveHttpResponseRetryFloorSeconds({
+              status: response.status,
+              headers: response.headers,
+              bodyText: errorText,
+              bodyTruncated: true,
+            })
           : undefined;
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
@@ -469,7 +474,7 @@ export const streamGoogleInteractions: StreamFunction<
           {
             status: response.status,
             headers: response.headers,
-            ...(details?.length ? { details } : {}),
+            ...(retrySeconds !== undefined ? { retryAfterMs: Math.ceil(retrySeconds * 1000) } : {}),
             ...(planErrorCode
               ? {
                   code: planErrorCode,

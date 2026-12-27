@@ -230,41 +230,90 @@ function diagnosticBody(text: string, httpStatus: number | undefined) {
 
 export const MAX_GOOGLE_ERROR_DETAILS = 16;
 
-// A bounded HTTP read may end inside a later quota detail. Verify the
-// envelope with an empty array, then keep only complete entries. Never
-// complete a partial delay or look inside a request echo or an attempt.
-export function readClippedGoogleRetryDetails(text: string, status: number) {
-  const body = diagnosticBody(text, status).replace(/^\[\s*/, "");
-  const list = /"details"\s*:\s*\[/.exec(body);
-  if (!list) {
-    return undefined;
-  }
-  const offset = list.index + list[0].length;
-  const prefix = body.slice(0, offset);
-  const error =
-    asOptionalRecord(safeParseJsonRecord(prefix + "]}}")?.error) ??
-    safeParseJsonRecord(prefix + "]}");
-  if (!Array.isArray(error?.details)) {
-    return undefined;
-  }
-  const details: { "@type": string; retryDelay: string }[] = [];
-  let rest = body.slice(offset).trimStart();
-  for (let i = 0; i < MAX_GOOGLE_ERROR_DETAILS && rest.startsWith("{"); i++) {
+// Each response has its own bounded list of details. Only the last
+// response may be incomplete, and only complete details carry a wait.
+function readClippedRecords(text: string, responses: boolean) {
+  const records: ErrorPayload[] = [];
+  let rest = text.slice(1).trimStart();
+  while (records.length < MAX_GOOGLE_ERROR_DETAILS && rest.startsWith("{")) {
     const fragment = extractBalancedJsonPrefix(rest);
-    const detail = fragment && safeParseJsonRecord(fragment.json);
-    if (!fragment || !detail) {
+    if (!fragment) {
+      if (responses) {
+        records.push(readClippedStatus(rest, true));
+      }
       break;
     }
-    if (typeof detail["@type"] === "string" && typeof detail.retryDelay === "string") {
-      details.push({ "@type": detail["@type"], retryDelay: detail.retryDelay });
+    const record = safeParseJsonRecord(fragment.json);
+    if (!record) {
+      break;
     }
+    records.push(record);
     rest = rest.slice(fragment.endIndex + 1).trimStart();
     if (!rest.startsWith(",")) {
       break;
     }
     rest = rest.slice(1).trimStart();
   }
-  return details;
+  return records;
+}
+
+// Skip complete siblings as JSON values. Never descend into a request,
+// trace or attempt, or close a partial string on the provider's behalf.
+function readClippedStatus(text: string, envelope: boolean): ErrorPayload {
+  const result: ErrorPayload = {};
+  let rest = text.slice(1).trimStart();
+  for (;;) {
+    const key = /^("(?:[^"\\]|\\.)*")\s*:\s*/.exec(rest);
+    if (!key) {
+      break;
+    }
+    const name = safeParseJson(key[1] ?? "");
+    if (typeof name !== "string") {
+      break;
+    }
+    rest = rest.slice(key[0].length);
+    const raw = /^[{[]/.test(rest)
+      ? extractBalancedJsonPrefix(rest)?.json
+      : /^(?:"(?:[^"\\]|\\.)*"|[^"{}[\],\s]+)/.exec(rest)?.[0];
+    if (!raw) {
+      if (name === "details" && rest.startsWith("[")) {
+        result.details = readClippedRecords(rest, false);
+      } else if (envelope && name === "error" && rest.startsWith("{")) {
+        result.error = readClippedStatus(rest, false);
+      }
+      break;
+    }
+    const value = safeParseJson(raw);
+    if (value === undefined) {
+      break;
+    }
+    if (name === "message" || name === "details" || (envelope && name === "error")) {
+      result[name] = value;
+    }
+    rest = rest.slice(raw.length).trimStart();
+    if (!rest.startsWith(",")) {
+      break;
+    }
+    rest = rest.slice(1).trimStart();
+  }
+  return result;
+}
+
+export function readHttpRetryBody(text: string, status?: number, truncated?: boolean): unknown {
+  const input = text.trim();
+  const prefix = extractErrorHttpStatus(input, "rejection");
+  if (prefix && !isErrorStatus(prefix.code)) {
+    return undefined;
+  }
+  const body = diagnosticBody(prefix?.rest ?? input, prefix?.code ?? status);
+  if (!/^[{[]/.test(body)) {
+    return ERROR_EVENT_PREFIX.test(body) || /[{[]/.test(body) ? undefined : body;
+  }
+  const parsed = safeParseJson(body);
+  if (parsed !== undefined || !truncated || !isErrorStatus(status)) {
+    return parsed;
+  }
+  return body.startsWith("[") ? readClippedRecords(body, true) : readClippedStatus(body, true);
 }
 
 // SDKs can serialize an array of errors. Only retry diagnostics use the
@@ -276,14 +325,13 @@ function readRetryDiagnostic(text: string, sdkError?: unknown) {
   // itself can inherit that status, never a quoted field inside the event.
   if (code === undefined && sdkError && ERROR_EVENT_PREFIX.test(text)) {
     const response = ownDataValue(sdkError, "response");
-    const transport =
-      ownDataValue(sdkError, "status") ??
-      ownDataValue(sdkError, "statusCode") ??
-      ownDataValue(response, "status") ??
-      ownDataValue(response, "statusCode");
-    if (isErrorStatus(transport)) {
-      code = transport;
-    }
+    const transport = [
+      ownDataValue(sdkError, "status"),
+      ownDataValue(sdkError, "statusCode"),
+      ownDataValue(response, "status"),
+      ownDataValue(response, "statusCode"),
+    ];
+    code = transport.find(isErrorStatus);
   }
   const body = diagnosticBody(status?.rest ?? text, code);
   if (body.endsWith("]")) {

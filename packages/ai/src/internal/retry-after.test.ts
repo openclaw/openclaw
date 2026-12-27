@@ -190,6 +190,7 @@ describe("provider error retry authority", () => {
         providerSeconds({ ...failure, message: "event: update" + newline + "data: " + data }),
       ).toBe(2);
       expect(googleDelay({ response: { statusCode: 429, body: event } })).toBe(75);
+      expect(googleDelay({ status: 200, response: { statusCode: 429, body: event } })).toBe(75);
       expect(googleDelay({ status: 200, message: event })).toBeUndefined();
       expect(googleDelay({ status: 429, message: "Invalid value: " + event })).toBeUndefined();
       expect(googleDelay({ status: 429, message: "200: " + event })).toBeUndefined();
@@ -308,6 +309,21 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
     expect(read(clipped.slice(0, clipped.indexOf("75s") + 3))).toBe(1);
     expect(read(clipped.replace("google.rpc.RetryInfo", "google.rpc.QuotaFailure"))).toBe(1);
     expect(read('{"request":' + clipped)).toBe(1);
+    expect(read("[{}, " + clipped)).toBe(75);
+    expect(read("event: error\ndata: [{}, " + clipped)).toBe(75);
+    expect(read("[{}, " + clipped, false)).toBe(1);
+    expect(read("[" + retryInfo("85s") + ", " + clipped)).toBe(85);
+    expect(read("[" + retryInfo("3s") + ", " + clipped)).toBe(75);
+    expect(read("[" + retryInfo("3s") + ", " + retryInfo("75s") + "]", false)).toBe(75);
+    expect(read('[{}, {"error":{"message":"Retry in 75 seconds.","quota":"')).toBe(75);
+    expect(read('[{}, {"error":{"message":"Retry in 75 seconds.')).toBe(1);
+    expect(read(clipped.replace("quota", "Retry in 90 seconds."))).toBe(75);
+    expect(read('{"request":{"message":"Retry in 90 seconds."}}', false)).toBe(1);
+    expect(read('[{}, {"request":{"message":"Retry in 90 seconds.","quota":"')).toBe(1);
+    expect(read("200: " + clipped)).toBe(1);
+    expect(read("event: update\ndata: " + clipped)).toBe(1);
+    expect(read("[" + "{},".repeat(16) + clipped)).toBe(1);
+    expect(read("[" + "{},".repeat(15) + clipped)).toBe(75);
   });
 
   it("uses the HTTP response status for a single framed retry instruction", () => {

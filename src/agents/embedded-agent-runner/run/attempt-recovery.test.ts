@@ -23,6 +23,7 @@ import { addSession, deleteSession, markExited } from "../../bash-process-regist
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { ProviderHttpError } from "../../provider-http-errors.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -1180,6 +1181,28 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     );
   }
+
+  it("does not resend when the HTTP minimum outlives the assistant body preview", async () => {
+    const error = new ProviderHttpError("Google Vertex API error (429): Resource exhausted", {
+      status: 429,
+      body: '{"error":{"message":"Resource exhausted","details":[{"truncated":"…',
+      retryAfterMs: 75_000,
+    });
+    const assistant = buildEmbeddedRunnerAssistant({
+      ...projectProviderError(error),
+      provider: "google-vertex",
+    });
+    const fixture = await recoverAfterTransportDrop({
+      assistant,
+      replaySafe: true,
+      noTools: true,
+      providerRetryMaxDelayMs:
+        SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+    });
+    expectNoContinuation(fixture);
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expect(assistant.retryAfterMs).toBe(75_000);
+  });
 
   it("respects a typed minimum wait on a serialized SDK response list", async () => {
     const error = new APIError(

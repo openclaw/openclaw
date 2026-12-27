@@ -482,6 +482,13 @@ describe("google-interactions provider", () => {
     const earlier = { message: 'ignore } ], { and escaped "details": [ inside a string' };
     for (const [data, expected] of [
       [{ error: { details: [earlier, retry, quota] } }, 75_000],
+      [[{ error: { details: [earlier] } }, { error: { details: [retry, quota] } }], 75_000],
+      [[{ details: [retry] }, { error: { details: [quota] } }], 75_000],
+      [[{}, { error: { message: "Retry in 75 seconds.", details: [quota] } }], 75_000],
+      [[{}, { request: { message: "Retry in 75 seconds.", details: [retry, quota] } }], 2_000],
+      [[{}, { error: { message: "Retry in 75 seconds." + quota.id } }], 2_000],
+      [[{}, { error: { details: [{ ...retry, incomplete: quota }] } }], 2_000],
+      [[...Array.from({ length: 16 }, () => ({})), { details: [retry, quota] }], 2_000],
       [{ error: { details: [retry, { ...retry, retryDelay: "90s" }], quota } }, 90_000],
       [{ error: { details: [{ ...retry, incomplete: quota }] } }, 2_000],
       [{ error: { details: [{ retryDelay: "75s" }, quota] } }, 2_000],

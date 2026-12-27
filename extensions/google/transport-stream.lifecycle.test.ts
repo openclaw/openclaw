@@ -249,20 +249,29 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     expect(guardedFetch).toHaveBeenCalledTimes(1);
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toContain("429");
+    expect(result.retryAfterMs).toBe(3_600_000);
   });
 
-  it.each(["json", "event", "clipped JSON", "clipped event"])(
-    "defers 429 responses with a long RetryInfo delay in %s",
-    async (format) => {
+  it.each([
+    ["json", 429, 0],
+    ["event", 503, 0],
+    ["clipped JSON", 429, 0],
+    ["clipped event", 429, 0],
+    ["clipped list", 503, 0],
+    ["clipped list", 429, 2],
+  ] as const)(
+    "hands the %s minimum to the host on HTTP %i after %i retries",
+    async (format, status, retries) => {
+      vi.useFakeTimers();
       await makeAuthorizedUserAdcEnv();
       const tokenFetch = vi.fn(async () =>
         Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
       );
       const error = JSON.stringify({
         error: {
-          code: 429,
+          code: status,
           message: "Resource exhausted",
-          status: "RESOURCE_EXHAUSTED",
+          status: status === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE",
           details: [
             {
               "@type": "type.googleapis.com/google.rpc.RetryInfo",
@@ -279,16 +288,21 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           ],
         },
       });
+      for (let i = 0; i < retries; i++) {
+        guardedFetch.mockResolvedValueOnce(
+          new Response("busy", { status, headers: { "retry-after": "0" } }),
+        );
+      }
+      const event = format.endsWith("event");
+      const data = format === "clipped list" ? `[{},${error}]` : error;
       guardedFetch.mockResolvedValueOnce(
-        format === "json" || format === "clipped JSON"
-          ? new Response(error, {
-              status: 429,
-              headers: { "content-type": "application/json", "retry-after": "1" },
-            })
-          : new Response("event: error\ndata: " + error + "\n\n", {
-              status: 429,
-              headers: { "content-type": "text/event-stream", "retry-after": "1" },
-            }),
+        new Response(event ? "event: error\ndata: " + data + "\n\n" : data, {
+          status,
+          headers: {
+            "content-type": event ? "text/event-stream" : "application/json",
+            "retry-after": "1",
+          },
+        }),
       );
 
       const streamFn = createGoogleVertexTransportStreamFn();
@@ -301,11 +315,14 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
           fetch: tokenFetch,
         } as never,
       );
-      const result = await stream.result();
+      const pending = stream.result();
+      await vi.advanceTimersByTimeAsync(2_200);
+      const result = await pending;
 
-      expect(guardedFetch).toHaveBeenCalledTimes(1);
+      expect(guardedFetch).toHaveBeenCalledTimes(retries + 1);
       expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain("429");
+      expect(result.errorMessage).toContain(String(status));
+      expect(result.retryAfterMs).toBe(format === "json" ? 32_000 : 75_000);
     },
   );
 
