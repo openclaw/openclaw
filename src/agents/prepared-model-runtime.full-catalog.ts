@@ -94,6 +94,7 @@ export async function prepareFullCatalogFacts(
       includePluginCatalogs: true,
       modelsJsonContents: catalogSource.modelsJsonContents,
       pluginCatalogs: catalogSource.pluginCatalogs,
+      plannedCatalogs: catalogSource.plannedCatalogs,
       staticProviderConfigs: Object.fromEntries(
         Object.entries(resolvePreparedProviderStaticConfigs(preparedStaticProviderCatalog)).filter(
           ([provider]) => !observedProviders.has(normalizeProviderId(provider)),

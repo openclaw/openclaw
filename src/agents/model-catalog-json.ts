@@ -1,7 +1,37 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  copyConfiguredModelDefaults,
+  copyModelOutputLimit,
+} from "../config/model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+
+export type PlannedModelCatalogSources = {
+  models: unknown;
+  pluginCatalogs: readonly { pluginId: string; catalog: unknown }[];
+};
+
+export function cloneModelCatalogSource(source: unknown): unknown {
+  const cloned = structuredClone(source);
+  copyConfiguredModelDefaults({ models: source }, { models: cloned });
+  if (isRecord(source) && isRecord(cloned) && isRecord(source.pluginModelDefaults)) {
+    const copies = isRecord(cloned.pluginModelDefaults) ? cloned.pluginModelDefaults : {};
+    for (const [provider, models] of Object.entries(source.pluginModelDefaults)) {
+      const targets = copies[provider];
+      if (!isRecord(models) || !isRecord(targets)) {
+        continue;
+      }
+      for (const [id, model] of Object.entries(models)) {
+        const target = targets[id];
+        if (isRecord(model) && isRecord(target)) {
+          copyModelOutputLimit(model, target);
+        }
+      }
+    }
+  }
+  return cloned;
+}
 
 type InheritedRoute = { api: boolean; baseUrl: boolean };
 type PluginModelSource = ModelDefinitionConfig & { inheritedRoute?: InheritedRoute };
@@ -53,6 +83,7 @@ export function restorePluginModelSources(
         return [source];
       }
       const { inheritedRoute: _flags, ...model } = source;
+      copyModelOutputLimit(source, model);
       if (
         flags.baseUrl &&
         !modelTransportRoutesPhysicallyMatch(model, {

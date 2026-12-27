@@ -14,6 +14,7 @@ import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import type { PlannedModelCatalogSources } from "../model-catalog-json.js";
 import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
@@ -120,6 +121,7 @@ function mergeCompat(
 }
 
 export type PreparedModelRegistrySources = {
+  plannedCatalogs?: PlannedModelCatalogSources;
   contents: string | null;
   catalogs?: readonly PersistedPluginModelCatalog[];
   rootError?: string;

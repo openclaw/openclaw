@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { copyModelOutputLimit } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -22,6 +23,7 @@ import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   type ConfiguredModelSources,
   type InheritedRoutes,
+  type PlannedModelCatalogSources,
   restorePluginModelSources,
 } from "./model-catalog-json.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
@@ -32,6 +34,7 @@ import {
   mergeProviderModels,
   mergeProviders,
   mergeWithExistingProviderSecrets,
+  preserveSavedOutputLimits,
   modelForChangedRoute,
   normalizeProviderMapKeys,
   type ExistingProviderConfig,
@@ -429,13 +432,15 @@ function reconcilePluginModels(
   );
 }
 
-export async function planOpenClawModelsJson(params: {
+export async function planOpenClawModelCatalogs(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
   existingRaw: string;
   existingParsed: unknown;
   pluginCatalogs?: readonly PersistedPluginModelCatalog[];
-}): Promise<ModelsJsonPlan> {
+}): Promise<
+  (PlannedModelCatalogSources & { action?: "write"; skippedProviders?: string[] }) | undefined
+> {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredCatalogs: DiscoveredCatalogs = new Map();
@@ -448,13 +453,9 @@ export async function planOpenClawModelsJson(params: {
 
   if (Object.keys(providers).length === 0) {
     if (cfg.models?.mode === "replace") {
-      return {
-        action: "write",
-        contents: `${JSON.stringify({ providers: {} }, null, 2)}\n`,
-        pluginCatalogWrites: {},
-      };
+      return { action: "write", models: { providers: {} }, pluginCatalogs: [] };
     }
-    return { action: "skip" };
+    return undefined;
   }
 
   const mode = cfg.models?.mode ?? "merge";
@@ -558,7 +559,12 @@ export async function planOpenClawModelsJson(params: {
   const explicitProviderIds = new Set(
     Object.keys(cfg.models?.providers ?? {}).map((providerId) => normalizeProviderId(providerId)),
   );
-  const providersByOwner = finalizeProviders(mergedProviders);
+  const providersByOwner = preserveSavedOutputLimits(
+    finalizeProviders(mergedProviders),
+    generatedCatalogProviders,
+    "discovered",
+    context.pluginMetadataSnapshot?.owners,
+  );
   const skippedProviders = new Set<string>();
   const skippedRootProviderIds: string[] = [];
   const partitionMetadataSnapshot = context.pluginMetadataSnapshot;
@@ -594,48 +600,40 @@ export async function planOpenClawModelsJson(params: {
     const pluginCatalog = (pluginProviders[pluginId] ??= {});
     pluginCatalog[providerId] = provider;
   }
-  const pluginCatalogWrites = Object.fromEntries(
-    Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
-      const configuredOnlyModelIds: Record<string, string[]> = {};
-      const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
-      for (const id of Object.keys(catalogProviders)) {
-        const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
-        for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
-          if (source === null) {
-            (configuredOnlyModelIds[id] ??= []).push(modelId);
-          } else {
-            const { headers: _headers, ...metadata } = source;
-            defaults.set(
-              modelId,
-              normalizeModelCostForCatalog({
-                ...metadata,
-                name: metadata.name || undefined,
-                contextWindow: asPositiveFiniteNumber(metadata.contextWindow),
-                maxTokens: asPositiveFiniteNumber(metadata.maxTokens),
-              }),
-            );
-          }
-        }
-        if (defaults.size) {
-          pluginModelDefaults[id] = Object.fromEntries(defaults);
+  const pluginCatalogs = Object.entries(pluginProviders).map(([pluginId, catalogProviders]) => {
+    const configuredOnlyModelIds: Record<string, string[]> = {};
+    const pluginModelDefaults: Record<string, Record<string, unknown>> = {};
+    for (const id of Object.keys(catalogProviders)) {
+      const defaults = new Map<string, Partial<ProviderConfig["models"][number]>>();
+      for (const [modelId, source] of configuredModelSources.get(id) ?? []) {
+        if (source === null) {
+          (configuredOnlyModelIds[id] ??= []).push(modelId);
+        } else {
+          const { headers: _headers, ...metadata } = source;
+          const normalized = normalizeModelCostForCatalog({
+            ...metadata,
+            name: metadata.name || undefined,
+            contextWindow: asPositiveFiniteNumber(metadata.contextWindow),
+            maxTokens: asPositiveFiniteNumber(metadata.maxTokens),
+          });
+          copyModelOutputLimit(source, normalized);
+          defaults.set(modelId, normalized);
         }
       }
-      const catalog = {
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: catalogProviders,
-        ...(Object.keys(configuredOnlyModelIds).length ? { configuredOnlyModelIds } : {}),
-        ...(Object.keys(pluginModelDefaults).length ? { pluginModelDefaults } : {}),
-      };
-      return [
-        encodePluginModelCatalogRelativePath(pluginId),
-        `${JSON.stringify(catalog, null, 2)}\n`,
-      ];
-    }),
-  );
-  const rootProviders = mergeSavedProviders(
-    splitRootProviders,
-    readExistingProviders(params.existingParsed),
-  );
+      if (defaults.size) {
+        pluginModelDefaults[id] = Object.fromEntries(defaults);
+      }
+    }
+    const catalog = {
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: catalogProviders,
+      ...(Object.keys(configuredOnlyModelIds).length ? { configuredOnlyModelIds } : {}),
+      ...(Object.keys(pluginModelDefaults).length ? { pluginModelDefaults } : {}),
+    };
+    return { pluginId, catalog };
+  });
+  const existingRootProviders = readExistingProviders(params.existingParsed);
+  const rootProviders = mergeSavedProviders(splitRootProviders, existingRootProviders);
   if (mode === "merge") {
     for (const [id, declared] of Object.entries(splitRootProviders)) {
       const provider = rootProviders[id];
@@ -647,26 +645,49 @@ export async function planOpenClawModelsJson(params: {
   for (const providerId of skippedRootProviderIds) {
     delete rootProviders[providerId];
   }
-  const nextContents = `${JSON.stringify(
-    {
-      providers: finalizeProviders(rootProviders),
+  return {
+    models: {
+      providers: preserveSavedOutputLimits(
+        finalizeProviders(rootProviders),
+        existingRootProviders,
+        "configured",
+        context.pluginMetadataSnapshot?.owners,
+      ),
     },
-    null,
-    2,
-  )}\n`;
+    pluginCatalogs,
+    skippedProviders: [...skippedProviders],
+  };
+}
 
-  if (params.existingRaw === nextContents && Object.keys(pluginCatalogWrites).length === 0) {
+export async function planOpenClawModelsJson(
+  params: Parameters<typeof planOpenClawModelCatalogs>[0],
+): Promise<ModelsJsonPlan> {
+  const source = await planOpenClawModelCatalogs(params);
+  if (!source) {
+    return { action: "skip" };
+  }
+  const nextContents = `${JSON.stringify(source.models, null, 2)}\n`;
+  const pluginCatalogWrites = Object.fromEntries(
+    source.pluginCatalogs.map(({ pluginId, catalog }) => [
+      encodePluginModelCatalogRelativePath(pluginId),
+      `${JSON.stringify(catalog, null, 2)}\n`,
+    ]),
+  );
+  if (
+    source.action !== "write" &&
+    params.existingRaw === nextContents &&
+    Object.keys(pluginCatalogWrites).length === 0
+  ) {
     return {
       action: "noop",
       pluginCatalogWrites,
-      ...(skippedProviders.size > 0 ? { skippedProviders: [...skippedProviders] } : {}),
+      ...(source.skippedProviders?.length ? { skippedProviders: source.skippedProviders } : {}),
     };
   }
-
   return {
     action: "write",
     contents: nextContents,
     pluginCatalogWrites,
-    skippedProviders: [...skippedProviders],
+    ...(source.skippedProviders ? { skippedProviders: source.skippedProviders } : {}),
   };
 }

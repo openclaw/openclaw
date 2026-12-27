@@ -1,6 +1,7 @@
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
+import { modelOutputLimitSource, recordModelOutputLimit } from "../config/model-provider-rows.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -667,3 +668,60 @@ it.each([
   }
   expect(JSON.stringify(original)).toBe(bytes);
 });
+
+it.each([
+  ["equal saved catalog", "discovered", 128000, "https://origin.example.test/v1", [128000, 128000]],
+  [
+    "different saved catalog",
+    "discovered",
+    65536,
+    "https://origin.example.test/v1",
+    [32000, 48384],
+  ],
+  ["foreign saved catalog", "discovered", 128000, "https://other.example.test/v1", [32000, 48384]],
+  ["authored saved cap", "configured", 128000, "https://other.example.test/v1", [128000, 128000]],
+] as const)(
+  "preserves only the selected eligible %s",
+  async (_label, source, savedLimit, targetUrl, expected) => {
+    const api = "anthropic-messages";
+    const fresh = recordModelOutputLimit(
+      model({ maxTokens: 128000, contextWindow: 200000, reasoning: true }),
+      {},
+    );
+    const next = provider({ api, baseUrl: targetUrl, models: [fresh] });
+    const saved = provider({
+      api,
+      baseUrl: "https://origin.example.test/v1",
+      models: [model({ maxTokens: savedLimit })],
+    });
+    const bytes = JSON.stringify(next);
+    const retained = merge.preserveSavedOutputLimits({ custom: next }, { custom: saved }, source);
+    expect(JSON.stringify(retained.custom)).toBe(bytes);
+    expect(modelOutputLimitSource(fresh).maxTokens).toBeUndefined();
+    const result = retained.custom;
+    assert(result);
+    const [selected] = parseRegistryRuntimeModels(
+      { custom: captureProviderSource(result, "static") },
+      new Map(),
+    );
+    assert(selected);
+    assert(selected.api === api);
+    expect(selected.baseUrl).toBe(targetUrl);
+    expect(selected.maxTokens).toBe(128000);
+    const actual: number[] = [];
+    for (const reasoning of ["off", "max"] as const) {
+      const requestModel = { ...selected, api };
+      const { params } = await buildAnthropicRequest(
+        requestModel,
+        { messages: [] },
+        resolveAnthropicTransportOptions(requestModel, { reasoning }),
+        "transport",
+        false,
+        false,
+      );
+      assert(params.max_tokens !== undefined);
+      actual.push(params.max_tokens);
+    }
+    expect(actual).toEqual(expected);
+  },
+);

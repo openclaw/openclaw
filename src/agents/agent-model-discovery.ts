@@ -6,6 +6,7 @@ import {
   resolveAgentDiscoveryAuthFacts,
   type DiscoverAuthStorageOptions,
 } from "./agent-auth-discovery.js";
+import type { PlannedModelCatalogSources } from "./model-catalog-json.js";
 import { resolveModelPluginMetadataSnapshot } from "./model-discovery-context.js";
 import { createDiscoveredAgentModelNormalizer } from "./model-discovery-normalize.js";
 import type {
@@ -21,6 +22,7 @@ type DiscoverModelsOptions = {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
+  plannedCatalogs?: PlannedModelCatalogSources;
   pluginCatalogs?: readonly PersistedPluginModelCatalog[];
   excludeGeneratedProviderIds?: readonly string[];
   staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
@@ -48,6 +50,7 @@ function prepareModelRegistryOptions(options?: DiscoverModelsOptions) {
   });
   return {
     config: options?.config,
+    plannedCatalogs: options?.plannedCatalogs,
     ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
     ...(options?.includePluginCatalogs !== undefined
       ? { includePluginCatalogs: options.includePluginCatalogs }

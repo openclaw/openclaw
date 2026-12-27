@@ -18,7 +18,12 @@ import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
 import { hasUsableCustomProviderApiKey } from "../model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../model-auth-runtime-config.js";
-import { parseModelCatalogJson, restorePluginModelSources } from "../model-catalog-json.js";
+import {
+  cloneModelCatalogSource,
+  parseModelCatalogJson,
+  restorePluginModelSources,
+  type PlannedModelCatalogSources,
+} from "../model-catalog-json.js";
 import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import { resolveModelPluginMetadataSnapshot } from "../model-discovery-context.js";
 import {
@@ -29,6 +34,7 @@ import {
 } from "../models-config.merge.js";
 import { materializeConfiguredProviderCatalogModels } from "../models-config.providers.catalog.js";
 import { legacyPluginModelCatalogWarning } from "../plugin-model-catalog-legacy-source.js";
+import { repairPluginModelCatalogDocument } from "../plugin-model-catalog-repair.js";
 import {
   isGeneratedPluginModelCatalog,
   loadPersistedPluginModelCatalogsReadOnly,
@@ -107,6 +113,7 @@ type ModelRegistryOptions = {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
+  plannedCatalogs?: PlannedModelCatalogSources;
   pluginCatalogs?: readonly PersistedPluginModelCatalog[];
   excludeGeneratedProviderIds?: readonly string[];
   staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
@@ -194,8 +201,15 @@ export class ModelRegistry {
       ...(options.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
       allowWorkspaceScopedCurrent: true,
     });
-    this.loadModels(prepared);
+    this.loadModels(
+      options.plannedCatalogs
+        ? { contents: options.modelsJsonContents ?? null, plannedCatalogs: options.plannedCatalogs }
+        : prepared,
+    );
     this.baseCatalogSnapshot = this.captureCatalogSnapshot();
+    if (options.plannedCatalogs) {
+      this.sourceSnapshot = this.baseCatalogSnapshot;
+    }
   }
 
   private captureCatalogSnapshot(): ModelRegistryCatalogSnapshot {
@@ -249,6 +263,7 @@ export class ModelRegistry {
     const prepared =
       !modelsJsonPath ||
       options.sourceSnapshot ||
+      options.plannedCatalogs ||
       (options.modelsJsonContents !== undefined &&
         (options.pluginCatalogs !== undefined || options.includePluginCatalogs === false))
         ? undefined
@@ -348,11 +363,13 @@ export class ModelRegistry {
       }),
     );
     const contents = prepared ? prepared.contents : this.modelsJsonContents;
-    const catalogs = prepared?.catalogs ?? this.pluginCatalogs;
+    const catalogs =
+      prepared?.plannedCatalogs?.pluginCatalogs ?? prepared?.catalogs ?? this.pluginCatalogs;
     const customResult =
-      !replace && this.modelsJsonPath && contents !== null
+      !replace && this.modelsJsonPath && (contents !== null || prepared?.plannedCatalogs)
         ? this.loadCustomModels(this.modelsJsonPath, declarations, {
-            contents,
+            contents: contents ?? undefined,
+            parsed: prepared?.plannedCatalogs?.models,
             includePluginCatalogs: catalogs === undefined,
           })
         : emptyCustomModelsResult();
@@ -472,7 +489,10 @@ export class ModelRegistry {
   }
 
   private loadCapturedPluginCatalogs(
-    pluginCatalogs: readonly PersistedPluginModelCatalog[],
+    pluginCatalogs: readonly (
+      | PersistedPluginModelCatalog
+      | PlannedModelCatalogSources["pluginCatalogs"][number]
+    )[],
     declarations: Record<string, ModelProviderConfig>,
   ): CustomModelsResult {
     let providers: RegistryProviderSources = {};
@@ -483,7 +503,9 @@ export class ModelRegistry {
         declarations,
         {
           catalogPluginId: pluginCatalog.pluginId,
-          contents: pluginCatalog.contents,
+          ...("contents" in pluginCatalog
+            ? { contents: pluginCatalog.contents }
+            : { parsed: pluginCatalog.catalog }),
           includePluginCatalogs: false,
           requireGeneratedCatalog: true,
         },
@@ -506,19 +528,33 @@ export class ModelRegistry {
     options: {
       catalogPluginId?: string;
       contents?: string;
+      parsed?: unknown;
       includePluginCatalogs?: boolean;
       requireGeneratedCatalog?: boolean;
     } = {
       includePluginCatalogs: true,
     },
   ): CustomModelsResult {
-    if (options.contents === undefined && !existsSync(modelsJsonPath)) {
+    if (
+      options.parsed === undefined &&
+      options.contents === undefined &&
+      !existsSync(modelsJsonPath)
+    ) {
       return emptyCustomModelsResult();
     }
 
     try {
-      const content = options.contents ?? readFileSync(modelsJsonPath, "utf-8");
-      const parsed = parseModelCatalogJson(content, options.requireGeneratedCatalog);
+      const document =
+        options.parsed === undefined
+          ? parseModelCatalogJson(
+              options.contents ?? readFileSync(modelsJsonPath, "utf-8"),
+              options.requireGeneratedCatalog,
+            )
+          : cloneModelCatalogSource(options.parsed);
+      const parsed =
+        options.parsed !== undefined && options.requireGeneratedCatalog
+          ? repairPluginModelCatalogDocument(document).catalog
+          : document;
       if (options.requireGeneratedCatalog === true && !isGeneratedPluginModelCatalog(parsed)) {
         return emptyCustomModelsResult();
       }

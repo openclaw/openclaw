@@ -28,7 +28,11 @@ import {
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { MODELS_JSON_STATE, publishModelsJsonCostSource } from "./models-config-state.js";
-import { planOpenClawModelsJson, type PreparedModelsConfigContext } from "./models-config.plan.js";
+import {
+  planOpenClawModelCatalogs,
+  planOpenClawModelsJson,
+  type PreparedModelsConfigContext,
+} from "./models-config.plan.js";
 import {
   capturePluginModelCatalogAuth,
   withPluginModelCatalogAuthObservations,
@@ -374,5 +378,31 @@ export async function planOpenClawModelsJsonSourceWithInput(
       plan.pluginCatalogWrites === undefined
         ? existingPluginCatalogs
         : materializePlannedPluginCatalogs(plan.pluginCatalogWrites),
+  };
+}
+
+export async function planOpenClawModelCatalogSourceWithInput(
+  config: ModelsConfigInput,
+  agentDirOverride?: string,
+  options: PlanOpenClawModelsJsonSourceOptions = {},
+) {
+  const context = await prepareModelsConfigContext(config, agentDirOverride, options);
+  const existing = await readExistingModelsFile(path.join(context.agentDir, "models.json"));
+  const pluginCatalogs = await loadPersistedPluginModelCatalogs(
+    context.agentDir,
+    undefined,
+    context.env,
+  );
+  const plannedCatalogs = await planOpenClawModelCatalogs({
+    context,
+    ...(options.authStore ? { authStore: options.authStore } : {}),
+    existingRaw: existing.raw,
+    existingParsed: existing.parsed,
+    pluginCatalogs,
+  });
+  return {
+    modelsJsonContents: existing.raw || null,
+    pluginCatalogs,
+    ...(plannedCatalogs ? { plannedCatalogs } : {}),
   };
 }

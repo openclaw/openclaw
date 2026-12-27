@@ -214,6 +214,26 @@ function modelProviders(value: unknown) {
   return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
 }
 
+export function copyModelDefaults(source: unknown, target: unknown): void {
+  if (!isRecord(source) || !isRecord(target)) {
+    return;
+  }
+  copyModelOutputLimit(source, target);
+  copySelectedOmlxDefaults(source, target);
+  if (defaultedReasoningRows.has(source)) {
+    defaultedReasoningRows.add(target);
+  }
+  copyDefaultedInput(source, target);
+  for (const field of ["thinkingLevelMap", "compat"]) {
+    const original = source[field];
+    const copied = target[field];
+    const seed = isRecord(original) ? catalogSeeds.get(original) : undefined;
+    if (seed && isRecord(copied)) {
+      catalogSeeds.set(copied, seed);
+    }
+  }
+}
+
 export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
   const providers = modelProviders(source);
   const copies = modelProviders(clone);
@@ -228,23 +248,7 @@ export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
     }
     rows.forEach((row: unknown, i) => {
       const copy: unknown = clonedRows[i];
-      if (!isRecord(row) || !isRecord(copy)) {
-        return;
-      }
-      copyModelOutputLimit(row, copy);
-      copySelectedOmlxDefaults(row, copy);
-      if (defaultedReasoningRows.has(row)) {
-        defaultedReasoningRows.add(copy);
-      }
-      copyDefaultedInput(row, copy);
-      for (const field of ["thinkingLevelMap", "compat"]) {
-        const original = row[field];
-        const target = copy[field];
-        const seed = isRecord(original) ? catalogSeeds.get(original) : undefined;
-        if (seed && isRecord(target)) {
-          catalogSeeds.set(target, seed);
-        }
-      }
+      copyModelDefaults(row, copy);
     });
   }
 }

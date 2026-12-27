@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeModelCost } from "../config/model-cost.js";
 import {
   authoredModelThinking,
+  copyModelDefaults,
   copyModelOutputLimit,
   modelOutputLimitSource,
   recordModelOutputLimit,
@@ -620,4 +621,55 @@ export function mergeWithExistingProviderSecrets(params: {
     mergedProviders[key] = { ...newEntry, ...preserved };
   }
   return mergedProviders;
+}
+
+export function preserveSavedOutputLimits(
+  providers: Record<string, ProviderConfig>,
+  savedProviders: Record<string, ExistingProviderConfig>,
+  source: "configured" | "discovered",
+  owners?: PluginMetadataSnapshotOwnerMaps,
+): Record<string, ProviderConfig> {
+  return Object.fromEntries(
+    Object.entries(providers).map(([id, provider]): [string, ProviderConfig] => {
+      const saved = savedProviders[id];
+      if (!saved?.models?.length) {
+        return [id, provider];
+      }
+      const savedModels = new Map(saved.models.map((model) => [model.id, model]));
+      let changed = false;
+      const models = provider.models.map((model) => {
+        const previous = savedModels.get(model.id);
+        if (!previous) {
+          return model;
+        }
+        const route = {
+          api: model.api ?? provider.api,
+          baseUrl: model.baseUrl ?? provider.baseUrl,
+        };
+        const savedRoute = {
+          api: previous.api ?? saved.api,
+          baseUrl: previous.baseUrl ?? saved.baseUrl,
+        };
+        const fact = modelOutputLimitSource(previous, savedRoute, owners);
+        if (
+          fact.maxTokens === undefined ||
+          fact.maxTokens !== model.maxTokens ||
+          modelOutputLimitSource(model, route, owners).maxTokens !== undefined ||
+          (source === "discovered" && !modelTransportRoutesMatch(savedRoute, route, owners))
+        ) {
+          return model;
+        }
+        const retained = { ...model };
+        copyModelDefaults(model, retained);
+        recordModelOutputLimit(retained, {
+          maxTokens: fact.maxTokens,
+          source,
+          ...(source === "discovered" ? { route: savedRoute } : {}),
+        });
+        changed = true;
+        return retained;
+      });
+      return [id, changed ? { ...provider, models } : provider];
+    }),
+  );
 }

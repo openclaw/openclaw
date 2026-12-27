@@ -4,6 +4,7 @@ import {
   buildLiveModelProviderConfig,
   type LiveModelCatalogFetchGuard,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { markProviderModelOutputLimitDefault } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -144,10 +145,8 @@ function buildDiscoveredModelDefinition(value: unknown): ModelDefinitionConfig |
     asPositiveSafeInteger(model.context_window) ??
     fallback?.contextWindow ??
     VERCEL_AI_GATEWAY_DEFAULT_CONTEXT_WINDOW;
-  const maxTokens =
-    asPositiveSafeInteger(model.max_tokens) ??
-    fallback?.maxTokens ??
-    VERCEL_AI_GATEWAY_DEFAULT_MAX_TOKENS;
+  const declaredMaxTokens = asPositiveSafeInteger(model.max_tokens) ?? fallback?.maxTokens;
+  const maxTokens = declaredMaxTokens ?? VERCEL_AI_GATEWAY_DEFAULT_MAX_TOKENS;
   const pricing = asOptionalObjectRecord(model.pricing);
   const normalizedCost = {
     input: toPerMillionCost(pricing?.input),
@@ -160,7 +159,7 @@ function buildDiscoveredModelDefinition(value: unknown): ModelDefinitionConfig |
     ? undefined
     : resolveVendorModelRow({ provider: VERCEL_AI_GATEWAY_PROVIDER_ID, modelId: id });
 
-  return {
+  const discovered: ModelDefinitionConfig = {
     id,
     name: (typeof model.name === "string" ? model.name.trim() : "") || fallback?.name || id,
     reasoning: tags?.includes("reasoning")
@@ -181,6 +180,9 @@ function buildDiscoveredModelDefinition(value: unknown): ModelDefinitionConfig |
         ? normalizedCost
         : (fallback?.cost ?? VERCEL_AI_GATEWAY_DEFAULT_COST),
   };
+  return declaredMaxTokens === undefined
+    ? markProviderModelOutputLimitDefault(discovered)
+    : discovered;
 }
 
 export async function discoverVercelAiGatewayModels(

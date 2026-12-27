@@ -1,4 +1,5 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { copyModelOutputLimit } from "../config/model-provider-rows.js";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
 
 export const PLUGIN_MODEL_CATALOG_GENERATED_BY = "openclaw-plugin-model-catalog-v1";
@@ -32,9 +33,19 @@ export function repairPluginModelCatalogTransportMetadata(
       completedCostModelCount: 0,
     };
   }
+  const { catalog, ...result } = repairPluginModelCatalogDocument(parsed);
+  const trailingNewline = contents.endsWith("\n") ? "\n" : "";
+  return {
+    ...result,
+    contents:
+      catalog === parsed ? contents : `${JSON.stringify(catalog, null, 2)}${trailingNewline}`,
+  };
+}
+
+export function repairPluginModelCatalogDocument(parsed: unknown) {
   if (!isGeneratedPluginModelCatalog(parsed) || !isRecord(parsed.providers)) {
     return {
-      contents,
+      catalog: parsed,
       inspectionIncomplete: true,
       removedModelCount: 0,
       completedCostModelCount: 0,
@@ -64,6 +75,9 @@ export function repairPluginModelCatalogTransportMetadata(
       }
       const completed = modelRecord ? normalizeModelCostForCatalog(modelRecord) : model;
       if (completed !== model) {
+        if (modelRecord && isRecord(completed)) {
+          copyModelOutputLimit(modelRecord, completed);
+        }
         completedCostModelCount += 1;
         providerChanged = true;
       }
@@ -72,11 +86,10 @@ export function repairPluginModelCatalogTransportMetadata(
     providers[providerId] = providerChanged ? { ...provider, models } : provider;
   }
   if (removedModelCount === 0 && completedCostModelCount === 0) {
-    return { contents, inspectionIncomplete, removedModelCount, completedCostModelCount };
+    return { catalog: parsed, inspectionIncomplete, removedModelCount, completedCostModelCount };
   }
-  const trailingNewline = contents.endsWith("\n") ? "\n" : "";
   return {
-    contents: `${JSON.stringify({ ...parsed, providers }, null, 2)}${trailingNewline}`,
+    catalog: { ...parsed, providers },
     inspectionIncomplete,
     removedModelCount,
     completedCostModelCount,

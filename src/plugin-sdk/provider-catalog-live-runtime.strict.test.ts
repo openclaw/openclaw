@@ -4,6 +4,8 @@ import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { AuthStorage } from "../agents/sessions/auth-storage.js";
+import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
+import { captureProviderSource } from "../agents/sessions/model-registry-sources.js";
 import { ModelRegistry } from "../agents/sessions/model-registry.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
@@ -15,6 +17,7 @@ import {
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
   buildLiveModelProviderConfig,
@@ -80,6 +83,56 @@ afterEach(() => {
 });
 
 describe("strict catalog acquisition", () => {
+  it.each([
+    ["live-only", "fixture/live-only", undefined, [32000, 48384]],
+    ["listed128000", "fixture/live-only", 128000, [128000, 128000]],
+    ["listed65536", "fixture/live-only", 65536, [65536, 65536]],
+    ["known static", "openai/gpt-5.4", undefined, [128000, 128000]],
+  ] as const)(
+    "keeps Vercel %s output origin through runtime admission",
+    async (_label, id, listed, expected) => {
+      const raw = {
+        data: [
+          {
+            id,
+            type: "language",
+            tags: ["reasoning"],
+            ...(listed === undefined ? {} : { max_tokens: listed }),
+          },
+        ],
+      };
+      const response = () => Response.json(raw);
+      fetchGuard.mockImplementation(async ({ url }) => ({
+        response: response(),
+        finalUrl: url,
+        release: async () => {},
+      }));
+      const fetch = vi.fn(async () => response());
+      vi.stubGlobal("fetch", fetch);
+      try {
+        const { buildVercelAiGatewayProvider } = await loadBundledPluginFacade<{
+          buildVercelAiGatewayProvider: (options: {
+            discoveryMode: "strict";
+          }) => Promise<ModelProviderConfig>;
+        }>({ pluginId: "vercel-ai-gateway", artifactBasename: "api.js" });
+        const provider = await buildVercelAiGatewayProvider({ discoveryMode: "strict" });
+        expect(provider.api).toBe("anthropic-messages");
+        expect(provider.baseUrl).toBe("https://ai-gateway.vercel.sh");
+        const [selected] = parseRegistryRuntimeModels(
+          { "vercel-ai-gateway": captureProviderSource(provider, "static") },
+          new Map(),
+        );
+        assert(selected);
+        expect(selected.id).toBe(id);
+        expect(selected.maxTokens).toBe(listed ?? 128000);
+        expect(await requestBudgets(selected)).toEqual(expected);
+        expect(fetchGuard.mock.calls.length + fetch.mock.calls.length).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it.each([
     ["omitted", undefined, undefined, 32_768, [32_000, 32_768]],
     ["prefix borrowed", 49_152, undefined, 49_152, [32_000, 48_384]],

@@ -2,6 +2,7 @@ import type { ModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import type { Model } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import type { PlannedModelCatalogSources } from "./model-catalog-json.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import type { ProviderModelObservations } from "./model-serving-context.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.js";
@@ -52,6 +53,7 @@ export type PreparedModelRuntimeCatalogSource = Readonly<{
   providerExpiries?: Map<string, number>;
   refreshedResponseKeys?: ReadonlySet<string>;
   modelObservations?: ReadonlyMap<string, ProviderModelObservations>;
+  plannedCatalogs?: PlannedModelCatalogSources;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
   providerOutcomes?: readonly ProviderCatalogOutcome[];
