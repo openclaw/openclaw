@@ -201,6 +201,7 @@ export function createApplicationGateway(
       pluginCapabilities: null,
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
+      accessLost: false,
       ...CLEARED_CONNECT_FAILURE,
       ...patch,
     });
@@ -588,6 +589,11 @@ export function createApplicationGateway(
         setConnectionSnapshot({
           client: nextClient,
           offlineStable: true,
+          accessLost:
+            !retainPresentation ||
+            code === 4001 ||
+            reason === "event sequence gap" ||
+            (code === 1008 && snapshot.phase === "connected" && reason !== "slow consumer"),
           hello: retainPresentation ? snapshot.hello : null,
           pluginCapabilities: retainPresentation ? snapshot.pluginCapabilities : null,
           phase: buildMismatch

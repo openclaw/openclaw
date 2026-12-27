@@ -162,6 +162,7 @@ export type CronRunEventPlan = {
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
@@ -173,7 +174,12 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   endedAt: number;
   runReceipt?: CronRunReceiptHandle;
   executionPending?: boolean;
-  activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
+  activeJobMarker?: {
+    jobRemoved?: true;
+    scheduleMutated?: true;
+    oneShotMoved?: true;
+    triggerMutated?: true;
+  };
   onceIntervalChangeId?: string;
   onceDisarmBlocked?: boolean;
   request?: {

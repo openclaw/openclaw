@@ -66,7 +66,7 @@ export type OwedWake = {
   admit: (share: ShareAdmission) => Promise<Admission>;
   options?: Pick<
     SessionEventOptions,
-    "deliveryContext" | "readYieldedSourceReplies" | "peekYieldedSourceReplies"
+    "deliveryContext" | "readYieldedSourceReplies" | "peekYieldedSourceReplies" | "resumesRunId"
   >;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -381,6 +381,7 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);

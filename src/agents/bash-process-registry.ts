@@ -105,6 +105,7 @@ export interface ProcessSession {
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
   yieldedSourceReplies?: Set<YieldedSourceReply>;
   runWaitsForExit?: true;

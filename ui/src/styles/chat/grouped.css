@@ -95,7 +95,10 @@
   > .chat-working-indicator:not(:first-child) {
     margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
   }
-  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator {
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator,
+  > .chat-bubble:not(.chat-bubble--tool-shell)
+    + .chat-activity-group[hidden]
+    + .chat-working-indicator {
     margin-block-start: calc(
       var(--chat-run-block-gap) - var(--chat-message-gap) - var(--chat-prose-inset)
     );
