@@ -154,7 +154,7 @@ export function commandSpanHasSeparator(
       return true;
     }
     if (char === "\\") {
-      const continuation = lineContinuationLength(source, index);
+      const continuation = lineContinuationLength(masked, index);
       if (continuation > 0) {
         index += continuation;
         continue;
@@ -168,7 +168,7 @@ export function commandSpanHasSeparator(
     }
     if (char === "'") {
       wordStarted = true;
-      const end = skipSingleQuoted(source, index);
+      const end = skipSingleQuoted(masked, index);
       if (end === null) {
         return true;
       }
@@ -177,7 +177,7 @@ export function commandSpanHasSeparator(
     }
     if (char === '"') {
       wordStarted = true;
-      const end = skipDoubleQuoted(source, index);
+      const end = skipDoubleQuoted(masked, index);
       if (end === null) {
         return true;
       }
@@ -196,7 +196,7 @@ export function commandSpanHasSeparator(
       }
       if (next === "'") {
         wordStarted = true;
-        const end = skipAnsiCQuoted(source, index);
+        const end = skipAnsiCQuoted(masked, index);
         if (end === null) {
           return true;
         }
@@ -205,7 +205,7 @@ export function commandSpanHasSeparator(
       }
       if (next === '"') {
         wordStarted = true;
-        const end = skipDoubleQuoted(source, index + 1);
+        const end = skipDoubleQuoted(masked, index + 1);
         if (end === null) {
           return true;
         }
@@ -226,12 +226,6 @@ export function commandSpanHasSeparator(
       wordStarted = true;
       index += 1;
       continue;
-    }
-    if (
-      !wordStarted &&
-      ((char === "[" && masked[index + 1] === "[") || (char === "(" && masked[index + 1] === "("))
-    ) {
-      return true;
     }
     wordStarted = true;
     index += 1;

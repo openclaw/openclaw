@@ -44,18 +44,14 @@ describe("commandSpanHasSeparator", () => {
     expect(commandSpanHasSeparator(source, maskParts(source, marker))).toBe(false);
   });
 
-  it.each([
-    "echo $(a; b)",
-    "echo `a; b`",
-    "echo ${x:-a;b}",
-    "[[ a && b ]]",
-    "(( 1 + 1 ))",
-    "cat <(printf hello)",
-  ])("fails closed for unmasked parser-owned syntax %j", (source) => {
-    expect(commandSpanHasSeparator(source)).toBe(true);
-  });
+  it.each(["echo $(a; b)", "echo `a; b`", "echo ${x:-a;b}", "[[ a && b ]]", "cat <(printf hello)"])(
+    "fails closed for unmasked parser-owned syntax %j",
+    (source) => {
+      expect(commandSpanHasSeparator(source)).toBe(true);
+    },
+  );
 
-  it.each(["echo 'unterminated", "echo $(unterminated", "[[ unclosed"])(
+  it.each(["echo 'unterminated", "echo $(unterminated", "echo ${unclosed"])(
     "fails closed for malformed syntax %j",
     (source) => {
       expect(commandSpanHasSeparator(source)).toBe(true);

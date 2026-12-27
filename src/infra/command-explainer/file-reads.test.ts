@@ -24,6 +24,7 @@ describe("findShellCommandFileReads", () => {
     ["cat SKILL.md 2>/dev/null", ["SKILL.md"]],
     ["cat SKILL.md > /tmp/copy.md", ["SKILL.md"]],
     ["cat SKILL.md <<EOF\nnotes\nEOF", ["SKILL.md"]],
+    ["cat SKILL.md; printf %s [[", ["SKILL.md"]],
     ["nl -ba SKILL.md; ls", ["SKILL.md"]],
     ["cd /skills/a && cat SKILL.md", ["/skills/a/SKILL.md"]],
     [
