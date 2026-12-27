@@ -484,6 +484,7 @@ These limits are fixed and override role, database and DSN settings:
 | `lock_timeout`                                                          | 60 seconds |
 | `statement_timeout`                                                     | 90 seconds |
 | `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
+| `tcp_keepalives_idle`/`_interval`/`_count`                              | 60s/30s/4  |
 
 After timeouts, check load, locks, network and storage before retrying.
 
