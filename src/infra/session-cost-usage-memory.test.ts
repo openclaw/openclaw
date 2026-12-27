@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -406,6 +407,9 @@ describe("actor memory usage", () => {
     await append(5);
     {
       const prepared = prepareUsageCostWorker({ agentId: "main", storePath: binding.path, env });
+      expect(prepared.agentDir).toBe(
+        path.resolve(env.OPENCLAW_STATE_DIR, "agents", "main", "agent"),
+      );
       expect(prepared.databases).toEqual([]);
       expect(await runUsageCostWorker(prepared, { kind: "inventory" })).toMatchObject({
         kind: "inventory",

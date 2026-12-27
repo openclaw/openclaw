@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -61,6 +63,7 @@ const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostRefreshState = {
   agentId: string;
+  agentDir?: string;
   config?: OpenClawConfig;
   databasePath: string;
   statePath: string;
@@ -83,7 +86,10 @@ type UsageCostRefreshState = {
   resume?: () => void;
 };
 
-type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" | "storePath"> & {
+type UsageCostRefreshRequest = Pick<
+  UsageCostRefreshState,
+  "agentId" | "agentDir" | "config" | "storePath"
+> & {
   databasePath?: string;
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
@@ -104,15 +110,66 @@ function memoryFailureKey(
   return JSON.stringify([databasePath, normalizeAgentId(agentId), storePath, file]);
 }
 
-function isUsageCostRefreshQueued(databasePath: string): boolean {
-  return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
+function pricingScopeKey(databasePath: string, params: UsageCostRefreshRequest): string {
+  const agentId = normalizeAgentId(params.agentId);
+  const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId, params.env);
+  return createHash("sha256")
+    .update(JSON.stringify([databasePath, agentId, agentDir, params.config ?? {}]))
+    .digest("hex");
+}
+
+function preparedPricingScopeKey(prepared: PreparedUsageCostWorker): string {
+  return pricingScopeKey(prepared.location.databasePath, {
+    ...prepared.location,
+    config: prepared.config,
+    agentDir: prepared.agentDir,
+  });
+}
+
+const activePricingScopes = new Map<string, { key: string; users: number; done: Deferred }>();
+
+async function acquirePricingScope(
+  databasePath: string,
+  key: string,
+  signal?: AbortSignal,
+  deadline = Infinity,
+): Promise<(() => void) | undefined> {
+  for (;;) {
+    signal?.throwIfAborted();
+    const remaining = deadline - monotonicNow();
+    if (remaining <= 0) {
+      return undefined;
+    }
+    const current = activePricingScopes.get(databasePath);
+    if (!current || current.key === key) {
+      const scope = current ?? { key, users: 0, done: createDeferredCore() };
+      activePricingScopes.set(databasePath, scope);
+      scope.users++;
+      return () => {
+        if (--scope.users === 0) {
+          activePricingScopes.delete(databasePath);
+          scope.done.resolve();
+        }
+      };
+    }
+    await waitForUsageCostPublication(current.done.promise, remaining, signal);
+  }
+}
+
+function isUsageCostRefreshQueued(prepared: PreparedUsageCostWorker): boolean {
+  return (
+    usageCostRefreshes.get(getAsyncWorkSignal())?.has(preparedPricingScopeKey(prepared)) === true
+  );
 }
 
 function usageCostRefreshQueueSize(databasePath: string): number {
-  const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
-  if (!state) {
-    return 0;
-  }
+  const states = usageCostRefreshes.get(getAsyncWorkSignal());
+  return [...(states?.values() ?? [])]
+    .filter((state) => state.databasePath === databasePath)
+    .reduce((count, state) => count + usageCostRefreshStateSize(state), 0);
+}
+
+function usageCostRefreshStateSize(state: UsageCostRefreshState): number {
   const files = new Set<string>();
   for (const [file, pending] of state.pendingSessionFiles) {
     if (pending === null || !state.dirtySessionFiles.has(file)) {
@@ -157,7 +214,7 @@ async function flushPendingUsageCostRefresh(
   if (maxPublicationWaitMs <= 0) {
     return;
   }
-  const key = prepared.location.databasePath;
+  const key = preparedPricingScopeKey(prepared);
   const watching: UsageCostRefreshState[] = [];
   const recordLoss = (files: string[]) => {
     record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
@@ -293,33 +350,46 @@ async function loadAggregateCostUsageSummary(
   const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared, losses.record);
-    if (refreshFirst) {
-      const target = {
-        config: params.config,
-        agentId: params.agentId,
-        databasePath,
-        storePath,
-        sessionActor: prepared.sessionActor,
-      };
-      const refresh = await refreshCostUsageCacheForAgent({
-        ...target,
-        agentDir: prepared.agentDir,
-        onMissingTranscripts: losses.record,
-        onBusyContinuation: (sessionFiles) =>
-          requestCostUsageCacheRefresh({ ...target, sessionFiles }),
-      }).catch(losses.handleMissing);
-      busy = refresh === "busy";
+    const release = await acquirePricingScope(
+      databasePath,
+      preparedPricingScopeKey(prepared),
+      prepared.reportSignal ?? getAsyncWorkSignal(),
+    );
+    try {
+      await flushPendingUsageCostRefresh(prepared, losses.record);
+      if (refreshFirst) {
+        const target = {
+          config: prepared.config,
+          agentId: prepared.location.agentId,
+          agentDir: prepared.agentDir,
+          databasePath,
+          storePath,
+          env: prepared.location.env,
+          sessionActor: prepared.sessionActor,
+        };
+        const refresh = await refreshCostUsageCacheForAgent({
+          ...target,
+          onMissingTranscripts: losses.record,
+          onBusyContinuation: (sessionFiles) =>
+            requestCostUsageCacheRefresh({ ...target, sessionFiles }),
+        }).catch(losses.handleMissing);
+        busy = refresh === "busy";
+      }
+      result = await run();
+    } finally {
+      release?.();
     }
-    result = await run();
   } else {
     result = await runUsageReportAfterRefresh(prepared, params, run, losses);
   }
   if (refreshFirst && result.invalidRows.length > 0) {
     requestCostUsageCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
+      config: prepared.config,
+      agentId: prepared.location.agentId,
+      agentDir: prepared.agentDir,
+      databasePath,
       storePath,
+      env: prepared.location.env,
       rebuildRows: result.invalidRows,
       sessionActor: prepared.sessionActor,
     });
@@ -330,7 +400,7 @@ async function loadAggregateCostUsageSummary(
     cacheStatus.status = "partial";
   } else if (
     busy ||
-    isUsageCostRefreshQueued(databasePath) ||
+    isUsageCostRefreshQueued(prepared) ||
     (prepared.memory
       ? isSessionActorUsageRefreshRunning(prepared.memory)
       : await isSessionCostUsageRefreshRunning(params.agentId, databasePath))
@@ -367,6 +437,7 @@ export async function runUsageReportAfterRefresh<
       rebuildRows: result.invalidRows,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionActor: prepared.sessionActor,
     });
   };
@@ -379,25 +450,40 @@ export async function runUsageReportAfterRefresh<
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
-  const first = await read();
-  const refresh = request(first);
-  if (!refresh) {
-    return first;
+  const release = await acquirePricingScope(
+    prepared.location.databasePath,
+    preparedPricingScopeKey(prepared),
+    signal,
+    deadline,
+  );
+  if (!release) {
+    const result = await read();
+    request(result);
+    return result;
   }
-  if (first.staleSessionFiles.length) {
-    await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
-  } else if (params.publicationDeadline !== undefined && refresh.completion) {
-    const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
-    if (failure) {
-      handleMissing(failure.error);
+  try {
+    await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
+    const first = await read();
+    const refresh = request(first);
+    if (!refresh) {
+      return first;
     }
-  } else {
-    return first;
+    if (first.staleSessionFiles.length) {
+      await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
+    } else if (params.publicationDeadline !== undefined && refresh.completion) {
+      const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+      if (failure) {
+        handleMissing(failure.error);
+      }
+    } else {
+      return first;
+    }
+    const second = await read();
+    request(second);
+    return second;
+  } finally {
+    release();
   }
-  const second = await read();
-  request(second);
-  return second;
 }
 
 type SessionCostReadParams = {
@@ -481,6 +567,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
       rebuildRows: result.invalidRows,
       databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionActor: prepared.sessionActor,
     });
   if (
@@ -552,6 +639,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
       storePath: prepared.location.storePath,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionFiles: status.staleSessionFiles,
       rebuildRows: status.invalidRows,
     });
@@ -607,6 +695,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
       storePath: prepared.location.storePath,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionFiles: result.staleSessionFiles,
       rebuildRows: [],
     });
@@ -678,7 +767,9 @@ function enqueueUsageCostCacheRefresh(
     return undefined;
   }
   const request = { ...params, sessionFiles, rebuildRows };
-  const queueKey = databasePath;
+  const agentId = normalizeAgentId(params.agentId);
+  const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId, params.env);
+  const queueKey = pricingScopeKey(databasePath, { ...params, agentId, agentDir });
   const refreshes = usageCostRefreshes.get(scopeSignal) ?? new Map<string, UsageCostRefreshState>();
   const existing = refreshes.get(queueKey);
   if (existing) {
@@ -688,7 +779,8 @@ function enqueueUsageCostCacheRefresh(
   }
 
   const state: UsageCostRefreshState = {
-    agentId: params.agentId,
+    agentId,
+    agentDir,
     config: params.config,
     databasePath,
     queueKey,
@@ -717,8 +809,6 @@ function mergeUsageCostRefreshRequest(
   state: UsageCostRefreshState,
   params: UsageCostRefreshRequest,
 ): void {
-  state.config = params.config ?? state.config;
-  state.agentId = params.agentId;
   state.storePath = params.storePath;
   for (const row of params.rebuildRows ?? []) {
     state.pendingRebuildRows.set(row.key, row);
@@ -845,6 +935,7 @@ async function runQueuedUsageCostRefresh(
         });
         state.resume = undefined;
       }
+      let releasePricing: (() => void) | undefined;
       let partialBatch = false;
       const sessionFiles: string[] = [];
       try {
@@ -862,6 +953,10 @@ async function runQueuedUsageCostRefresh(
         }
         if (!release && !state.sessionActor && !hasReader()) {
           continue;
+        }
+        releasePricing = await acquirePricingScope(state.databasePath, state.queueKey, signal);
+        if (!releasePricing) {
+          return;
         }
         if (usageCostRefreshDelay(state, monotonicNow()) === 0) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
@@ -898,6 +993,7 @@ async function runQueuedUsageCostRefresh(
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
+            agentDir: state.agentDir,
             databasePath: state.databasePath,
             storePath: state.storePath,
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
@@ -1037,6 +1133,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       } finally {
+        releasePricing?.();
         release?.();
       }
     } while (hasWork());
