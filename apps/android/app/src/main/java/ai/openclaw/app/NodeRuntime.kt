@@ -839,7 +839,7 @@ class NodeRuntime internal constructor(
   private val gatewayLifecycleIntentLock = Any()
   private val gatewayLifecycleIntentSeq = AtomicLong()
 
-  private var pendingChatRestoreGatewayId: String? = null
+  private var restoredChatGatewayId: String? = null
   private var initialChatSelected = false
 
   // Guarded by gatewayLifecycleIntentLock; cleared by the next Gateway intent or backgrounding.
@@ -3606,6 +3606,7 @@ class NodeRuntime internal constructor(
       synchronized(gatewayLifecycleIntentLock) {
         if (!operation()) return@synchronized false
         if (!persistGatewayConfigOrReportFailure { persistConfig(replaceAuth && !leavingBrowser) }) return@synchronized false
+        if (changingProxy) restoredChatGatewayId = null
         resumeSecondaryProxyConnectionLocked(endpoint.stableId)
         true
       }
@@ -3660,7 +3661,7 @@ class NodeRuntime internal constructor(
         ) {
           prefs.gatewayRegistry.setActive(endpoint.stableId)
         }
-        beginConnect(endpoint, resolveGatewayConnectAuth(endpoint, explicitAuth), intent)
+        beginConnect(endpoint, explicitAuth, intent)
       }
       return intent()
     } finally {
@@ -4920,9 +4921,10 @@ class NodeRuntime internal constructor(
 
   private fun beginConnect(
     endpoint: GatewayEndpoint,
-    auth: GatewayConnectAuth,
+    explicitAuth: GatewayConnectAuth?,
     intent: GatewayConnectionOperation,
   ) {
+    val auth = resolveGatewayConnectAuth(endpoint, explicitAuth)
     synchronized(gatewayAuthLifecycleLock) {
       if (gatewayAuthResetInProgress) return
     }
@@ -4934,8 +4936,10 @@ class NodeRuntime internal constructor(
     invalidateNodeCapabilityApprovalState()
     val connectAttemptId = beginConnectAttempt(endpoint, intent)
     connectingEndpoint = endpoint
-    if (pendingChatRestoreGatewayId != endpoint.stableId) {
-      pendingChatRestoreGatewayId = null
+    if (restoredChatGatewayId != endpoint.stableId || explicitAuth != null ||
+      intent.browserTarget != null || browserSessions?.isPending(endpoint.stableId) == true
+    ) {
+      restoredChatGatewayId = null
       chat.onGatewayScopeChanging()
     }
     val attempt = checkNotNull(acceptedConnectAttempt.value)
@@ -5229,7 +5233,6 @@ class NodeRuntime internal constructor(
       acceptedConnectAttempt.value?.browserTrust?.complete(true)
       connectedEndpoint = endpoint
       connectingEndpoint = null
-      pendingChatRestoreGatewayId = null
       updateStatus {
         operatorConnectionProblem = null
         nodeConnectionProblem = null
@@ -5470,6 +5473,9 @@ class NodeRuntime internal constructor(
   }
 
   private suspend fun clearGatewayChat(stableId: String) {
+    synchronized(gatewayLifecycleIntentLock) {
+      if (restoredChatGatewayId == stableId) restoredChatGatewayId = null
+    }
     chat.clearGatewayCache(stableId) {
       clientDatabases.commitGatewayRemoval(stableId, requireCacheRemoval = true)
       externalTranscriptCache?.clearGateway(stableId)
@@ -5779,7 +5785,7 @@ class NodeRuntime internal constructor(
     notificationOutbox.clear()
     synchronized(gatewayLifecycleIntentLock) {
       clearAcceptedConnectAttempt()
-      pendingChatRestoreGatewayId = null
+      restoredChatGatewayId = null
       connectAttemptSeq.incrementAndGet()
     }
     synchronized(gatewayDataScopeLock) {
@@ -5900,7 +5906,7 @@ class NodeRuntime internal constructor(
       synchronized(gatewayDataScopeLock) {
         if (initialChatSelected || activeGatewayStableId.value != gatewayStableId) return@synchronized false
         applyChatSessionSelection(sessionKey, ownerAgentId)
-        if (connectedEndpoint == null) pendingChatRestoreGatewayId = gatewayStableId
+        restoredChatGatewayId = gatewayStableId
         true
       }
     }

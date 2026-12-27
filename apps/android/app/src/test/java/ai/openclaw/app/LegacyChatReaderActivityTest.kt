@@ -55,18 +55,19 @@ class LegacyChatReaderActivityTest {
     assertEquals(23, saved[12])
     saved.subList(13, saved.size).clear()
 
-    checkLegacyRestore(state.deepCopy(), pageBack = false)
-    checkLegacyRestore(state.deepCopy(), pageBack = true)
+    checkLegacyRestore(state.deepCopy(), olderPages = 0)
+    checkLegacyRestore(state.deepCopy(), olderPages = 1)
+    checkLegacyRestore(state.deepCopy(), olderPages = 2)
   }
 
   private fun checkLegacyRestore(
     state: Bundle,
-    pageBack: Boolean,
+    olderPages: Int,
   ) {
     val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(state)
     try {
-      val loads = restored.get().showHistory(35, pageBack)
-      assertEquals(if (pageBack) 1 else 0, loads)
+      val loads = restored.get().showHistory(35, olderPages)
+      assertEquals(olderPages, loads)
       val list = reader.listState
       assertEquals(15, list.firstVisibleItemIndex)
       assertEquals(23, list.firstVisibleItemScrollOffset)
@@ -92,20 +93,20 @@ class LegacyChatReaderActivityTest {
 
   private fun ComponentActivity.showHistory(
     count: Int,
-    pageBack: Boolean = false,
+    olderPages: Int = 0,
   ): Int {
     val messages = rows(count)
     val full = prepareChatHistory(messages, "reading", "reading").buildTimeline(0, emptyList(), null)
-    val tail = if (pageBack) prepareChatHistory(messages.takeLast(10), "reading", "reading").buildTimeline(0, emptyList(), null) else full
+    val pages = (0 until olderPages).map { page -> prepareChatHistory(messages.takeLast(5 + page * 5), "reading", "reading").buildTimeline(0, emptyList(), null) }
     var loads by mutableStateOf(0)
     setContent {
-      val timeline = if (loads == 0) tail else full
+      val timeline = pages.getOrNull(loads) ?: full
       reader =
         rememberChatReaderScrollController(
           session,
           timeline,
           historyLoading = false,
-          onRestoreOlderHistory = if (pageBack && loads == 0) ({ loads++ }) else null,
+          onRestoreOlderHistory = if (loads < olderPages) ({ loads++ }) else null,
         )
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
         items(timeline.items, key = ::chatTimelineItemKey) { item ->

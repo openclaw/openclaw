@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.CHAT_HISTORY_DEFAULT_ENTRIES
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxItem
@@ -67,6 +68,7 @@ internal sealed class ChatTimelineItem {
 
   data class WorkedSummary(
     val key: String,
+    val identity: ChatMessage,
     val durationMs: Long?,
     val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
@@ -107,7 +109,9 @@ internal data class ChatTimeline(
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val latestContentVersion: String,
-)
+) {
+  val hasFullHistoryPage: Boolean get() = historyMessageCount >= CHAT_HISTORY_DEFAULT_ENTRIES
+}
 
 internal data class PreparedChatHistory(
   val rows: List<ChatTimelineItem>,
@@ -208,7 +212,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+            add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -429,21 +433,29 @@ internal fun ChatTimeline.messagesAfterUserVersion(version: String): Int? =
     historyMessageCount - 1 - item.historyIndex
   }
 
-internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? {
-  val message = (item as? ChatTimelineItem.Message)?.message ?: return null
-  if (message.timestampMs != null) chatTimelineItemWithoutInlineImagesVersion(item)?.let { return it }
-  return stableMessageVersion(message.copy(entryId = null))
+private inline fun ChatTimelineItem.readingVersion(version: (ChatMessage) -> String?): String? =
+  when (this) {
+    is ChatTimelineItem.Message -> version(message)
+    is ChatTimelineItem.WorkedSummary -> version(identity)?.let { "worked:$it" }
+    else -> null
+  }
+
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? =
+  item.readingVersion { message ->
+    if (message.timestampMs != null) message.withoutInlineImagesVersion()?.let { return@readingVersion it }
+    stableMessageVersion(message.copy(entryId = null))
+  }
+
+internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }
+
+private fun ChatMessage.withoutInlineImagesVersion(): String? {
+  if (content.none { it.type == "image" }) return null
+  val cached = content.filterNot { it.type == "image" && it.url.isNullOrBlank() && !it.base64.isNullOrEmpty() }
+  if (cached.size == content.size || cached.none { !it.text.isNullOrBlank() }) return null
+  return stableMessageVersion(copy(entryId = null, content = cached))
 }
 
-internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? {
-  val message = (item as? ChatTimelineItem.Message)?.message ?: return null
-  if (message.content.none { it.type == "image" }) return null
-  val cached = message.content.filterNot { it.type == "image" && it.url.isNullOrBlank() && !it.base64.isNullOrEmpty() }
-  if (cached.size == message.content.size || cached.none { !it.text.isNullOrBlank() }) return null
-  return stableMessageVersion(message.copy(entryId = null, content = cached))
-}
-
-internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = (item as? ChatTimelineItem.Message)?.message?.takeIf { it.entryId != null }?.let(::stableMessageVersion)
+internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = item.readingVersion { message -> message.takeIf { it.entryId != null }?.let(::stableMessageVersion) }
 
 internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
   if (recap == null) return this

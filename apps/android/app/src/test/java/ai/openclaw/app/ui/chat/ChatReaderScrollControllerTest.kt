@@ -265,6 +265,16 @@ class ChatReaderScrollControllerTest {
     assertEquals(loaded.latestContentIndex, withVersion.onMissingReadingItem(loaded).scrollIndex)
   }
 
+  @Test
+  fun missingLegacyRowDoesNotReuseANumericIndexAfterNewContentArrives() {
+    val saver = createChatReaderStateSaver("session")
+    val original = listOf(true, "session", true, "", true, false, "", false, "", true, "old-tail", "message:old", 40)
+    val legacy = requireNotNull(saver.restore(original))
+    val loaded = timeline(user("regenerated"), assistant("new"))
+    assertEquals(-1, loaded.readingIndex(legacy))
+    assertEquals(loaded.latestContentIndex, legacy.onMissingReadingItem(loaded).scrollIndex)
+  }
+
   private fun ChatTimeline.recreateReader(state: ChatReaderState): ChatReaderState {
     val saver = createChatReaderStateSaver("session") { this }
     val saved = requireNotNull(with(saver) { SaverScope { true }.save(state) })

@@ -134,6 +134,21 @@ class ChatHistoryReaderLayoutTest {
   fun restoredReaderStillOffersJumpWhenTheSavedPromptIsOutsideTheFirstPage() = checkOlderPageRestore(firstAvailable = 31, newest = 60, expectedLoads = 3, expectedRow = 20)
 
   @Test
+  fun savedTurnBeyondTwoFullPagesAllowsRecoveryWithinTheNextWindow() {
+    val original = (1..29).map { row(it) } + row(30, "user")
+    val arrivals = (31..455).map { row(it) }
+    val pages = listOf(arrivals.takeLast(200), arrivals.takeLast(400), original + arrivals)
+    checkCollapsedHistoryRestore(original, pages)
+  }
+
+  @Test
+  fun measuredDistanceToTheSavedPromptCanExceedTheSavedWindow() {
+    val original = (1..29).map { row(it) } + row(30, "user")
+    val loaded = original + (31..110).map { row(it) }
+    checkCollapsedHistoryRestore(original, listOf(loaded.takeLast(82), loaded.takeLast(88), loaded))
+  }
+
+  @Test
   fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, newest = 89, expectedLoads = 1, expectedRow = 89)
 
   @Test
@@ -151,7 +166,7 @@ class ChatHistoryReaderLayoutTest {
   fun restoreBudgetCountsCollapsedMessagesAfterTheSavedUserTurn() {
     val original = (1..29).map { row(it) } + row(30, "user")
     val work = (31..54).map { row(it).copy(phase = "commentary") } + row(55)
-    val pages = listOf(25, 23, 21, 19).map { start -> original.drop(start - 1) + work }
+    val pages = listOf(25, 23, 21, 15).map { start -> original.drop(start - 1) + work }
     checkCollapsedHistoryRestore(original, pages)
   }
 
@@ -161,7 +176,19 @@ class ChatHistoryReaderLayoutTest {
     val tail = listOf(row(23, "user")) + (24..31).map { row(it) }
     val original = (1..18).map { row(it) } + row(19, "user") + work + tail
     val summary = timeline(original).items.single { it is ChatTimelineItem.WorkedSummary }
-    checkCollapsedHistoryRestore(original, listOf(tail, work + tail), chatTimelineItemKey(summary))
+    checkCollapsedHistoryRestore(original, listOf(tail, original), chatTimelineItemKey(summary))
+  }
+
+  @Test
+  fun cachedWorkRestoresTheSummaryRatherThanItsIdenticalTerminalReply() {
+    val work = listOf(row(20).copy(phase = "commentary"), row(21).copy(phase = "commentary"), row(22))
+    val original = (1..18).map { row(it) } + row(19, "user") + work + row(23, "user") + (24..31).map { row(it) }
+    val cached = original.map { it.copy(entryId = null, id = "cached-" + it.id) }
+    val loaded = original + row(32, "user") + row(33)
+    val oldKey = chatTimelineItemKey(timeline(cached).items.single { it is ChatTimelineItem.WorkedSummary })
+    val newKey = chatTimelineItemKey(timeline(loaded).items.single { it is ChatTimelineItem.WorkedSummary })
+    assertTrue(oldKey != newKey)
+    checkCollapsedHistoryRestore(cached, listOf(loaded), oldKey, newKey)
   }
 
   private fun timeline(messages: List<ChatMessage>) = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
@@ -170,13 +197,20 @@ class ChatHistoryReaderLayoutTest {
     original: List<ChatMessage>,
     pages: List<List<ChatMessage>>,
     key: String = "message:row-20",
+    restoredKey: String = key,
   ) {
     var restarted = false
     var loads by mutableStateOf(0)
     val restoration = StateRestorationTester(composeRule)
     restoration.setContent {
       val history = timeline(if (restarted) pages[loads] else original)
-      reader = rememberChatReaderScrollController("gateway|agent|session", history, false, onRestoreOlderHistory = { loads++ })
+      reader =
+        rememberChatReaderScrollController(
+          "gateway|agent|session",
+          history,
+          historyLoading = false,
+          onRestoreOlderHistory = if (loads < pages.lastIndex) ({ loads++ }) else null,
+        )
       readerScope = rememberCoroutineScope()
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
         items(history.items, key = ::chatTimelineItemKey) { item ->
@@ -192,7 +226,11 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
 
     assertEquals(pages.lastIndex, loads)
-    composeRule.onNodeWithText(key).assertIsDisplayed()
+    composeRule.onNodeWithText(restoredKey).assertIsDisplayed()
+    composeRule.runOnIdle {
+      val visible = reader.listState.layoutInfo.visibleItemsInfo
+      assertEquals(restoredKey, visible[0].key)
+    }
   }
 
   private fun checkOlderPageRestore(

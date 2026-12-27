@@ -97,6 +97,7 @@ import okio.ByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -3199,6 +3200,45 @@ class GatewayBootstrapAuthTest {
       assertTrue(selection.selectSession("agent:main:notification", "main") { true })
       assertFalse(runtime.restoreChatSession(gateway, "agent:scout:reading", "scout"))
       assertEquals("agent:main:notification", runtime.chat.sessionKey.value)
+    }
+
+  @Test
+  fun sameGatewayReconnectKeepsTheCurrentChatUntilLoginChanges() =
+    runBlocking {
+      val (runtime, prefs) = createNeutralizedRuntime()
+      armSavedActiveManualGateway(prefs)
+      val endpoint = gatewayEndpoint()
+      installControlPageGateway(authMethod = "token")
+      assertTrue(runtime.restoreChatSession(endpoint.stableId, "agent:main:reading", "main"))
+      val first = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
+      assertTrue(withTimeout(5_000) { first.awaitReady() })
+      runtime.switchChatSession("agent:scout:newer", "scout")
+
+      assertTrue(runtime.connectSwitchingGateway(endpoint))
+      val refreshed = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
+      assertFalse(first.isCurrent())
+      assertTrue(withTimeout(5_000) { refreshed.awaitReady() })
+      assertEquals("agent:scout:newer", runtime.chat.sessionKey.value)
+      assertEquals("scout", runtime.chat.sessionOwnerAgentId.value)
+
+      assertTrue(runtime.connectSwitchingGateway(endpoint, auth(token = "replacement-token")))
+      assertNotEquals("agent:scout:newer", runtime.chat.sessionKey.value)
+      assertNotEquals("scout", runtime.chat.sessionOwnerAgentId.value)
+    }
+
+  @Test
+  fun restoredChatDoesNotFollowAConnectionToAnotherGateway() =
+    runBlocking {
+      val (runtime, prefs) = createNeutralizedRuntime()
+      armSavedActiveManualGateway(prefs)
+      assertTrue(runtime.restoreChatSession(gatewayEndpoint().stableId, "agent:scout:reading", "scout"))
+      assertTrue(runtime.connectSwitchingGateway(gatewayEndpoint()))
+      assertEquals("agent:scout:reading", runtime.chat.sessionKey.value)
+
+      val other = gatewayEndpoint().copy(stableId = "another-gateway")
+      assertTrue(runtime.connectSwitchingGateway(other))
+      assertNotEquals("agent:scout:reading", runtime.chat.sessionKey.value)
+      assertNotEquals("scout", runtime.chat.sessionOwnerAgentId.value)
     }
 
   @Test

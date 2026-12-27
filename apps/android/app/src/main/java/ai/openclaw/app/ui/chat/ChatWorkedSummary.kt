@@ -32,7 +32,7 @@ internal data class PreparedChatWorkSpan(
   val endExclusive: Int,
   val workRowIndexes: List<Int>,
   val preservedRowIndexes: List<Int>,
-  val key: String,
+  val identity: ChatMessage,
   val completedRunId: String?,
   val durationMs: Long?,
   val outcomes: Map<WorkedToolOutcome, Int>,
@@ -41,7 +41,9 @@ internal data class PreparedChatWorkSpan(
   val turnIndex: Int,
   /** Shared by a continuation chain; an active descendant exposes its ancestors. */
   val runLastTurnIndexes: Map<String, Int>,
-)
+) {
+  val key: String get() = identity.entryId ?: identity.idempotencyKey ?: identity.id
+}
 
 /** Prepare completed-work partitions once; live updates only select these row indexes. */
 internal fun prepareCompletedWorkSpans(
@@ -266,7 +268,7 @@ internal fun prepareCompletedWorkSpans(
               endExclusive = turnOffset + spanEnd + 1,
               workRowIndexes = work.toList(),
               preservedRowIndexes = answers.toList(),
-              key = identity.entryId ?: identity.idempotencyKey ?: identity.id,
+              identity = identity,
               completedRunId = replyRunId(answer)?.takeIf { hasAnsweredTools && identity === reply && completedReplyPositions[it] == sourcePositions.getValue(reply.id) },
               durationMs = duration,
               outcomes = workedToolOutcomes(rows, work),

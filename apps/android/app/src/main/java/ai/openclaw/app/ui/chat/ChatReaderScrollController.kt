@@ -33,6 +33,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
+private const val MAX_UNPOSITIONED_RESTORE_PAGES = 4
+
 internal enum class ChatScrollFollowTarget {
   ReadAnchor,
   LatestContent,
@@ -240,6 +242,7 @@ internal fun rememberChatReaderScrollController(
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
   val savedUserVersion = remember(sessionKey) { readerState.latestUserMessageVersion }
   var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(0) }
+  var restorePages by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
     remember(scope) {
@@ -321,10 +324,16 @@ internal fun rememberChatReaderScrollController(
       if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
       val savedWindow = readerState.readingWindowSize
-      val newerMessages = savedUserVersion?.let(timeline::messagesAfterUserVersion)?.coerceAtMost(savedWindow) ?: 0
-      val withinWindow = lastRestoreMessageCount == 0 || lastRestoreMessageCount < savedWindow + newerMessages
+      val newerMessages = savedUserVersion?.let(timeline::messagesAfterUserVersion)
+      val missingBoundary =
+        savedWindow == 0 ||
+          (newerMessages == null && (timeline.latestUserMessageVersion != null || timeline.hasFullHistoryPage))
+      val withinWindow =
+        lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow ||
+          (missingBoundary && restorePages < MAX_UNPOSITIONED_RESTORE_PAGES)
       if (onRestoreOlderHistory != null && withinWindow && lastRestoreMessageCount < timeline.historyMessageCount) {
         lastRestoreMessageCount = timeline.historyMessageCount
+        restorePages++
         onRestoreOlderHistory()
         return@LaunchedEffect
       }
@@ -437,7 +446,10 @@ internal fun ChatTimeline.readingIndex(state: ChatReaderState): Int {
 }
 
 internal fun ChatReaderState.onMissingReadingItem(timeline: ChatTimeline): ChatReaderTransition =
-  if (readingItemVersion == null && readingItemCanonicalVersion == null && readingItemKey?.startsWith("message:") == true) {
+  if (
+    readingItemVersion == null && readingItemCanonicalVersion == null && readingItemKey?.startsWith("message:") == true &&
+    (latestContentVersion == null || latestContentVersion == timeline.latestContentVersion)
+  ) {
     ChatReaderTransition(this)
   } else {
     initialChatReaderTransition(timeline, ownerSessionKey)
