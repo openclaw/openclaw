@@ -1385,9 +1385,12 @@ describe("stageSystemdService", () => {
   });
 
   it("keeps an explicit node proxy in its file even when the state .env matches", async () => {
-    const { stage, stateDir, unitPath, nodeEnvFilePath } = await fixture("node");
+    const { stage, stateDir, unitPath, envFilePath, nodeEnvFilePath } = await fixture("node");
     const proxy = "http://proxy.local";
     await writeUnit(path.join(stateDir, ".env"), `OPENCLAW_PROXY_URL=${proxy}\n`, 0o600);
+    await writeUnit(envFilePath, "OPENCLAW_PROXY_URL=http://legacy.local\n", 0o600);
+    await stage({ environment: { OPENCLAW_SERVICE_KIND: "node" } });
+    expect(await fs.readFile(unitPath, "utf8")).not.toContain("EnvironmentFile=");
     await writeUnit(nodeEnvFilePath, "OPENCLAW_PROXY_URL=http://old.local\n", 0o600);
     await stage({
       environment: { OPENCLAW_SERVICE_KIND: "node", OPENCLAW_PROXY_URL: proxy },

@@ -367,9 +367,8 @@ async function writeSystemdUnit(
             ),
           );
         }
-        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
-          resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
-        );
+        const prior = resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env));
+        const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(prior?.environment);
         const { entries: stateDirDotEnvEntries, skippedShellReferenceKeys } =
           readStateDirDotEnvFromStateDir(stateDir);
         const stateDirDotEnvVars = new Map(
@@ -444,7 +443,10 @@ async function writeSystemdUnit(
           if (environmentValueSources?.OPENCLAW_PROXY_URL) {
             managedKeysToDrop.add("OPENCLAW_PROXY_URL");
             stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
-          } else if (!environment?.OPENCLAW_PROXY_URL) {
+          } else if (
+            !environment?.OPENCLAW_PROXY_URL &&
+            hasEnvironmentFileSource(prior?.environmentValueSources?.OPENCLAW_PROXY_URL)
+          ) {
             managedKeysToDrop.delete("OPENCLAW_PROXY_URL");
           }
         }
