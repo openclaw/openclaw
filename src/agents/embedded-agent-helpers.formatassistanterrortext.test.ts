@@ -1261,19 +1261,22 @@ describe("formatAssistantErrorText", () => {
     expect(reads).toBe(classified);
   });
 
-  it.each(["429 Too Many Requests: ", "503 Service Unavailable\n", "429 RESOURCE_EXHAUSTED: "])(
-    "preserves a structured retry floor after %s",
-    (prefix) => {
-      const body = JSON.stringify({
-        error: {
-          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
-        },
-      });
-      expect(resolveRetryAfterMs(prefix + body)).toBe(75_000);
-      expect(classifyRateLimitWindow(prefix + body)).toEqual({ kind: "long" });
-      expect(resolveRetryAfterMs(prefix + "Invalid value for mode: " + body)).toBeUndefined();
-    },
-  );
+  it.each([
+    "429 Too Many Requests: ",
+    "503 Service Unavailable\n",
+    "429 RESOURCE_EXHAUSTED: ",
+    "429 status code (exceeded limit)\n",
+    "503 status code (no body)\r\n",
+  ])("preserves a structured retry floor after %s", (prefix) => {
+    const body = JSON.stringify({
+      error: {
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      },
+    });
+    expect(resolveRetryAfterMs(prefix + body)).toBe(75_000);
+    expect(classifyRateLimitWindow(prefix + body)).toEqual({ kind: "long" });
+    expect(resolveRetryAfterMs(prefix + "Invalid value for mode: " + body)).toBeUndefined();
+  });
 
   it.each([
     ["Your credit balance is too low", "Too many requests", "rate_limit"],

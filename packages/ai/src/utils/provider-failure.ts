@@ -28,12 +28,12 @@ const ATTEMPT_STATUS_LINE_RE = new RegExp(
   "^\\d{3}\\s+(?:[:{[]|(?:" + HTTP_FAILURE_TEXT.source + ")\\b)",
   "i",
 );
-// HTTP reason phrases can precede complete diagnostic JSON. A validation
+// HTTP reason phrases and SDK status lines can precede JSON. A validation
 // label before a submitted value must not turn that value into retry advice.
 const RETRY_REASON_PREFIX_RE = new RegExp(
   "^(?:" +
     HTTP_FAILURE_TEXT.source +
-    "|bad request|request timeout|resource_exhausted|unprocessable (?:entity|content)):?\\s*(?=[{[])",
+    "|status code \\([^()\\r\\n]+\\)|bad request|request timeout|resource_exhausted|unprocessable (?:entity|content)):?\\s*(?=[{[])",
   "i",
 );
 export type ErrorPayload = Record<string, unknown>;
