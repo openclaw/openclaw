@@ -38,7 +38,7 @@ import {
 } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
-import { cronJobNeedsCreatorReauthorization } from "../tools-allow.js";
+import { resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
@@ -536,27 +536,25 @@ export function planCronJobMutation(
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
     if (!options.requireOwnerReauthorization && !changedOwner) {
+      // An unchanged requirement lets the owner edit a blocked job. An agent
+      // turn cannot rely on the room that made the previous script runnable.
+      const required = nextJob.enabled && previousJob && resolveCronCreatorReauthorization(nextJob);
       if (
         previousJob &&
-        nextJob.enabled &&
-        cronJobNeedsCreatorReauthorization({
-          job: nextJob,
-          scriptRoomSessionKey: options.scriptRoomSessionKey,
-        }) &&
+        required &&
         (!previousJob.enabled ||
           explicitlyMutatesToolsAllow ||
-          !cronJobNeedsCreatorReauthorization({ job: previousJob }))
+          !isDeepStrictEqual(required, resolveCronCreatorReauthorization(previousJob)))
       ) {
-        const key = nextJob.owner?.sessionKey?.trim();
-        if (
-          !key ||
-          nextJob.payload.kind === "agentTurn" ||
-          nextJob.openClawIdSuspension ||
-          !snapshot.requireScriptRoom
-        ) {
+        if (required === true) {
           throw cronCreatorChannelRequiredError();
         }
-        snapshot.requireScriptRoom(key);
+        if (options.scriptRoomSessionKey !== required.scriptRoomSessionKey) {
+          if (!snapshot.requireScriptRoom) {
+            throw cronCreatorChannelRequiredError();
+          }
+          snapshot.requireScriptRoom(required.scriptRoomSessionKey);
+        }
       }
       if (
         previousJob?.ownerTransferPending &&

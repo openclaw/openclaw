@@ -536,6 +536,15 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
             expect(saved.enabled).toBe(!blocked);
             expect(saved.toolsAllowProvenance).toEqual(toolsAllowProvenance);
             expect(saved.scheduledToolPolicy).toEqual(job.scheduledToolPolicy);
+            if (!blocked) {
+              // Agent turns check for a channel before they can inherit a room.
+              await expect(
+                cron.update(job.id, {
+                  payload: { kind: "agentTurn", message: "Check the report." },
+                }),
+              ).rejects.toThrow("needs its creator channel");
+              expect((await state.read()).store.jobs).toEqual([saved]);
+            }
             job = saved;
           } finally {
             cron.stop();
