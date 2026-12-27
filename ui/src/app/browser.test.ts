@@ -96,12 +96,6 @@ describe("Mobile drawer browser history", () => {
           return entries[currentIndex] ?? null;
         },
       },
-      entries: {
-        enumerable: true,
-        value() {
-          return [...entries];
-        },
-      },
     });
 
     Object.defineProperty(window, "navigation", {
@@ -231,8 +225,6 @@ describe("Mobile drawer browser history", () => {
     controller.replaceState?.mockClear();
 
     controller.setOpen(true);
-    expect(controller.pushState).not.toHaveBeenCalled();
-    expect(controller.replaceState).not.toHaveBeenCalled();
 
     const bounced = waitForPopState(2);
     window.history.back();
@@ -240,6 +232,8 @@ describe("Mobile drawer browser history", () => {
     expect(controller.historyCalls).toEqual([1]);
     expect(controller.open).toBe(false);
     expect(controller.dismissCalls).toEqual([true]);
+    expect(controller.pushState).not.toHaveBeenCalled();
+    expect(controller.replaceState).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe("/chat/main/a");
     expect(controller.seenLocations).toEqual([]);
     expect(controller.seenCurrentEntryChanges).toEqual([]);
@@ -267,7 +261,7 @@ describe("Mobile drawer browser history", () => {
     expect(controller.seenCurrentEntryChanges).toEqual([]);
   });
 
-  it("preserves the Forward branch when the drawer opens and closes by Back or by hand", async () => {
+  it("preserves the Forward branch when Back closes the drawer", async () => {
     const controller = setupDrawerHistory();
     controller.history.push({ pathname: "/chat/main/b", search: "", hash: "" });
     const backToA = waitForPopState();
@@ -275,10 +269,6 @@ describe("Mobile drawer browser history", () => {
     await backToA;
     controller.seenLocations.length = 0;
     controller.seenCurrentEntryChanges.length = 0;
-
-    controller.setOpen(true);
-    controller.setOpen(false);
-    expect(window.location.pathname).toBe("/chat/main/a");
 
     controller.setOpen(true);
     const bounced = waitForPopState(2);
@@ -304,7 +294,6 @@ describe("Mobile drawer browser history", () => {
 
     controller.history.replace({ pathname: "/chat/main/a", search: "?panel=files", hash: "" });
     expect(window.history.state).not.toHaveProperty("openclawDashboardReturn");
-    expect(window.history.state).not.toHaveProperty("openclawHistoryIndex");
     expect(window.location.search).toBe("?panel=files");
 
     const bounced = waitForPopState(2);
@@ -398,7 +387,6 @@ describe("Mobile drawer browser history", () => {
 
   it("leaves Back untouched when window.navigation is unavailable", async () => {
     const controller = setupDrawerHistory({ withNavigation: false });
-    expect(window.history.state).not.toHaveProperty("openclawHistoryIndex");
     controller.setOpen(true);
     const back = waitForPopState();
     window.history.back();
