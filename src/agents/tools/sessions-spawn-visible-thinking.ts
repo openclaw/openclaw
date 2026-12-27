@@ -1,20 +1,19 @@
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
+import {
+  resolveSupportedThinkingLevelFromProfile,
+  type ThinkLevel,
+} from "../../auto-reply/thinking.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadGatewayModelCatalogSnapshot } from "../../gateway/server-model-catalog.js";
+import { resolveSessionPatchThinkingProfile } from "../../gateway/sessions-patch-thinking.js";
 import { resolveAgentConfig } from "../agent-scope.js";
-import { findModelCatalogEntry } from "../model-catalog-lookup.js";
-import { selectModelCatalogRuntimeEntry } from "../model-catalog-view.js";
 import type { ModelCatalogSnapshot } from "../model-catalog.types.js";
 import {
   resolveSubagentModelAndThinkingPlan,
   splitModelRef,
 } from "../subagents/spawn/subagent-spawn-plan.js";
 import { resolveRequesterPreferences } from "../subagents/spawn/subagent-spawn-requester-prefs.js";
-import {
-  resolveCandidateThinkingLevel,
-  resolveEffectiveAgentRuntime,
-} from "../thinking-runtime.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 
 /**
  * `sessions.create` validates thinking against the concrete runtime row it
@@ -49,57 +48,6 @@ async function loadVisibleChildThinkingCatalog(params: {
   }
 }
 
-/**
- * Mirrors Gateway's capability owner selection (`projectSessionsPatchEntry`):
- * the logical row identifies the model and owns the configured reasoning
- * policy, then the concrete row for the runtime that will own the child's turn
- * supplies the thinking capabilities. Grading against the logical row instead
- * keeps levels the validator rejects (creation fails where an omitted level
- * used to succeed) and drops levels the selected runtime does support.
- *
- * The selected row carries only its own capabilities, so its `reasoning` flag
- * cannot stand in for the logical policy: `sessions.create` grades with
- * `logical.configuredReasoning ?? logical.reasoning` on top of the selected
- * row. Returning that policy alongside the row keeps the clamp and the
- * validator from disagreeing in either direction.
- */
-function selectVisibleChildThinkingCatalog(params: {
-  catalog: ModelCatalogSnapshot;
-  provider: string;
-  modelId: string;
-  agentRuntime: string;
-}): { catalog: ThinkingCatalogEntry[]; configuredReasoning?: boolean } {
-  const logical = findModelCatalogEntry(params.catalog.entries, {
-    provider: params.provider,
-    modelId: params.modelId,
-  });
-  if (!logical) {
-    return { catalog: params.catalog.entries };
-  }
-  const selected = selectModelCatalogRuntimeEntry({
-    entry: logical,
-    routeVariants: params.catalog.routeVariants,
-    runtimeId: params.agentRuntime,
-  }).entry;
-  return {
-    catalog: [selected],
-    configuredReasoning: logical.configuredReasoning ?? logical.reasoning,
-  };
-}
-
-/**
- * Resolves the thinking level a visible child is created with.
- *
- * Visible spawns reject per-call `thinking`, so `level` is always a saved
- * subagent/agent default or the caller's inherited level, never an explicit
- * request. `sessions.create` rejects an explicit thinkingLevel its prepared
- * catalog does not support, and only clamps silently when the field is absent,
- * so both sources are clamped to the child's capabilities: forwarding an
- * unsupported saved or inherited level would fail a spawn that the shipped
- * omitted-field path created. Catalog-only restrictions (`reasoning: false`)
- * are invisible without the catalog, so an unreadable catalog or an
- * unsplittable model ref yields `undefined` and the field is omitted.
- */
 async function resolveVisibleChildThinkingLevel(params: {
   cfg: OpenClawConfig;
   targetAgentId: string;
@@ -133,23 +81,13 @@ async function resolveVisibleChildThinkingLevel(params: {
     agentId: targetAgentId,
     sessionKey: pendingSessionKey,
   });
-  const graded = selectVisibleChildThinkingCatalog({
+  const profile = resolveSessionPatchThinkingProfile({
     catalog: thinkingCatalog,
     provider,
-    modelId: model,
+    model,
     agentRuntime,
   });
-  return resolveCandidateThinkingLevel({
-    cfg,
-    provider,
-    modelId: model,
-    level,
-    catalog: graded.catalog,
-    configuredReasoning: graded.configuredReasoning,
-    agentId: targetAgentId,
-    sessionKey: pendingSessionKey,
-    agentRuntime,
-  });
+  return resolveSupportedThinkingLevelFromProfile(profile, level);
 }
 
 type VisibleRequesterPreferences = ReturnType<typeof resolveRequesterPreferences>;
@@ -173,6 +111,7 @@ export async function resolveVisibleChildModelPlan(params: {
   targetAgentId: string;
   requesterEntry: SessionEntry | undefined;
   modelOverride?: string;
+  thinkingOverrideRaw?: string;
   workspaceDir?: string;
   options?: VisibleChildPlanOptions;
 }) {
@@ -188,6 +127,7 @@ export async function resolveVisibleChildModelPlan(params: {
     requesterAgentConfig: resolveAgentConfig(cfg, requesterAgentId),
     targetAgentConfig: resolveAgentConfig(cfg, targetAgentId),
     modelOverride: params.modelOverride,
+    thinkingOverrideRaw: params.thinkingOverrideRaw,
     workspaceDir: params.workspaceDir,
     callerThinkingRaw: options?.requesterThinkingLevel ?? saved().thinkingLevel,
     // An automatic parent tier must not become the child's explicit saved
@@ -202,6 +142,9 @@ export async function resolveVisibleChildModelPlan(params: {
   });
   if (modelPlan.status === "error") {
     return modelPlan;
+  }
+  if (params.thinkingOverrideRaw) {
+    return { ...modelPlan, thinkingLevel: modelPlan.initialSessionPatch.thinkingLevel };
   }
   return {
     ...modelPlan,

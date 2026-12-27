@@ -73,7 +73,6 @@ it.each([
     await Promise.all(active);
     await rejected;
     expect(fetch).toHaveBeenCalledTimes(4);
-    // The revoked caller must not poison ordinary traffic on the same client.
     await expect(client.put("/channels/100/pins/200")).resolves.toEqual({ id: "other" });
   } finally {
     releaseWorkers.resolve();

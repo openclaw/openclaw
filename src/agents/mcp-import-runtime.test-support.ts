@@ -1,4 +1,3 @@
-// Import probes keep the prepared graph's physical module boundaries.
 export const mcpImportRuntimeEntrypoints = {
   authorization: {
     currentModuleUrl: import.meta.url,

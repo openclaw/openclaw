@@ -93,7 +93,6 @@ function googleInlineDataFromPart(part: unknown): Record<string, unknown> | unde
   return inline;
 }
 
-/** Native GenerateContent image body shared by direct and catalog-scoped consumers. */
 export function buildGoogleImageGenerationBody(
   req: Pick<
     ImageGenerationRequest,
@@ -127,7 +126,6 @@ export function buildGoogleImageGenerationBody(
   };
 }
 
-/** Decode the native inline image result; the caller owns HTTP completion and route qualification. */
 export function parseGoogleImageGenerationResponse(
   payload: unknown,
   normalizeBase64: (value: string) => string | undefined = (value) => value,

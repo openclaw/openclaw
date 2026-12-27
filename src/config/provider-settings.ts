@@ -4,7 +4,6 @@ import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { isSensitiveConfigPath } from "./sensitive-paths.js";
 import { isSecretRef } from "./types.secrets.js";
 
-/** Provider settings stay bounded JSON and retain secrets as references until provider use. */
 export function validateProviderSettings(value: unknown, label: string): string | undefined {
   if (
     typeof value !== "object" ||

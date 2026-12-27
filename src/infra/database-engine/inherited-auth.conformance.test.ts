@@ -89,7 +89,6 @@ async function closeDatabases() {
 }
 
 describe.skipIf(!connection)("PostgreSQL inherited auth startup", () => {
-  // One real PostgreSQL startup and three model turns prove inherited auth admission.
   it("serves admitted agents before and after the inherited auth owner becomes ready", async ({
     signal,
   }) => {
@@ -112,7 +111,6 @@ describe.skipIf(!connection)("PostgreSQL inherited auth startup", () => {
       signal.removeEventListener("abort", releaseInspection);
       vi.unstubAllEnvs();
     });
-    // Delay delivery, not inspection results: the child reads PostgreSQL after release.
     fs.writeFileSync(
       preload,
       `const fs = require('node:fs');
@@ -159,7 +157,6 @@ process.emit = function(event, ...args) {
         const messages = (
           JSON.parse(body) as { messages: Array<{ role: string; content: unknown }> }
         ).messages;
-        // Runtime context may follow the actual user input.
         const ownerInput = ownerMarkers(messages).at(-1);
         if (ownerInput) {
           ownerInputOrder.push(ownerInput);
@@ -274,7 +271,6 @@ process.emit = function(event, ...args) {
         await gateway.server.startupSettled;
         await admission.waitForAgentPreparation("main", { env: state.env, signal });
         const rpc = catalogSessionRpc(gateway.client);
-        // An admitted agent serves ordinary session creation while its auth owner is pending.
         const session = await rpc.create(`${localProvider}/fixture`, "agent:main:pending-owner");
         const pendingOwner = expectDefined(
           readAgentDatabaseAdmissionRefusal("owner", { env: state.env }),
@@ -317,7 +313,6 @@ process.emit = function(event, ...args) {
           queueMode: "followup",
           deliver: false,
         };
-        // Read the raw refusal: GatewayClient retries startup errors automatically.
         expect(await requestProbe("owner-pending", "chat.send", ownerFreshInput)).toMatchObject({
           ok: false,
           error: {

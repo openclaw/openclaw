@@ -25,7 +25,6 @@ function identity(pid: number, parentPid: number, startTimeMicros = shellStart) 
 }
 
 beforeEach(() => {
-  // Terminal.app shells descend from root-owned /usr/bin/login, whose identity Darwin denies.
   readProcessAncestry.mockReset().mockImplementation((pid) =>
     pid === process.pid
       ? { chain: [identity(pid, loginPid)], complete: false, stoppedBy: "unreadable-parent" }

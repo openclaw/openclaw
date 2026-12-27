@@ -39,8 +39,6 @@ const edit = send
   .extend({ message_id: z.number().int().positive() });
 const remove = z.strictObject({ chat_id: chat, message_id: z.number().int().positive() });
 
-// Profiles are transport metadata, not scenario observations. Keep routing IDs
-// and the bot's getMe username, but do not disclose real display names to PR code.
 function syntheticProfiles(value: unknown, keepUsername: boolean, depth = 0): unknown {
   if (depth > 32) {
     throw new Error("Telegram response exceeds projection depth");
@@ -197,7 +195,6 @@ export async function startTelegramProofIngress(options: {
           response_text: reply,
           streaming: record.stream === true,
         };
-        // Reserve the response before yielding, so concurrent calls cannot reuse it.
         provider.push(entry);
         await appendFile(options.providerLog, JSON.stringify(entry) + "\n", { mode: 0o600 });
         assertRequestHealthy();
@@ -236,8 +233,6 @@ export async function startTelegramProofIngress(options: {
         rejectScope("Wrong Telegram capability");
       }
       const method = request.url.slice(prefix.length);
-      // Startup registry operations are simulated; the scenario tests command
-      // handling, not shared bot registration or webhook administration.
       if (["deleteWebhook", "deleteMyCommands", "setMyCommands"].includes(method)) {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ ok: true, result: true }));

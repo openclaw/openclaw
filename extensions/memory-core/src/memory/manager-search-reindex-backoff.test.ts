@@ -28,7 +28,6 @@ describe("memory maintenance reindex backoff", () => {
     vi.spyOn(performance, "now").mockImplementation(() => time.now);
     return time;
   }
-  // Rebuilds reuse published vectors for unchanged chunks; failing rebuilds need new input.
   const reviseMemory = (revision: string) =>
     fs.writeFile(
       path.join(fixture.paths.memory, "2026-01-12.md"),
@@ -61,7 +60,6 @@ describe("memory maintenance reindex backoff", () => {
       }
     };
 
-    // Maintenance cannot move the deadline. Each elapsed retry doubles the delay, capped at 30m.
     for (const delay of [30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000]) {
       const attempts = embedding.mock.calls.length;
       await searchPublished(attempts);
@@ -172,7 +170,6 @@ describe("memory maintenance reindex backoff", () => {
     const embedding = vi.fn(async () => {});
     fixture.provider.beforeEmbedBatch = embedding;
     await seed(2, "Jade pending marker.");
-    // Scheduled catch-up owns transcript retries; search only reads the published index.
     await manager.sync({ reason: "session-startup-catchup" });
     expect(embedding).not.toHaveBeenCalled();
     time.now += 30_000;

@@ -5,12 +5,9 @@ import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
 
 type RemoteConfig = NonNullable<CodexAppServerRuntimeOptions["nativeHookRelay"]>;
 
-// Only file projection is serialized here. Core remains the authority for relay
-// registration, token validity, events, and lifetime.
 const projections = new KeyedAsyncQueue();
 const projectionOwners = new Map<string, symbol>();
 
-/** Native ephemeral threads keep their command config across foreground runs. */
 export function codexNativeHookRemoteCredentialPath(
   config: RemoteConfig,
   relayId: string,
@@ -22,7 +19,6 @@ export function codexNativeHookRemoteCredentialPath(
   );
 }
 
-/** The deployment owns the private directory; the live relay owns this projection. */
 export function createCodexNativeHookRemoteCredential(params: {
   config: RemoteConfig;
   client: Pick<CodexAppServerClient, "request">;
@@ -59,9 +55,6 @@ export function createCodexNativeHookRemoteCredential(params: {
           token,
         };
         try {
-          // The app-server write follows links and has no exclusive create. The name
-          // is stable for the generation, so drop whatever was planted there between
-          // turns; removal never follows a link.
           await params.client.request(
             "fs/remove",
             { path: credentialPath, force: true, recursive: false },
@@ -85,7 +78,6 @@ export function createCodexNativeHookRemoteCredential(params: {
             },
           );
         } catch {
-          // Remote errors may echo request parameters. Never surface the capability.
           throw new Error("Could not deliver the native hook relay credential to Codex");
         }
         params.assertCurrent();
@@ -100,8 +92,6 @@ export function createCodexNativeHookRemoteCredential(params: {
       if (!preparation) {
         return Promise.resolve();
       }
-      // A previous owner's late disposal must not remove its successor's file.
-      // The shared queue orders each client write request before removal/replacement.
       removal ??= projections.enqueue(credentialPath, async () => {
         if (projectionOwners.get(credentialPath) !== owner) {
           return;

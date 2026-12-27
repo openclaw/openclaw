@@ -200,7 +200,6 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
         expect(abandoned).not.toHaveBeenCalled();
         expect(legacyAbandoned).toHaveBeenCalledOnce();
       } else {
-        // Wrappers abandon through the lifecycle; that must not consume a second retry.
         await combined.lifecycle?.onAbandoned();
         expect(abandoned).toHaveBeenCalledOnce();
       }
@@ -231,8 +230,6 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     const combined = fanInChannelIngressLifecycles([first, second, third]);
 
     await expect(combined.lifecycle?.onAdopted()).rejects.toThrow("claim reclaimed");
-    // The delivery catch abandons after a failed handoff; every claim must
-    // already carry a disposition by then rather than wait for recovery.
     await combined.abandon(new Error("delivery failed"));
 
     expect(order).toEqual(["adopted:first", "failed:second", "failed:third"]);
@@ -284,6 +281,30 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
       senderAccess: { decision: "allow", reasonCode: "group_policy_open" },
       commandAccess: { shouldBlockControlCommand: true },
     });
+  });
+
+  it("rethrows failed approval reads only when they would request pairing", async () => {
+    const error = new Error("approval list unavailable");
+    const input = {
+      policy: { dmPolicy: "pairing", groupPolicy: "disabled" },
+      readStoreAllowFrom: async () => {
+        throw error;
+      },
+    } satisfies Partial<ResolveChannelMessageIngressParams>;
+
+    await expect(resolve(input)).resolves.toMatchObject({
+      ingress: { admission: "dispatch", decision: "allow" },
+    });
+    await expect(
+      resolve({
+        ...input,
+        allowFrom: [],
+        event: { kind: "reaction", authMode: "inbound", mayPair: false },
+      }),
+    ).resolves.toMatchObject({
+      ingress: { decision: "block", reasonCode: "event_pairing_not_allowed" },
+    });
+    await expect(resolve({ ...input, allowFrom: [] })).rejects.toBe(error);
   });
 
   it("keeps normalized compatibility entries scoped to the intended identifier kind", async () => {

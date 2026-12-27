@@ -239,8 +239,6 @@ export async function buildOpenClawReleaseClawHubPlan(
           fetchImpl: options.fetchImpl,
         })
       : undefined;
-  // Prepared publication requires established normal trusted publishers;
-  // the resolver rejects bootstrap/repair needs before this routing.
   const plan =
     args.skipClawHub || prepared
       ? {
@@ -313,8 +311,6 @@ export async function buildOpenClawReleaseClawHubPlan(
     },
   };
   if (args.preparedArtifact && result.normal.shouldDispatch) {
-    // The receipt authorizes the whole frozen roster, including exact versions
-    // already present. Mutable registry candidates must not narrow that set.
     result.normal.inputs.publish_scope = args.pluginPublishScope;
     delete result.normal.inputs.plugins;
     if (args.plugins.length > 0) {

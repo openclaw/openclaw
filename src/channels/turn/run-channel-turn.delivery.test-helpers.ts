@@ -74,7 +74,6 @@ export function createDispatch(
   });
 }
 
-// These probes assert raw callback rejection; the real dispatcher records it through onError.
 export function createDirectDeliveryDispatch(): DispatchReplyWithBufferedBlockDispatcher {
   return vi.fn<DispatchReplyWithBufferedBlockDispatcher>(async (params) => {
     await params.dispatcherOptions.deliver({ text: "reply" }, { kind: "final" });
@@ -101,7 +100,6 @@ export function createDispatcherBackedDispatch(
   ) => dispatcher.sendFinalReply(payload),
 ): DispatchReplyWithBufferedBlockDispatcher {
   return vi.fn<DispatchReplyWithBufferedBlockDispatcher>(async (params) => {
-    // Replays need a fresh payload, and a failed factory must not leave a dispatcher open.
     const payload = createPayload();
     const dispatcher = createReplyDispatcher(params.dispatcherOptions);
     let settledReceipt: ReplyDispatchReceipt | undefined;

@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { withProjectCheckoutLifecycle } from "./project-checkout.js";
+import { parseProjectGitUrl } from "./project-git-url.js";
 import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
@@ -81,6 +83,19 @@ export async function listProjectRegistry(
   return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
 }
 
+export async function findProjectsByCanonicalGitUrl(
+  cfg: OpenClawConfig,
+  canonicalUrl: string,
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+): Promise<ProjectRegistryRecord[]> {
+  const githubHost = resolveConfiguredGitHubHost(cfg);
+  return (await listProjectRegistry(cfg, options)).filter(
+    (project) =>
+      project.originUrl !== undefined &&
+      parseProjectGitUrl(project.originUrl, githubHost)?.url === canonicalUrl,
+  );
+}
+
 export function resolveWorkspaceProject(
   cfg: OpenClawConfig,
   id: string,
@@ -126,7 +141,6 @@ type ProjectRegistrySelection = {
   withRollback: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
 };
 
-/** Retain the original database and reacquire the selected checkout for each finite operation. */
 export async function selectStoredProjectRegistry(
   id: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & { signal?: AbortSignal } = {},
@@ -171,7 +185,6 @@ export async function selectStoredProjectRegistry(
             waitMs: acquisitionOptions?.waitMs,
           },
           async (lease) => {
-            // Cancellation stops new effects; checkout custody also owns their rollback.
             signal?.removeEventListener("abort", abortAcquisition);
             const operationSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
             try {
@@ -211,8 +224,6 @@ export async function selectStoredProjectRegistry(
                 },
               );
             } finally {
-              // Resume cancellation while the native owner drains retained settlement and
-              // selects unknown/lost/abort errors after this callback's cleanup has settled.
               signal?.addEventListener("abort", abortAcquisition, { once: true });
               if (signal?.aborted) {
                 abortAcquisition();
@@ -245,7 +256,6 @@ export async function resolveRecordedProjectByRoot(
   });
 }
 
-/** Renames the resolved registry project; a concurrently replaced or removed project is unchanged. */
 export async function renameProjectRegistry(
   project: ProjectRegistryRecord,
   displayName: string,

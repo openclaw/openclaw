@@ -159,7 +159,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
         }
       : readDatabasePathIdentitySync(requested.path)
     : undefined;
-  // An absent store has no historical artifacts, even if startup creates it after capture.
   if (source?.key.startsWith("path:")) {
     return { removedEntries: 0, archivedTranscriptArtifacts: 0 };
   }
@@ -226,8 +225,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
     );
     assertSourceCurrent();
     if (cleanupPlan.entries.length === 0 && cleanupPlan.deletePlans.length === 0) {
-      // Startup probes need no reclamation Worker, but previously committed archives
-      // still need their publication retry even when this pass has no deletions.
       await publishSessionStateArchives(resolved, []);
       return { removedEntries: 0, archivedTranscriptArtifacts: 0 };
     }
@@ -263,8 +260,6 @@ export async function cleanupSessionLifecycleArtifactsCore(
         }),
       { additionalIdentities: cleanupPlan.deletePlans.map((plan) => plan.sessionId) },
     );
-    // The SQL commit survives a later archive-publication failure, so refresh
-    // planner statistics before crossing that separate artifact boundary.
     const deletedEntries = Math.max(
       committed.removedEntries,
       new Set(cleanupPlan.deletePlans.map((plan) => plan.sessionId)).size,

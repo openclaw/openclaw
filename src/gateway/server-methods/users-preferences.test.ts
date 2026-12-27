@@ -570,7 +570,6 @@ test("users.prefs.set notifies only the current merged profile without main-thre
         new Set([...clients].filter(filter).map((client) => client.connId)),
     };
 
-    // Measure recipient selection on this handle; the preference worker has its own connection.
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(openOpenClawStateDatabase().db),
       ["profiles"],

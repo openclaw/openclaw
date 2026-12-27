@@ -1,7 +1,6 @@
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import type { MsgContext } from "../templating.js";
 
-/** Compare the admitted channel origin, not the target session shared by multiple bindings. */
 export function resolveAcpChannelAnswerScope(ctx: MsgContext) {
   if (!ctx.SenderId?.trim()) {
     return undefined;

@@ -84,10 +84,6 @@ vi.mock("openclaw/plugin-sdk/media-mime", async (importOriginal) => ({
 // mock-isolation: keep native tab closure and CDP I/O inside the owned fixture.
 vi.mock("../browser/cdp.helpers.js", () => cdp);
 
-vi.mock("../browser/cdp-reachability-policy.js", () => ({
-  resolveCdpControlPolicy: vi.fn(() => undefined),
-}));
-
 // mock-isolation: stage synthetic uploads without touching the host upload store.
 vi.mock("../browser-proxy-upload.js", () => uploads);
 
@@ -332,8 +328,6 @@ describe("runBrowserProxyCommand", () => {
       vi.useRealTimers();
     }
 
-    // The timeout fallback re-dispatches a status probe, so "the dispatcher ran" alone
-    // would pass without the real request; assert the first dispatch target instead.
     expect(firstBrowserDispatchRequest(routes.dispatch.mock.calls).path).toBe(
       "/hooks/file-chooser",
     );
@@ -584,6 +578,7 @@ describe("runBrowserProxyCommand", () => {
           profileName: "openclaw",
           cdpUrl,
           nativeTargetId: ownership.nativeTargetId,
+          ssrfPolicy: { allowPrivateNetwork: true },
         });
         expect(nativeOwnership.status).toBe("durable");
         cdp.closeTrackedCdpTarget.mockImplementationOnce(native.closeTrackedCdpTarget);

@@ -17,6 +17,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         let message: String
         let detailCode: String
         let requestId: String
+        var canRetryWithDeviceToken = false
 
         static let pairingRequired = ConnectFailure(
             message: "pairing required",
@@ -68,6 +69,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    /// Nil omits `auth.roleAllowsAdmin`, as Gateways that predate the field do.
+    var advertisedRoleAllowsAdmin: Bool? {
+        get { self.queue.sync { self.roleAllowsAdmin } }
+        set { self.queue.sync { self.roleAllowsAdmin = newValue } }
+    }
+
+    private var roleAllowsAdmin: Bool?
     var issuedDeviceTokensByRole: [String: String]? {
         get { self.queue.sync { self.roleDeviceTokens } }
         set { self.queue.sync { self.roleDeviceTokens = newValue } }
@@ -98,6 +106,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     /// Test-only Gateway methods after connect. Nil payload answers "unknown method".
     typealias RequestHandler = @Sendable (_ role: String, _ method: String, _ params: [String: Any]) -> [String: Any]?
     private var openRequestHandler: RequestHandler?
+    private var preResponseEvents: (@Sendable (String) -> [[String: Any]])?
+
+    var eventsBeforeResponse: (@Sendable (String) -> [[String: Any]])? {
+        get { self.queue.sync { self.preResponseEvents } }
+        set { self.queue.sync { self.preResponseEvents = newValue } }
+    }
+
     private var advertisedCapabilities: [String] = []
 
     var requestHandler: RequestHandler? {
@@ -119,6 +134,9 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         else { return false }
         let params = request["params"] as? [String: Any] ?? [:]
         if let payload = handler(client.role, method, params) {
+            for event in self.preResponseEvents?(method) ?? [] {
+                self.sendJSON(event, index: index)
+            }
             self.sendJSON(["type": "res", "id": id, "ok": true, "payload": payload], index: index)
         } else {
             self.sendJSON([
@@ -129,10 +147,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         return true
     }
 
+    private static let tickIntervalMs = 30000
     private static let websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private let listener: NWListener
     private let queue: DispatchQueue
     private let issuedDeviceTokens: [String?]
+    private let helloDelay: DispatchTimeInterval
     private let connectFailures: [Int: ConnectFailure]
     private let requiredWebSocketHeaders: [String: String]
     private var clients: [Int: Client] = [:]
@@ -148,6 +168,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         port: UInt16,
         fingerprint: String?,
         issuedDeviceTokens: [String?],
+        helloDelay: DispatchTimeInterval,
         connectFailures: [Int: ConnectFailure],
         requiredWebSocketHeaders: [String: String])
     {
@@ -156,6 +177,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         self.port = port
         self.fingerprint = fingerprint
         self.issuedDeviceTokens = issuedDeviceTokens
+        self.helloDelay = helloDelay
         self.connectFailures = connectFailures
         self.requiredWebSocketHeaders = requiredWebSocketHeaders
         self.listener.newConnectionHandler = { [weak self] connection in
@@ -171,6 +193,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     @concurrent
     nonisolated static func start(
         issuedDeviceTokens: [String?],
+        helloDelay: DispatchTimeInterval = .seconds(0),
         connectFailures: [Int: ConnectFailure] = [:],
         tls: Bool = false,
         requiredWebSocketHeaders: [String: String] = [:]) async throws -> NativeGatewayWebSocketFixture
@@ -216,6 +239,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                         port: port.rawValue,
                         fingerprint: fingerprint,
                         issuedDeviceTokens: issuedDeviceTokens,
+                        helloDelay: helloDelay,
                         connectFailures: connectFailures,
                         requiredWebSocketHeaders: requiredWebSocketHeaders)
                     try Task.checkCancellation()
@@ -492,6 +516,10 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         self.connectRoleEvents.continuation.yield(role)
         if let failure = self.connectFailures[index] {
             self.sendConnectFailure(id: id, failure: failure, index: index)
+        } else if self.helloDelay != .seconds(0) {
+            self.queue.asyncAfter(deadline: .now() + self.helloDelay) { [weak self] in
+                self?.sendConnectOK(id: id, role: role, index: index)
+            }
         } else {
             self.sendConnectOK(id: id, role: role, index: index)
         }
@@ -517,6 +545,9 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         if role == "operator", let scopes = self.operatorScopes {
             auth["role"] = "operator"
             auth["scopes"] = scopes
+            if let roleAllowsAdmin = self.roleAllowsAdmin {
+                auth["roleAllowsAdmin"] = roleAllowsAdmin
+            }
         }
         let token: String? = if let roleDeviceTokens = self.roleDeviceTokens {
             roleDeviceTokens[role]
@@ -554,12 +585,22 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 "policy": [
                     "maxPayload": 1,
                     "maxBufferedBytes": 1,
-                    "tickIntervalMs": 30000,
+                    "tickIntervalMs": Self.tickIntervalMs,
                 ],
                 "auth": auth,
             ],
         ]
         self.sendJSON(frame, index: index)
+        self.scheduleTick(index)
+    }
+
+    private func scheduleTick(_ index: Int) {
+        self.queue.asyncAfter(deadline: .now() + .milliseconds(Self.tickIntervalMs)) { [weak self] in
+            guard let self, let client = self.clients[index], !client.isStalled else { return }
+            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+            self.sendJSON(["type": "event", "event": "tick", "payload": ["ts": timestamp]], index: index)
+            self.scheduleTick(index)
+        }
     }
 
     private func sendConnectFailure(id: String, failure: ConnectFailure, index: Int) {
@@ -573,6 +614,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 "details": [
                     "code": failure.detailCode,
                     "requestId": failure.requestId,
+                    "canRetryWithDeviceToken": failure.canRetryWithDeviceToken,
                 ],
             ],
         ]

@@ -1,4 +1,3 @@
-// Composes dependency-heavy runtime validators onto the leaf agent-defaults schema.
 import { AgentDefaultsBaseSchema } from "./zod-schema.agent-defaults-base.js";
 import { AgentContextLimitsSchema, AgentSandboxSchema } from "./zod-schema.agent-runtime.js";
 import {

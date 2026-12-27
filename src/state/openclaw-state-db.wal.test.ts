@@ -151,7 +151,6 @@ function observeCheckpoints(pathname: string) {
   };
 }
 
-// Hold accepted work after inspection; the real lifecycle owner still performs cancellation.
 function holdPeriodicMaintenance() {
   const entered = createDeferred();
   const released = createDeferred();
@@ -391,7 +390,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
     grant();
   });
   const nativePost = admission.port.postMessage.bind(admission.port);
-  // The real backend runs on this thread so service the grant before its synchronous wait.
   const dispatch = vi
     .spyOn(admission.port, "postMessage")
     .mockImplementation((message, transfers) => {
@@ -404,7 +402,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
         backend.execute({ type: "database.walMaintenance", input }),
       ),
     );
-  // Preserve real scheduler continuation and native command execution while exposing SQL counts.
   walAdmission.registerSqliteWalWorkerMaintenance(
     requireNativeSqliteDatabase(database.db),
     async (request) => z.object({ reclaimedPages: z.number() }).parse(execute(request)),
@@ -448,7 +445,6 @@ it("refreshes planner stats without changing snapshots or indexes", async () => 
     );
     await periodic();
     expect(plannerPasses()).toBe(2);
-    // Missing statistics force real maintenance work before the refused commit.
     database.db.exec(`
       DELETE FROM sqlite_stat1 WHERE idx='idx_audit_events_run_sequence';
       ANALYZE sqlite_schema;
@@ -631,7 +627,6 @@ it("does not borrow a timer caller's maintenance authority", async ({ signal }) 
   });
 });
 
-// Windows cannot rename a directory while SQLite retains its native files.
 it.runIf(process.platform !== "win32")(
   "refuses physical replacement after periodic admission yields",
   async ({ signal }) => {
@@ -670,7 +665,6 @@ it.runIf(process.platform !== "win32")(
     } finally {
       await periodicWork;
       stop();
-      // Restore each SQLite file family before closing the old native connection.
       if (replacementInstalled) {
         fs.renameSync(originalDirectory, replacementDirectory);
       }
@@ -746,14 +740,11 @@ it("flushes worker writes before host close without host SQL", async () => {
 
 it("joins worker retirement before granting raw sole custody", async () => {
   const { database } = await pluginStore("worker-retirement", "value");
-  // Every open WAL connection keeps a shared file lock, so only a sole
-  // connection can take this exclusive lock.
   const claimSoleCustody = () => {
     using raw = new DatabaseSync(database.path);
     raw.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
   };
 
-  // The synchronous close only starts retirement of the worker's connection.
   closeOpenClawStateDatabaseForTest();
   expect(claimSoleCustody).toThrow(/database is locked/);
 

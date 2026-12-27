@@ -83,7 +83,6 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         await execFileAsync("prlimit", ["--pid", String(pid), "--nofile=3:"]);
         const { stdout: pressured } = await execFileAsync("prlimit", limitArgs);
         expect(pressured.trim().split(/\s+/)).toEqual(["3", hard]);
-        // Unbuffered execa must reach Node's streamless EMFILE child itself.
         const args = ["-e", "process.exit(0)"];
         const run =
           transport === "execa"
@@ -100,7 +99,6 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         const closed = child.waitForClose();
         await expect(child.ready()).rejects.toMatchObject({ code: "EMFILE" });
         if (run) {
-          // Execa reports early spawn failures as results when reject:false.
           await expect(run.result).resolves.toMatchObject({
             failed: true,
             code: "EMFILE",

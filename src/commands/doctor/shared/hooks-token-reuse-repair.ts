@@ -1,4 +1,3 @@
-// Doctor repair for configs that reuse Gateway shared-secret auth as hooks.token.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -9,7 +8,6 @@ import { resolveGatewayAuth } from "../../../gateway/auth.js";
 import { randomToken } from "../../random-token.js";
 import type { DoctorConfigMutationResult } from "./config-mutation-state.js";
 
-/** Rotate hooks.token when it matches the active Gateway token/password shared secret. */
 export async function repairHooksTokenReuseGatewayAuth(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,

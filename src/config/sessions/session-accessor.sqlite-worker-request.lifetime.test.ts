@@ -109,7 +109,6 @@ it.each(["fulfills", "rejects"] as const)(
       expect.soft(request.assertCurrent).toThrow("SQLite mutation Worker request was revoked");
       expect(request.signal.reason).not.toBeInstanceOf(SqliteMutationWorkerRetiredError);
       const commitRequest = vi.fn(() => {
-        // An original, still-open gate reaches this callback; never enter Atomics.wait.
         throw new Error("Commit request escaped its finished lifetime");
       });
       expect
@@ -160,6 +159,12 @@ it.each(["agent", "state", "caller"] as const)(
       } else {
         expect(request.signal.reason).toBeInstanceOf(SqliteMutationWorkerRetiredError);
       }
+      expect(() =>
+        waitForSqliteReclamationCommit(request.commitGate, () => {
+          throw new Error("unexpected commit request");
+        }),
+      ).toThrow("commit was revoked");
+      expect(boundary.agentResources.size).toBe(1);
       const rejected = expect(operation).rejects.toBe(request.signal.reason);
       release.resolve();
       await Promise.all([rejected, closing]);

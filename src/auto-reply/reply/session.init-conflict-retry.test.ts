@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import { AgentHarnessSessionCleanupError } from "../../agents/harness/errors.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
@@ -7,6 +8,8 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { WRITER_QUEUES } from "../../config/sessions/store-writer-state.js";
+import { runExclusiveSessionStoreWrite } from "../../config/sessions/store-writer.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -158,6 +161,61 @@ describe("runWithSessionInitConflictRetry", () => {
 
 describe("initSessionState conflict retry wiring", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-late-conflict-");
+  it("cancels reply initialization waiting for a store writer without releasing the active writer", async ({
+    signal,
+  }) => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    const controller = new AbortController();
+    const started = createDeferred();
+    const release = createDeferred();
+    const order: string[] = [];
+    const readSession = () =>
+      loadSessionEntry({ readConsistency: "latest", sessionKey: SESSION_KEY, storePath });
+    const original = readSession();
+    const active = runExclusiveSessionStoreWrite(
+      storePath,
+      async () => {
+        started.resolve();
+        await release.promise;
+        order.push("active finished");
+      },
+      { signal: controller.signal },
+    );
+    let next: Promise<void> | undefined;
+    let initialization: Promise<unknown> | undefined;
+    try {
+      await withinTest(started.promise, signal);
+      initialization = initSessionState({
+        cfg,
+        commandAuthorized: true,
+        ctx: { Body: "hello", SessionKey: SESSION_KEY },
+        signal: controller.signal,
+      });
+      const observed = initialization.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1));
+      const reason = new Error("turn canceled before writer admission");
+      controller.abort(reason);
+      expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(0);
+      await expect(withinTest(observed, signal)).resolves.toBe(reason);
+      next = runExclusiveSessionStoreWrite(storePath, async () => {
+        order.push("next entered");
+      });
+      await withinTest(nextEventLoopTurn(), signal);
+      expect(order).toEqual([]);
+      release.resolve();
+      await withinTest(Promise.all([active, next]), signal);
+      expect(order).toEqual(["active finished", "next entered"]);
+      expect(readSession()).toEqual(original);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([active, initialization, next]);
+    }
+  });
+
   it("preserves the session generation when registered mandatory cleanup fails, then retries", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const registry = createEmptyPluginRegistry();
@@ -241,8 +299,6 @@ describe("initSessionState conflict retry wiring", () => {
     try {
       await upsertSessionEntryCore(
         { sessionKey: SESSION_KEY, storePath },
-        // No display name seeded: the derived thread label may only initialize an
-        // unnamed session, and this test tracks the init write surviving retries.
         {
           sessionId: "existing-session",
           updatedAt: Date.now(),

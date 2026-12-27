@@ -8,7 +8,6 @@ type SessionScopeTestParams = {
     initialize: true;
     config: MemoryWikiPluginConfig;
   }) => Promise<{ config: ResolvedMemoryWikiConfig }>;
-  /** Config with agent-wide session visibility and agents `main` and `secondary`. */
   createAppConfig: () => OpenClawConfig;
   createMemoryManager: (overrides: {
     searchResults: Array<{
@@ -25,7 +24,6 @@ type SessionScopeTestParams = {
   searchMemoryWiki: typeof searchMemoryWiki;
 };
 
-// Exercise the legacy adapter and Memory Core's visibility owner, not a mocked filter.
 export function registerSessionlessAgentScopeQueryTests(params: SessionScopeTestParams): void {
   it("keeps an explicit agent's own session hits for a sessionless library or CLI search", async () => {
     const { config } = await params.createQueryVault({

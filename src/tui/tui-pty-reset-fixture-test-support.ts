@@ -1,4 +1,3 @@
-// Generated fake-backend reset behavior for real PTY lifecycle proof.
 export const TUI_PTY_RESET_FIXTURE = {
   methods: `
   async resetSession(key: string, reason?: "new" | "reset") {

@@ -64,7 +64,6 @@ export function createActivityContext(
     nativeDeviceSettings: null,
     nativeNotifications: null,
   });
-  // Unsupported fields are runtime markers; the proxy always throws before returning them.
   return new Proxy(context, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
@@ -139,8 +138,10 @@ export function activityRoster(
 export const activityResponse = (method: string, params: unknown) =>
   method === "sessions.list"
     ? activityRoster()
-    : method === "sessions.subscribe"
-      ? { subscribed: true }
-      : method === "sessions.messages.subscribe"
-        ? params
-        : {};
+    : method === "agents.list"
+      ? { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] }
+      : method === "sessions.subscribe"
+        ? { subscribed: true }
+        : method === "sessions.messages.subscribe"
+          ? params
+          : {};

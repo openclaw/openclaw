@@ -84,7 +84,6 @@ export async function moveLegacyMigrationFileNoReplace(
   try {
     await root.move(from, to, {
       assertBeforeMutation: () => {
-        // Root composes its default authority check and rechecks source identity after this.
         let source;
         try {
           source = statRegularFileSync(path.resolve(root.rootReal, from));
@@ -107,14 +106,12 @@ export async function moveLegacyMigrationFileNoReplace(
       throw error;
     }
     if (isNoReplaceUnsupported(error)) {
-      // fs-safe owns native fallback; preserve Doctor's recoverable refusal without retrying.
       throw new LegacyMigrationMoveUnavailableError(
         path.resolve(root.rootReal, from),
         error.code,
         error,
       );
     }
-    // The portable publisher cannot revalidate mutation-specific Root policies.
     if (
       !(error instanceof FsSafeError) ||
       error.code !== "helper-unavailable" ||
@@ -133,7 +130,6 @@ export async function moveLegacyMigrationFileNoReplace(
     const targetPath = path.join(parent.receipt.realPath, path.basename(to));
     let identity: fs.BigIntStats;
     {
-      // Close before unlink: FUSE can retain an open source as a .fuse_hidden hardlink.
       await using opened = await root.open(from, { hardlinks: "reject", symlinks: "reject" });
       identity = fs.fstatSync(opened.handle.fd, { bigint: true });
       await opened.handle.sync();
@@ -144,8 +140,6 @@ export async function moveLegacyMigrationFileNoReplace(
         parentReceipt: parent.receipt,
         strategy: "link-required",
       }).catch((error: unknown) => {
-        // Post-publication failures are wrapped by fs-safe: only pre-publication
-        // errno failures can safely defer without losing the original name.
         const code =
           !(error instanceof FsSafeError) &&
           ["EPERM", "EXDEV", "EMLINK", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].find((candidate) =>
@@ -167,7 +161,6 @@ export async function moveLegacyMigrationFileNoReplace(
   }
 }
 
-/** Recognize only an exact two-name regular-file publication, never arbitrary hardlinks. */
 export async function inspectLegacyMigrationLinkedMove(
   root: MigrationMoveRoot,
   retained: string,
@@ -193,7 +186,6 @@ export async function inspectLegacyMigrationLinkedMove(
     : undefined;
 }
 
-/** Settle a known interrupted publication while retaining the caller-selected name. */
 export async function recoverLegacyMigrationLinkedMove(
   root: MigrationMoveRoot,
   retained: string,

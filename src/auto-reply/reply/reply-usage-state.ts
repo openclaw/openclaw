@@ -14,8 +14,9 @@ function projectHookUsage(usage?: NormalizedUsage): PluginHookReplyUsageState["u
   if (!usage) {
     return undefined;
   }
-  const { input, output, cacheRead, cacheWrite, total } = usage;
-  return { input, output, cacheRead, cacheWrite, total };
+  const { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total } =
+    usage;
+  return { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total };
 }
 
 export function buildReplyUsageState(
@@ -74,8 +75,6 @@ function prune(now: number): void {
       store.delete(key);
     }
   }
-  // This handoff is best-effort metadata for an optional hook. Bound bursts so
-  // completed runs cannot retain one full snapshot each for the whole TTL.
   pruneMapToMaxSize(store, MAX_REPLY_USAGE_STATE_ENTRIES);
 }
 

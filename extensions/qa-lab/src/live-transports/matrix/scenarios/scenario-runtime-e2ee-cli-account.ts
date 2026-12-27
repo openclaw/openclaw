@@ -317,7 +317,6 @@ export async function runMatrixQaE2eeCliEncryptionSetupBootstrapFailureScenario(
   } catch (reason) {
     outcome = { status: "rejected", reason };
   }
-  // Join both async disposers before reporting the scenario or cleanup failures.
   const cleanup = await Promise.allSettled([cli?.dispose(), proxy.stop()]);
   const failures: unknown[] = outcome.status === "rejected" ? [outcome.reason] : [];
   failures.push(

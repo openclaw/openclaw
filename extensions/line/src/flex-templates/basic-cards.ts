@@ -19,8 +19,6 @@ export function createInfoCard(title: string, body: string, footer?: string): Fl
           margin: "lg",
         },
       ]),
-      // Body text in subtle container, only when there is a body to show:
-      // LINE rejects the whole push when a Flex text is blank.
       ...(body
         ? [
             cardBox(

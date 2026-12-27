@@ -17,7 +17,6 @@ const SQLITE_STRICT_DATATYPES: Record<string, true> = {
   TEXT: true,
 };
 
-/** Classify one nullable addition without executing comparison DDL or touching source state. */
 export function isCompatibleAdditiveColumnDefinition(definition: string): boolean {
   const sql = normalizeSqlWhitespace(definition);
   const name = readSqlToken(sql, 0);
@@ -89,7 +88,6 @@ export function isCompatibleAdditiveColumnDefinition(definition: string): boolea
           return false;
         }
       } else {
-        // SQLite CHECK declarations cannot contain subqueries.
         if (hasUnquotedSqlKeyword(expression, /\bSELECT\b/giu)) {
           return false;
         }
@@ -111,7 +109,6 @@ export function isCompatibleAdditiveColumnDefinition(definition: string): boolea
       entry.type === "s" &&
       typeof entry.flags === "number" &&
       (entry.flags & 0x800) !== 0 &&
-      // These functions also accept clock/local-time inputs despite their deterministic flag.
       !/^(?:date|time|datetime|julianday|unixepoch|strftime|timediff)$/u.test(String(entry.name))
     ) {
       deterministic.add(String(entry.name));
@@ -119,7 +116,6 @@ export function isCompatibleAdditiveColumnDefinition(definition: string): boolea
   }
   probe.setAuthorizer((action, first, second) =>
     action === constants.SQLITE_SELECT ||
-    // Native observers may inspect this empty, private probe's read-only catalog.
     (action === constants.SQLITE_PRAGMA &&
       second === null &&
       ["database_list", "schema_version", "table_list"].includes(first ?? "")) ||
@@ -134,8 +130,6 @@ export function isCompatibleAdditiveColumnDefinition(definition: string): boolea
   try {
     const column = quoteSqliteIdentifier(normalizeSqlIdentifier(name.raw));
     for (const expression of checks) {
-      // An omitted NULL default and an explicit NULL are identical. CHECK accepts
-      // NULL or a nonzero numeric result; WHERE also rejects aggregates and windows.
       const accepted = probe
         .prepare(
           `SELECT 1 FROM (SELECT NULL COLLATE ${collation} AS ${column}) ` +

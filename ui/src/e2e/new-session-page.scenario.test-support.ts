@@ -15,7 +15,6 @@ export function createPageOpener(suite: Pick<ControlUiE2eSuite, "newBrowserConte
   };
 }
 
-// Playwright serializes this callback; keep its browser dependencies inside it.
 export function deferRecoveryScopeHydration() {
   const digest = crypto.subtle.digest.bind(crypto.subtle);
   const ready = new Promise<void>((resolve) => {

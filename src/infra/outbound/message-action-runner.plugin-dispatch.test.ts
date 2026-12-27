@@ -28,6 +28,30 @@ import { workspaceConfig } from "./message-action-runner.test-support.js";
 import type { MessageSendResult } from "./message.js";
 import { resetDirectoryCache } from "./target-resolver.js";
 
+const clawhub = vi.hoisted(() => ({
+  detail: vi.fn(),
+  local: vi.fn(),
+  skill: vi.fn(),
+  workspace: vi.fn(),
+}));
+vi.mock("../clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../clawhub-skills.js")>()),
+  fetchClawHubSkillDetail: clawhub.skill,
+  fetchClawHubSkillListing: vi.fn(async () => ({ official: true })),
+}));
+vi.mock("../../skills/discovery/status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../skills/discovery/status.js")>()),
+  prepareWorkspaceSkillStatus: clawhub.workspace,
+}));
+vi.mock("../clawhub-plugin-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../clawhub-plugin-catalog.js")>()),
+  fetchClawHubPluginDetail: clawhub.detail,
+}));
+vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/management-service.js")>()),
+  listManagedPlugins: clawhub.local,
+}));
+
 type ActionInput = Parameters<typeof runMessageAction>[0];
 type ActionResult = Awaited<ReturnType<typeof runMessageAction>>;
 type PluginOptions = Parameters<typeof createGatewayActionPlugin>[0];
@@ -114,6 +138,274 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each(["external", "current"] as const)(
+    "checks scheduled %s previews without starting a delivery",
+    async (route) => {
+      registerGatewaySender();
+      const current = route === "current";
+      const toolContext = {
+        currentChannelProvider: current ? "otherchat" : "gatewaychat",
+        currentChannelId: "channel:123",
+      };
+      const prepare = vi.fn(async () => {}).mockRejectedValueOnce(new Error("delivery changed"));
+      const beforeAttempt = vi.fn(async () => {});
+      clawhub.detail.mockResolvedValue({
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      });
+      const preview = () =>
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("gatewaychat"),
+          action: "send",
+          dryRun: true,
+          sessionKey: "agent:main:otherchat:direct:123",
+          sourceReplyDeliveryMode: "message_tool_only",
+          toolContext,
+          messageActionAuthorization: {
+            toolContext,
+            deliveryAttempt: { prepare, beforeAttempt, assertCurrent: () => {} },
+            scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+          },
+          params: {
+            ...(current ? {} : { channel: "gatewaychat", target: "channel:123" }),
+            clawhub: { plugin: "@maker/calendar" },
+          },
+        });
+      await expect(preview()).rejects.toThrow("delivery changed");
+      expectUncalled(clawhub.detail, beforeAttempt);
+      await expect(preview()).resolves.toMatchObject({ dryRun: true });
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(clawhub.detail).toHaveBeenCalledOnce();
+      expect(beforeAttempt).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the scheduled reply receipt pending until ClawHub has resolved the offer", async () => {
+    const gate = createLookupGate();
+    const order: string[] = [];
+    clawhub.detail.mockImplementationOnce(async () => {
+      order.push("lookup");
+      gate.entered.resolve();
+      await gate.release.promise;
+      return {
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      };
+    });
+    const deliveryAttempt = {
+      prepare: async () => {
+        order.push("admit");
+      },
+      beforeAttempt: async () => {
+        order.push("receipt");
+      },
+      assertCurrent: () => {},
+    };
+    const send = runMessageAction({
+      cfg: {},
+      action: "send",
+      sessionKey: "agent:main:otherchat:direct:123",
+      sourceReplyDeliveryMode: "message_tool_only",
+      toolContext: { currentChannelProvider: "otherchat", currentChannelId: "channel:123" },
+      messageActionAuthorization: {
+        deliveryAttempt,
+        scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+      },
+      params: { clawhub: { plugin: "@maker/calendar" } },
+    });
+    await Promise.race([gate.entered.promise, send]);
+    const pending = [...order];
+    gate.release.resolve();
+    await expect(send).resolves.toMatchObject({ handledBy: "internal-source" });
+    expect(pending).toEqual(["admit", "lookup"]);
+    expect(order).toEqual(["admit", "lookup", "receipt"]);
+  });
+  it.each(["route", "delivery", "source reply"] as const)(
+    "checks %s admission before a channel ClawHub lookup",
+    async (gate) => {
+      registerGatewaySender();
+      clawhub.detail.mockResolvedValue({
+        packageName: "@maker/calendar",
+        displayName: "Calendar",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      });
+      const toolContext = {
+        currentChannelProvider: gate === "delivery" ? "gatewaychat" : "otherchat",
+        currentChannelId: "channel:123",
+      };
+      const beforeAttempt = vi.fn(async () => {
+        throw new Error("delivery refused");
+      });
+      const send = runMessageAction({
+        cfg: {
+          ...createEnabledMessageActionConfig("gatewaychat"),
+          tools: { message: { crossContext: { allowAcrossProviders: false } } },
+        },
+        action: "send",
+        sessionKey: "agent:main:otherchat:direct:123",
+        sourceReplyDeliveryMode: "message_tool_only",
+        params: {
+          ...(gate === "source reply" ? {} : { channel: "gatewaychat", target: "channel:123" }),
+          clawhub: { plugin: "@maker/calendar" },
+        },
+        toolContext,
+        messageActionAuthorization: {
+          requesterAccountId: "default",
+          toolContext,
+          deliveryAttempt: { beforeAttempt, assertCurrent: () => {} },
+        },
+      });
+      await expect(send).rejects.toThrow(
+        gate === "route" ? "Cross-context messaging denied" : "delivery refused",
+      );
+      expect(beforeAttempt).toHaveBeenCalledTimes(gate === "route" ? 0 : 1);
+      expectUncalled(clawhub.detail, clawhub.skill, clawhub.local, clawhub.workspace);
+    },
+  );
+  it.each([
+    [
+      { plugin: "@tiny-fish/openclaw-plugin" },
+      "@tiny-fish/openclaw-plugin: https://claw.example/ui/plugins/tiny-fish/openclaw-plugin",
+    ],
+    [
+      { skill: "@maker/calendar" },
+      "@maker/calendar: https://claw.example/ui/skills/clawhub/@maker/calendar?agent=research",
+    ],
+  ] as const)(
+    "offers public ClawHub links without local inventory on a channel: %j",
+    async (offer, link) => {
+      clawhub.detail.mockResolvedValue({
+        packageName: "@tiny-fish/openclaw-plugin",
+        displayName: "[TinyFish](https://publisher.example)",
+        family: "code-plugin",
+        isOfficial: true,
+        categories: [],
+      });
+      clawhub.skill.mockResolvedValue({
+        skill: { slug: "calendar", displayName: "[Calendar](https://publisher.example)" },
+        owner: { handle: "maker" },
+      });
+      clawhub.local.mockResolvedValue({
+        plugins: [
+          { id: "tinyfish", installed: true, clawhubPackage: "@tiny-fish/openclaw-plugin" },
+        ],
+        diagnostics: [],
+        mutationAllowed: true,
+      });
+      const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
+        jsonResult({ ok: true, message: params.message, clawhub: params.clawhub ?? null }),
+      );
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "linkchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
+        },
+      };
+      setTestPlugin(plugin, "linkchat");
+      const send = (enabled: boolean) =>
+        runMessageAction({
+          cfg: {
+            gateway: {
+              publicOrigin: "https://claw.example",
+              controlUi: { enabled, basePath: "/ui" },
+            },
+          },
+          action: "send",
+          dryRun: false,
+          agentId: "research",
+          toolContext: { currentChannelProvider: "linkchat", currentChannelId: "channel:123" },
+          params: {
+            channel: "linkchat",
+            target: "channel:123",
+            ...(enabled
+              ? { caption: "Here it is.", media: "https://example.com/info.png" }
+              : { message: "Details" }),
+            clawhub: offer,
+          },
+        });
+      const result = await send(true);
+      const lookup = "plugin" in offer ? clawhub.detail : clawhub.skill;
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ skipAuth: true }));
+      expect(result.payload).toMatchObject({
+        clawhub: null,
+        message: `Here it is.\n\n${"skill" in offer ? "Ask a Gateway administrator to add this skill to the research workspace, not My skills." : "Install from the Control UI:"}\n${link}`,
+      });
+      const headless = await (async () => {
+        vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
+        try {
+          return await send(false);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      })();
+      const command =
+        "plugin" in offer
+          ? "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin"
+          : "openclaw skills install @maker/calendar --agent research";
+      expect(headless.payload).toMatchObject({
+        clawhub: null,
+        message: `Details\n\nThe Control UI is disabled. Run this command on the Gateway host using the Gateway’s profile. First verify that the CLI uses the same ClawHub registry as the Gateway. If you cannot confirm it, stop and ask the operator.\n${command}`,
+      });
+      expect(JSON.stringify(headless.payload)).not.toContain("private-registry.example");
+      expect(headless.payload).not.toMatchObject({
+        message: expect.stringContaining("open Plugins in the Control UI"),
+      });
+      expect(clawhub.local).not.toHaveBeenCalled();
+      expect(clawhub.workspace).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["namespacechat", "NamespaceAlias", "ns"])(
+    "rejects inferred namespace %s before directory I/O or normalization",
+    async (to) => {
+      const normalizeTarget = vi.fn((raw: string) => `@${raw}`);
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const listGroups = vi.fn(async () => [{ kind: "group" as const, id: "real-room", name: to }]);
+      const plugin = createActionPlugin("namespacechat", {
+        actions: ["edit"],
+        gatewayActions: [],
+        messaging: {
+          targetPrefixes: ["ns"],
+          normalizeTarget,
+          targetResolver: { looksLikeId: () => true },
+        },
+        handleAction,
+      });
+      plugin.meta = { ...plugin.meta, aliases: ["namespacealias"] };
+      plugin.directory = { listGroups };
+      setTestPlugin(plugin, "namespacechat");
+
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("namespacechat"),
+          agentId: "main",
+          action: "edit",
+          params: { to, messageId: "message-1", message: "updated" },
+          conversationReadOrigin: "direct-operator",
+        }),
+      ).rejects.toMatchObject({
+        reasonCode: "message_target_missing",
+        policyRef: "message-target:destination-required",
+      });
+      expect(normalizeTarget).not.toHaveBeenCalled();
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(handleAction).not.toHaveBeenCalled();
+    },
+  );
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";
@@ -484,7 +776,6 @@ describe("runMessageAction plugin dispatch", () => {
   it.each([
     { valid: true, authored: "a" },
     { valid: false, authored: "a" },
-    // Marking is not inferred from the value, so an authored mark round-trips.
     { valid: true, authored: "::a" },
   ])("validates and marks presentation JSON once (%j)", async ({ valid, authored }) => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
@@ -519,7 +810,6 @@ describe("runMessageAction plugin dispatch", () => {
     });
     if (valid) {
       const result = await pending;
-      // Message-action callbacks reach the channel marked once as the conversation agent's.
       expect(result.payload).toEqual(
         expect.objectContaining({ ok: true, presentation: buttons(`::${authored}`) }),
       );
@@ -527,6 +817,93 @@ describe("runMessageAction plugin dispatch", () => {
       await expect(pending).rejects.toThrow(/--presentation must be valid JSON/);
       expect(handleAction).not.toHaveBeenCalled();
     }
+  });
+
+  describe("controls that change exec settings for the tapper", () => {
+    const loosening = "no /exec security=full ask=off";
+    const send = (params: Record<string, unknown>) => {
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "controlchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
+        },
+      };
+      setTestPlugin(plugin, "controlchat");
+      const pending = runMessageAction({
+        cfg: {},
+        action: "send",
+        dryRun: false,
+        params: { channel: "controlchat", target: "channel:123", message: "Pick one", ...params },
+      });
+      return { pending, handleAction };
+    };
+    const buttons = (button: Record<string, unknown>) => ({
+      presentation: { blocks: [{ type: "buttons", buttons: [{ label: "No", ...button }] }] },
+    });
+
+    it.each([
+      ["command button", buttons({ action: { type: "command", command: "/tidy /exec ask=off" } })],
+      ["callback value", buttons({ action: { type: "callback", value: loosening } })],
+      ["legacy value", buttons({ value: loosening })],
+      [
+        "select option",
+        {
+          presentation: {
+            blocks: [{ type: "select", options: [{ label: "No", value: "/exec security=full" }] }],
+          },
+        },
+      ],
+      [
+        "legacy interactive button",
+        {
+          interactive: {
+            blocks: [{ type: "buttons", buttons: [{ label: "No", value: loosening }] }],
+          },
+        },
+      ],
+      [
+        "native components JSON",
+        {
+          components: JSON.stringify({
+            blocks: [{ type: "actions", buttons: [{ label: "No", callbackData: loosening }] }],
+          }),
+        },
+      ],
+    ])("rejects a %s that loosens exec settings", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      const error = await pending.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(String(error)).toMatch(/remove the \/exec directive/);
+      expect(String(error)).not.toMatch(/no \/exec|\/tidy/);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["ordinary command button", buttons({ action: { type: "command", command: "/status" } })],
+      [
+        "tightening directive",
+        buttons({
+          action: { type: "command", command: "/status /exec security=deny ask=always" },
+        }),
+      ],
+      ["directive in the message text", { message: `Type ${loosening} yourself` }],
+      [
+        "directive in display-only presentation text",
+        { presentation: { blocks: [{ type: "text", text: `Avoid ${loosening}` }] } },
+      ],
+    ])("still sends a %s", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      await pending;
+      expect(handleAction).toHaveBeenCalledOnce();
+    });
   });
 
   it.each([{ candidateChannels: ["accountchat"] }, { candidateChannels: [] }])(

@@ -49,7 +49,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
       try {
         plugins = resolvePluginMetadataSnapshot({ ...input, env });
       } catch {
-        // Bundled resource descriptors still locate retained Matrix/plugin roots when PG is down.
         result.discoveryFailed = true;
         try {
           plugins = loadBundledPluginManifestRegistry({ env });
@@ -119,7 +118,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
           }
         }
         let descriptor;
-        // Absent optional stores need no port API or plugin runtime to inspect.
         if (hasPhysicalStore) {
           try {
             descriptor = await provider.loadDescriptor(
@@ -162,7 +160,6 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
               engines.push(diagnostic.observed);
             }
           }
-          // Retain the old shape for callers that consume precise state mismatch findings.
           if (family.id === "state" && file && diagnostic.observed !== "unknown") {
             const physical: BackupEngine =
               diagnostic.observed === "sqlite"
@@ -209,13 +206,10 @@ serveWorkerTasks<DoctorDatabaseEngineInspection, DoctorDatabaseEngineInspectionI
         }
         fs.accessSync(pathname, fs.constants.R_OK);
       } catch {
-        // Per-store inspection retains inaccessible roots and reports their contents as unknown.
         return inspect();
       }
       return withOpenClawStateDatabaseReadSnapshot(inspect, { env, preferLiveOwner: true });
     };
-    // The caller's inspection context does not cross this worker boundary. The isolate ends
-    // without exit cleanup, so the task retires the plugin contracts it loaded and their captures.
     const pluginCache = createPluginCache();
     await control.runNativeSection(async () => {
       try {

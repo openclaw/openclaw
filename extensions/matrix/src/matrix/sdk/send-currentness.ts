@@ -25,7 +25,6 @@ export function captureMatrixSendCurrentness(client: object): (() => void) | und
   return captureMatrixSendContext(client)?.assertCurrent;
 }
 
-/** Shared sync and crypto work belongs to the client generation, not a sender. */
 export function withoutMatrixSendCurrentness<T>(run: () => T): T {
   return sendCurrentness.exit(run);
 }

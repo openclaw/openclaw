@@ -306,7 +306,6 @@ it("carries referenced history into the last automatic age page before reclaimin
   const run = dispatch.getMockImplementation()!;
   dispatch.mockImplementation(async (params) => {
     if (params.plan.kind === "maintenance-plan" && plans.length === 1) {
-      // The first page settled and removed its owner; the last victim still protects G.
       expect(readEntry(fixture.storePath, keys[0]!)).toBeUndefined();
       expect(readEntry(fixture.storePath, keys[64]!)).toBeDefined();
       expect(query("SELECT session_key FROM session_windows WHERE session_id = ?")).toEqual({
@@ -371,7 +370,6 @@ it.for(["automatic", "inline", "protected"] as const)(
     } else {
       await runMaintenance({ storePath, request }, signal);
     }
-    // The first automatic batch leaves 116 entries, below high-water 125 but above cap 100.
     expect(plans.filter((plan) => plan.capArchived > 0).map((plan) => plan.capArchived)).toEqual(
       owner === "protected" ? [] : owner === "inline" ? [80] : [64, 16],
     );

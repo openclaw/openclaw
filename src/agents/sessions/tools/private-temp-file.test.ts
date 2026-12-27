@@ -20,10 +20,10 @@ afterEach(async () => {
 });
 
 function freshOwner() {
-  return { agentId: "spill-test", sessionKey: randomUUID() };
+  return { agentId: "spill-test", sessionId: randomUUID() };
 }
 
-async function workspaceTools(spillOwner = freshOwner()) {
+async function workspaceTools(spillOwner = freshOwner(), workspaceOnly = true) {
   const root = await mkdtemp(path.join(tmpdir(), "spill-workspace-"));
   cleanupPaths.push(root);
   return createCoreCodingTools({
@@ -31,7 +31,7 @@ async function workspaceTools(spillOwner = freshOwner()) {
     containmentRoot: root,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
-    workspaceOnly: true,
+    workspaceOnly,
     readOnly: false,
     applyPatchEnabled: true,
     applyPatchWorkspaceOnly: true,
@@ -90,8 +90,8 @@ describe("session-owned spill reads", () => {
         scenario === "another agent"
           ? { ...owner, agentId: "another-agent" }
           : scenario === "fresh owner"
-            ? { agentId: "fresh-agent", sessionKey: randomUUID() }
-            : { ...owner, sessionKey: randomUUID() };
+            ? { agentId: "fresh-agent", sessionId: randomUUID() }
+            : { ...owner, sessionId: randomUUID() };
       file = await spill(other);
     }
     await expect(
@@ -112,12 +112,29 @@ describe("session-owned spill reads", () => {
     await expect(read.execute("directory", { path: file })).rejects.toThrow(/(root|workspace)/iu);
   });
 
-  it("allows aliases of exactly the issued file, not its neighbour", async () => {
-    if (process.platform === "darwin") {
-      const aliasRoot = await mkdtemp("/var/tmp/openclaw-spill-alias-");
-      cleanupPaths.push(aliasRoot);
-      vi.stubEnv("TMPDIR", aliasRoot);
+  it.each([true, false])("says a removed file expired (workspaceOnly: %s)", async (only) => {
+    const owner = freshOwner();
+    const read = (await workspaceTools(owner, only)).find((tool) => tool.name === "read")!;
+    const file = await spill(owner);
+    await rm(path.dirname(file), { recursive: true });
+    await expect(read.execute("expired", { path: file })).rejects.toThrow(
+      `Saved output expired or missing: ${file}.`,
+    );
+    await expect(
+      read.execute("missing", { path: path.join(path.dirname(file), "notes.log") }),
+    ).rejects.not.toThrow(/expired/u);
+    if (only) {
+      const outside = path.join(tmpdir(), "elsewhere", path.basename(path.dirname(file)));
+      await expect(
+        read.execute("outside", { path: path.join(outside, path.basename(file)) }),
+      ).rejects.toThrow(/(root|workspace)/iu);
+    } else {
+      const copy = path.join(tmpdir(), "copies", "openclaw-exec-0123456789abcdef.log");
+      await expect(read.execute("copy", { path: copy })).rejects.toThrow("File not found");
     }
+  });
+
+  it("allows aliases of exactly the issued file, not its neighbour", async () => {
     const owner = freshOwner();
     const read = (await workspaceTools(owner)).find((tool) => tool.name === "read")!;
     const file = await spill(owner);
@@ -163,7 +180,7 @@ describe("session-owned spill reads", () => {
 
   it("admits a successfully created stream only to its owner", async () => {
     const owner = freshOwner();
-    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
     cleanupPaths.push(output.path);
     output.write("streamed content\n");
     expect(await output.close()).toBe(true);
@@ -187,27 +204,33 @@ describe("session-owned spill reads", () => {
     expect(await resolveOwnSpillFile(owner, file)).toBeUndefined();
   });
 
-  it("forgets all but the newest 64 paths and 256 most recently registered owners", async () => {
+  it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
-    const first = await spill(owner);
-    for (let i = 0; i < 63; i++) {
-      await spill(owner);
-    }
-    expect(await resolveOwnSpillFile(owner, first)).toBe(await realpath(first));
-    const newest = await spill(owner);
-    expect(await resolveOwnSpillFile(owner, first)).toBeUndefined();
-    expect(await resolveOwnSpillFile(owner, newest)).toBe(await realpath(newest));
-    const refreshedOwner = freshOwner();
-    await spill(refreshedOwner);
-    for (let i = 0; i < 254; i++) {
-      await spill();
-    }
-    expect(await resolveOwnSpillFile(owner, newest)).toBe(await realpath(newest));
-    const refreshedFile = await spill(refreshedOwner);
-    await spill();
-    expect(await resolveOwnSpillFile(owner, newest)).toBeUndefined();
-    expect(await resolveOwnSpillFile(refreshedOwner, refreshedFile)).toBe(
-      await realpath(refreshedFile),
+    const file = await spill(owner);
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    cleanupPaths.push(output.path);
+    output.write("streamed\n");
+    expect(await output.close()).toBe(true);
+    vi.resetModules();
+    const restarted = await import("./private-temp-file.js");
+    expect(await restarted.resolveOwnSpillFile(owner, file)).toBe(await realpath(file));
+    expect(await restarted.resolveOwnSpillFile(owner, output.path)).toBe(
+      await realpath(output.path),
+    );
+  });
+
+  it("denies files behind a spill folder replaced by a link", async () => {
+    const owner = freshOwner();
+    const file = await spill(owner);
+    const elsewhere = await mkdtemp(path.join(tmpdir(), "spill-elsewhere-"));
+    cleanupPaths.push(elsewhere);
+    await writeFile(path.join(elsewhere, "secret"), "private");
+    await rm(path.dirname(file), { recursive: true, force: true });
+    await symlink(elsewhere, path.dirname(file));
+    cleanupPaths.push(path.dirname(file));
+
+    expect(await resolveOwnSpillFile(owner, path.join(path.dirname(file), "secret"))).toBe(
+      undefined,
     );
   });
 });

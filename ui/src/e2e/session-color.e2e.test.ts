@@ -191,7 +191,6 @@ suite.define(() => {
         ]),
       );
       await gateway.emitGatewayEvent("sessions.changed", { sessionKey: key, color: null });
-      // The roster-only label excludes an event-only clear masking stale refresh data.
       await row.getByText("Design review refreshed", { exact: true }).waitFor();
       expect(
         await row.evaluate((element) => element.style.getPropertyValue("--session-color")),

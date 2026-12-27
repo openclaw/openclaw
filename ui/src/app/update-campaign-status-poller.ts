@@ -1,4 +1,3 @@
-/** Polls an active update campaign without overlapping timers. */
 export function createUpdateCampaignStatusPoller(params: {
   canPoll: () => boolean;
   refresh: () => Promise<void>;
@@ -15,7 +14,6 @@ export function createUpdateCampaignStatusPoller(params: {
     if (params.canPoll()) {
       await params.refresh();
     }
-    // The owner retires polling eligibility before stopping; sync rechecks it after reads.
     sync();
   };
   const sync = () => {

@@ -20,7 +20,6 @@ export type StickyModelSelectionPolicy = {
   target: ModelSelectionScope;
 };
 
-/** Resolve preference only; callers must separately authorize config writes. */
 export function resolveStickyModelSelectionScope(params: {
   cfg: OpenClawConfig;
   scope?: ModelSelectionScope;
@@ -28,7 +27,6 @@ export function resolveStickyModelSelectionScope(params: {
   return params.scope ?? params.cfg.agents?.defaults?.modelSelectionScope ?? "session";
 }
 
-/** Resolve the exact layer a selection may update before presenting or applying it. */
 export function resolveStickyModelSelectionPolicy(params: {
   canPersistConfig: boolean;
   cfg: OpenClawConfig;
@@ -37,7 +35,6 @@ export function resolveStickyModelSelectionPolicy(params: {
   return { scope, target: params.canPersistConfig ? scope : "session" };
 }
 
-/** Persists a validated model selection at its explicitly requested config layer. */
 async function persistStickyModelSelection(params: {
   agentId: string;
   model: string;
@@ -67,15 +64,12 @@ async function persistStickyModelSelection(params: {
   return committed.result;
 }
 
-/** Starts a best-effort sticky write without delaying or failing the session mutation. */
 export function persistStickyModelSelectionBestEffort(params: {
   agentId: string;
   model: string;
   target: AgentModelPrimaryWriteTarget | "effective";
 }): StickyModelSelectionDispatchOutcome {
   if (resolveIsConfigReadOnly()) {
-    // A gateway with immutable config can switch models but can never persist this preference.
-    // Warn once per process so repeated switches do not flood the operator log.
     if (!warnedImmutableConfig) {
       warnedImmutableConfig = true;
       const reason = resolveIsNixMode()
@@ -87,8 +81,6 @@ export function persistStickyModelSelectionBestEffort(params: {
     }
     return "skipped-immutable";
   }
-  // Config preparation outlives the selecting reply; re-admit on the current
-  // generation instead of retaining that reply's expiring plugin callbacks.
   const write = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() =>
       runWithGatewayDetachedWorkContinuation(

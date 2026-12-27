@@ -70,7 +70,6 @@ function mockCollected(
       return reply("o", unitPath);
     }
     if (args.includes("GetProcesses")) {
-      // GetProcesses belongs to Service, not Unit (systemd src/core/dbus.c).
       return options.missing && !args.includes("org.freedesktop.systemd1.Service")
         ? failure("Unknown method GetProcesses")
         : reply("a(sus)", options.processes ?? []);
@@ -115,7 +114,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   try {
-    // Inspection must neither activate a bus service nor mutate a unit.
     for (const query of [
       ...busctl.mock.calls.map(([, args]) => args),
       ...systemBusctl.mock.calls.map(([args]) => args),
@@ -324,8 +322,6 @@ it.each(["revoked-before", "revoked-load", "revoked-read", "claim-revoked", "slo
     const inspection = {
       managerUid: 2001,
       assertCurrent() {
-        // Installed artifact-preserving snapshots take about 100ms; native
-        // queries take a few ms. Exact claims authorize loading, not reads.
         now += mode === "slow-claim" ? 1600 : 100;
         live();
         if (claimChanged) {

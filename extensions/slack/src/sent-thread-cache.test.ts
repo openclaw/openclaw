@@ -240,7 +240,6 @@ describe("slack sent-thread-cache", () => {
         );
         installStore(openKeyedStoreV2);
 
-        // Worker timestamps use its real clock, independently of the host Date mock.
         const persistedAt = legacyEntry.createdAt;
         now.mockReturnValue(persistedAt + 23 * 60 * 60 * 1000);
         await expect(lookupThread(legacyThreadTs, "T1")).resolves.toBe(true);

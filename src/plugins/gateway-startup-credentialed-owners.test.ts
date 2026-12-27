@@ -36,7 +36,6 @@ function fixture() {
 const BOTH_KEYS = { SEARCH_OWNER_API_KEY: "search-key", SPEECH_OWNER_API_KEY: "speech-key" };
 
 describe("credentialed auto-selected capability owners", () => {
-  // Auto-selection only sees loaded owners, so a present credential must load its owner.
   it.each<{ name: string; config: OpenClawConfig; env: NodeJS.ProcessEnv; expected: string[] }>([
     {
       name: "a credential is present",

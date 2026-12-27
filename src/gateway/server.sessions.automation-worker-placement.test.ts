@@ -85,7 +85,6 @@ test("sessions.patch archives an automation base session over its idle run-alias
   expect((await loadSessionEntryAsync(AUTOMATION_BASE_KEY)).entry?.archivedAt).toEqual(
     expect.any(Number),
   );
-  // Archive keeps cloud affinity; only deletion retires the placement.
   expect(placementStore.get(sessionId)).toMatchObject({
     state: "local",
     sessionKey: alias,

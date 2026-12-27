@@ -32,7 +32,6 @@ export function openXWorkOrigins(runtime: PluginRuntime) {
   return store;
 }
 
-/** References only: session tools still own inspection, continuation, and live access checks. */
 export async function buildXWorkSessionContext(params: {
   runtime: PluginRuntime;
   cfg: OpenClawConfig;
@@ -41,7 +40,6 @@ export async function buildXWorkSessionContext(params: {
   requesterSessionKey: string;
 }): Promise<string> {
   const { runtime, cfg, requesterSessionKey } = params;
-  // Reuse the bounded origin store; do not maintain a second conversation/session index.
   const candidates = (await openXWorkOrigins(runtime).entries())
     .filter(
       ({ key, value }) =>
@@ -94,7 +92,6 @@ export async function buildXWorkSessionContext(params: {
     ) {
       continue;
     }
-    // Titles and work transcripts may contain private content; expose only the origin and key.
     references.push(JSON.stringify({ sessionKey: key, originPostUrl: value.postUrl }));
     if (references.length === 8) {
       break;
@@ -109,14 +106,15 @@ export async function buildXWorkSessionContext(params: {
     : "";
 }
 
-/** Retain the original reply boundary when a work session delegates again. */
 export async function resolveXWorkOrigin(
   runtime: PluginRuntime,
   sessionKey: string,
   cfg?: OpenClawConfig,
+  assertPromptActive?: () => void,
 ): Promise<XWorkOrigin | undefined> {
   const store = openXWorkOrigins(runtime);
   const direct = await store.lookup(sessionKey);
+  assertPromptActive?.();
   if (direct || !parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:")) {
     return direct;
   }
@@ -131,11 +129,13 @@ export async function resolveXWorkOrigin(
         agentId: parseAgentSessionKey(currentKey)?.agentId,
       }),
     });
+    assertPromptActive?.();
     if (entry?.createdVia !== "spawn" || !entry.spawnedBy) {
       return undefined;
     }
     currentKey = entry.spawnedBy;
     const origin = await store.lookup(currentKey);
+    assertPromptActive?.();
     if (origin) {
       await store.registerIfAbsent(sessionKey, origin);
       return origin;
@@ -153,7 +153,12 @@ export function registerXWorkOriginGuidance(api: Pick<OpenClawPluginApi, "on" | 
     if (!ctx.sessionKey) {
       return undefined;
     }
-    const origin = await resolveXWorkOrigin(api.runtime, ctx.sessionKey);
+    const origin = await resolveXWorkOrigin(
+      api.runtime,
+      ctx.sessionKey,
+      undefined,
+      ctx.hookInvocation?.assertActive,
+    );
     return origin ? { appendSystemContext: originGuidance(origin) } : undefined;
   });
 }

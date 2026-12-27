@@ -1,4 +1,3 @@
-// Signal transport URLs are canonicalized before config writes and network use.
 import { isIP } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,7 +57,6 @@ export function buildSignalTransportHttpUrl(host: string, port: number): string 
   return normalizeSignalTransportUrl(`http://${authorityHost}:${port}`);
 }
 
-/** Validate the opt-in shape without filesystem side effects during config resolution. */
 export function assertSignalSocketTransport(transport: {
   socketPath?: unknown;
   url?: unknown;

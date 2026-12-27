@@ -14,8 +14,6 @@ import { applyPrivateModeSync } from "./private-mode.js";
 
 export type StateOwnerDirectoryIdentity = { path: string; dev: bigint; ino: bigint };
 
-// Shared mounts such as VirtioFS, SMB or NFS can present files as root-owned or
-// ignore chmod; Doctor cannot repair that, so name the storage requirement.
 const LOCAL_STATE_FILESYSTEM_GUIDANCE =
   "Run OpenClaw as the user that owns its state directory, and keep that directory on a local filesystem that supports file ownership and permissions";
 
@@ -25,7 +23,6 @@ export function ensureOwnerDirectory(
 ): void {
   const firstCreated = fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (firstCreated && created) {
-    // Windows mkdir returns a namespaced path even when its input has no prefix.
     const boundary = path.toNamespacedPath(firstCreated);
     const directories: StateOwnerDirectoryIdentity[] = [];
     for (let current = directory; ;) {
@@ -94,7 +91,6 @@ export function removeCreatedProjectionDirectories(
   }
 }
 
-/** In-process identity is independent of the on-disk lock spelling used by older versions. */
 export function resolveStateOwnerIdentity(databasePath: string) {
   const canonicalPath = resolveIdentityPathViaExistingAncestorSync(databasePath);
   return stateOwnerIdentity(
@@ -124,7 +120,6 @@ function stateOwnerIdentity(canonicalPath: string, directory: string) {
 
 function stateOwnerDirectory(canonical: string): string {
   const uid = process.getuid?.();
-  // The state directory is an ancestor of the freshly canonical database path.
   return process.platform === "win32"
     ? path.join(
         os.homedir(),

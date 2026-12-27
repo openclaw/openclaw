@@ -39,7 +39,7 @@ const meta = (extra: Partial<sync.LocaleMeta> = {}): sync.LocaleMeta => ({
 });
 function plan(
   source: Record<string, string>,
-  extra: Partial<Parameters<typeof sync.createControlUiLocaleSyncPlan>[0]> = {},
+  extra: Partial<Parameters<typeof sync.createControlUiLocaleSyncPlan>[0]>,
 ) {
   return sync.createControlUiLocaleSyncPlan({
     sourcePath: "fr.ts",
@@ -57,11 +57,7 @@ function plan(
   });
 }
 const render = (p: ReturnType<typeof plan>) => p.render({ generatedAt: "new-date", workflow: 1 });
-const records = (text: string): sync.TranslationMemoryEntry[] =>
-  text
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+const records = (text: string) => [...values.parseControlUiTranslationMemory(text).values()];
 function translate(p: ReturnType<typeof plan>, translated: Record<string, string>) {
   p.recordTranslations(p.pending, strings(translated), {
     sourceLocale: "en",
@@ -93,7 +89,7 @@ it("preserves authored plugin copy under force without inventing provenance", ()
   ]);
   expect(rows.find((row) => row.segment_id === "new")).toMatchObject({
     source_path: "extensions/example/browser/i18n/locales/en.ts",
-    text_hash: hashText("New {count}"),
+    text: "New {count}",
     translated: "Nouveau {count}",
   });
   expect(result.fallbackCount).toBe(0);
@@ -132,22 +128,158 @@ it("refreshes selected keys without replaying aliases or dropping pending work",
   expect(
     values.materializeControlUiLocaleCatalog(
       strings(source),
-      memory(...records(result.translationMemory)),
+      values.parseControlUiTranslationMemory(result.translationMemory),
     ),
   ).toEqual(Object.fromEntries(result.nextFlat));
 });
 
-it("retranslates cached and existing strings on a full refresh", () => {
-  const p = plan(
-    { cached: "Shared" },
-    {
-      allowTranslate: true,
-      force: true,
-      existingFlat: strings({ cached: "Partage" }),
-      translationMemory: memory(entry("cached", "Shared", "Partage")),
-    },
-  );
+it("retranslates on a full refresh without writing timestamp-only changes", () => {
+  const source = { cached: "Shared" };
+  const translationMemory = memory(entry("cached", "Shared", "Partage"));
+  const before = render(plan(source, { translationMemory }));
+  const p = plan(source, {
+    allowTranslate: true,
+    force: true,
+    existingFlat: strings({ cached: "Partage" }),
+    translationMemory,
+  });
   expect(p.pending.map(({ key }) => key)).toEqual(["cached"]);
+  p.recordTranslations(p.pending, strings({ cached: "Partage" }), {
+    sourceLocale: "en",
+    updatedAt: () => "2026-02-01T00:00:00.000Z",
+  });
+  expect(render(p).translationMemory).toBe(before.translationMemory);
+});
+
+it("updates the timestamp when the English changes but the translation stays the same", () => {
+  const p = plan(
+    { open: "Open it" },
+    { allowTranslate: true, translationMemory: memory(entry("open", "Open", "Ouvrir")) },
+  );
+  const changed = "2026-02-01T00:00:00.000Z";
+  p.recordTranslations(p.pending, strings({ open: "Ouvrir" }), {
+    sourceLocale: "en",
+    updatedAt: () => changed,
+  });
+  expect(records(render(p).translationMemory)[0]?.updated_at).toBe(changed);
+});
+
+it("stores shared fields once and keeps a translation edit local to one line", () => {
+  const source = { a: "Alpha", b: "Beta", c: "Gamma" };
+  const generate = (b: string) =>
+    translate(plan(source, { allowTranslate: true }), { a: "Un", b, c: "Trois" }).translationMemory;
+  const original = generate("Deux");
+  const edited = generate("Deuxième").split("\n");
+  expect(original.split("\n").filter((line, i) => line !== edited[i])).toHaveLength(1);
+  expect(original.match(/fr\.ts/g)).toHaveLength(1);
+  expect(original).not.toContain(hashText("Alpha"));
+});
+
+it("keeps reuse choices, aliases and source freshness when a locale switches formats", () => {
+  const source = { z: "Same", a: "Same", alias: "Same", old: "Older" };
+  const reverseKey = (key: string, hash: string) => cacheKeyFor(key === "a" ? "zz" : key, hash);
+  const rows = [
+    entry("z", "Same", "Premier", { cache_key: reverseKey("z", hashText("Same")) }),
+    entry("old", "Older", "Ancien"),
+    entry("a", "Same", "Dernier", {
+      cache_key: reverseKey("a", hashText("Same")),
+      segment_ids: ["alias"],
+    }),
+  ];
+  const legacy = values.parseControlUiTranslationMemory(
+    rows.map((row) => JSON.stringify(row)).join("\n"),
+  );
+  const ranked: string[] = [];
+  const replay = (translationMemory: Map<string, sync.TranslationMemoryRow>) => {
+    const p = plan(source, {
+      translationMemory,
+      cacheKeyFor(key, hash) {
+        ranked.push(key);
+        return reverseKey(key, hash);
+      },
+    });
+    return render(p).translationMemory;
+  };
+  const encoded = replay(legacy);
+  const compact = values.parseControlUiTranslationMemory(encoded);
+  expect(replay(compact)).toBe(encoded);
+  expect(ranked.toSorted()).toEqual(["a", "z"]);
+  const next = { ...source, a: "Different", alias: " Same ", old: "New", added: "Same" };
+  expect(values.materializeControlUiLocaleCatalog(strings(next), compact)).toEqual({
+    z: "Premier",
+    alias: "Dernier",
+  });
+  for (const translationMemory of [legacy, compact]) {
+    const p = plan(next, { translationMemory, cacheKeyFor: reverseKey });
+    expect(p.pending.map((item) => item.key)).toEqual(["a", "old"]);
+    expect(render(p).nextFlat.get("added")).toBe("Dernier");
+  }
+});
+
+it("keeps exact legacy copy ahead of overlapping aliases through a compact refresh", () => {
+  const source = { verb: "Open", status: "Open", other: "Open" };
+  const expected = { verb: "Ouvrir", status: "Ouvert", other: "Ouvert" };
+  const rows = [
+    entry("verb", "Open", "Ouvrir"),
+    entry("status", "Open", "Ouvert", { segment_ids: ["verb", "other"] }),
+  ];
+  for (const order of [rows, rows.toReversed()]) {
+    const translationMemory = values.parseControlUiTranslationMemory(
+      order.map((row) => JSON.stringify(row)).join("\n"),
+    );
+    const result = render(plan(source, { translationMemory }));
+    expect(Object.fromEntries(result.nextFlat)).toEqual(expected);
+    const compact = values.parseControlUiTranslationMemory(result.translationMemory);
+    for (const entries of [translationMemory, compact]) {
+      expect(values.materializeControlUiLocaleCatalog(strings(source), entries)).toEqual(expected);
+    }
+    expect(render(plan(source, { translationMemory: compact })).translationMemory).toBe(
+      result.translationMemory,
+    );
+  }
+});
+
+it("hashes only relevant compact rows once for a narrow public reader catalog", () => {
+  const source = values.prepareControlUiCatalogSource(
+    strings({ "publicReader.copy": "Copy", "publicReader.copyLink": "Copy" }),
+  );
+  const compact = values.parseControlUiTranslationMemory(
+    sync.serializeControlUiTranslationMemory([
+      entry("common.unrelated", "Other UI", "Autre"),
+      entry("common.copy", " Copy ", "Copier", {
+        segment_ids: ["publicReader.copy", "publicReader.copyLink"],
+      }),
+    ]),
+  );
+  const uncached: string[] = [];
+  const catalog = values.materializePreparedControlUiLocaleCatalog(
+    {
+      ...source,
+      hashText(text) {
+        if (text !== "Copy") {
+          uncached.push(text);
+        }
+        return source.hashText(text);
+      },
+    },
+    compact,
+  );
+  expect(catalog).toEqual({ publicReader: { copy: "Copier", copyLink: "Copier" } });
+  expect(uncached).toEqual([" Copy "]);
+});
+
+it("rejects incomplete compact memories instead of hiding a broken translation", () => {
+  const header = '{"source_path":"fr.ts","src_lang":"en","tgt_lang":"fr"}';
+  const row = '["title","Open","Ouvrir","2026-01-01"]';
+  expect(() => values.parseControlUiTranslationMemory(row)).toThrow(/translation memory/);
+  expect(() => values.parseControlUiTranslationMemory(header + '\n["title","Open"]')).toThrow(
+    /translation memory/,
+  );
+  expect(() => values.parseControlUiTranslationMemory([header, row, row].join("\n"))).toThrow(
+    /translation memory/,
+  );
+  const unverified = { ...entry("title", "Open", "Ouvrir"), text_hash: undefined };
+  expect(values.parseControlUiTranslationMemory(JSON.stringify(unverified)).size).toBe(0);
 });
 
 it("fills lazy anchors in source order without mutation or lost siblings", () => {
@@ -194,7 +326,14 @@ it("reuses cached copy and renders deterministic public artifacts", () => {
       translatedKeys: 2,
     }),
   );
-  expect(records(result.translationMemory)).toEqual([cached, entry("reused", "Shared", "Partage")]);
+  expect(result.translationMemory).toBe(
+    [
+      '{"source_path":"fr.ts","src_lang":"en","tgt_lang":"fr"}',
+      JSON.stringify(["cached", "Cached", "En cache", date]),
+      JSON.stringify(["reused", "Shared", "Partage", date]),
+      "",
+    ].join("\n"),
+  );
   expect(result.translationMemory + result.meta).not.toContain("private-");
 });
 

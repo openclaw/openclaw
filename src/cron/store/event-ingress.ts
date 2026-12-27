@@ -9,7 +9,6 @@ import { cronSourceIdentity } from "../source-schedule.js";
 import type { CronJob } from "../types.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 
-/** The existing ingress owner reads the exact row inside cron's admitted worker transaction. */
 export function readCronEventClaimInDatabase(
   db: EngineConnection,
   job: CronJob,
@@ -43,11 +42,6 @@ export function readCronEventClaimInDatabase(
   return isDeepStrictEqual(payload, event.input) ? row : undefined;
 }
 
-/**
- * The activation receipt and completed ingress tombstone share one native commit.
- * A crash before it leaves the immutable claim retryable; a crash after it uses
- * ordinary interrupted-run recovery and must never replay external side effects.
- */
 export function transferCronEventInDatabase(
   db: EngineConnection,
   job: CronJob,

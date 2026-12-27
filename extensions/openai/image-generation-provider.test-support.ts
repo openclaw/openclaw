@@ -1,9 +1,25 @@
-// Synthetic auth and endpoint configuration for OpenAI image provider tests.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 
 export function openAIImageConfig(provider: Omit<ModelProviderConfig, "models">): OpenClawConfig {
   return { models: { providers: { openai: { ...provider, models: [] } } } };
+}
+
+export function codexImageFallbackConfig(fallback = "openai/gpt-6-luna"): OpenClawConfig {
+  return {
+    agents: {
+      defaults: {
+        models: {
+          "openai/gpt-6-luna": { alias: "fast-image-host" },
+          "anthropic/claude-sonnet-4-6": { alias: "other-host" },
+        },
+        model: {
+          primary: "anthropic/claude-sonnet-4-6",
+          fallbacks: ["unknown-host", "other-host", fallback],
+        },
+      },
+    },
+  };
 }
 
 function createOpenAIOAuthProfile(access = "codex-access", refresh = "codex-refresh") {

@@ -57,7 +57,6 @@ it.each(["worktree", "local", "cloud", "session"] as const)(
         taskId,
         mode,
         ...(mode === "cloud" ? { cloudProfileId: "primary" } : {}),
-        // The source snapshot need not include Git metadata; own the worktree prerequisite.
         ...(mode === "worktree" ? { cwd: await initializeRepository(root, "project") } : {}),
       };
       const createSession = vi

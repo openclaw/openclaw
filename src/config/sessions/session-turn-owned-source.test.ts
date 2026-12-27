@@ -197,7 +197,6 @@ it.each(["published", "absent", "revoked"] as const)(
         },
         refuse,
       });
-      // Foreign first: the retained view must use the local writer's validation indices.
       const source = composeSessionSourceAssertion([foreignSource, localSource]);
       const releases: ReturnType<typeof vi.fn>[] = [];
       const prepare = source.prepareSessionSource;

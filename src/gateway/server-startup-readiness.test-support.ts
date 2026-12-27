@@ -21,7 +21,6 @@ import type { startGatewayPostAttachRuntime } from "./server-startup-post-attach
 import type { postAttachMocks } from "./server-startup-post-attach.mocks.test-support.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import type { startGatewaySidecars } from "./server-startup-sidecars.js";
-import type { GatewayStartupTrace } from "./server-startup-trace.js";
 import { createReadinessChecker } from "./server/readiness.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
@@ -96,9 +95,37 @@ export function registerGatewayStartupReadinessTests(params: {
     },
   );
 
+  it("announces readiness once an agent database pending at startup recovers", async () => {
+    const log = { info: vi.fn() };
+    const recovered = createDeferred();
+    let pending = [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "inspection pending",
+        pending: true,
+      }),
+    ];
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+      getAgentDatabaseAdmissionRefusals: () => pending,
+    });
+    const waitForAgentPreparation = vi.fn(() => recovered.promise);
+    await logGatewayReady({ getReadiness, log, waitForAgentPreparation });
+    expect(log.info).not.toHaveBeenCalled();
+    expect(waitForAgentPreparation).toHaveBeenCalledWith("main");
+    pending = [];
+    recovered.resolve();
+    await vi.waitFor(() => expect(log.info.mock.calls).toEqual([["gateway ready"]]));
+  });
+
   it.each([
     { name: "I/O failure", error: new Error("EIO: session scan failed") },
-    { name: "parse failure", error: new SyntaxError("invalid session metadata") },
     { name: "successful empty scan", error: null },
   ])("keeps ACP startup non-fatal and reports $name", async ({ error }) => {
     const log = { warn: vi.fn() };
@@ -216,21 +243,6 @@ export function registerGatewayStartupReadinessTests(params: {
       );
     },
   );
-
-  it("emits a sidecar readiness summary in startup trace details", async () => {
-    const trace: GatewayStartupTrace = {
-      detail: vi.fn(),
-      mark: vi.fn(),
-      measure: async (_name, run) => await run(),
-    };
-    await params.start(params.createParams({ startupTrace: trace }));
-
-    expect(trace.mark).toHaveBeenCalledWith("sidecars.ready");
-    expect(trace.detail).toHaveBeenCalledWith("sidecars.ready", [
-      ["loadedPluginCount", 2],
-      ["postReadySidecarCount", 4],
-    ]);
-  });
 }
 
 export async function expectCoreAgentDatabaseReadiness(

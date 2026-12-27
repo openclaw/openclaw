@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-// Preview source docs with the website implementation owned by openclaw/docs.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

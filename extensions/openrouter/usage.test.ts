@@ -237,7 +237,6 @@ it("bounds native bodies after headers and releases both endpoints", async () =>
             },
           };
         });
-      // HTTP and body reads stay native; advance only the request deadline clock.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const operation = fetchUsage(fetch, {
         token: "synthetic-private-key",

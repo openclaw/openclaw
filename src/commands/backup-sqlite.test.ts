@@ -36,7 +36,6 @@ vi.mock("../config/config.js", async (importOriginal) => {
 let state: OpenClawTestState;
 
 beforeEach(async () => {
-  // Rejected requests can record outcomes too; every case must own its state.
   state = await createOpenClawTestState({
     prefix: "openclaw-backup-sqlite-",
     layout: "state-only",

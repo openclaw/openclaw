@@ -83,11 +83,6 @@ async function collectStateRootCandidates(env: NodeJS.ProcessEnv): Promise<Candi
     });
 }
 
-/**
- * Discover every auth-capable agent database once by canonical filesystem
- * identity. Registered paths cover custom database locations that cannot be
- * reconstructed from an agent directory.
- */
 export async function listCandidateAuthProfileStores(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -144,12 +139,10 @@ export async function listCandidateAuthProfileStores(params: {
 
 async function adoptCandidateDatabaseIdentity(candidate: CandidateAuthProfileStore): Promise<void> {
   if (candidate.databaseIdentity.key.startsWith("path:")) {
-    // Discovery captured no file; startup or another operation may create it before first use.
     candidate.databaseIdentity = await readDatabasePathIdentity(candidate.databasePath);
   }
 }
 
-/** Read the captured physical candidate through the existing auth reader. */
 export async function loadCandidateAuthProfileStoreAsync(
   candidate: CandidateAuthProfileStore,
 ): Promise<AuthProfileStore | null> {
@@ -164,7 +157,6 @@ export async function loadCandidateAuthProfileStoreAsync(
   }
 }
 
-/** Keep the owner's current credential facts available at a later write boundary. */
 export async function prepareCandidateAuthProfileCredentialRead(
   candidate: CandidateAuthProfileStore,
   profileId: string,
@@ -174,7 +166,6 @@ export async function prepareCandidateAuthProfileCredentialRead(
     "readCurrentCredential" | "waitUntilCurrent"
   >
 > {
-  // Key the authority by the adopted file identity that later writes publish under.
   await adoptCandidateDatabaseIdentity(candidate);
   const authority = captureAuthProfileCredentialAuthority(
     captureOpenClawStateWorkerContext({ env: candidate.env }),
@@ -198,7 +189,6 @@ type CandidateAuthProfileUpdate = {
   updater: (store: AuthProfileStore) => boolean;
 };
 
-/** Skip unrelated generations before write admission; possible matches still use the writer. */
 export async function fenceCandidateAuthProfileStore(
   params: CandidateAuthProfileUpdate & { generation: OAuthCredential },
 ): Promise<void> {
@@ -220,7 +210,6 @@ export async function fenceCandidateAuthProfileStore(
   });
 }
 
-/** The existing auth writer compares and updates one exact candidate under its lock. */
 export async function updateCandidateAuthProfileStore(
   params: CandidateAuthProfileUpdate,
 ): Promise<{ changed: boolean; store: AuthProfileStore }> {

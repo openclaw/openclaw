@@ -5,8 +5,6 @@ import { providerResolutionError, refResolutionError } from "./resolve-errors.js
 import type { SecretRefErrorHandler } from "./resolve-types.js";
 import { readSecretStoreValue, SECRET_STORE_VALUE_MAX_BYTES } from "./store/secret-store.js";
 
-// Store values intentionally support large PEM/JSON payloads, so this batch cap is
-// independent from the 256 KiB request cap used by file and exec providers.
 const STORE_SECRET_REF_BATCH_MAX_BYTES = 512 * SECRET_STORE_VALUE_MAX_BYTES;
 
 export async function resolveStoreRefs(params: {

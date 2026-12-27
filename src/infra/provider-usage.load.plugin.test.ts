@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as ProviderRuntime from "../plugins/provider-runtime.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { loadProviderUsageSummary } from "./provider-usage.load.js";
 import type { ProviderUsageSnapshot } from "./provider-usage.types.js";
 
@@ -60,10 +61,7 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("routes synthetic usage to the Codex hook with the original OpenAI account context", async () => {
   mocks.resolve.mockResolvedValueOnce(snapshot);

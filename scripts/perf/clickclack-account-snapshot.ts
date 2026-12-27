@@ -1,12 +1,3 @@
-/**
- * Real Gateway channel-manager snapshots with one synthetic ClickClack account.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/clickclack-account-snapshot.ts
- * Add --allocations for separate sampled-allocation runs. A/A then five A/B pairs.
- * Baseline removes the inspector, selecting the unchanged pre-fix operational
- * resolver. No network or real credentials; no full Gateway/Team-scale claim.
- * Accept: identical configured/enabled facts, zero credential reads in snapshots,
- * and reduced CPU/allocation. Counts/minute normalize to 18 snapshots/minute.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

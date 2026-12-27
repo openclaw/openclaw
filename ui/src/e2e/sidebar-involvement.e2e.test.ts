@@ -30,8 +30,6 @@ suite.define(() => {
         const own = sessionRow("agent:main:dashboard:mine", "My dependency update", now, {
           owner: { actor: viewer },
         });
-        // Membership is server-owned: even an empty participant preview cannot
-        // exclude a conversation returned by the personal query.
         const shared = sessionRow(sharedKey, "Shared PR review", now + 1, {
           owner: { actor: bot },
           participants: [],
@@ -95,7 +93,6 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.list", { match: { involvingMe: true } });
         await sidebar.getByText("My dependency update", { exact: true }).waitFor();
         await toggle.waitFor();
-        // The old unfiltered frame also contains these rows, but has two children.
         await expect.poll(async () => (await toggle.textContent())?.trim()).toBe("1");
         if ((await toggle.getAttribute("aria-expanded")) !== "true") {
           await toggle.click();

@@ -33,6 +33,7 @@ import {
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
 import { jsonResult } from "./tools/common.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const hoisted = vi.hoisted(() => ({ resolvePluginTools: vi.fn<typeof resolvePluginTools>() }));
 vi.mock("../plugins/tools.js", async (importOriginal) => ({
@@ -121,7 +122,6 @@ function authConfig(envName: string): OpenClawConfig {
 }
 
 beforeEach(() => {
-  // Exercise auth-source preparation even on hosts with configured search providers.
   for (const name of listKnownProviderAuthEnvVarNamesCore({ config: {} })) {
     vi.stubEnv(name, undefined);
   }
@@ -320,12 +320,76 @@ describe("createOpenClawTools browser plugin integration", () => {
     }
   });
 
+  it("applies the requester's group read policy to plugin delivery media", async () => {
+    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-plugin-delivery-"));
+    const mediaUrl = path.join(workspaceDir, "plans.txt");
+    await fs.writeFile(mediaUrl, "plans");
+    const sent = vi.fn();
+    const sendMedia = vi.fn(async (params: ChannelOutboundContext) => {
+      await loadWebMediaRaw(
+        params.mediaUrl ?? "",
+        buildOutboundMediaLoadOptions({
+          mediaLocalRoots: params.mediaLocalRoots,
+          mediaReadFile: params.mediaReadFile,
+        }),
+      );
+      sent(params.mediaLocalRoots);
+      return { channel: "telegram", messageId: "sent-1" };
+    });
+    const plugin = telegramPlugin({ sendMedia });
+    plugin.messaging = {
+      normalizeTarget: (raw) => raw,
+      targetResolver: { looksLikeId: () => true, hint: "<chat-id>" },
+    };
+    installChannel(plugin, ["work"]);
+    const sessionKey = "agent:main:main";
+    let delivery: OpenClawPluginToolDelivery | undefined;
+    hoisted.resolvePluginTools.mockImplementation(({ context }) => {
+      delivery = context.delivery;
+      return [];
+    });
+    buildDeliveryTools({
+      config: {
+        agents: { defaults: { workspace: workspaceDir } },
+        channels: { telegram: { enabled: true, groups: { ops: { tools: { deny: ["read"] } } } } },
+        plugins: { allow: ["telegram"] },
+      },
+      workspaceDir,
+      agentSessionKey: sessionKey,
+      messageActionTurnCapability: mintTurn({ sessionKey, requesterSenderId: "member" }),
+    });
+    const bound = expectDefined(delivery, "expected plugin delivery capability");
+    const sendFrom = (groupId: string) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          requesterOrigin: {
+            sessionKey,
+            messageProvider: "telegram",
+            chatType: "group",
+            groupId,
+            senderId: "member",
+          },
+        },
+        () => bound.send({ text: "plans", mediaUrl }),
+      );
+    try {
+      await expect(sendFrom("ops")).rejects.toThrow(/not under an allowed directory/i);
+      await sendFrom("lounge");
+      expect(sent).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledWith(expect.arrayContaining([workspaceDir]));
+    } finally {
+      await fs.rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
   it("does not expose plugin delivery without a host turn capability", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
     expect(resolveTools({ ...deliveryOptions, config: {} }).context.delivery).toBeUndefined();
   });
 
-  it("does not expose CLI message-only authority to plugin delivery", async () => {
+  it("forwards loopback turn delivery and nativeChannelId only on loopback", async () => {
     const caller = { ...identity, runId: "cli-message-only", sessionId: "session-cli" };
     const token = mintTurn({
       ...caller,
@@ -334,18 +398,45 @@ describe("createOpenClawTools browser plugin integration", () => {
     });
     const cfg: OpenClawConfig = { tools: { allow: ["message"] } };
     setRuntimeConfigSnapshot(cfg);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    await resolveGatewayScopedTools({
+    installChannel(telegramPlugin(), ["work"]);
+    const base = {
       ...caller,
       cfg,
-      surface: "loopback",
       messageProvider: "telegram",
       accountId: "work",
       currentChannelId: "123",
+      nativeChannelId: "native-123",
       senderIsOwner: false,
       messageActionTurnCapability: token,
+    } as const;
+    await resolveGatewayScopedTools({
+      ...base,
+      surface: "loopback",
+      currentThreadTs: "77",
+      messageActionTurnCapability: undefined,
     });
-    expect(firstResolvePluginToolsParams().context.delivery).toBeUndefined();
+    const projected = firstResolvePluginToolsParams().context;
+    expect(projected.deliveryContext?.threadId).toBe("77");
+    expect(projected.delivery).toBeUndefined();
+
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    expect(firstResolvePluginToolsParams().context).toMatchObject({
+      nativeChannelId: "native-123",
+      delivery: { send: expect.any(Function) },
+    });
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "http" });
+    const httpCtx = firstResolvePluginToolsParams().context;
+    expect(httpCtx.nativeChannelId).toBeUndefined();
+    expect(httpCtx.delivery).toBeUndefined();
+
+    revokeMessageActionTurnCapability(token);
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    const revoked = firstResolvePluginToolsParams().context;
+    expect(revoked.nativeChannelId).toBe("native-123");
+    expect(revoked.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(

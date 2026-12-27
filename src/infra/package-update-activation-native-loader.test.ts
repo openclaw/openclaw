@@ -37,7 +37,6 @@ async function loadFrom(roots: readonly string[]): Promise<unknown> {
 
 it("loads proc-safe only from a recorded tree that also carries its addon", async () => {
   const host = fs.realpathSync(dirs.make("openclaw-package-native-"));
-  // The host's own node_modules sits above every recorded tree.
   installAddon(host);
   const live = path.join(host, "live");
   const previous = path.join(host, "anchor", "previous");

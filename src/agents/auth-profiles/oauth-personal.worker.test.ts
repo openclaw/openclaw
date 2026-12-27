@@ -700,7 +700,6 @@ it.for(["disconnect", "link-switch", "merge"] as const)(
         const successor = ensureProfileForEmail("personal-refresh-successor@example.test");
         await mergeCanonicalUserProfiles(target.id, successor.id);
       }
-      // Changing only selection/ownership must not replace the old credential row.
       expect(readUserModelAuthProfile(profileId)?.credential).toEqual(fenced);
       return () => {
         expectTerminalFence(profileId);
