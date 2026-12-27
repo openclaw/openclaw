@@ -715,8 +715,11 @@ it.each(["spoken", "refused", "failed"] as const)(
           ? "OpenClaw stopped without an answer. Details are in the chat."
           : "already_delivered",
       );
+      const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
+      expect(asOptionalRecord(wifiCall?.[1])?.reason).toBe(
+        mode === "spoken" ? "steered_follow_up" : undefined,
+      );
       if (mode === "failed") {
-        const wifiCall = bridge.submitToolResult.mock.calls.findLast(([id]) => id === "wifi");
         expect(wifiCall?.[2]?.suppressResponse).not.toBe(true);
       }
     } finally {
