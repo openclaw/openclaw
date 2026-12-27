@@ -13,7 +13,11 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
-import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
+import {
+  createPluginCache,
+  retirePluginCache,
+  withPluginCache,
+} from "../../src/plugins/plugin-cache.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -205,7 +209,15 @@ function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<vo
       ),
     );
     resources.defer(() => closeOpenClawAgentDatabasesAsync(state.root));
-    const cache = resources.use(createPluginCache());
+    const cache = createPluginCache();
+    resources.defer(async () => {
+      const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
+      if (result.failures.length > 0) {
+        throw new Error(
+          `Reviewer fixture plugin cache retirement failed for ${result.failures.length} resources.`,
+        );
+      }
+    });
     await withPluginCache(cache, async () => {
       await using owned = resources.move();
       await run(owned);
