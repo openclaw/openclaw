@@ -214,7 +214,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         ) {
           return "listed";
         }
-        if (props.initialConfigPending && props.cards.length === 0) {
+        if (
+          props.cards.length === 0 &&
+          (props.initialConfigPending ||
+            (props.localDiscoveryAvailable && props.agentModelRef && props.catalogDiscovering))
+        ) {
           return previous ?? "pending";
         }
       }

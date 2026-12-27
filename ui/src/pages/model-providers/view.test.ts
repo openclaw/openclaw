@@ -74,6 +74,42 @@ describe("renderModelProviders", () => {
     },
   );
 
+  it.each([true, false])(
+    "orders discovery after the first catalog for a saved primary (listed: %s)",
+    (listed) => {
+      const catalog = document.createElement("section");
+      const initial = props({
+        cards: [],
+        configuredModels: [],
+        agentModelRef: "openai/gpt-5",
+        defaultModels: { primary: "openai/gpt-5", fallbacks: [], utilityModel: null },
+        renderCatalog: () => catalog,
+        localDiscoveryAvailable: true,
+        catalogDiscovering: true,
+      });
+      const container = mount(initial);
+      const defaults = container.querySelector("#settings-model-behavior");
+      expect(defaults).not.toBeNull();
+      expect(container.querySelector(".model-providers__loading")).not.toBeNull();
+
+      const unavailable = card({
+        apiKey: undefined,
+        modelCount: 0,
+        availableModelCount: 0,
+        catalogStatus: "unavailable",
+      });
+      mount(
+        { ...initial, cards: listed ? [unavailable] : [], catalogDiscovering: false },
+        container,
+      );
+      expect(container.querySelector("#settings-model-behavior")).toBe(defaults);
+      expect(catalog.isConnected).toBe(true);
+      expect(catalog.previousElementSibling?.id).toBe(
+        listed ? "settings-model-providers" : "settings-model-behavior",
+      );
+    },
+  );
+
   it("keeps installed model choices visible and the empty catalog in place as providers arrive", () => {
     const catalog = document.createElement("button");
     const pull = document.createElement("input");
