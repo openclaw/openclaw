@@ -152,12 +152,19 @@ const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 const AGY_EXHAUSTED_START = `${AGY_EXECUTOR_PREFIX}A response attempt was discarded due to a generation error\n${AGY_EXHAUSTED_LINE}`;
 const AGY_TAG_NAMES = [
   "final",
-  ...["", "antml:", "mm:"].flatMap((prefix) => [`${prefix}thinking`, `${prefix}thought`]),
+  ...["", "antml:", "mm:"].flatMap((prefix) =>
+    ["think", "thinking", "thought", "reasoning"].map((name) => `${prefix}${name}`),
+  ),
+  "internal",
   "antthinking",
 ];
 const dropUnfinishedTag = (text: string) =>
-  text.replace(/<\/?([\w:]*)$/, (tag, name: string) =>
-    AGY_TAG_NAMES.some((known) => known.startsWith(name.toLowerCase())) ? "" : tag,
+  text.replace(/<\s*\/?\s*([\w:]*)([\s/][^<>]*)?$/, (tag, name: string, rest?: string) =>
+    AGY_TAG_NAMES.some((known) =>
+      rest === undefined ? known.startsWith(name.toLowerCase()) : known === name.toLowerCase(),
+    )
+      ? ""
+      : tag,
   );
 const untaggedAgyText = (text: string) =>
   stripReasoningTagsFromText(text, { mode: "strict", trim: "start", recoverUnclosed: false });
@@ -2004,12 +2011,23 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            const sameIdentifiedSegment = Boolean(
+            let sameIdentifiedSegment = Boolean(
               segmentText &&
               event.messageId &&
               segmentMessageId &&
               event.messageId === segmentMessageId,
             );
+            let carriedText = "";
+            if (antigravity && toolBoundaryPending && sameIdentifiedSegment) {
+              // A message can span a tool call, but an error in front of the call is over.
+              const settledText = dropSilenceAfterAgyError(segmentText, true);
+              if (dropAgyErrors(settledText) !== settledText) {
+                carriedText = segmentText.slice(settledText.length);
+                segmentText = settledText;
+                finishSegment();
+                sameIdentifiedSegment = false;
+              }
+            }
             if (
               segmentText &&
               (event.messageId && segmentMessageId
@@ -2036,7 +2054,7 @@ export async function runAcpHarnessAttempt(params: {
             fallbackBoundary = false;
             onlyUsageBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
-            segmentText += event.text;
+            segmentText += carriedText + event.text;
             if (openJoins.length) {
               const progress = agyErrorProgress(segmentText.slice(openErrorStart));
               if (progress === "no") {
