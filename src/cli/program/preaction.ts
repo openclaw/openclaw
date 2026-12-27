@@ -89,6 +89,17 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     const machineOutputMode = jsonOutputMode || isModelsPlainMachineOutput(argv, actionCommand);
     applyResolvedCommandOutputMode(jsonOutputMode, machineOutputMode);
     const options = actionCommand.opts();
+    if (
+      commandPath.length === 3 &&
+      commandPath[0] === "models" &&
+      commandPath[1] === "auth" &&
+      commandPath[2] === "list"
+    ) {
+      const provider = options.provider;
+      if (typeof provider === "string" && !provider.trim()) {
+        throwExpectedCliError("--provider must not be blank");
+      }
+    }
     const startupPolicy = resolveCliStartupPolicy({
       argv,
       options,

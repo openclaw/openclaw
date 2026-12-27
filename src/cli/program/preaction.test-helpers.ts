@@ -59,8 +59,15 @@ export function registerPreActionCommandFixtures(programLocal: Command): void {
   for (const name of ["call <method>", "health"]) {
     command(gateway, name, ["--json"]);
   }
-  const modelList = programLocal.command("models").command("aliases").command("list");
+  const models = programLocal.command("models");
+  const modelList = models.command("aliases").command("list");
   modelList.option("--plain").action(() => {});
+  models
+    .command("auth")
+    .command("list")
+    .option("--provider <id>")
+    .option("--json")
+    .action(() => {});
   const agents = programLocal.command("agents");
   command(agents, "list", ["--json"]);
   command(programLocal, "onboard");

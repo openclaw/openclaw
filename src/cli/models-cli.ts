@@ -127,9 +127,6 @@ export function runAuthModelCommand<T extends object>(
       provider?: string;
       profileId?: string;
     }>();
-    if (listProfiles && provider !== undefined && !provider.trim()) {
-      throwExpectedCliError("--provider must not be blank");
-    }
     const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<
       ModelsAuthSetApiKeyResult | ModelsAuthOrderUpdateResult | void

@@ -42,8 +42,10 @@ vi.mock("../../plugins/runtime/runtime-registry-loader.js", async (importOrigina
   ensurePluginRegistryLoaded: loadPluginsMock,
 }));
 
+const checkStateDirMock = vi.hoisted(() => vi.fn(async () => ({ kind: "allow" as const })));
+
 vi.mock("../state-dir-gateway-check.js", () => ({
-  checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
+  checkCliGatewayStateDir: checkStateDirMock,
 }));
 
 // mock-isolation: Observe bootstrap ordering without selecting live Gateway state.
@@ -230,6 +232,31 @@ describe("registerPreActionHooks", () => {
     expect(routeLogsToStderrMock).toHaveBeenCalledOnce();
     expect(emitCliBannerMock).not.toHaveBeenCalled();
     expectConfig(["models", "aliases", "list"], { suppressDoctorStdout: true });
+  });
+
+  it.each(["", "   "])(
+    "rejects blank models auth list --provider %j before state-store and config checks",
+    async (provider) => {
+      await expect(
+        parse(["models", "auth", "list", "--provider", provider, "--json"]),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        message: "--provider must not be blank",
+      });
+
+      expectNoCalls(checkStateDirMock, configReadyMock);
+    },
+  );
+
+  it("keeps startup for models auth list with an omitted or named provider", async () => {
+    await parse(["models", "auth", "list", "--json"]);
+    expect(checkStateDirMock).toHaveBeenCalledOnce();
+    expectConfig(["models", "auth", "list"], { suppressDoctorStdout: true });
+
+    vi.clearAllMocks();
+    await parse(["models", "auth", "list", "--provider", "openai", "--json"]);
+    expect(checkStateDirMock).toHaveBeenCalledOnce();
+    expectConfig(["models", "auth", "list"], { suppressDoctorStdout: true });
   });
 
   it("loads plugin recovery metadata only for an install", async () => {
