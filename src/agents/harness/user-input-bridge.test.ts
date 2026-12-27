@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentHarnessUserInputAnswers } from "./user-input-bridge.js";
+import { buildAgentHarnessUserInputAnswers, buildAskUserAnswers } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
 
 const question = (
@@ -19,7 +19,10 @@ const decision = [
   question("authorization", "Authorization", ["Approved", "Deferred"]),
 ];
 
-describe("buildAgentHarnessUserInputAnswers", () => {
+describe.each([
+  { reader: "shared questions", buildAnswers: buildAgentHarnessUserInputAnswers },
+  { reader: "ask_user", buildAnswers: buildAskUserAnswers },
+])("numbered replies to $reader", ({ buildAnswers }) => {
   it.each([
     {
       name: "binds numbered reply lines to their questions",
@@ -52,8 +55,20 @@ describe("buildAgentHarnessUserInputAnswers", () => {
       expected: { runtime: ["22"], region: ["East"] },
     },
   ])("$name", ({ questions, reply, expected }) => {
-    expect(buildAgentHarnessUserInputAnswers(questions, reply).answers).toEqual(
+    expect(buildAnswers(questions, reply).answers).toEqual(
       Object.fromEntries(Object.entries(expected).map(([id, answers]) => [id, { answers }])),
     );
+  });
+});
+
+it("reads option names without (Recommended) after ask_user question numbers", () => {
+  const questions = [
+    question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
+    { ...question("checks", "Checks", ["Unit (Recommended)", "E2E", "Lint"]), multiSelect: true },
+  ];
+
+  expect(buildAskUserAnswers(questions, "2. unit, Lint\n1. Staging").answers).toEqual({
+    deploy: { answers: ["Staging (Recommended)"] },
+    checks: { answers: ["Unit (Recommended)", "Lint"] },
   });
 });
