@@ -310,10 +310,9 @@ describe("sessions.patch", () => {
     ["user picks a speed meanwhile", [opus, { user: "speed" }, fail(0)], "dropped"],
   ];
 
-  it.each(switchCases)(
-    "settles a declined Fast across agent model switches: %s",
-    (name, steps, expected) =>
-      withSessionMutationState(async (state) => {
+  it("settles a declined Fast across agent model switches", () =>
+    withSessionMutationState(async (state) => {
+      for (const [name, steps, expected] of switchCases) {
         const id = name.replaceAll(/\W+/g, "-");
         const sessionKey = `agent:main:declined-fast-${id}`;
         const scope = { agentId: "main", env: state.env, sessionKey };
@@ -389,9 +388,11 @@ describe("sessions.patch", () => {
           }
         }
         const entry: InternalSessionEntry | undefined = loadSessionEntry(scope);
-        expect(entry?._fastModeDeclined).toEqual(expected === "kept" ? declined : undefined);
-      }),
-  );
+        expect
+          .soft(entry?._fastModeDeclined, name)
+          .toEqual(expected === "kept" ? declined : undefined);
+      }
+    }));
 
   it("persists preference clears with an agent model rollback marker", () =>
     withSessionMutationState(async (state) => {

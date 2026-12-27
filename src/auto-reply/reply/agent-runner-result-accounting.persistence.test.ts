@@ -1156,3 +1156,49 @@ it("records a declined Fast from a scheduled run that reuses the session", async
     _fastModeDeclined: { model: "claude-opus-5-5", reason: "extra_usage_disabled" },
   });
 });
+
+it.each([
+  { name: "a fallback answer keeps the refusal", fallback: true, seeded: true, kept: "sonnet" },
+  {
+    name: "a fallback answer records when none is stored",
+    fallback: true,
+    seeded: false,
+    kept: "opus",
+  },
+  {
+    name: "the requested model replaces a stale refusal",
+    fallback: false,
+    seeded: true,
+    kept: "opus",
+  },
+])("settles a second Fast refusal: $name", async ({ fallback, seeded, kept }) => {
+  const fixture = await createFixture();
+  const refusal = (model: string) => ({
+    provider: "anthropic",
+    model,
+    runtime: "claude-cli",
+    reason: "extra_usage_disabled",
+  });
+  const stored: Partial<InternalSessionEntry> = {
+    fastMode: true,
+    ...(seeded ? { _fastModeDeclined: refusal("claude-sonnet-4-6") } : {}),
+  };
+  await fixture.patch(stored);
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+  if (fallback) {
+    fixture.context.execution.fallback.attempts = [
+      { provider: "anthropic", model: "gone-model", error: "missing", reason: "model_not_found" },
+    ];
+  }
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  const entry: InternalSessionEntry | undefined = fixture.read();
+  expect(entry?._fastModeDeclined?.model).toBe(
+    kept === "sonnet" ? "claude-sonnet-4-6" : "claude-opus-5-5",
+  );
+});
