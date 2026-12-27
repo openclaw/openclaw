@@ -53,6 +53,7 @@ export type SkillUsagePath = {
   readPath: string;
   sourceReadPath?: string;
   sourceFilePath?: string;
+  resourceScope?: Skill["resourceScope"];
   skillFile: string;
   skillName: string;
   skillSource: SkillTelemetrySource;

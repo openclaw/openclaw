@@ -515,6 +515,7 @@ export async function syncWorkspaceSkills(params: {
             : path.relative(entry.skill.baseDir, entry.skill.filePath),
         ),
         sourceFilePath: entry.skill.filePath,
+        resourceScope: entry.skill.resourceScope,
         skillFile: resolvedSkillFiles[index] ?? entry.skill.filePath,
         skillName: entry.skill.name,
         skillSource: resolveSkillTelemetrySource(entry.skill),

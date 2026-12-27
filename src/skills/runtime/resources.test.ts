@@ -16,6 +16,7 @@ import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-c
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
+import { closeSkillsWatchers } from "./refresh.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
@@ -26,6 +27,7 @@ import { prepareSkillReadResources, resolveSkillReadIndex } from "./skill-read-i
 const releases: (() => void | Promise<void>)[] = [];
 const temps = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
+    await closeSkillsWatchers(true);
     vi.restoreAllMocks();
     let pending = Promise.resolve();
     for (const release of [...releases.splice(0).toReversed(), cleanup]) {
@@ -206,8 +208,28 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   expect((await readInstalledSkill(unlistedCatalog, "reviewer")).content).toBe(
     files.get("reviewer.md"),
   );
+  const reviewer = path.join(directory, "reviewer.md");
+  for (const update of ["in-place", "replacement"]) {
+    const instructions = `${files.get("reviewer.md")}\n${update} update.\n`;
+    if (update === "in-place") {
+      await fs.writeFile(reviewer, instructions);
+    } else {
+      await fs.writeFile(reviewer + ".new", instructions);
+      await fs.rename(reviewer + ".new", reviewer);
+    }
+    const updatedWorker = await materialize((await prepare(snapshot))!);
+    const updatedSkill = updatedWorker.snapshot.resolvedSkills.find(
+      (skill) => skill.name === "reviewer",
+    )!;
+    expect(await read(updatedSkill.filePath)).toBe(instructions);
+  }
   if (process.platform !== "win32") {
-    const reviewer = path.join(directory, "reviewer.md");
+    const alias = reviewer + ".hardlink";
+    await fs.link(reviewer, alias);
+    await expect(prepare(snapshot)).rejects.toMatchObject(
+      invalidBundle(/skill="reviewer".*hardlink/s),
+    );
+    await fs.unlink(alias);
     await fs.rename(reviewer, reviewer + ".saved");
     await fs.symlink(path.join(declaredDir, "unselected.txt"), reviewer);
     for (const selectedCatalog of [catalog, unlistedCatalog]) {
@@ -217,33 +239,60 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   await fs.rename(directory, directory + "-old");
   await fs.mkdir(directory);
   await fs.writeFile(path.join(directory, "reviewer.md"), "Replacement instructions");
+  await expect(prepare(snapshot)).rejects.toMatchObject(
+    invalidBundle(/skill="reviewer".*folder changed/s),
+  );
   for (const selectedCatalog of [catalog, unlistedCatalog]) {
     await expect(readInstalledSkill(selectedCatalog, "reviewer")).rejects.toThrow();
   }
 });
 
-it("omits a missing optional flat instruction without hiding an explicit failure", async () => {
+it.each(["file", "parent"])(
+  "omits a missing optional flat instruction %s without hiding an explicit failure",
+  async (missing) => {
+    const directory = path.join(workspace, "agents");
+    await fs.mkdir(directory);
+    const stale = path.join(directory, "stale.md");
+    await fs.writeFile(stale, markdown);
+    await writeSkill("healthy");
+    const snapshot = await buildSkillSnapshot(workspace, {
+      entries: [
+        ...loadWorkspaceSkills(workspace, { workspaceOnly: true }),
+        ...loadSkillRootRecords({ dir: directory, source: "openclaw-extra", markdown: true }),
+      ],
+    });
+    expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual([
+      "healthy",
+      "stale",
+    ]);
+    if (missing === "file") {
+      await fs.unlink(stale);
+    } else {
+      await fs.rm(directory, { recursive: true });
+    }
+    const delivery = await prepare(snapshot);
+    assert(delivery);
+    expect(delivery.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+    const worker = await materialize(delivery);
+    expect(await read(worker.snapshot.resolvedSkills[0]!.filePath)).toBe(markdown);
+    await expect(prepare(snapshot, [{ name: "stale", path: stale }])).rejects.toMatchObject(
+      invalidBundle(/skill="stale"/),
+    );
+  },
+);
+
+it("refuses flat resource delivery after initial root admission fails", async () => {
   const directory = path.join(workspace, "agents");
+  const file = path.join(directory, "reviewer.md");
   await fs.mkdir(directory);
-  for (const name of ["healthy", "stale"]) {
-    await fs.writeFile(path.join(directory, name + ".md"), markdown);
-  }
-  const snapshot = await buildSkillSnapshot(workspace, {
-    entries: loadSkillRootRecords({ dir: directory, source: "openclaw-extra", markdown: true }),
-  });
-  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual([
-    "healthy",
-    "stale",
-  ]);
-  const stale = path.join(directory, "stale.md");
-  await fs.unlink(stale);
-  const delivery = await prepare(snapshot);
-  assert(delivery);
-  expect(delivery.skills.map((skill) => skill.name)).toEqual(["healthy"]);
-  const worker = await materialize(delivery);
-  expect(await read(worker.snapshot.resolvedSkills[0]!.filePath)).toBe(markdown);
-  await expect(prepare(snapshot, [{ name: "stale", path: stale }])).rejects.toMatchObject(
-    invalidBundle(/skill="stale"/),
+  await fs.writeFile(file, markdown);
+  const entries = loadSkillRootRecords({ dir: file, source: "openclaw-extra", markdown: true });
+  await fs.rename(directory, directory + "-old");
+  const snapshot = await buildSkillSnapshot(workspace, { entries });
+  await fs.mkdir(directory);
+  await fs.writeFile(file, "Replacement instructions");
+  await expect(prepare(snapshot)).rejects.toMatchObject(
+    invalidBundle(/skill="reviewer".*folder is unavailable/s),
   );
 });
 
@@ -384,6 +433,12 @@ it("rewrites exact skill locations before directory aliases without choosing bet
     'Read "' + flat.filePath + '" now.',
   );
   const second = skills.find((skill) => skill.displayName === "second")!;
+  expect
+    .soft(materialized.rewriteReferences("Read /first/agent.md."))
+    .toBe("Read " + flat.filePath + ".");
+  expect
+    .soft(materialized.rewriteReferences("Read /second&source/SKILL.md. Next step."))
+    .toBe("Read " + second.filePath + ". Next step.");
   const workspaceUri = `workspace-skill://workspace/${encodeURIComponent(name.trim())}/SKILL.md`;
   const prompt = formatSkillsCompactForPrompt([
     { ...second, filePath: "~/shared/SKILL.md" },
@@ -674,6 +729,19 @@ it.runIf(process.platform !== "win32").each([
     await expectFile(skill.baseDir, "SKILL.md", markdown, 0o400);
     await expectFile(skill.baseDir, "scripts/check.sh", script, 0o500);
     expect((await fs.stat(skill.filePath)).nlink).toBe(1);
+    const flatEntries = loadSkillRootRecords({
+      dir: path.join(baseDir, "SKILL.md"),
+      source,
+      markdown: true,
+      ...(kind === "bundled-plugin" ? { rejectHardlinks: false } : {}),
+    });
+    const flatDelivery = await prepare(
+      await buildSkillSnapshot(workspace, { entries: flatEntries }),
+    );
+    expect(flatDelivery?.skills).toHaveLength(1);
+    expect(flatDelivery!.skills[0]!.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    const flatWorker = await materialize(flatDelivery!);
+    await expectFile(flatWorker.snapshot.resolvedSkills[0]!.baseDir, "SKILL.md", markdown, 0o400);
   },
 );
 

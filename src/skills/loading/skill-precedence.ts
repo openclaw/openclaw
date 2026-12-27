@@ -1,3 +1,4 @@
+import path from "node:path";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { Skill } from "./skill-contract.js";
@@ -102,6 +103,28 @@ export function reportSkillPrecedenceCollisions(
   }
 }
 
+type SkillRecord = { skill: Skill; syncSourceDir?: string };
+
+export function shouldKeepDirectorySkill(
+  existing: SkillRecord | undefined,
+  incoming: SkillRecord,
+): boolean {
+  if (
+    !existing ||
+    existing.skill.resourceScope === "file" ||
+    incoming.skill.resourceScope !== "file" ||
+    existing.skill.fileHost !== incoming.skill.fileHost ||
+    existing.skill.source !== incoming.skill.source
+  ) {
+    return false;
+  }
+  const filePath = (record: SkillRecord) =>
+    record.syncSourceDir === undefined
+      ? record.skill.filePath
+      : path.join(record.syncSourceDir, path.relative(record.skill.baseDir, record.skill.filePath));
+  return filePath(existing) === filePath(incoming);
+}
+
 export function mergeSkillRecords<T extends { skill: Skill }>(
   records: T[],
   sourceKey: string,
@@ -110,7 +133,10 @@ export function mergeSkillRecords<T extends { skill: Skill }>(
   const discoveredCollisions = collisions ?? [];
   const merged = new Map<string, T>();
   for (const record of records) {
-    const replaced = discoveredCollisions && merged.get(record.skill.name);
+    const replaced = merged.get(record.skill.name);
+    if (shouldKeepDirectorySkill(replaced, record)) {
+      continue;
+    }
     if (discoveredCollisions && replaced && record.skill.filePath !== replaced.skill.filePath) {
       discoveredCollisions.push({ winner: record.skill, loser: replaced.skill });
     }

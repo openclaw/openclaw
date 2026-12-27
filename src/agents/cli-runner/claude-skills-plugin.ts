@@ -10,6 +10,8 @@ import { ensureWritableSkillDirectories } from "../../skills/loading/skill-direc
 import {
   allowsShippedSkillHardlinks,
   isStandaloneSkill,
+  openSkillReadRoot,
+  prepareSkillReadRoot,
 } from "../../skills/runtime/resource-root.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { cliBackendLog } from "./log.js";
@@ -87,7 +89,13 @@ async function deliverPluginSkill(params: {
   if ("instructions" in prepared) {
     instructions = prepared.instructions;
   } else {
-    const owner = await root(path.dirname(prepared.sourceFile));
+    const sourceDir = path.dirname(prepared.sourceFile);
+    const owner =
+      prepared.skill.resourceRootIdentity !== undefined
+        ? await openSkillReadRoot(
+            prepareSkillReadRoot(sourceDir, prepared.skill.resourceRootIdentity),
+          )
+        : await root(sourceDir);
     instructions = (
       await owner.read(path.basename(prepared.sourceFile), {
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,

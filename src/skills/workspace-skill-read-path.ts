@@ -1,5 +1,6 @@
 import path from "node:path";
 import { URL } from "node:url";
+import { escapeRegExp } from "../shared/regexp.js";
 import { resolveSkillFileHost, type SkillFileHost } from "./skill-file-host.js";
 
 type SkillReadIdentity = {
@@ -21,6 +22,20 @@ export function resolveSkillReadPath(
     return skill.filePath;
   }
   return `${WORKSPACE_SKILL_PROTOCOL}//${WORKSPACE_SKILL_HOST}/${encodeURIComponent(name)}/SKILL.md`;
+}
+
+export function rewriteSkillInstructionReference(
+  text: string,
+  source: string,
+  target: string,
+): string {
+  const boundary = "[\\s\"'`<>()\\[\\]{}=,:;!?]";
+  const prefix = "((?:^|" + boundary + ")(?:file://)?)";
+  const suffix = "(?=$|" + boundary + "|\\.(?:$|" + boundary + "))";
+  return text.replaceAll(
+    new RegExp(prefix + escapeRegExp(source) + suffix, "g"),
+    (_match, leading: string) => leading + target,
+  );
 }
 
 export function isWorkspaceSkillReadPath(value: string): boolean {

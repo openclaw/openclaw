@@ -139,8 +139,8 @@ export async function openSkillReadRoot(admission: SkillReadRoot) {
   try {
     resource = await createRoot(admission.directoryPath);
     admitted = await resource.stat(".");
-  } catch {
-    throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE);
+  } catch (error) {
+    throw new Error(SKILL_READ_UNAVAILABLE_MESSAGE, { cause: error });
   }
   if (
     resource.rootReal !== admission.identity.realPath ||

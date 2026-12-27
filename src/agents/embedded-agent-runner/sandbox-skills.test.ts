@@ -148,6 +148,13 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
 
   it("remaps workspace-hosted explicit references to the delivered sandbox copy", () => {
     const hiddenSkillPath = "/host/skills/hidden/SKILL.md";
+    const gatewayCatalogPath = "/host/plugin/agents/reviewer.md";
+    const gatewayCanonicalPath = "/host/plugin/admitted/reviewer.md";
+    const flatPaths = [
+      { name: "reviewer", file: "/host/agents/reviewer.md" },
+      { name: "declared", file: "/host/declared/SKILL.md" },
+      { name: "nested", file: "/host/skills/hidden/reviewer.md" },
+    ];
     const gatewaySkill = recordSkillFileHost(
       { ...workspaceSkill, name: "gateway-demo" },
       "gateway",
@@ -159,11 +166,25 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
           usagePath("demo"),
           usagePath("gateway-demo"),
           usagePath("hidden", hiddenSkillPath),
+          {
+            ...usagePath("hidden-gateway", gatewayCanonicalPath),
+            sourceFilePath: gatewayCatalogPath,
+            resourceScope: "file" as const,
+          },
+          ...flatPaths.map(({ name, file }) => ({
+            ...usagePath(name, file),
+            resourceScope: "file" as const,
+          })),
         ],
       },
       {
         ...snapshot,
-        skills: [...snapshot.skills, { name: "hidden" }],
+        skills: [
+          ...snapshot.skills,
+          { name: "hidden" },
+          { name: "hidden-gateway", gatewayFilePath: gatewayCatalogPath },
+          ...flatPaths.map(({ name }) => ({ name })),
+        ],
         resolvedSkills: [workspaceSkill, gatewaySkill],
       },
     );
@@ -175,6 +196,40 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     ).toBe(
       `Read ${deliveredPath("demo")}, ${deliveredPath("gateway-demo")}, ${deliveredPath("hidden")}, ${deliveredPath("hidden", "references/setup.md")}, ${deliveredPath("hidden")}, and ${deliveredPath("hidden", "references/setup.md")} before acting.`,
     );
+    for (const { name, file } of flatPaths) {
+      const virtual = `workspace-skill://workspace/${name}/SKILL.md`;
+      const target = deliveredPath(name);
+      expect(
+        remapSkillReferencePaths("Read " + file + ". Next step.", runtime.skillUsagePaths),
+      ).toBe("Read " + target + ". Next step.");
+      expect(remapSkillReferencePaths(virtual + ".", runtime.skillUsagePaths)).toBe(target + ".");
+      expect(
+        remapSkillReferencePaths(
+          `Read "${file}", file://${file}, ${virtual} and [instructions](${file}).`,
+          runtime.skillUsagePaths,
+        ),
+      ).toBe(`Read "${target}", file://${target}, ${target} and [instructions](${target}).`);
+      const companion = `workspace-skill://workspace/${name}/references/setup.md`;
+      expect(remapSkillReferencePaths(companion, runtime.skillUsagePaths)).toBe(companion);
+    }
+    for (const reference of [gatewayCatalogPath, gatewayCanonicalPath]) {
+      expect(remapSkillReferencePaths(reference, runtime.skillUsagePaths)).toBe(
+        deliveredPath("hidden-gateway"),
+      );
+    }
+    for (const reference of [
+      gatewayCatalogPath + ".bak",
+      "/host/plugin/agents/other.md",
+      "/host/plugin/admitted/other.md",
+      "workspace-skill://workspace/hidden-gateway/SKILL.md",
+      "/host/agents/reviewer.md.bak",
+      "/host/agents/reviewer.md/notes",
+      "/host/agents/reviewer-other.md",
+      "/prefix/host/agents/reviewer.md",
+      "/host/declared/private.txt",
+    ]) {
+      expect(remapSkillReferencePaths(reference, runtime.skillUsagePaths)).toBe(reference);
+    }
     const selections = [
       ["demo-2", hostSkillPath, "workspace"],
       ["gateway-demo", hostSkillPath, "gateway"],

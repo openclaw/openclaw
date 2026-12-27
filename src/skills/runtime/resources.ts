@@ -18,13 +18,12 @@ import {
   WorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { isMissingPathError } from "../../infra/errors.js";
+import { isMissingPathError, readErrorCause } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
 import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { escapeRegExp } from "../../shared/regexp.js";
 import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import {
   copyExplicitSkillSelectionFileHost,
@@ -52,8 +51,16 @@ import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js"
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
-import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import { allowsShippedSkillHardlinks, isStandaloneSkill } from "./resource-root.js";
+import {
+  resolveSkillReadPath,
+  rewriteSkillInstructionReference,
+} from "../workspace-skill-read-path.js";
+import {
+  allowsShippedSkillHardlinks,
+  isStandaloneSkill,
+  openSkillReadRoot,
+  prepareSkillReadRoot,
+} from "./resource-root.js";
 import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
@@ -69,11 +76,15 @@ function contextualizeSkillResourceError(skill: { name: string; baseDir: string 
   return new SkillLibraryError("INVALID_BUNDLE", message, undefined, { cause: error });
 }
 
-function isMissingDiscoveredSkillRoot(error: unknown): error is SkillTreeDirectoryError {
+function isMissingDiscoveredSkillRoot(
+  error: unknown,
+  hasAdmittedRoot: boolean,
+): error is SkillTreeDirectoryError {
   return (
     error instanceof SkillTreeDirectoryError &&
     path.resolve(error.failedPath) === path.resolve(error.rootPath) &&
-    isMissingPathError(error.cause)
+    (isMissingPathError(error.cause) ||
+      (hasAdmittedRoot && isMissingPathError(readErrorCause(error.cause))))
   );
 }
 
@@ -107,7 +118,11 @@ export async function readSkillResourceFiles(
       if (!shouldSyncSkillPath(skill.filePath)) {
         return [];
       }
-      const owner = await root(skill.baseDir).catch((error: unknown) => {
+      const owner = await (
+        skill.resourceRootIdentity !== undefined
+          ? openSkillReadRoot(prepareSkillReadRoot(skill.baseDir, skill.resourceRootIdentity))
+          : root(skill.baseDir)
+      ).catch((error: unknown) => {
         throw new SkillTreeDirectoryError(skill.baseDir, skill.baseDir, error);
       });
       const read = await owner.read(fileName, {
@@ -131,7 +146,10 @@ export async function readSkillResourceFiles(
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
-    const missingPath = isMissingDiscoveredSkillRoot(error)
+    const missingPath = isMissingDiscoveredSkillRoot(
+      error,
+      isStandaloneSkill(skill) && skill.resourceRootIdentity !== undefined,
+    )
       ? error.failedPath
       : isStandaloneSkill(skill) && isMissingPathError(error)
         ? skill.filePath
@@ -553,24 +571,11 @@ export async function materializeSkillResources(
     scope?.onPhase?.("files-ready");
     assertCurrent();
     pathMappings.sort((left, right) => Number(Boolean(right[2])) - Number(Boolean(left[2])));
-    const pathBoundary = "[\\s\"'`<>()\\[\\]{}=,:;!?]";
     const rewritePaths = (text: string) =>
       pathMappings.reduce(
         (rewritten, [source, target, name]) =>
           name
-            ? rewritten.replaceAll(
-                new RegExp(
-                  "((?:^|" +
-                    pathBoundary +
-                    ")(?:file://)?)" +
-                    escapeRegExp(source) +
-                    "(?=$|" +
-                    pathBoundary +
-                    ")",
-                  "g",
-                ),
-                (_match, prefix: string) => prefix + target,
-              )
+            ? rewriteSkillInstructionReference(rewritten, source, target)
             : rewritten.replaceAll(source, target),
         text,
       );

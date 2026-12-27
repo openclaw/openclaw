@@ -21,6 +21,7 @@ import { isPathInside } from "../../security/scan-paths.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
+import { shouldKeepDirectorySkill } from "./skill-precedence.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 const log = createSubsystemLogger("skills");
@@ -258,7 +259,9 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
         ? { config, acceptDirectChild: isAgentPluginSkillChild }
         : {}),
     })) {
-      records.set(loaded.skill.filePath, loaded);
+      if (!shouldKeepDirectorySkill(records.get(loaded.skill.filePath), loaded)) {
+        records.set(loaded.skill.filePath, loaded);
+      }
     }
   }
   return [...records.values()];

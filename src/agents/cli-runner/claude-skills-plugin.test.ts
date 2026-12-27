@@ -2,10 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as tempRootModule from "../../infra/tmp-openclaw-dir.js";
+import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
+import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
+import { closeSkillsWatchers } from "../../skills/runtime/refresh.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
+import { cliBackendLog } from "./log.js";
 
 describe("prepareClaudeCliSkillsPlugin", () => {
   const tempRoot = createSuiteTempRootTracker({ prefix: "openclaw-claude-skills-test-" });
@@ -31,6 +35,7 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     vi.spyOn(tempRootModule, "resolvePreferredOpenClawTmpDir").mockReturnValue(pluginTempRoot);
   });
   afterEach(async () => {
+    await closeSkillsWatchers(true);
     vi.restoreAllMocks();
     await tempRoot.cleanup();
   });
@@ -54,14 +59,19 @@ describe("prepareClaudeCliSkillsPlugin", () => {
       "utf8",
     );
     await fs.writeFile(path.join(agentsDir, "unselected.md"), "# Unselected agent\n", "utf8");
-    const agent = createCanonicalFixtureSkill({
-      name: "reviewer",
-      description: "Review code.",
-      filePath: agentFile,
-      baseDir: agentsDir,
-      source: "openclaw-extra",
-    });
-    agent.resourceScope = "file";
+    const agents =
+      mode === "empty"
+        ? []
+        : (
+            await buildSkillSnapshot(path.dirname(pluginTempRoot), {
+              entries: loadSkillRootRecords({
+                dir: agentFile,
+                source: "openclaw-extra",
+                markdown: true,
+              }),
+            })
+          ).resolvedSkills!;
+    const agent = agents[0]!;
     const nodeDir = "node://node-a/skills/remote-demo";
     const remote = {
       ...createCanonicalFixtureSkill({
@@ -77,13 +87,14 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     if (mode === "copied") {
       vi.spyOn(fs, "symlink").mockRejectedValueOnce(new Error("unavailable"));
     }
+    const selectedSnapshot = {
+      ...skillsSnapshot,
+      resolvedSkills:
+        mode === "empty" ? [remote] : [...skillsSnapshot.resolvedSkills!, ...agents, remote],
+    };
     const prepared = await prepareClaudeCliSkillsPlugin({
       backendId: "claude-cli",
-      skillsSnapshot: {
-        ...skillsSnapshot,
-        resolvedSkills:
-          mode === "empty" ? [remote] : [...skillsSnapshot.resolvedSkills!, agent, remote],
-      },
+      skillsSnapshot: selectedSnapshot,
     });
     try {
       if (mode === "empty") {
@@ -112,6 +123,43 @@ describe("prepareClaudeCliSkillsPlugin", () => {
     } finally {
       await prepared.cleanup();
     }
+    await expect(fs.readdir(pluginTempRoot)).resolves.toEqual([]);
+    if (mode === "empty") {
+      return;
+    }
+    await fs.rename(agentsDir, agentsDir + "-old");
+    await fs.mkdir(agentsDir);
+    await fs.writeFile(agentFile, "# Replacement agent\n");
+    const warn = vi.spyOn(cliBackendLog, "warn").mockImplementation(() => {});
+    const retained = await prepareClaudeCliSkillsPlugin({
+      backendId: "claude-cli",
+      skillsSnapshot: selectedSnapshot,
+    });
+    try {
+      expect([...retained.skillCommands!.keys()]).toEqual([
+        "openclaw-skills:demo",
+        "openclaw-skills:remote-demo",
+      ]);
+      const skillsDir = path.join(retained.pluginDir!, "skills");
+      expect((await fs.readdir(skillsDir)).toSorted()).toEqual(["demo", "remote-demo"]);
+      expect(await fs.readFile(path.join(skillsDir, "demo", "SKILL.md"), "utf8")).toBe("# Demo\n");
+      expect(await fs.readFile(path.join(skillsDir, "demo", "reference.md"), "utf8")).toBe(
+        "# Demo reference\n",
+      );
+      expect(await fs.readFile(path.join(skillsDir, "remote-demo", "SKILL.md"), "utf8")).toBe(
+        "# Remote Demo\n\nexec host=node node=node-a\n",
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/skipped reviewer:.*folder changed/));
+    } finally {
+      await retained.cleanup();
+    }
+    const rejected = await prepareClaudeCliSkillsPlugin({
+      backendId: "claude-cli",
+      skillsSnapshot: { ...selectedSnapshot, resolvedSkills: [agent] },
+    });
+    expect(rejected.args).toEqual([]);
+    expect(rejected.pluginDir).toBeUndefined();
+    await rejected.cleanup();
     await expect(fs.readdir(pluginTempRoot)).resolves.toEqual([]);
   });
 });

@@ -13,7 +13,10 @@ import type {
   SkillUsagePath,
   SkillEntry,
 } from "../../skills/types.js";
-import { resolveSkillReadPath } from "../../skills/workspace-skill-read-path.js";
+import {
+  resolveSkillReadPath,
+  rewriteSkillInstructionReference,
+} from "../../skills/workspace-skill-read-path.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { resolveSessionSkillResourceCatalog } from "../session-placement-skill-resources.js";
 
@@ -137,9 +140,13 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       const catalogSkill = snapshot?.skills.find((skill) => skill.name === entry.skillName);
       const sourceReadPath = sourceSkill
         ? resolveSkillReadPath(sourceSkill)
-        : catalogSkill && catalogSkill.gatewayFilePath === undefined
-          ? resolveSkillReadPath({ name: entry.skillName, filePath: entry.skillFile }, "workspace")
-          : undefined;
+        : (catalogSkill?.gatewayFilePath ??
+          (catalogSkill
+            ? resolveSkillReadPath(
+                { name: entry.skillName, filePath: entry.skillFile },
+                "workspace",
+              )
+            : undefined));
       return {
         ...entry,
         readPath:
@@ -210,16 +217,17 @@ export function resolveSandboxSkillRuntimeInputs(params: {
 
 export function remapSkillReferencePaths(
   text: string,
-  paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],
+  paths?: readonly Pick<
+    SkillUsagePath,
+    "skillFile" | "readPath" | "sourceReadPath" | "resourceScope"
+  >[],
 ): string {
   let result = text;
   const items = paths ?? [];
+  const mappings: [source: string, target: string, scope?: SkillUsagePath["resourceScope"]][] = [];
   for (const item of items) {
     if (item.sourceReadPath) {
-      result = result.replaceAll(
-        item.sourceReadPath.slice(0, -"SKILL.md".length),
-        item.readPath.slice(0, -"SKILL.md".length),
-      );
+      mappings.push([item.sourceReadPath, item.readPath, item.resourceScope]);
     }
   }
   for (const item of indexFirstByKey(items, (entry) => entry.skillFile).values()) {
@@ -228,9 +236,20 @@ export function remapSkillReferencePaths(
       matches.find((candidate) => candidate.sourceReadPath === undefined) ??
       (matches.length === 1 ? matches[0] : undefined);
     if (physicalTarget) {
+      mappings.push([item.skillFile, physicalTarget.readPath, physicalTarget.resourceScope]);
+    }
+  }
+  for (const [source, target, scope] of mappings) {
+    if (scope !== "file") {
+      continue;
+    }
+    result = rewriteSkillInstructionReference(result, source, target);
+  }
+  for (const [source, target, scope] of mappings) {
+    if (scope !== "file") {
       result = result.replaceAll(
-        item.skillFile.slice(0, -"SKILL.md".length),
-        physicalTarget.readPath.slice(0, -"SKILL.md".length),
+        source.slice(0, -path.win32.basename(source).length),
+        target.slice(0, -path.win32.basename(target).length),
       );
     }
   }

@@ -8,6 +8,7 @@ import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createNestedGitEnv } from "../../../test/helpers/temp-repo.js";
+import { remapSkillReferencePaths } from "../../agents/embedded-agent-runner/sandbox-skills.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -24,6 +25,7 @@ import { writePluginWithSkill } from "../test-support/skill-plugin-fixtures.test
 import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import { useLoadingFixture, writeSkillFixture as writeSkill } from "./loading.test-support.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
+import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
@@ -274,6 +276,35 @@ describe("syncWorkspaceSkills", () => {
         [...flatNames, ...directoryNames].toSorted(),
       );
       expect(copyOperations).toEqual(copyMode === "standalone" ? [] : [copyMode]);
+      if (copyMode === "copy") {
+        const agentsDir = path.join(pluginRoot, "agents");
+        const admitted = await prepareWorkspaceSkills(source, {
+          ...sourceOptions(source),
+          ...options,
+        });
+        expect(
+          admitted.find(({ skill }) => skill.name === "reviewer")?.skill.resourceRootIdentity,
+        ).toMatchObject({ realPath: await fs.realpath(agentsDir) });
+        await fs.rename(agentsDir, path.join(pluginRoot, "parked-agents"));
+        const replacement = `${reviewer}Replacement parent.\n`;
+        await writeFiles(agentsDir, { "reviewer.md": replacement });
+        const rejectedTarget = await newDir("replaced-parent-target");
+        const rejected = await sync(source, rejectedTarget, options);
+        expect(rejected.map((entry) => entry.skillName).toSorted()).toEqual(
+          ["declared", ...directoryNames].toSorted(),
+        );
+        expect(await exists(skillPath(rejectedTarget, "agents"))).toBe(false);
+        expect(await readText(skillPath(rejectedTarget, "demo-skill", "references/guide.md"))).toBe(
+          "Support for demo-skill",
+        );
+        await refreshSkillsDiscovery({ workspaceDir: source });
+        const readmitted = await sync(source, await newDir("refreshed-parent-target"), options);
+        expect(readmitted.map((entry) => entry.skillName).toSorted()).toEqual(
+          [...flatNames, ...directoryNames].toSorted(),
+        );
+        const readmittedReviewer = readmitted.find((entry) => entry.skillName === "reviewer")!;
+        expect(await readText(readmittedReviewer.readPath)).toBe(replacement);
+      }
       for (const selected of [
         { name: "reviewer", file: "agents/reviewer.md", content: reviewer },
         ...(copyMode === "standalone"
@@ -286,7 +317,11 @@ describe("syncWorkspaceSkills", () => {
           skillFile: path.join(pluginRoot, selected.file),
         });
         expect(path.basename(entry.readPath)).toBe("SKILL.md");
-        expect(await readText(entry.readPath)).toBe(selected.content);
+        const sourcePath = path.join(pluginRoot, selected.file);
+        const reference = remapSkillReferencePaths(sourcePath, usage);
+        expect(reference).toBe(entry.readPath);
+        expect(await readText(reference)).toBe(selected.content);
+        expect(remapSkillReferencePaths(sourcePath + ".bak", usage)).toBe(sourcePath + ".bak");
         expect(await fs.readdir(path.dirname(entry.readPath))).toEqual(["SKILL.md"]);
       }
       for (const name of directoryNames) {
@@ -299,11 +334,20 @@ describe("syncWorkspaceSkills", () => {
           name,
         );
         expect(await readText(targetSkill, "SKILL.md")).toContain(`${name} skill`);
-        expect(await readText(targetSkill, "references/guide.md")).toBe(`Support for ${name}`);
+        const reference = remapSkillReferencePaths(
+          path.join(sourceSkill, "references/guide.md"),
+          usage,
+        );
+        expect(reference).toBe(path.join(targetSkill, "references/guide.md"));
+        expect(await readText(reference)).toBe(`Support for ${name}`);
         expect(await exists(path.join(targetSkill, ".git"))).toBe(false);
         expect(await exists(path.join(targetSkill, "node_modules"))).toBe(false);
       }
 
+      for (const file of ["agents/other.md", "agents/private.json", "declared/private.txt"]) {
+        const reference = path.join(pluginRoot, file);
+        expect(remapSkillReferencePaths(reference, usage)).toBe(reference);
+      }
       const reviewerEntry = usage.find((entry) => entry.skillName === "reviewer")!;
       await writeFiles(path.dirname(reviewerEntry.readPath), {
         "other.md": "Previously staged sibling",

@@ -23,8 +23,10 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { readSkillResourceFiles } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
+import { mergeSkillRecords } from "./skill-precedence.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 const hoisted = vi.hoisted(() => {
@@ -213,6 +215,8 @@ describe("resolvePluginSkillRoots", () => {
         "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
         "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
         "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
+        "agents/unnamed/SKILL.md": "description: Directory fallback",
+        "custom/review/SKILL.md": "name: custom-review\ndescription: Custom directory",
         "extra/special.md": "name: special\ndescription: Special review",
         "declared/SKILL.md": "name: declared-file\ndescription: Single instruction",
         "declared/unselected.md": "name: unselected\ndescription: Unselected sibling",
@@ -233,17 +237,33 @@ describe("resolvePluginSkillRoots", () => {
           "---\n" + frontmatter + "\n---\nInstructions for " + file + ".\n",
         );
       }
+      for (const directory of ["agents/wrapped", "agents/unnamed", "custom/review"]) {
+        await fs.writeFile(
+          path.join(f.p, directory, "reference.txt"),
+          `Support for ${path.basename(directory)}`,
+        );
+      }
       await fs.mkdir(path.join(f.p, ".claude-plugin"));
-      await Promise.all(
-        Array.from({ length: 512 }, (_, index) =>
-          fs.writeFile(path.join(f.p, "agents", ".unrelated-" + index), ""),
-        ),
-      );
+      if (validRoot && !hardlinked && !symlinked) {
+        await Promise.all(
+          Array.from({ length: 512 }, (_, index) =>
+            fs.writeFile(path.join(f.p, "agents", ".unrelated-" + index), ""),
+          ),
+        );
+      }
       await fs.writeFile(
         path.join(f.p, ".claude-plugin/plugin.json"),
         JSON.stringify({
           name: "helper",
-          agents: ["extra/special.md", "nested-agents", "declared/SKILL.md"],
+          agents: [
+            "extra/special.md",
+            "nested-agents",
+            "declared/SKILL.md",
+            "agents/wrapped/SKILL.md",
+            "agents/unnamed/SKILL.md",
+            "custom/review/SKILL.md",
+            "custom",
+          ],
         }),
       );
       if (hardlinked) {
@@ -278,6 +298,7 @@ describe("resolvePluginSkillRoots", () => {
       register(plugin);
       const expected = [
         "code-reviewer",
+        "custom-review",
         ...(symlinked ? [] : ["declared-file"]),
         "native",
         ...(validRoot ? [] : ["nested-agent"]),
@@ -285,12 +306,14 @@ describe("resolvePluginSkillRoots", () => {
         ...(validRoot ? ["root-agent"] : []),
         ...(symlinked ? [] : ["special"]),
         "test-reviewer",
+        "unnamed",
         "wrapped-agent",
         "wrapped-command",
       ];
       expect(inspectSkills(plugin).skills).toEqual(expected);
+      const loaded = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
       expect(
-        loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m })
+        loaded
           .filter(
             ({ skill }) =>
               skill.filePath.startsWith(f.p + path.sep) ||
@@ -298,7 +321,7 @@ describe("resolvePluginSkillRoots", () => {
           )
           .map(({ skill }) => skill.name)
           .toSorted(),
-      ).toEqual(expected);
+      ).toEqual(["SKILL", ...expected]);
       for (const [name, file] of [
         ["code-reviewer", "agents/reviewer.md"],
         ["declared-file", "declared/SKILL.md"],
@@ -317,6 +340,53 @@ describe("resolvePluginSkillRoots", () => {
           content: await fs.readFile(path.join(f.p, file), "utf8"),
         });
       }
+      for (const [name, directory] of [
+        ["wrapped-agent", "agents/wrapped"],
+        ["unnamed", "agents/unnamed"],
+        ["custom-review", "custom/review"],
+      ] as const) {
+        const content = `Support for ${path.basename(directory)}`;
+        const runtimeSkill = loaded.find(({ skill }) => skill.name === name)!.skill;
+        const resources = await readSkillResourceFiles(runtimeSkill, { allowMissingRoot: false });
+        expect(resources?.find((file) => file.path === "reference.txt")).toMatchObject({
+          encoding: "utf8",
+          content,
+        });
+        expect(runtimeSkill.resourceScope).toBeUndefined();
+        const preview = await readPluginSkill(plugin, name, { path: "reference.txt" });
+        expect(preview.rootPath).toBe(directory);
+        expect(preview.files.map((entry) => entry.path)).toEqual(["SKILL.md", "reference.txt"]);
+        expect(preview.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+          status: "ready",
+          content,
+        });
+      }
+      const directory = loaded.find(({ skill }) => skill.name === "custom-review")!;
+      const fileScoped = {
+        ...directory.skill,
+        filePath: path.join(f.p, "custom/review/SKILL.md"),
+        baseDir: path.join(f.p, "custom/review"),
+        resourceScope: "file" as const,
+      };
+      for (const incoming of [
+        { ...fileScoped, filePath: path.join(f.o, "SKILL.md"), baseDir: f.o },
+        { ...fileScoped, fileHost: "workspace" as const },
+        { ...fileScoped, source: "openclaw-workspace" },
+        { ...directory.skill, description: "Later directory record" },
+      ]) {
+        expect(
+          mergeSkillRecords([directory, { skill: incoming }], "overlapping-plugin-roots", false)[0]
+            ?.skill,
+        ).toBe(incoming);
+      }
+      const laterFile = { ...fileScoped, description: "Later file record" };
+      expect(
+        mergeSkillRecords(
+          [{ skill: fileScoped }, { skill: laterFile }],
+          "overlapping-plugin-roots",
+          false,
+        )[0]?.skill,
+      ).toBe(laterFile);
       if (!symlinked) {
         await expect(
           readPluginSkill(plugin, "declared-file", { path: "unselected.md" }),
