@@ -313,7 +313,7 @@ class WearReplyReceiver : BroadcastReceiver() {
       var remembered =
         synchronized(store) {
           val rejectedDraft = store.resolveDraft(inputId, phoneNodeId, sessionKey, gatewayRoute)
-          retryingPending = typedReply == null && rejectedDraft == null
+          retryingPending = typedReply == null && savedId != null && rejectedDraft == null
           store.remember(attempt, replyTag)
         }
       try {

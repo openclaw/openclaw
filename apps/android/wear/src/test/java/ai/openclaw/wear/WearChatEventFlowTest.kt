@@ -1228,9 +1228,17 @@ class WearChatEventFlowTest {
           retryNotification()
           assertEquals(listOf(original, original), flow.sentRunIds)
           flow.sendErrorCode = "chat-input-failed"
+        } else {
+          flow.sendFails = true
+          flow.sendErrorCode = "gateway_changed"
+          retryNotification()
+          val app = RuntimeEnvironment.getApplication() as WearApplication
+          val pending = app.notificationReplies.pendingRunIds("phone-a", session)
+          assertTrue(pending.isEmpty())
+          flow.sendFails = false
         }
         retryNotification()
-        val expectedSends = if (missedAck) 4 else 2
+        val expectedSends = if (missedAck) 4 else 3
         assertEquals(List(expectedSends) { "My reply" }, flow.sentMessages)
         assertEquals(List(expectedSends) { session }, flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
