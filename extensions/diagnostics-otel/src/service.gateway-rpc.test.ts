@@ -91,10 +91,23 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   });
   const end = start?.(request, "POST", "https");
   const live = resolve?.(request);
+  const exec = () =>
+    emitDiagnosticEventWithTrustedTraceContext({
+      type: "exec.process.completed",
+      target: "host",
+      mode: "child",
+      commandLength: 12,
+      trace: request,
+      ...completed,
+    });
   const message = { channel: "web", trace: request };
   emit({ type: "message.dispatch.started", ...message, source: "http" });
+  exec();
   await waitForDiagnosticEventsDrained();
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
+  expect(
+    spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.exec")?.parentSpanContext?.spanId,
+  ).toBe(live?.spanId);
   emit({ type: "message.processed", ...message, ...completed });
   await waitForDiagnosticEventsDrained();
   expect(resolve?.(request)?.spanId).toBe(live?.spanId);
@@ -158,6 +171,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   expect(resolve?.(probe)).toBeUndefined();
   expect(resolve?.(request)).toBeUndefined();
   expect(resolve?.(run.trace)?.spanId).toBe(child.spanContext().spanId);
+  exec();
   const scopes = [
     structuredClone(createChildDiagnosticTraceContext(copiedParent!)),
     structuredClone(createChildDiagnosticTraceContext(probe)),
@@ -172,6 +186,11 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     emit({ type: "message.processed", ...late, ...completed });
   }
   await waitForDiagnosticEventsDrained();
+  const lateExec = sdk.exporter
+    .getFinishedSpans()
+    .findLast((span) => span.name === "openclaw.exec")!;
+  expect(lateExec.parentSpanContext).toBeUndefined();
+  expect(lateExec.attributes["openclaw.parent_missing"]).toBe(true);
   const lateMessages = sdk.exporter
     .getFinishedSpans()
     .filter(

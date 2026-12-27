@@ -372,10 +372,7 @@ export function createToolAndSystemRecorders(
                     ? undefined
                     : dispatchSpans.parentContext(
                         runtime.internalOrTrustedTraceContext(evt, metadata),
-                      )) ??
-                  runtime.exportedInternalOrTrustedContext(evt, metadata) ??
-                  runtime.internalOrTrustedExplicitParentContext(evt, metadata) ??
-                  ROOT_CONTEXT,
+                      )) ?? runtime.resolvedParentContext(evt, metadata),
               }
             : {}),
         },

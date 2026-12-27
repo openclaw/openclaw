@@ -140,6 +140,10 @@ export function createDiagnosticsTraceRuntime(
     }
     return activeTrustedSpanAliases.get(trustedSpanAliasKey(spanId, owner))?.span;
   };
+  const httpParentContext = (request: DiagnosticTraceContext) => {
+    const http = exportedSpanContextForDiagnosticTraceContext(request);
+    return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
+  };
   const internalOrTrustedParentContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -159,7 +163,7 @@ export function createDiagnosticsTraceRuntime(
     metadata: DiagnosticEventMetadata,
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
-    if (!traceContext?.parentSpanId) {
+    if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.localParent) {
       return undefined;
     }
     return contextForTraceContext({
@@ -172,6 +176,9 @@ export function createDiagnosticsTraceRuntime(
     metadata: DiagnosticEventMetadata,
   ) => {
     const traceContext = trustedTraceContext(evt, metadata);
+    if (traceContext?.httpRequest) {
+      return httpParentContext(traceContext);
+    }
     const parentSpanId = traceContext?.parentSpanId;
     if (!parentSpanId) {
       const preloadedStart =
@@ -198,6 +205,9 @@ export function createDiagnosticsTraceRuntime(
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext) {
       return parentless;
+    }
+    if (traceContext.httpRequest) {
+      return httpParentContext(traceContext);
     }
     const owner = trustedSpanAliasOwner(evt);
     const resolveSpan = (spanId: string | undefined) => {
@@ -229,23 +239,25 @@ export function createDiagnosticsTraceRuntime(
         : retainedTrustedSpanContext(traceContext, traceContext.spanId));
     return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
   };
-  const messageParentContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => {
-    const diagnostic = internalOrTrustedTraceContext(evt, metadata);
-    if (diagnostic?.httpRequest) {
-      const http = exportedSpanContextForDiagnosticTraceContext(diagnostic);
-      return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
-    }
+  const resolvedParentContext = (
+    evt: DiagnosticEventPayload,
+    metadata: DiagnosticEventMetadata,
+  ) => {
     const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
-    return parent === null && !diagnostic?.localParent
-      ? internalOrTrustedExplicitParentContext(evt, metadata)
+    return parent === null
+      ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
       : parent;
   };
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
-  ) =>
-    exportedInternalOrTrustedContext(evt, metadata) ??
-    internalOrTrustedParentContext(evt, metadata);
+  ) => {
+    const parent = exportedInternalOrTrustedContext(evt, metadata);
+    if (parent === null) {
+      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
+    }
+    return parent ?? internalOrTrustedParentContext(evt, metadata);
+  };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -423,7 +435,7 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedParentContext,
     activeInternalOrTrustedContext,
     exportedInternalOrTrustedContext,
-    messageParentContext,
+    resolvedParentContext,
     exportedSpanContextForDiagnosticTraceContext,
     trackInternalOrTrustedSpan,
     takeTrackedTrustedSpan,
