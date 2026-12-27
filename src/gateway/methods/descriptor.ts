@@ -31,11 +31,9 @@ export type GatewayMethodOwner =
 type GatewayMethodStartupAvailability = "available" | "unavailable-until-sidecars";
 export type GatewayMethodProfileAccess = "independent" | "required";
 
-export type GatewayMethodSessionAccess = {
-  mode: "write";
-  allowOwnSessionScope?: boolean;
-  requiredTool?: string;
-};
+export type GatewayMethodSessionAccess =
+  | { mode: "read"; allowOwnSessionScope?: never; requiredTool?: never }
+  | { mode: "write"; allowOwnSessionScope?: boolean; requiredTool?: string };
 
 export type GatewayMethodHandler = (opts: never) => unknown;
 

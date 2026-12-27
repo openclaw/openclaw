@@ -7,6 +7,7 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { parseAgentSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
@@ -145,6 +146,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   if (!client || (client.internal?.syntheticClient && !owner) || (tool && !tool.assertCurrent)) {
     denied("Session resources require an authenticated operator or an admitted agent run.");
   }
+  if (
+    params.policy.mode === "read" &&
+    (!profileId || actor?.kind === "system" || originalRun || owner)
+  ) {
+    denied("Open the session directly as an authenticated viewer.");
+  }
   if (owner && (owner.sessionKey !== sessionKey || owner.agentId !== parsed.agentId)) {
     denied("An agent can only access resources in its own conversation.");
   }
@@ -262,6 +269,15 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
+    const viewer: GatewayClient | undefined =
+      params.policy.mode === "read" && profile
+        ? {
+            ...client,
+            connect: policyClient.connect,
+            internal: { ...client.internal, operatorRoleActor: actor },
+            preparedSessionProfile: { ...profile, aliases: new Set(profile.aliases) },
+          }
+        : undefined;
     const resolveToolPolicy = (current: typeof original) =>
       params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
@@ -274,10 +290,14 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           })
         : undefined;
     const toolPolicy = resolveToolPolicy(original);
-    const currentRole = () =>
+    const policyConfig = () =>
+      viewer
+        ? (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)()
+        : params.context.getRuntimeConfig();
+    const currentRole = (requester = policyClient) =>
       actor?.kind === "system" || profileId === GATEWAY_OWNER_PROFILE_ID
         ? undefined
-        : resolveOperatorRolePolicy(policyClient, params.context.getRuntimeConfig());
+        : resolveOperatorRolePolicy(requester, policyConfig());
     const sandboxRequired =
       currentRole()?.sandbox === "required" || toolPolicy?.sandboxRequired === true;
     let sessionRetired = false;
@@ -329,18 +349,46 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
-        const sharing = prepareSessionSharing(
-          { cfg: params.context.getRuntimeConfig(), client: policyClient },
-          {
-            aliases: new Set(profile?.aliases ?? []),
-            sessionCap: role?.sessions.others,
-            policy: role,
-            memberAccess: (row, identity) =>
-              projection.memberAccess(row.storePath, row.storeKey, identity),
-            isMember: (row, identity) =>
-              projection.hasMembership(row.storePath, row.storeKey, identity),
-          },
-        );
+        const sharingFor = (policy: typeof role) =>
+          prepareSessionSharing(
+            { cfg: policyConfig(), client: policyClient },
+            {
+              aliases: new Set(profile?.aliases ?? []),
+              sessionCap: policy?.sessions.others,
+              policy,
+              memberAccess: (row, identity) =>
+                projection.memberAccess(row.storePath, row.storeKey, identity),
+              isMember: (row, identity) =>
+                projection.hasMembership(row.storePath, row.storeKey, identity),
+            },
+          );
+        const sharing = sharingFor(role);
+        if (params.policy.mode === "read") {
+          if (viewer) {
+            const live = currentRole(viewer);
+            if (
+              live &&
+              !roleScopesAllow({
+                role: "operator",
+                requestedScopes: originalScopes,
+                allowedScopes: live.scopes,
+              })
+            ) {
+              denied();
+            }
+            if (live && live.agents !== "*" && !live.agents.includes(target.agentId)) {
+              denied();
+            }
+            const access = sharingFor(live);
+            if (!access.canReadTarget(current) || !access.accessForTarget(current).canRead) {
+              denied();
+            }
+          }
+          if (!sharing.canReadTarget(current) || !sharing.accessForTarget(current).canRead) {
+            denied();
+          }
+          return;
+        }
         if (
           (params.ownSessionOnly &&
             authorizeOwnSessionMutation({
@@ -373,6 +421,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     const assertPreparationCurrent = () => assertAccessCurrent(assertPreparationSourceCurrent);
     const retain = (sessionOnly: boolean): RetainedGatewaySessionAccess => {
       assertCurrent();
+      if (sessionOnly && params.policy.mode === "read") {
+        denied("Use retain() for viewer-bound reads. Only write access can use retainSession().");
+      }
       const assert = sessionOnly ? assertSession : assertActor;
       assert();
       const releaseSource = sessionOnly ? undefined : captured?.authority.retain?.();
