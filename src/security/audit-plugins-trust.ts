@@ -19,10 +19,16 @@ import {
   normalizePluginsConfigWithResolverCore,
   type NormalizePluginId,
 } from "../plugins/config-normalization-shared.js";
+import {
+  resolveEffectivePluginActivationState,
+  withContextEngineOwner,
+} from "../plugins/config-state.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
   loadPluginRegistrySnapshot,
+  type PluginRegistryRecord,
+  type PluginRegistrySnapshot,
 } from "../plugins/plugin-registry.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { listInstalledPluginDirs } from "./installed-plugin-dirs.js";
@@ -105,36 +111,33 @@ async function isChannelPluginConfigured(
 function resolveEnabledExtensionPluginIds(params: {
   cfg: OpenClawConfig;
   pluginDirs: string[];
+  pluginIndex: PluginRegistrySnapshot;
+  indexedExtensions: ReadonlyMap<string, PluginRegistryRecord>;
   normalizePluginId: NormalizePluginId;
 }): string[] {
-  const normalized = normalizePluginsConfigWithResolverCore(
-    params.cfg.plugins,
+  const config = withContextEngineOwner(
+    normalizePluginsConfigWithResolverCore(params.cfg.plugins, params.normalizePluginId),
+    params.pluginIndex.plugins,
     params.normalizePluginId,
   );
-  if (!normalized.enabled) {
-    return [];
-  }
-
-  const allowSet = new Set(normalized.allow);
-  const denySet = new Set(normalized.deny);
-  const entryById = new Map(Object.entries(normalized.entries));
-
   const enabled: string[] = [];
   for (const id of params.pluginDirs) {
     const normalizedId = normalizeOptionalLowercaseString(id);
     if (!normalizedId) {
       continue;
     }
-    if (denySet.has(normalizedId)) {
-      continue;
+    const plugin = params.indexedExtensions.get(id);
+    // Unindexed extension directories retain the global install policy.
+    const activation = resolveEffectivePluginActivationState({
+      id: plugin?.pluginId ?? normalizedId,
+      origin: plugin?.origin ?? "global",
+      channelIds: plugin?.contributions?.channels,
+      config,
+      rootConfig: params.cfg,
+    });
+    if (activation.enabled) {
+      enabled.push(normalizedId);
     }
-    if (allowSet.size > 0 && !allowSet.has(normalizedId)) {
-      continue;
-    }
-    if (entryById.get(normalizedId)?.enabled === false) {
-      continue;
-    }
-    enabled.push(normalizedId);
   }
   return enabled;
 }
@@ -224,6 +227,7 @@ export async function collectPluginsTrustFindings(params: {
     const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
 
     // A package can contribute several separately allowlisted runtime entries.
+    const indexedExtensions = new Map<string, PluginRegistryRecord>();
     const idsByRoot = new Map<string, string[]>();
     for (const plugin of pluginIndex.plugins) {
       if (!plugin.rootDir || plugin.origin === "bundled") {
@@ -234,6 +238,7 @@ export async function collectPluginsTrustFindings(params: {
         : await realpathOrResolve(plugin.rootDir);
       if (roots.has(root)) {
         const ids = idsByRoot.get(root) ?? [];
+        indexedExtensions.set(plugin.pluginId, plugin);
         ids.push(plugin.pluginId);
         idsByRoot.set(root, ids);
       }
@@ -319,6 +324,8 @@ export async function collectPluginsTrustFindings(params: {
     const enabledExtensionPluginIds = resolveEnabledExtensionPluginIds({
       cfg: params.cfg,
       pluginDirs,
+      pluginIndex,
+      indexedExtensions,
       normalizePluginId,
     });
     if (enabledExtensionPluginIds.length > 0) {

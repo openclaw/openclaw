@@ -22,7 +22,7 @@ const mockChannelPlugins = vi.hoisted(() => [
   },
 ]);
 const mockPluginRegistryIds = vi.hoisted(() => ["anthropic", "discord", "some-plugin"]);
-const mockPackage = vi.hoisted(() => ({ rootDir: "" }));
+const mockPackage = vi.hoisted(() => ({ rootDir: "", linkedRoot: "" }));
 const mockPluginTools = vi.hoisted(() => ({ names: ["some_plugin_tool"] as string[] | undefined }));
 
 const readInstalledPackageVersionMock = vi.hoisted(() =>
@@ -52,9 +52,13 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
       ...mockPluginRegistryIds,
       ...(mockPackage.rootDir ? ["pack/one", "pack/two"] : []),
     ].map((pluginId) => ({
-      rootDir: pluginId.startsWith("pack/")
-        ? mockPackage.rootDir
-        : path.resolve("fixtures", pluginId),
+      origin: "config",
+      rootDir:
+        pluginId === "some-plugin" && mockPackage.linkedRoot
+          ? mockPackage.linkedRoot
+          : pluginId.startsWith("pack/")
+            ? mockPackage.rootDir
+            : path.resolve("fixtures", pluginId),
       installOwner: pluginId.startsWith("pack/")
         ? "pack"
         : pluginId === "some-plugin"
@@ -135,6 +139,7 @@ describe("security audit install metadata findings", () => {
 
   afterEach(async () => {
     mockPackage.rootDir = "";
+    mockPackage.linkedRoot = "";
     await closeOpenClawStateDatabaseAsync();
   });
 
@@ -199,6 +204,32 @@ describe("security audit install metadata findings", () => {
         }),
       ]);
     }
+  });
+
+  it("reports linked memory tools activated by an explicit slot outside the allowlist", async () => {
+    const stateDir = await makeTmpDir("slot");
+    const root = await makeTmpDir("linked-memory");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const cfg = {
+      plugins: { allow: ["discord"], slots: { memory: "some-plugin" } },
+      tools: { allow: ["some_plugin_tool"] },
+    };
+    const checkId = "plugins.tools_reachable_permissive_policy";
+    const findings = await runInstallMetadataAudit(cfg, stateDir);
+    expect(requireInstallFinding(findings, checkId).detail).toContain(
+      "Enabled extension plugins: some-plugin.",
+    );
+    const denied = await runInstallMetadataAudit(
+      {
+        ...cfg,
+        plugins: { ...cfg.plugins, deny: ["some-plugin"] },
+      },
+      stateDir,
+    );
+    expect(denied.some((finding) => finding.checkId === checkId)).toBe(false);
   });
 
   it("checks reachability through a legacy allowlist ID", async () => {
