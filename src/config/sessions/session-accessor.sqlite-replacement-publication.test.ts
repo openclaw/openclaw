@@ -6,6 +6,7 @@ import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import * as logging from "../../logging/logger.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import * as communication from "../../sessions/communication-admission.js";
 import {
   onSessionIdentityMutation,
   type SessionIdentityMutation,
@@ -129,11 +130,23 @@ it("publishes full replacement snapshots without copying sharing facts or return
     const skillsSnapshot = { prompt: "synthetic saved instructions ".repeat(1024), skills: [] };
     write(makeEntry("replacement-reply-payload", { label: "before", skillsSnapshot }));
     using projections = vi.spyOn(sharingFacts, "projectSessionSharingEntry");
+    using bindings = vi.spyOn(communication, "communicationEntryBinding");
+    const reads: unknown[] = [];
     const replies: unknown[] = [];
     const publications: Array<ReturnType<typeof readPreparedSessionEntryChange>> = [];
     const stop = sessionChanges.subscribeFacts((change) => {
       if ("sessionKey" in change && change.sessionKey === scope.sessionKey) {
         publications.push(readPreparedSessionEntryChange(change, scope.sessionKey));
+        const before = bindings.mock.calls.length;
+        const invalidated = change.factsInvalidated;
+        const checkCalls = bindings.mock.calls.length - before;
+        const facts = change.facts;
+        reads.push({
+          invalidated,
+          checkCalls,
+          facts,
+          totalCalls: bindings.mock.calls.length - before,
+        });
       }
     });
     delivery.afterResult = (result) => {
@@ -152,6 +165,17 @@ it("publishes full replacement snapshots without copying sharing facts or return
       });
       expect(result).toBe("replacement result");
       expect(projections).not.toHaveBeenCalled();
+      expect(reads).toEqual([
+        {
+          invalidated: undefined,
+          checkCalls: 0,
+          facts: expect.objectContaining({
+            kind: "replacement",
+            communicationBinding: communication.communicationEntryBinding(publications[0]?.entry),
+          }),
+          totalCalls: 1,
+        },
+      ]);
       expect(read()).toMatchObject({ label: "after", skillsSnapshot });
       expect(publications).toEqual([
         expect.objectContaining({

@@ -2,6 +2,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { openOwnerInboxAction } from "../../lib/openclaw-id/open-browser-approval.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
 import { accessPageHref, type AccessParams } from "./access-location.ts";
 
@@ -31,6 +32,8 @@ export type AccessHost = {
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
+  /** Opens the code check for this waiting device only, until it closes. */
+  reviewDevice: (operationId: string) => Promise<void>;
   sessions: {
     readonly rows: readonly SessionRow[];
     normalizeKey: (sessionKey: string) => string;
@@ -110,6 +113,20 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
           listener(frame.payload);
         }
       }),
+    reviewDevice: async (operationId) => {
+      const revision = gateway.connectionRevision;
+      await openOwnerInboxAction(
+        context,
+        {
+          kind: "openClawIdBrowserApproval",
+          enrollment: true,
+          operationId,
+          remote: false,
+          label: "",
+        },
+        () => !signal.aborted && revision === gateway.connectionRevision,
+      );
+    },
     sessions: {
       get rows() {
         return context.sessions.state.result?.sessions ?? [];
