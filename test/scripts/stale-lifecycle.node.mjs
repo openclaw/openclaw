@@ -1657,6 +1657,37 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("checks a manual ready hold removed inside a proof interval", async () => {
+    const h = harness(handOff(snapshot(), DECISION, firstProof));
+    const marker = h.state.comments.at(-1);
+    marker.updated_at = "2026-10-12T00:00:00Z";
+    marker.body = authorVerdict(
+      marker.updated_at,
+      ` handback=${proofKind} handoff_reviewed_at=${firstProof}`,
+    );
+    const applied = { ...statusEvent(READY, "2026-10-05T00:00:00Z"), actor: human };
+    const removed = statusEvent(READY, "2026-10-10T00:00:00Z", "unlabeled");
+    h.state.timeline.push(applied, removed);
+    const due = Date.parse(marker.updated_at) + 7 * DAY;
+    const scan = async () =>
+      (await runStaleLifecycle({ ...h.options, now: () => due })).decisions[0];
+    for (const retained of [true, false]) {
+      if (!retained) {
+        h.state.pr.labels = ["stale"];
+        h.state.timeline.push(statusEvent(DECISION, "2026-10-13T00:00:00Z", "unlabeled"));
+      }
+      removed.actor = statusEvent(READY, RECENT).actor;
+      assert.equal((await scan()).reason, "unknown-maintainer-handoff");
+      removed.actor = human;
+      assert.equal((await scan()).action, "warn");
+    }
+    applied.created_at = "2026-09-05T00:00:00Z";
+    removed.created_at = "2026-09-10T00:00:00Z";
+    removed.actor = statusEvent(READY, RECENT).actor;
+    assert.equal((await scan()).action, "warn");
+    assert.deepEqual(h.writes, []);
+  });
+
   it("keeps the leased ready start beyond eight visible confirmations", async () => {
     const h = harness(handOff(snapshot(), READY, firstProof));
     const marker = h.state.comments.at(-1);

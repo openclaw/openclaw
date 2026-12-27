@@ -722,16 +722,40 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   for (const event of events) {
     const status = event.label.name.toLowerCase();
     if (event.event === "labeled") {
-      applied.set(status, time(event.created_at));
+      applied.set(status, event);
     } else if (event.event === "unlabeled") {
-      intervals.push({ event, status, applied: applied.get(status) });
+      const application = applied.get(status);
+      intervals.push({
+        event,
+        status,
+        applied: time(application?.created_at),
+        manual:
+          application?.actor?.type === "User" &&
+          Number.isSafeInteger(application.actor.id) &&
+          application.actor.id > 0,
+      });
       applied.delete(status);
     }
   }
   let released = after;
+  let overlap = after;
+  for (const [status, entry] of applied) {
+    if (status !== READY_FOR_MAINTAINER) {
+      overlap = Math.min(overlap, time(entry.created_at));
+    }
+  }
   for (const interval of intervals.toReversed()) {
-    if (time(interval.event.created_at) <= released) {
-      break;
+    const cleared = time(interval.event.created_at);
+    if (interval.status !== READY_FOR_MAINTAINER && cleared >= after && interval.applied) {
+      overlap = Math.min(overlap, interval.applied);
+    }
+    if (cleared <= released) {
+      if (!after || cleared <= overlap) {
+        break;
+      }
+      if (interval.status !== READY_FOR_MAINTAINER || !interval.manual) {
+        continue;
+      }
     }
     const outcome = removedInterval(snapshot, interval, witnesses, marker);
     if (outcome.protection) {
@@ -742,7 +766,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   return released ? { released } : {};
 }
 
-function removedInterval(snapshot, { event, status, applied }, witnesses, marker) {
+function removedInterval(snapshot, { event, status, applied, manual }, witnesses, marker) {
   const removed = time(event.created_at);
   if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
@@ -769,15 +793,7 @@ function removedInterval(snapshot, { event, status, applied }, witnesses, marker
     marker.head === snapshot.pr.head.sha &&
     (!marker.previousHeadAt || marker.previousHeadAt < applied) &&
     !assignedInInterval(snapshot, marker, status, applied, removed) &&
-    snapshot.timeline.some(
-      (entry) =>
-        entry.event === "labeled" &&
-        entry.label?.name?.toLowerCase() === status &&
-        time(entry.created_at) === applied &&
-        entry.actor?.type === "User" &&
-        Number.isSafeInteger(entry.actor.id) &&
-        entry.actor.id > 0,
-    )
+    manual
   ) {
     return { released: removed };
   }
@@ -842,13 +858,12 @@ function labelHandoff(snapshot, witnesses) {
     return handoff;
   }
   const removed = labelTime(snapshot, PR_HANDOFFS, "unlabeled");
-  if (removed <= handoff.released) {
-    return handoff;
-  }
   if (!Number.isFinite(removed)) {
     return UNKNOWN_HANDOFF;
   }
-  return clearedPrHandoff(snapshot, removed, witnesses, marker, PR_HANDOFFS, handoff.released);
+  return removed
+    ? clearedPrHandoff(snapshot, Infinity, witnesses, marker, PR_HANDOFFS, handoff.released)
+    : handoff;
 }
 
 function prLabelHandoff(snapshot, witnesses, marker) {
