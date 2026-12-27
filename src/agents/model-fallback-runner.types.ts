@@ -30,7 +30,11 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
     auth?: { store: AuthProfileStore; cfg: OpenClawConfig | undefined },
     nextCandidate?: ModelFallbackCandidate,
   ) => string | null | undefined;
-  stopAfterAttempt?: (attempt: FallbackAttempt, error: unknown, pin?: string) => boolean;
+  onAttemptFailure?: (
+    attempt: FallbackAttempt,
+    error: unknown,
+    pin?: string,
+  ) => "retry" | "stop" | undefined;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;

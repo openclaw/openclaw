@@ -97,7 +97,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     cyberAccessProgram?: CyberAccessProgram;
     onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   } & ModelManifestNormalizationContext &
-    Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "stopAfterAttempt">;
+    Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">;
   identity: {
     runId: string;
     agentId: string;

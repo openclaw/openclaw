@@ -102,6 +102,7 @@ Jobs follow chat account order and fallbacks unless they have a saved subscripti
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 
+- If renewal fails for an automatically selected subscription, the job tries another eligible subscription on the same model. It keeps the saved account and never switches to an API key for this retry. If you pinned an account, the job stops and asks you to sign in again.
 - Isolated jobs with saved subscriptions honor named backups. If the pinned account disappears, choose another or unpin with `--model <provider/model>`.
 - If no account can run the job, the run fails with the provider's sign-in error and the job stays enabled.
 

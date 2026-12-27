@@ -371,7 +371,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  async function runAutomaticJob(cfg: OpenClawConfig) {
+  async function runSubscriptionJob(cfg: OpenClawConfig, source: "auto" | "user" = "auto") {
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
@@ -384,7 +384,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       cfg,
       makeAuthJob({
         inferenceBinding: {
-          source: "auto",
+          source,
           provider: "openai",
           profileId: subscriptionId,
           authRequirement: "subscription",
@@ -392,6 +392,46 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       }),
     );
   }
+
+  it.each([
+    ["refused", [subscriptionId, backupId], "ok"],
+    ["already refused", [backupId], "ok"],
+    ["both refused", [subscriptionId, backupId], "error"],
+    ["pinned", [subscriptionId], "error"],
+  ] as const)("keeps the same model and skips keys on renewal (%s)", async (kind, ids, status) => {
+    const cfg = config();
+    cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
+    cfg.auth!.order!.openai = [platformId, subscriptionId, backupId];
+    cfg.agents!.defaults!.model = {
+      primary: "openai/gpt-4.1",
+      fallbacks: [`openai/gpt-4o@${platformId}`],
+    };
+    await saveProfiles({
+      [platformId]: apiKey(),
+      [subscriptionId]: kind === "already refused" ? failedRenewal(subscriptionId) : oauth(),
+      [backupId]: { ...oauth(), accountId: "second" },
+    });
+    h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
+      request.userTurnTranscriptRecorder?.markBlocked();
+      if (request.authProfileId === subscriptionId || kind === "both refused") {
+        throw new FailoverError("Failed renewal", {
+          reason: "auth_permanent",
+          profileId: request.authProfileId,
+          rawError: "OAuth token refresh failed for openai: invalid_grant",
+        });
+      }
+      return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+    });
+    const result = await runSubscriptionJob(cfg, kind === "pinned" ? "user" : "auto");
+    expect(
+      h.runEmbeddedAgentMock.mock.calls.map(([r]) => [
+        r.model,
+        r.authProfileId,
+        r.allowAuthProfileFallback,
+      ]),
+    ).toEqual(ids.map((id) => ["gpt-4.1", id, false]));
+    expect(result.status, result.error).toBe(status);
+  });
 
   it.each([
     ["chat-latest", "gpt-5.5", subscriptionId],
@@ -405,7 +445,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     cfg.auth!.order!.openai = [platformId, account];
     cfg.agents!.defaults!.model = { primary: `openai/${primary}`, fallbacks: [`openai/${backup}`] };
     h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: primary });
-    const result = await runAutomaticJob(cfg);
+    const result = await runSubscriptionJob(cfg);
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
       [backup, account],
@@ -433,7 +473,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     h.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError("Busy", { reason: "overloaded", profileId: work }),
     );
-    const result = await runAutomaticJob(cfg);
+    const result = await runSubscriptionJob(cfg);
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
       [claudeModel, work],
@@ -527,7 +567,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         }),
       );
     }
-    const result = await runAutomaticJob(cfg);
+    const result = await runSubscriptionJob(cfg);
     expect([
       ...h.runEmbeddedAgentMock.mock.calls.map(([request]) => request.authProfileId),
       ...h.runCliAgentMock.mock.calls.map(([request]) => request.authProfileId),

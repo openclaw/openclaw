@@ -203,23 +203,39 @@ export function resolveCronFallbackPolicy(
   job: CronStoredJob | undefined,
   current: { provider: string; authProfileId?: string; resumedProfileId?: string },
 ):
-  | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "stopAfterAttempt">
+  | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">
   | undefined {
   if (!job || !resolveCronSubscriptionPin(job, undefined)) {
     return undefined;
   }
+  const refused = new Set<string>();
   let substitute: string | undefined;
+  let nextSubscription: (() => string | undefined) | undefined;
+  let recovering = false;
   return {
-    stopAfterAttempt(attempt, error, pin) {
-      if (classifyOAuthRefreshFailureError(error)) {
-        return true;
-      }
+    onAttemptFailure(attempt, error, pin) {
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
-      const failed = error instanceof FailoverError ? (error.profileId ?? pin) : pin;
-      if (!saved || (failed && failed !== saved && failed !== substitute)) {
-        return false;
+      const renewal = classifyOAuthRefreshFailureError(error);
+      const failed =
+        (error instanceof FailoverError ? error.profileId : undefined) ?? renewal?.profileId ?? pin;
+      if (renewal) {
+        if (renewal.reason && nextSubscription && pin && failed === pin && !refused.has(pin)) {
+          refused.add(pin);
+          if (nextSubscription()) {
+            return "retry";
+          }
+        }
+        return "stop";
       }
-      return attempt.reason === "auth" || attempt.reason === "auth_permanent";
+      if (recovering) {
+        return "stop";
+      }
+      if (saved && (!failed || failed === saved || failed === substitute)) {
+        return attempt.reason === "auth" || attempt.reason === "auth_permanent"
+          ? "stop"
+          : undefined;
+      }
+      return undefined;
     },
     resolveCandidatePin(candidate, auth, nextCandidate) {
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
@@ -233,12 +249,21 @@ export function resolveCronFallbackPolicy(
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
       const credential = selected ? auth?.store.profiles[selected] : undefined;
-      if (selected && credential?.type === "oauth" && isFailedOAuthRefreshFence(credential)) {
-        throw createSelectedAuthProfileUnavailableError({
+      nextSubscription = undefined;
+      const automatic =
+        job.inferenceBinding?.source === "auto" &&
+        !candidate.configuredFallbackProfileId &&
+        !resumed;
+      const failed = credential?.type === "oauth" && isFailedOAuthRefreshFence(credential);
+      recovering = failed || refused.size > 0;
+      const unavailable = (profileId: string) =>
+        createSelectedAuthProfileUnavailableError({
           provider: candidate.provider,
           modelId: candidate.model,
-          profileId: selected,
+          profileId,
         });
+      if (selected && failed && (!automatic || selected !== saved)) {
+        throw unavailable(selected);
       }
       if (!auth || !saved || selected !== saved) {
         return pin;
@@ -252,7 +277,12 @@ export function resolveCronFallbackPolicy(
         });
         const canServe = (id: string) => {
           const profile = store.profiles[id];
-          if (!profile || profile.type === "api_key") {
+          if (
+            !profile ||
+            profile.type === "api_key" ||
+            refused.has(id) ||
+            (profile.type === "oauth" && isFailedOAuthRefreshFence(profile))
+          ) {
             return false;
           }
           const account = {
@@ -266,17 +296,25 @@ export function resolveCronFallbackPolicy(
               )
             : isAuthModeAllowedForModel(account);
         };
+        const findSubscription = () =>
+          resolveAuthProfileOrder({
+            ...auth,
+            provider: candidate.provider,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          }).find(canServe);
+        if (automatic) {
+          nextSubscription = findSubscription;
+        }
         if (canServe(saved)) {
           return pin;
         }
-        substitute = resolveAuthProfileOrder({
-          ...auth,
-          provider: candidate.provider,
-          forModel: candidate.model,
-          includePendingOAuthRefresh: true,
-        }).find(canServe);
+        substitute = findSubscription();
         if (substitute) {
           return substitute;
+        }
+        if (recovering) {
+          throw unavailable(saved);
         }
         const nextId = nextCandidate?.configuredFallbackProfileId;
         const nextAccount = nextId ? store.profiles[nextId] : undefined;
@@ -290,13 +328,7 @@ export function resolveCronFallbackPolicy(
       } else if (credential && credential.type !== "api_key") {
         return pin;
       }
-      throw refuseMissingCronPinnedAccount(
-        createSelectedAuthProfileUnavailableError({
-          provider: candidate.provider,
-          modelId: candidate.model,
-          profileId: saved,
-        }),
-      );
+      throw refuseMissingCronPinnedAccount(unavailable(saved));
     },
   };
 }

@@ -290,21 +290,29 @@ async function runWithModelFallbackInternal<T>(
         code: MODEL_FALLBACK_SKIPPED_CODE,
       };
       attempts.push(attempt);
-      stopped = params.stopAfterAttempt?.(attempt, undefined, pin) ?? false;
+      stopped = params.onAttemptFailure?.(attempt, undefined, pin) === "stop";
     };
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      if (params.stopAfterAttempt) {
+      let retry = false;
+      if (params.onAttemptFailure) {
         const { reason, message } = describeFailoverError(error);
-        stopped = params.stopAfterAttempt({ ...candidateRef, reason, error: message }, error, pin);
+        const action = params.onAttemptFailure(
+          { ...candidateRef, reason, error: message },
+          error,
+          pin,
+        );
+        stopped = action === "stop";
+        retry = action === "retry";
       }
       await observeFailedCandidate({
         attempts,
         ...candObs,
         error,
-        nextCandidate: stopped ? undefined : next,
+        nextCandidate: stopped ? undefined : retry ? candidate : next,
         authProfileReason: candidateAuthProfileReason,
       });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
+      return retry;
     };
 
     let candidateAuthProfileIds: string[] | undefined;
@@ -673,8 +681,10 @@ async function runWithModelFallbackInternal<T>(
       requestedModelMemoryNotice = MODEL_MEMORY_FAILURE_NOTICE;
     }
     lastError = normalized;
-    await recordFailure(normalized, candidates[failedNextCandidateIndex]);
-    if (failedNextCandidateIndex > i + 1) {
+    if (await recordFailure(normalized, candidates[failedNextCandidateIndex])) {
+      params.abortSignal?.throwIfAborted();
+      i -= 1;
+    } else if (failedNextCandidateIndex > i + 1) {
       i = failedNextCandidateIndex - 1;
     }
   }
