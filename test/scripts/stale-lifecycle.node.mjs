@@ -2295,6 +2295,35 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("does not mask an ambiguous fork approval behind a newer queued run", async () => {
+    const h = forkRun("2026-07-02T00:05:00Z");
+    h.run.pull_requests = [{ number: 10 }];
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    h.options.github.rest.actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.deepEqual([run_id, attempt_number], [900, 1]);
+      return { data: { ...h.run, run_attempt: 1 } };
+    };
+    const wait = { ...blockedCi(), id: 901, created_at: firstProof };
+    const queued = { ...wait, id: 902, created_at: RECENT, status: "queued", conclusion: null };
+    h.state.workflowRuns.push(wait, queued);
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    wait.pull_requests = [{ number: 12 }];
+    assert.equal((await scan()).action, "close");
+    wait.pull_requests = [{ number: 10 }];
+    assert.equal((await scan()).task, "authorize CI");
+    h.state.workflowRuns.push({
+      ...queued,
+      id: 903,
+      status: "completed",
+      conclusion: "skipped",
+      pull_requests: [{ number: 10 }],
+    });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+  });
+
   it("keeps an overdue review visible while a newer CI approval blocks it", async () => {
     const start = new Date(NOW - 10 * DAY).toISOString();
     const h = harness(handOff(snapshot(), READY, start));

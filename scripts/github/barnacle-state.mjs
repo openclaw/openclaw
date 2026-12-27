@@ -565,7 +565,11 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
       uniqueSource: true,
       unexecuted,
     });
-    return confirmed.task || (!required(run) && (confirmed.released || confirmed.forkRun))
+    const lastConfirmed = matching.findIndex((candidate) => candidate.pull_requests?.length);
+    const unresolved = matching
+      .slice(0, lastConfirmed < 0 ? matching.length : lastConfirmed)
+      .some(required);
+    return confirmed.task || (!unresolved && (confirmed.released || confirmed.forkRun))
       ? { ...confirmed, needsSourceCheck: true }
       : { ...unknown, needsSourceCheck: true };
   }
