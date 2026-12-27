@@ -177,6 +177,21 @@ class RootScreenFoldTest {
 
   @Test
   @Config(qualifiers = "w1000dp-h1000dp-mdpi")
+  fun retainedChatKeepsSidebarVisibleWithoutMountingTheWrongReader() {
+    var restoring by mutableStateOf(true)
+    withRoot(completed = true, destination = HomeDestination.Chat, width = 1000.dp, restoringChat = { restoring }) {
+      emit(emptyList())
+      composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
+      composeRule.onNodeWithText("Loading thread").assertIsDisplayed()
+      composeRule.onNodeWithTag("chat-composer-surface").assertDoesNotExist()
+      composeRule.runOnIdle { restoring = false }
+      composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
+      composeRule.onNodeWithTag("chat-composer-surface").assertIsDisplayed()
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w1000dp-h1000dp-mdpi")
   fun flatExpandedWindowShowsPermanentSidebar() {
     withRoot(completed = true, destination = HomeDestination.Chat, width = 1000.dp) {
       emit(emptyList())
@@ -1127,6 +1142,7 @@ class RootScreenFoldTest {
     destination: HomeDestination = HomeDestination.Settings,
     width: Dp = 800.dp,
     configureRuntime: (NodeRuntime) -> Unit = {},
+    restoringChat: () -> Boolean = { false },
     verify: (MainViewModel) -> Unit,
   ) {
     val app = RuntimeEnvironment.getApplication() as NodeApp
@@ -1151,7 +1167,7 @@ class RootScreenFoldTest {
         CompositionLocalProvider(LocalLayoutDirection provides direction) {
           Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
             Box(Modifier.width(viewportWidth).fillMaxHeight().testTag("root-viewport")) {
-              RootScreen(model)
+              RootScreen(model, restoringChat = restoringChat())
             }
           }
         }

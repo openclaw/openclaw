@@ -11,7 +11,10 @@ import androidx.compose.ui.Modifier
 
 /** Chooses onboarding or the authenticated app shell from persisted app state. */
 @Composable
-fun RootScreen(viewModel: MainViewModel) {
+fun RootScreen(
+  viewModel: MainViewModel,
+  restoringChat: Boolean = false,
+) {
   val onboardingCompleted by viewModel.onboardingCompleted.collectAsState()
   val features = rememberWindowDisplayFeatures()
 
@@ -23,6 +26,6 @@ fun RootScreen(viewModel: MainViewModel) {
       OnboardingFlow(viewModel = viewModel, modifier = Modifier.fillMaxSize())
     }
   } else {
-    ShellScreen(viewModel = viewModel, modifier = Modifier.fillMaxSize(), features = features)
+    ShellScreen(viewModel = viewModel, modifier = Modifier.fillMaxSize(), features = features, restoringChat = restoringChat)
   }
 }

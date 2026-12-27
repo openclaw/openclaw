@@ -321,11 +321,9 @@ internal fun rememberChatReaderScrollController(
       if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
       val savedWindow = readerState.readingWindowSize
-      val newerRows = savedUserVersion?.let { timeline.indexOfUserMessageVersion(it).coerceIn(0, savedWindow) } ?: 0
-      if (
-        onRestoreOlderHistory != null && readerState.readingItemVersion != null &&
-        lastRestoreMessageCount < savedWindow + newerRows && lastRestoreMessageCount < timeline.historyMessageCount
-      ) {
+      val newerMessages = savedUserVersion?.let(timeline::messagesAfterUserVersion)?.coerceAtMost(savedWindow) ?: 0
+      val withinWindow = lastRestoreMessageCount == 0 || lastRestoreMessageCount < savedWindow + newerMessages
+      if (onRestoreOlderHistory != null && withinWindow && lastRestoreMessageCount < timeline.historyMessageCount) {
         lastRestoreMessageCount = timeline.historyMessageCount
         onRestoreOlderHistory()
         return@LaunchedEffect

@@ -25,6 +25,7 @@ internal sealed class ChatTimelineItem {
     /** Resolved separately so full-message reads retain the original call blocks. */
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = message.runId?.let { setOf(it) }.orEmpty(),
+    val historyIndex: Int = 0,
   ) : ChatTimelineItem()
 
   /** Durable queued/failed offline command shown below the transcript until acked or deleted. */
@@ -313,6 +314,7 @@ private fun buildTranscriptTimeline(
         if (classified is ChatTimelineItem.Message) {
           add(
             classified.copy(
+              historyIndex = index,
               turnBoundary = pendingTurnBoundary || classified.turnBoundary,
               hasUnresolvedTools = projection.relatedTools.any { it.pending || it.activity.requiresReply },
               knownRunIds = projection.relatedTools.mapNotNull { it.runId }.toSet() + listOfNotNull(message.runId),
@@ -416,13 +418,15 @@ private fun StringBuilder.appendContentVersion(content: ChatMessageContent) {
   append(content.toolActivity?.arguments?.hashCode() ?: 0)
 }
 
-internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean = indexOfUserMessageVersion(version) >= 0
+internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean = messagesAfterUserVersion(version) != null
 
-internal fun ChatTimeline.indexOfUserMessageVersion(version: String): Int =
-  items.indexOfFirst { item ->
-    val message = (item as? ChatTimelineItem.Message)?.message ?: return@indexOfFirst false
-    message.role.trim().equals("user", ignoreCase = true) &&
-      (stableMessageVersion(message) == version || (message.entryId != null && chatTimelineItemVersion(item) == version))
+internal fun ChatTimeline.messagesAfterUserVersion(version: String): Int? =
+  items.firstNotNullOfOrNull { item ->
+    if (item !is ChatTimelineItem.Message) return@firstNotNullOfOrNull null
+    val message = item.message
+    if (!message.role.trim().equals("user", ignoreCase = true)) return@firstNotNullOfOrNull null
+    if (stableMessageVersion(message) != version && (message.entryId == null || chatTimelineItemVersion(item) != version)) return@firstNotNullOfOrNull null
+    historyMessageCount - 1 - item.historyIndex
   }
 
 internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? {

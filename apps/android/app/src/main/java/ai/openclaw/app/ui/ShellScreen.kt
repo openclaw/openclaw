@@ -27,6 +27,7 @@ import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawIconBadge
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
+import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
@@ -124,6 +125,7 @@ fun ShellScreen(
   viewModel: MainViewModel,
   modifier: Modifier = Modifier,
   features: List<DisplayFeature> = emptyList(),
+  restoringChat: Boolean = false,
 ) {
   val appearanceThemeMode by viewModel.appearanceThemeMode.collectAsState()
   val appearanceThemeFamily by viewModel.appearanceThemeFamily.collectAsState()
@@ -190,7 +192,8 @@ fun ShellScreen(
         viewModel.clearRequestedHomeDestination()
       }
 
-      LaunchedEffect(nav.activeTab, runtimeInitialized) {
+      LaunchedEffect(nav.activeTab, runtimeInitialized, restoringChat) {
+        if (restoringChat) return@LaunchedEffect
         val conversationScreenActive = nav.activeTab == Tab.Chat
         if (conversationScreenActive || conversationScreenWasActive || runtimeInitialized) {
           viewModel.setVoiceScreenActive(conversationScreenActive)
@@ -307,6 +310,12 @@ fun ShellScreen(
             }
 
             Tab.Chat -> {
+              if (restoringChat) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                  ClawLoadingState(title = nativeString("Loading thread"))
+                }
+                return@SidebarNavigationShell
+              }
               UnifiedChatShellScreen(
                 viewModel = viewModel,
                 tabletopPanes = foldBounds.tabletop,

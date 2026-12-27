@@ -7688,6 +7688,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.2dcc7fee47983489","source":"Idle"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.1dbed0bc7a7e1dd0","source":"Licenses"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.1b06de3ac430bafc","source":"Load from gateway"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.f72c3674b897b26b","source":"Loading thread"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.b8bfc3d6aee05b28","source":"Main thread"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.3d1f4b106bc06b20","source":"Monitoring · $cronJobCount scheduled jobs"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt","kind":"ui-call","surface":"android","id":"native.android.3d0398264938eb5f","source":"Monitoring · $sessionCount threads"},

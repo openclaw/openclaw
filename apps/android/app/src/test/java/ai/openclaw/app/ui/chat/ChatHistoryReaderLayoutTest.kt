@@ -143,8 +143,34 @@ class ChatHistoryReaderLayoutTest {
     val work = (21..25).map { row(it).copy(phase = "commentary") }
     val pages = listOf(work.takeLast(2) + tail, work + tail, original.take(20) + work + tail)
 
-    fun timeline(messages: List<ChatMessage>) = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
     assertEquals(timeline(pages[0]).items.map(::chatTimelineItemKey), timeline(pages[1]).items.map(::chatTimelineItemKey))
+    checkCollapsedHistoryRestore(original, pages)
+  }
+
+  @Test
+  fun restoreBudgetCountsCollapsedMessagesAfterTheSavedUserTurn() {
+    val original = (1..29).map { row(it) } + row(30, "user")
+    val work = (31..54).map { row(it).copy(phase = "commentary") } + row(55)
+    val pages = listOf(25, 23, 21, 19).map { start -> original.drop(start - 1) + work }
+    checkCollapsedHistoryRestore(original, pages)
+  }
+
+  @Test
+  fun restoreLoadsThePageContainingTheCollapsedWorkKey() {
+    val work = listOf(row(20).copy(phase = "commentary"), row(21).copy(phase = "commentary"), row(22))
+    val tail = listOf(row(23, "user")) + (24..31).map { row(it) }
+    val original = (1..18).map { row(it) } + row(19, "user") + work + tail
+    val summary = timeline(original).items.single { it is ChatTimelineItem.WorkedSummary }
+    checkCollapsedHistoryRestore(original, listOf(tail, work + tail), chatTimelineItemKey(summary))
+  }
+
+  private fun timeline(messages: List<ChatMessage>) = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+
+  private fun checkCollapsedHistoryRestore(
+    original: List<ChatMessage>,
+    pages: List<List<ChatMessage>>,
+    key: String = "message:row-20",
+  ) {
     var restarted = false
     var loads by mutableStateOf(0)
     val restoration = StateRestorationTester(composeRule)
@@ -160,13 +186,13 @@ class ChatHistoryReaderLayoutTest {
     }
     composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(10) } }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("message:row-20").assertIsDisplayed()
+    composeRule.onNodeWithText(key).assertIsDisplayed()
     restarted = true
     restoration.emulateSavedInstanceStateRestore()
     composeRule.waitForIdle()
 
-    assertEquals(2, loads)
-    composeRule.onNodeWithText("message:row-20").assertIsDisplayed()
+    assertEquals(pages.lastIndex, loads)
+    composeRule.onNodeWithText(key).assertIsDisplayed()
   }
 
   private fun checkOlderPageRestore(

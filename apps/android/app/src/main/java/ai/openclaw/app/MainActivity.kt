@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     setContent {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
+      var restoringChat by remember { mutableStateOf(false) }
       var lastChatGatewayId by rememberSaveable { mutableStateOf<String?>(null) }
       var lastChatSessionKey by rememberSaveable { mutableStateOf<String?>(null) }
       var lastChatOwnerAgentId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -75,11 +76,13 @@ class MainActivity : AppCompatActivity() {
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)
         val restoredGatewayId = lastChatGatewayId
         val restoredSessionKey = lastChatSessionKey
+        activeViewModel = readyViewModel
         if (restoredGatewayId != null && restoredSessionKey != null) {
+          restoringChat = true
           readyViewModel.restoreChatSession(restoredGatewayId, restoredSessionKey, lastChatOwnerAgentId)
+          restoringChat = false
         }
         activateViewModel(readyViewModel)
-        activeViewModel = readyViewModel
       }
 
       val currentViewModel = activeViewModel
@@ -93,13 +96,14 @@ class MainActivity : AppCompatActivity() {
         val chatGatewayId by currentViewModel.activeGatewayStableId.collectAsState()
         val chatSessionKey by currentViewModel.chatSessionKey.collectAsState()
         val chatOwnerAgentId by currentViewModel.chatSessionOwnerAgentId.collectAsState()
-        LaunchedEffect(chatGatewayId, chatSessionKey, chatOwnerAgentId) {
+        LaunchedEffect(restoringChat, chatGatewayId, chatSessionKey, chatOwnerAgentId) {
+          if (restoringChat) return@LaunchedEffect
           lastChatGatewayId = chatGatewayId
           lastChatSessionKey = chatSessionKey
           lastChatOwnerAgentId = chatOwnerAgentId
         }
         OpenClawTheme(themeMode = appearanceThemeMode, textScale = appearanceTextScale) {
-          RootScreen(viewModel = currentViewModel)
+          RootScreen(viewModel = currentViewModel, restoringChat = restoringChat)
         }
       }
     }

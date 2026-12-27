@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -36,7 +39,7 @@ class LegacyChatReaderActivityTest {
   private lateinit var reader: ChatReaderScrollController
 
   @Test
-  fun thirteenFieldSnapshotRestoresTheSameRowAndOffsetAfterNewMessages() {
+  fun thirteenFieldSnapshotRestoresTheSameRowAndOffsetOnEitherPage() {
     val state = Bundle()
     val first = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     try {
@@ -52,9 +55,18 @@ class LegacyChatReaderActivityTest {
     assertEquals(23, saved[12])
     saved.subList(13, saved.size).clear()
 
+    checkLegacyRestore(state.deepCopy(), pageBack = false)
+    checkLegacyRestore(state.deepCopy(), pageBack = true)
+  }
+
+  private fun checkLegacyRestore(
+    state: Bundle,
+    pageBack: Boolean,
+  ) {
     val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(state)
     try {
-      restored.get().showHistory(35)
+      val loads = restored.get().showHistory(35, pageBack)
+      assertEquals(if (pageBack) 1 else 0, loads)
       val list = reader.listState
       assertEquals(15, list.firstVisibleItemIndex)
       assertEquals(23, list.firstVisibleItemScrollOffset)
@@ -67,20 +79,34 @@ class LegacyChatReaderActivityTest {
     }
   }
 
-  private fun ComponentActivity.showHistory(count: Int) {
-    val messages =
-      (1..count).map { index ->
-        ChatMessage(
-          id = "row-$index",
-          role = "assistant",
-          phase = "final_answer",
-          content = listOf(ChatMessageContent(text = "Row $index")),
-          timestampMs = index.toLong(),
-        )
-      }
-    val timeline = prepareChatHistory(messages, "reading", "reading").buildTimeline(0, emptyList(), null)
+  private fun rows(count: Int) =
+    (1..count).map { index ->
+      ChatMessage(
+        id = "row-$index",
+        role = "assistant",
+        phase = "final_answer",
+        content = listOf(ChatMessageContent(text = "Row $index")),
+        timestampMs = index.toLong(),
+      )
+    }
+
+  private fun ComponentActivity.showHistory(
+    count: Int,
+    pageBack: Boolean = false,
+  ): Int {
+    val messages = rows(count)
+    val full = prepareChatHistory(messages, "reading", "reading").buildTimeline(0, emptyList(), null)
+    val tail = if (pageBack) prepareChatHistory(messages.takeLast(10), "reading", "reading").buildTimeline(0, emptyList(), null) else full
+    var loads by mutableStateOf(0)
     setContent {
-      reader = rememberChatReaderScrollController(session, timeline, historyLoading = false)
+      val timeline = if (loads == 0) tail else full
+      reader =
+        rememberChatReaderScrollController(
+          session,
+          timeline,
+          historyLoading = false,
+          onRestoreOlderHistory = if (pageBack && loads == 0) ({ loads++ }) else null,
+        )
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
         items(timeline.items, key = ::chatTimelineItemKey) { item ->
           BasicText(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
@@ -88,6 +114,7 @@ class LegacyChatReaderActivityTest {
       }
     }
     advanceFrames()
+    return loads
   }
 
   private fun advanceFrames() {
