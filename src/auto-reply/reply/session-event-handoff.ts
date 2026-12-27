@@ -49,6 +49,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -743,6 +744,31 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
+    const { resolveCurrentSessionPrimaryConversation } =
+      await import("../../config/sessions/conversation-registry.js");
+    const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
+    const stored =
+      !(options.groupSpace || options.groupParentId || options.groupChannel) &&
+      resolveSessionKeyConversationScope(sessionKey) &&
+      (await resolveCurrentSessionPrimaryConversation(scope));
+    const sameChat =
+      stored &&
+      (!route?.channel ||
+        wakeRouteMatchesOrigin(
+          { ...route, threadId: undefined },
+          {
+            sessionKey,
+            messageProvider: stored.channel,
+            accountId: stored.accountId,
+            conversationId: stored.target,
+          },
+        ));
+    const facts = sameChat ? stored.routeContext : undefined;
+    const room = facts && {
+      groupSpace: facts.guildId ?? facts.teamId,
+      groupParentId: facts.parentPeerId,
+      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
       ...creator,
@@ -750,7 +776,7 @@ export function enqueueSessionEventForHost(
       agentId,
       sessionKey,
       text: promptText,
-      options,
+      options: { ...options, ...room },
       readmissionAttempt: retry.attempt,
       occurrenceId,
       deliveryContext: route,
