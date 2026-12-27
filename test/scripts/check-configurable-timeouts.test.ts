@@ -115,6 +115,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     ].join("\n"),
   );
   write("src/array.ts", "request({ timeoutMs: 3300, ...Object.values({ timeoutMs: 3400 }) });");
+  write(
+    "src/partial.ts",
+    [
+      "request({ timeoutMs: 3500, ...Object.fromEntries(Object.entries({ timeoutMs: cfg.timeoutMs }).filter(([,value]) => value !== undefined)) });",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 3600, headers }).filter(([,value]) => value !== undefined && value !== null)));",
+    ].join("\n"),
+  );
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -184,6 +191,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/kept.ts:1 fixed timeoutMs: 2900",
     "src/kept.ts:2 fixed timeoutMs: 3100",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
+    "src/partial.ts:1 fixed timeoutMs: 3500",
+    "src/partial.ts:2 fixed timeoutMs: 3600",
     "src/removed.ts:3 fixed timeoutMs: 2800",
     "src/roundtrip.ts:1 fixed timeoutMs: 2500",
     "src/sdk.ts:1 fixed timeout: 5000",

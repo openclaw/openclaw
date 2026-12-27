@@ -103,43 +103,39 @@ function inspectsData(callee: ts.Expression): boolean {
 }
 
 function entryFilter(predicate: ts.Expression | undefined): ((key: string) => boolean) | undefined {
-  if (!predicate || !ts.isArrowFunction(predicate) || !ts.isBinaryExpression(predicate.body)) {
+  if (!predicate || !ts.isArrowFunction(predicate)) {
     return undefined;
+  }
+  const body = predicate.body;
+  if (body.kind === ts.SyntaxKind.TrueKeyword || body.kind === ts.SyntaxKind.FalseKeyword) {
+    return () => body.kind === ts.SyntaxKind.TrueKeyword;
   }
   const pattern = predicate.parameters[0]?.name;
-  const { left, operatorToken, right } = predicate.body;
-  if (!pattern || !ts.isArrayBindingPattern(pattern) || !ts.isIdentifier(left)) {
+  const binding = pattern && ts.isArrayBindingPattern(pattern) ? pattern.elements[0] : undefined;
+  if (
+    !binding ||
+    !ts.isBindingElement(binding) ||
+    binding.dotDotDotToken ||
+    !binding.name ||
+    !ts.isIdentifier(binding.name) ||
+    !ts.isBinaryExpression(body)
+  ) {
     return undefined;
   }
-  const index = pattern.elements.findIndex(
-    (binding) =>
-      ts.isBindingElement(binding) &&
-      !binding.dotDotDotToken &&
-      binding.name !== undefined &&
-      ts.isIdentifier(binding.name) &&
-      binding.name.text === left.text,
-  );
-  const notEqual =
-    operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-    operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken;
-  if (
-    index === 0 &&
-    ts.isStringLiteral(right) &&
-    (notEqual ||
-      operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-      operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)
-  ) {
-    return (key) => (key === right.text) !== notEqual;
+  const { left, operatorToken, right } = body;
+  if (!ts.isIdentifier(left) || left.text !== binding.name.text || !ts.isStringLiteral(right)) {
+    return undefined;
   }
-  if (
-    index === 1 &&
-    notEqual &&
-    (right.kind === ts.SyntaxKind.NullKeyword ||
-      (ts.isIdentifier(right) && right.text === "undefined"))
-  ) {
-    return () => true;
+  switch (operatorToken.kind) {
+    case ts.SyntaxKind.EqualsEqualsEqualsToken:
+    case ts.SyntaxKind.EqualsEqualsToken:
+      return (key) => key === right.text;
+    case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+    case ts.SyntaxKind.ExclamationEqualsToken:
+      return (key) => key !== right.text;
+    default:
+      return undefined;
   }
-  return undefined;
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
@@ -219,16 +215,14 @@ function fixedTimeouts(source: ts.SourceFile) {
         node.expression.name.text === "filter"
       ) {
         const keep = entryFilter(first);
-        if (keep) {
-          collectOptions(
-            node.expression.expression,
-            keys,
-            new Set(seen),
-            properties,
-            include ? (key) => keep(key) && include(key) : keep,
-            true,
-          );
-        }
+        collectOptions(
+          node.expression.expression,
+          keep ? keys : new Set(keys),
+          new Set(seen),
+          properties,
+          keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
+          true,
+        );
       }
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, properties, include, entries);
