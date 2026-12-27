@@ -4,6 +4,7 @@ import {
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
+import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
@@ -177,6 +178,20 @@ describe("message_sending presentation", () => {
       presentationTextMode: "fallback",
     };
     const replaceWith = (result: object) => (() => result) as never;
+    // Renders like a channel with native cards and returns the text and card it would send.
+    const renderNatively = async (payload: ReplyPayload) => {
+      let card: MessagePresentation | undefined;
+      const rendered = await renderPresentationForDelivery(
+        {
+          renderPresentation: (input, source) => {
+            card = source;
+            return input;
+          },
+        },
+        payload,
+      );
+      return { text: rendered.text, card };
+    };
 
     it("sends nothing when a hook removes the card", async () => {
       const entry = await prepareEntry(
@@ -233,15 +248,57 @@ describe("message_sending presentation", () => {
     });
 
     it.each([
-      ["removes", { blocks: [] }],
-      ["replaces", { title: "short", blocks: [] }],
-    ])("uses the hook's own text when it also %s the card", async (_name, presentation) => {
+      ["removes the card", { blocks: [] }, undefined],
+      ["replaces the card", { title: "short", blocks: [] }, { title: "short", blocks: [] }],
+      ["returns the same card", fallback.presentation, fallback.presentation],
+    ])("delivers the hook's own text when it also %s", async (_name, presentation, card) => {
       const entry = await prepareFor(
         "anyone",
         replaceWith({ content: "from the hook", presentation }),
         structuredClone(fallback),
       );
       expect(entry.payload.text).toBe("from the hook");
+      expect(await renderNatively(entry.payload)).toEqual({ text: "from the hook", card });
+    });
+
+    it("delivers one handler's text next to another handler's card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        [
+          replaceWith({ content: "from the hook" }),
+          replaceWith({ presentation: { title: "short", blocks: [] } }),
+        ],
+        structuredClone(fallback),
+      );
+      expect(await renderNatively(entry.payload)).toEqual({
+        text: "from the hook",
+        card: { title: "short", blocks: [] },
+      });
+    });
+
+    it("does not repeat rebuilt text next to a native card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        replaceWith({ presentation: { title: "short", blocks: [] } }),
+        structuredClone(fallback),
+      );
+      expect(entry.payload.text).toBe("short");
+      expect(await renderNatively(entry.payload)).toEqual({
+        text: undefined,
+        card: { title: "short", blocks: [] },
+      });
+    });
+
+    it("keeps the payload when a hook returns the same text and card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent & { content: string }) => ({
+          content: event.content,
+          presentation: event.presentation,
+        })) as never,
+        structuredClone(fallback),
+      );
+      expect(entry.payload).toEqual(fallback);
     });
 
     it("keeps the text when a hook returns the same card", async () => {

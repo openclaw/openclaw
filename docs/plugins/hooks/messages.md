@@ -172,7 +172,8 @@ broadcast differently for each target.
 - When the payload has `presentationTextMode: "fallback"`, its text only repeats the card, so it
   changes with the card: a new card gets new fallback text, and removing the card removes the
   text too. If nothing else is left, the message is not sent. Return `content` to set the text
-  yourself.
+  yourself. Text returned with a card is sent in addition to it, including on channels that show
+  only the card for fallback text.
 - You cannot add a card: a returned `presentation` is ignored when the event had none.
 - If the host adds a "From ..." origin marker to a cross-context message, the event
   leaves it out and the host keeps it on the new card. When a channel words the origin

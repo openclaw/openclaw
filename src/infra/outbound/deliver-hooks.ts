@@ -188,10 +188,11 @@ export async function applyMessageSendingHook(params: {
   try {
     const group = getGroupThreadDispatchContext();
     const { editable, originBlocks, originIndex } = splitCrossContextOrigin(params.payload);
+    const content = params.payloadSummary.hookContent ?? params.payloadSummary.text;
     const sendingResult = await params.hookRunner!.runMessageSending(
       {
         to: params.to,
-        content: params.payloadSummary.hookContent ?? params.payloadSummary.text,
+        content,
         ...(editable ? { presentation: editable } : {}),
         replyToId: params.replyToId ?? undefined,
         threadId: params.threadId ?? undefined,
@@ -239,11 +240,13 @@ export async function applyMessageSendingHook(params: {
         ...replacement,
         blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
       };
+      const cardChanged = !isDeepStrictEqual(replacement, normalizeMessagePresentation(editable));
+      const hookSetText = sendingResult?.content != null;
       // Fallback text repeats the old card, so it changes with it unless the hook set the text itself.
       const staleFallback =
-        payload.presentationTextMode === "fallback" &&
-        sendingResult?.content == null &&
-        !isDeepStrictEqual(replacement, normalizeMessagePresentation(editable));
+        payload.presentationTextMode === "fallback" && !hookSetText && cardChanged;
+      // Native renderers drop fallback text, so text the hook set next to its card is not fallback.
+      const textIsOwn = hookSetText && (cardChanged || sendingResult.content !== content);
       delete payload.presentation;
       delete payload.presentationTextMode;
       if (staleFallback) {
@@ -255,7 +258,7 @@ export async function applyMessageSendingHook(params: {
         (originBlocks.length > 0 && normalizeEmptyPayloadForDelivery(payload))
       ) {
         payload.presentation = presentation;
-        if (params.payload.presentationTextMode) {
+        if (params.payload.presentationTextMode && !textIsOwn) {
           payload.presentationTextMode = params.payload.presentationTextMode;
         }
         if (staleFallback) {
