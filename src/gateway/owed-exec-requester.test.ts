@@ -482,6 +482,9 @@ describe("restored process exit after a restart", () => {
         scopes: ["operator.read"],
       });
       const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
+      await expect(
+        execNotify.captureOwedRequesterTarget(chatRef(exec.target), source, exec.context, () => {}),
+      ).rejects.toMatchObject({ refusal: "role-denies" });
       expect(await exitAfterRestart(exec, source)).toEqual([]);
       const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
       expect(row && { state: row.state, endCause: row.endCause }).toEqual({

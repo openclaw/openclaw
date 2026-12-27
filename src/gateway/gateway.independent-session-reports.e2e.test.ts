@@ -16,6 +16,8 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
+  configureProofCollaboration,
+  dispatchProofHuman,
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
@@ -25,6 +27,7 @@ import {
   registerProofModelScript,
   startProofTurn as start,
   visibleAnswers,
+  waitForProofGate,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
@@ -233,6 +236,113 @@ it.for(["opening", "followup"])(
     );
     const answers = await visibleAnswers(worker);
     expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+  },
+);
+
+const channelInput = (sessionKey: string, message: string, senderId?: string) => ({
+  Body: message,
+  BodyForAgent: message,
+  CommandBody: message,
+  From: "telegram:visitor",
+  To: "visitor",
+  SessionKey: sessionKey,
+  AccountId: "default",
+  SenderId: senderId,
+  ChatType: "direct",
+  Provider: "telegram",
+  Surface: "telegram",
+  OriginatingChannel: "telegram" as const,
+  OriginatingTo: "visitor",
+  MessageSid: randomUUID(),
+  InboundAccessAuthorized: true,
+});
+
+it.each(["visitor", undefined])(
+  "keeps channel input separate from the owner (sender %s)",
+  async (senderId) => {
+    expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+    const { signal } = new AbortController();
+    const marker = `PROVENANCE_SOURCE_channel_${senderId ?? "unnamed"}`;
+    const orchestrator = `agent:research:dashboard:channel-${senderId ?? "unnamed"}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+    });
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    let delivered = false;
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, ({ prompt, tools, result, output }) => {
+      if (prompt.includes(`${marker}_DELIVERED`)) {
+        delivered = true;
+        return { text: "Received" };
+      }
+      if (!tools.length || output !== undefined) {
+        sent ??= result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_DELIVERED`, "followup");
+    });
+    await dispatchProofHuman(
+      channelInput(orchestrator, `${marker}_ASK`, senderId),
+      "visitor",
+      "followup",
+      signal,
+    );
+    await expectProofIdle();
+    expect(sent).toMatchObject({ status: "forbidden" });
+    expect(delivered).toBe(false);
+  },
+);
+
+it.for([false, true])(
+  "queues an owner's steer behind another channel's turn (collaborative steering %s)",
+  async (allowCollaborativeSteering, { signal }) => {
+    expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+    const marker = `PROVENANCE_SOURCE_steer_${allowCollaborativeSteering}`;
+    const orchestrator = `agent:research:dashboard:steer-${allowCollaborativeSteering}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+    });
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
+      if (!tools.length || prompt.includes(`${marker}_MESSAGE`)) {
+        return { text: "Received" };
+      }
+      if (prompt.includes(`${marker}_HOLD`)) {
+        entered.resolve();
+        await release.promise;
+        return { text: "Finished" };
+      }
+      if (output !== undefined) {
+        sent = result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_MESSAGE`, "steer");
+    });
+    await configureProofCollaboration({ allowCollaborativeSteering });
+    const other = dispatchProofHuman(
+      channelInput(target, `${marker}_HOLD`, "visitor"),
+      "visitor",
+      "followup",
+      signal,
+    );
+    try {
+      await waitForProofGate(entered.promise, other, signal, "The other turn ended early");
+      const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: orchestrator,
+        message: `${marker}_ASK`,
+        idempotencyKey: randomUUID(),
+      });
+      await waitForProofRun(runId, signal);
+      expect(sent).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    } finally {
+      release.resolve();
+      await other;
+      await configureProofCollaboration(undefined);
+    }
+    await expectProofIdle();
   },
 );
 
@@ -498,7 +608,7 @@ it("lets the trusted agent create and message workers as the owner however its t
     delivery: { status: "skipped" },
   });
   await start(orchestrator, `${marker}_OTHER`, signal);
-  expect(prompts.has("UNRELATED")).toBe(false);
+  expect(results.get("OTHER")).toMatchObject({ status: "accepted", sessionKey: manual.key });
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
   for (const step of [
     "OPEN",

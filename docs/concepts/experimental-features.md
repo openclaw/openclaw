@@ -92,7 +92,7 @@ OpenClaw stores tool IDs, scores, and timestamps in the agent's database, plus r
 
 ## Decision assistance
 
-Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and filters optional lookups in the built-in OpenClaw runtime. Use the Labs switch or set:
 
 ```json5
 {
@@ -114,7 +114,7 @@ The explicit `decision_evaluate` tool does not depend on this switch.
 
 ### Conversational tool filtering
 
-Before the primary model request, the filter asks the Decision model whether the latest message needs tools. If it clearly does not, OpenClaw omits optional tools for that turn. It never grants a denied tool or removes a required one, and the next turn starts from the normal tool set.
+When a plugin can look up context before a reply, the Decision model can skip that optional lookup for a message like “Thanks.” The assistant can still call any tool the turn allows. Tool restrictions and approvals still apply.
 
 <Warning>
 **Upgrade behavior:** a saved `decisionAssistance: true` also opts in to automatic Decision features added later. To stop them, turn the switch off or clear the agent’s Decision model.
@@ -130,7 +130,7 @@ Before the primary model request, the filter asks the Decision model whether the
 | That text plus hook text              | 8,000 characters |
 | Time (not configurable)               | 500 ms           |
 
-A timeout, error, uncertain answer, or oversized request keeps the normal tools. The filter can be wrong, so a request that needs an optional tool can occasionally lose it. DEBUG logging shows each decision.
+A timeout, error, uncertain answer, or oversized request leaves optional lookups enabled. DEBUG logging shows each decision.
 
 ## OpenClaw ID remote access
 
@@ -252,7 +252,7 @@ The sandbox does not cover every execution path. Before you invite someone you d
 On v1, unlinking is permanent: every member and device is removed, the address stops working, and no account can use the claw's name again. Conversations and other local data stay. Unlink on the computer that runs the claw, or run `openclaw id unlink`. For v2 behavior and an unreachable Discovery service, see [the CLI reference](/cli/id#unlink).
 </Warning>
 
-**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it.
+**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it. On v2, a device waiting for your approval is also listed here.
 
 - **End someone's access:** remove them on **Access**. **Settings → Devices** and `openclaw devices list` mark OpenClaw ID browsers, but cannot remove them or revoke their tokens.
 - **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.
@@ -263,18 +263,20 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 ### Join a v2 claw
 
-1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If you're already signed in, check the account shown before you continue.
+1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If already signed in, check the account shown first.
 2. Compare both groups of four characters with the owner.
 3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
 
 Under **Your devices**:
 
-- Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
+- Save an optional recovery kit. It restores your access until you get a new one or turn it off, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
-- Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
+- Removing a device also removes the devices it approved and, for an owner device, its linked tool node. Separately invited nodes stay. Remove owner devices from another owner device.
+- [Expiry](/gateway/config-gateway#openclaw-id-protocol) removes only the idle device and its linked tool node. If you no longer trust an expired device, remove any others you don't trust.
 
-Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that depended on your old access does not restart by itself. If the owner invites you again while you are a member, approval adds the new device and applies the new invitation's role.
+Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that used your old access doesn't resume automatically. If you're invited again while a member, approval adds the new device and applies the new role.
 
 ### Invite someone who already has a profile
 
@@ -298,7 +300,7 @@ If status reports `keys_missing` or `key_mismatch`, for example after a restore 
 
 ### Owner alerts
 
-Owners get an alert for sign-in requests, join requests, recovery-kit uses, and refused keys. It appears in **Notifications**, through Web Push, and as a chat app direct message to the linked owner. You can approve only on an owner device. See [OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
+Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. On v2, uses of the owner's own kit don't appear in **Notifications**. You can approve only on an owner device.
 
 ### Membership
 

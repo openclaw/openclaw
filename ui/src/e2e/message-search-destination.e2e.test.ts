@@ -62,7 +62,8 @@ const scenario = {
   sessions: [row],
   historyMessages: later,
   methodResponses: {
-    "sessions.search": { results: [hit(earlier[1]!), hit(earlier[0]!)] },
+    // Keep the intended destination above the other hit when the palette ranks this session.
+    "sessions.search": { results: [hit(earlier[1]!), { ...hit(earlier[0]!), score: 1 }] },
     "chat.startup": tail,
     "chat.history": {
       cases: [
@@ -316,10 +317,12 @@ suite.define(() => {
       await gw.resolveDeferred("chat.history", older, { match });
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
-      const revealed = pane.locator(
-        `[data-entry-id="${expected["__openclaw"].id}"].chat-bubble--reply-target`,
-      );
-      await revealed.getByText(expected.content, { exact: true }).waitFor({ timeout: 5_000 });
+      const selectedEntry = `[data-entry-id="${expected["__openclaw"].id}"]`;
+      await pane
+        .locator(`${selectedEntry}.chat-bubble--reply-target`)
+        .getByText(expected.content, { exact: true })
+        .waitFor({ timeout: 5_000 });
+      const revealed = pane.locator(selectedEntry);
       await expect
         .poll(() =>
           revealed.evaluate((element) => {

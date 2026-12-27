@@ -1,3 +1,5 @@
+const BREAK_SEARCH_TAIL = 16;
+
 export function scanParenAwareBreakpoints(
   text: string,
   start: number,
@@ -11,8 +13,14 @@ export function scanParenAwareBreakpoints(
     if (!window.includes("(")) {
       const newline = window.lastIndexOf("\n");
       lastNewline = newline < 0 ? -1 : start + newline;
-      const whitespace = window.search(/[^\S\n][\S\n]*$/);
-      lastWhitespace = whitespace < 0 ? -1 : start + whitespace;
+      if (lastNewline <= start) {
+        const offset =
+          window.length > BREAK_SEARCH_TAIL
+            ? Math.max(0, window.indexOf(" ", window.length - BREAK_SEARCH_TAIL))
+            : 0;
+        const whitespace = (offset ? window.slice(offset) : window).search(/[^\S\n][\S\n]*$/);
+        lastWhitespace = whitespace < 0 ? -1 : start + offset + whitespace;
+      }
       return { lastNewline, lastWhitespace };
     }
   }

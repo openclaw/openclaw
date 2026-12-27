@@ -15,7 +15,6 @@ import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-autom
 import { WorkboardBoardStore } from "./store-boards.js";
 import {
   assertCanMutateClaimedCard,
-  cardBoardId,
   cardParentIds,
   cardSessionKey,
   isActiveDependencyTarget,
@@ -232,29 +231,27 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     cardId: string,
   ): Promise<NonNullable<WorkboardDeleteResult["referenceUpdates"]>> {
     const referenceUpdates: NonNullable<WorkboardDeleteResult["referenceUpdates"]> = [];
-    for (const card of await this.list()) {
-      if (!card.metadata?.links?.some((link) => link.targetCardId === cardId)) {
+    for (const id of await this.store.listReferencingCardIds(cardId)) {
+      const current = await this.requireCard(id);
+      const links = current.metadata?.links;
+      if (!links?.some((link) => link.targetCardId === cardId)) {
         continue;
       }
-      let previousUpdatedAt = card.updatedAt;
-      const result = await this.updateLatestCard(card.id, (current) => {
-        const links = current.metadata?.links;
-        if (!links?.some((link) => link.targetCardId === cardId)) {
-          return undefined;
-        }
-        previousUpdatedAt = current.updatedAt;
-        return {
+      const updated = await this.updateCard(
+        current,
+        {
           metadata: {
             ...current.metadata,
             links: links.filter((link) => link.targetCardId !== cardId),
           },
-        };
-      });
-      if (result.updated) {
+        },
+        { expectedUpdatedAt: current.updatedAt },
+      );
+      if (updated.updatedAt !== current.updatedAt) {
         referenceUpdates.push({
-          id: card.id,
-          previousUpdatedAt,
-          updatedAt: result.card.updatedAt,
+          id,
+          previousUpdatedAt: current.updatedAt,
+          updatedAt: updated.updatedAt,
         });
       }
     }
@@ -276,7 +273,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const requestedStatus = normalizeStatus(input.status, "todo");
-    const cards = await this.list();
     const parents = normalizeStringList(input.parents, "parents", 120);
     const automation = normalizeCardAutomation(input);
     const heldBySchedule =
@@ -289,12 +285,12 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       heldByDependencies = true;
     }
     if (automation?.idempotencyKey) {
-      const existing = cards.find(
-        (card) =>
-          card.metadata?.automation?.idempotencyKey === automation.idempotencyKey &&
-          card.metadata?.automation?.tenant === automation.tenant &&
-          cardBoardId(card) === (automation.boardId ?? "default"),
-      );
+      const [existing] = await readCards(this.store, {
+        kind: "idempotency",
+        boardId: automation.boardId ?? "default",
+        key: automation.idempotencyKey,
+        tenant: automation.tenant,
+      });
       if (existing) {
         return existing;
       }
@@ -347,12 +343,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const boardId = syncedMetadata.automation?.boardId ?? "default";
     const position = Number.isFinite(normalizedPosition)
       ? normalizedPosition
-      : Math.max(
-          0,
-          ...cards
-            .filter((card) => card.status === status && cardBoardId(card) === boardId)
-            .map((card) => card.position),
-        ) + POSITION_STEP;
+      : Math.max(0, await this.store.maxPosition(boardId, status)) + POSITION_STEP;
     let card: WorkboardCard = {
       id: options.cardId ?? randomUUID(),
       title: normalizeTitle(input.title),
