@@ -401,7 +401,19 @@ describe("createModelExecAutoReviewer", () => {
       fallbackAlias: true,
     },
     { name: "CLI primary", primary: "claude-cli/default" },
+    { name: "CLI primary with missing account", primary: "claude-cli/default@claude-cli:missing" },
+    {
+      name: "CLI primary with missing account and no usable fallback",
+      primary: "claude-cli/default@claude-cli:missing",
+      catalog: true,
+      ask: true,
+    },
     { name: "CLI runtime without credentials", primary: keyless, cli: true },
+    {
+      name: "non-CLI primary with missing account",
+      primary: "fixture/missing@fixture:missing",
+      ask: true,
+    },
     { name: "missing credentials", primary: keyless, ask: true },
     { name: "provider primary", primary: "fixture/other" },
   ])("selects the reviewer for $name", async (scenario) => {
@@ -493,6 +505,11 @@ describe("createModelExecAutoReviewer", () => {
     { outcome: "fallback rejects", rejects: true },
     { outcome: "fallback returns an error" },
     { outcome: "primary returns an error", primary: "fixture/primary" },
+    {
+      outcome: "CLI primary rejects",
+      primary: "claude-cli/default@claude-cli:missing",
+      rejects: true,
+    },
   ])("stops when cancelled $outcome", async ({ primary, rejects }) => {
     const controller = new AbortController();
     const pending = createDeferred<{ error: string }>();

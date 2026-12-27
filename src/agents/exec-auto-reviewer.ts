@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { adjustMaxTokensForThinking } from "@openclaw/ai/internal/shared";
-import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolsConfig } from "../config/types.tools.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import {
   buildExecAutoReviewFailureDecision,
   defaultExecAutoReviewer,
@@ -310,23 +311,78 @@ async function raceWithReviewerTimeout<T>(
   }
 }
 
+const UNAVAILABLE_FALLBACK_ACCOUNT_ERROR =
+  "Cannot review with the configured fallback account. Sign in to that auth profile with `openclaw models auth login`, or set `tools.exec.reviewer.model` to an available model.";
+
+function reviewerRouteKeys(
+  cfg: OpenClawConfig,
+  ref: { provider: string; model: string },
+): string[] {
+  const model = ref.model.trim();
+  const normalized = normalizeModelRef(ref.provider, model, {
+    cfg,
+    allowPluginNormalization: cfg.plugins?.enabled !== false,
+  });
+  const catalogModel = normalizeConfiguredProviderCatalogModelId(ref.provider, model);
+  return [
+    buildModelCatalogRef(ref.provider, model),
+    buildModelCatalogRef(normalized.provider, normalized.model),
+    buildModelCatalogRef(ref.provider, catalogModel),
+  ];
+}
+
 async function acquireDefaultReviewer(
   runtime: typeof import("./simple-completion-runtime.js"),
   request: Parameters<typeof prepareModel>[0],
 ): ReturnType<typeof prepareModel> {
   const { cfg, agentId } = request;
   const raw = resolveNativeModelPrimary(cfg, agentId);
-  const hasPrimary =
-    raw &&
-    resolveModelRefWithConfiguredAliases({
-      cfg,
-      agentId,
-      raw: splitTrailingAuthProfile(raw).model,
-      defaultProvider: DEFAULT_PROVIDER,
-    });
-  const primary = hasPrimary
-    ? await runtime.acquireSimpleCompletionModelForAgent(request)
+  const split = raw ? splitTrailingAuthProfile(raw) : undefined;
+  const resolvedPrimary = split
+    ? resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId,
+        raw: split.model,
+        defaultProvider: DEFAULT_PROVIDER,
+      })
     : undefined;
+  const isCliRoute = (route: { provider: string; model: string; profileId?: string }) =>
+    resolveRunEntryCliRuntime({
+      config: cfg,
+      agentId,
+      provider: route.provider,
+      model: route.model,
+      authProfileId: route.profileId,
+    }).useCliExecution;
+  const throwIfAborted = async (prepared?: Awaited<ReturnType<typeof prepareModel>>) => {
+    if (!request.signal?.aborted) {
+      return;
+    }
+    if (prepared && !("error" in prepared)) {
+      await prepared[Symbol.asyncDispose]();
+    }
+    request.signal.throwIfAborted();
+  };
+  let primary: Awaited<ReturnType<typeof prepareModel>> | undefined;
+  let primaryFailure: { error: unknown } | undefined;
+  if (resolvedPrimary) {
+    try {
+      primary = await runtime.acquireSimpleCompletionModelForAgent(request);
+    } catch (error) {
+      request.signal?.throwIfAborted();
+      if (
+        !isCliRoute({
+          provider: resolvedPrimary.ref.provider,
+          model: resolvedPrimary.ref.model,
+          profileId: split?.profile || undefined,
+        })
+      ) {
+        throw error;
+      }
+      primaryFailure = { error };
+    }
+  }
+  await throwIfAborted(primary);
   if (primary) {
     if (!("error" in primary)) {
       return primary;
@@ -334,13 +390,11 @@ async function acquireDefaultReviewer(
     const { selection, auth, cause } = primary;
     const isCli =
       selection &&
-      resolveRunEntryCliRuntime({
-        config: cfg,
-        agentId,
+      isCliRoute({
         provider: selection.provider,
         model: selection.modelId,
-        authProfileId: selection.profileId,
-      }).useCliExecution;
+        profileId: selection.profileId,
+      });
     // A known provider model with a credential problem still asks a person.
     if ((auth || cause) && !isCli) {
       return primary;
@@ -352,12 +406,24 @@ async function acquireDefaultReviewer(
     assertSelectionAllowed: ({ provider, modelId }) =>
       assertOperatorModelAllowed(authority, { provider, model: modelId }),
   };
-  const profileBoundModels = new Set<string>();
+  const blockedCatalogErrors = new Map<string, string>();
+  const recordBlockedCatalogError = (ref: { provider: string; model: string }, error: string) => {
+    for (const key of reviewerRouteKeys(cfg, ref)) {
+      if (!blockedCatalogErrors.has(key)) {
+        blockedCatalogErrors.set(key, error);
+      }
+    }
+  };
   for (const route of resolveIndependentFallbackRoutes({ cfg, agentId })) {
     request.signal?.throwIfAborted();
     const profile = route.configuredFallbackProfileId;
-    if (profile) {
-      profileBoundModels.add(buildModelCatalogMergeKey(route.provider, route.model));
+    try {
+      assertOperatorModelAllowed(authority, { provider: route.provider, model: route.model });
+    } catch (error) {
+      if (profile) {
+        recordBlockedCatalogError(route, formatErrorMessage(error));
+      }
+      continue;
     }
     const selection = { provider: route.provider, modelId: route.model, profileId: profile };
     const fallback = await runtime
@@ -366,33 +432,37 @@ async function acquireDefaultReviewer(
         () => ({ selection }),
       )
       .catch(() => undefined);
+    await throwIfAborted(fallback);
     if (fallback && !("error" in fallback)) {
       if (!profile || fallback.auth.profileId === profile) {
         return fallback;
       }
       await fallback[Symbol.asyncDispose]();
     }
+    if (profile) {
+      recordBlockedCatalogError(route, UNAVAILABLE_FALLBACK_ACCOUNT_ERROR);
+    }
   }
   request.signal?.throwIfAborted();
   if (primary) {
     return primary;
   }
+  if (primaryFailure) {
+    throw primaryFailure.error;
+  }
   const last = resolveDefaultModelForAgent({ cfg, agentId });
-  if (last) {
-    const normalizedLast = normalizeModelRef(last.provider, last.model, {
-      cfg,
-      allowPluginNormalization: cfg.plugins?.enabled !== false,
-    });
-    const catalogLastModel = normalizeConfiguredProviderCatalogModelId(last.provider, last.model);
-    if (
-      profileBoundModels.has(buildModelCatalogMergeKey(last.provider, last.model)) ||
-      profileBoundModels.has(
-        buildModelCatalogMergeKey(normalizedLast.provider, normalizedLast.model),
-      ) ||
-      profileBoundModels.has(buildModelCatalogMergeKey(last.provider, catalogLastModel))
-    ) {
-      return { error: "Cannot review with the configured fallback account." };
+  const blockedError = last
+    ? reviewerRouteKeys(cfg, last)
+        .map((key) => blockedCatalogErrors.get(key))
+        .find((error): error is string => Boolean(error))
+    : undefined;
+  if (last && blockedError) {
+    try {
+      assertOperatorModelAllowed(authority, { provider: last.provider, model: last.model });
+    } catch (error) {
+      return { error: formatErrorMessage(error) };
     }
+    return { error: blockedError };
   }
   return last
     ? runtime.acquireSimpleCompletionModelWithSelection(guarded, () => ({

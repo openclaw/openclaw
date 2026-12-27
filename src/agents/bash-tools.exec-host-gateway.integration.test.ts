@@ -139,27 +139,48 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { name: "ACP ref", primary: "acp-worker/chat", fallbacks: ["fixture/fixture-model"] },
     { name: "restricted first fallback", fallbacks: ["fixture/other", "fixture/fixture-model"] },
     { name: "restricted alias", fallbacks: ["start", "fixture/fixture-model"], alias: true },
-    { name: "refused catalog model", fallbacks: ["fixture/other"], ask: true },
+    {
+      name: "refused catalog model",
+      fallbacks: ["fixture/other"],
+      ask: true,
+      warningContains: "operator role cannot use this model",
+    },
+    {
+      name: "refused qualified catalog model",
+      fallbacks: ["fixture/other@fixture:review"],
+      ask: true,
+      warningContains: "operator role cannot use this model",
+    },
     {
       name: "missing account on the catalog model",
       fallbacks: ["fixture/other@fixture:review"],
       allowOther: true,
       ask: true,
+      warningContains: "openclaw models auth login",
     },
     {
       name: "missing account on a normalized catalog model",
       catalogModelId: "google/gemini-3.1-pro",
       fallbacks: ["fixture/google/gemini-3.1-pro@fixture:review"],
       ask: true,
+      warningContains: "openclaw models auth login",
+    },
+    {
+      name: "case-distinct catalog model after qualified fallback",
+      catalogModelId: "Review",
+      extraModelId: "review",
+      fallbacks: ["fixture/review@fixture:review"],
+      expectedModel: "Review",
     },
     {
       name: "exhausted fallbacks",
       primary: "acp-worker/chat",
       fallbacks: ["missing/chat"],
       ask: true,
+      warningContains: "openclaw models list",
     },
   ])("reviews a command with $name", async (scenario) => {
-    const { primary, fallbacks, alias, ask, allowOther } = scenario;
+    const { primary, fallbacks, alias, ask, allowOther, extraModelId, warningContains } = scenario;
     const requests: unknown[] = [];
     await using server = await startCompletionServer((request, response) => {
       void json(request)
@@ -181,6 +202,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       baseUrl: server.baseUrl,
       models: [
         completionModelDefinition({ id: scenario.catalogModelId ?? "other" }),
+        ...(extraModelId ? [completionModelDefinition({ id: extraModelId })] : []),
         completionModelDefinition(),
       ],
     });
@@ -201,9 +223,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect(callGatewayTool).toHaveBeenCalledOnce();
       const [method, , params] = vi.mocked(callGatewayTool).mock.calls[0] ?? [];
       expect(method).toBe("exec.approval.request");
-      if (primary) {
+      if (warningContains) {
         expect(params).toMatchObject({
-          warningText: expect.stringContaining("openclaw models list"),
+          warningText: expect.stringContaining(warningContains),
         });
       }
       expect(spawn).not.toHaveBeenCalled();
@@ -211,7 +233,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     }
     expect(requests).toMatchObject([
       {
-        model: "fixture-model",
+        model: scenario.expectedModel ?? "fixture-model",
         temperature: 0,
         stream: true,
         max_completion_tokens: 1024,
