@@ -4,6 +4,7 @@ import {
   pluginTabForLocation,
   pluginTabKey,
   pluginTabRefFromSearch,
+  type RouteId,
 } from "../app-route-paths.ts";
 import { APP_ROUTE_IDS } from "../app-routes.ts";
 import type { GatewayStatusProps } from "../components/gateway-status.ts";
@@ -383,6 +384,11 @@ export function readShellView(host: ShellViewHost) {
   };
   const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
   const selectedRoute = (settingsTakeover && host.routeState.pendingSettingsRouteId) || activeRoute;
+  const pageTitle = (route: RouteId) =>
+    route === "custodian"
+      ? currentThemeBranding().brandName
+      : pageTitleForRoute(route, context.nativeDeviceSettings?.snapshot, registeredPluginTitle);
+  const loadingSettings = floatingHeader && selectedRoute !== activeRoute;
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
     get embeddedPluginTitle() {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
@@ -476,13 +482,13 @@ export function readShellView(host: ShellViewHost) {
       if (host.routeState.routeFailed && !host.routeState.routeId) {
         return "";
       }
-      return selectedRoute === "custodian"
-        ? currentThemeBranding().brandName
-        : pageTitleForRoute(
-            selectedRoute,
-            context.nativeDeviceSettings?.snapshot,
-            registeredPluginTitle,
-          );
+      const title = pageTitle(selectedRoute);
+      return loadingSettings ? t("common.loadingPage", { page: title }) : title;
+    },
+    get pageActionsLabel() {
+      return loadingSettings
+        ? t("common.pageActions", { page: pageTitle(activeRoute) })
+        : undefined;
     },
     get navCollapsed() {
       return navCollapsed();

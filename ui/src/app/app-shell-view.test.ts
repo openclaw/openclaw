@@ -472,47 +472,71 @@ it("follows the latest Settings choice while the displayed page stays loaded", a
   const about = holdPage(runtime, "about");
   const title = () => query(".topbar-page-title")?.textContent;
   await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Agents"]));
+  const actions = () => query(".topnav-shell__page-actions")?.getAttribute("aria-label");
+  expect(title()).toBe("Agents");
+  expect(actions()).toBeNull();
   const first = runtime.router.navigate("model-providers", runtime.context);
   expect(owner.routeState.routeId).toBe("agents");
-  await waitForSolid(() => expect(title()).toBe("Models"));
+  await waitForSolid(() => expect(title()).toBe("Loading Models…"));
+  expect(actions()).toBe("Agents actions");
   expect(currentSettingsRows(owner.element)).toEqual(["Models"]);
   const second = runtime.router.navigate("about", runtime.context);
-  await waitForSolid(() => expect(title()).toBe("About"));
+  await waitForSolid(() => expect(title()).toBe("Loading About…"));
   models.resolve();
   await first;
+  expect(title()).toBe("Loading About…");
+  expect(actions()).toBe("Agents actions");
   expect(currentSettingsRows(owner.element)).toEqual(["About"]);
   expect(owner.routeState.routeId).toBe("agents");
   about.resolve();
   await second;
+  await waitForSolid(() => expect(title()).toBe("About"));
+  expect(actions()).toBeNull();
   expect(owner.routeState.routeId).toBe("about");
   await runtime.router.navigate("agents", runtime.context);
   await waitForSolid(() => expect(title()).toBe("Agents"));
 });
 
-it("replaces the Settings plugin selection while Logs loads and follows the failed route", async () => {
-  const { owner, runtime, gateway } = await mountShell();
-  owner.connect();
-  const tab = {
-    pluginId: "fixture",
-    id: "apps",
-    label: "Connected apps",
-    placement: "settings" as const,
-  };
-  gateway()({ hello: { ...GATEWAY_STORE_TEST_HELLO, controlUiTabs: [tab] } });
-  await runtime.router.navigate("plugin", runtime.context, undefined, {
-    pathname: pathForRoute("plugin"),
-    search: "?plugin=fixture&id=apps",
-    hash: "",
-  });
-  await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Connected apps"]));
-  const logs = holdPage(runtime, "logs");
-  const navigation = runtime.router.navigate("logs", runtime.context);
-  await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Logs"]));
-  logs.reject(new Error("Logs unavailable"));
-  await expect(navigation).rejects.toThrow("Logs unavailable");
-  expect(owner.routeState.routeFailed).toBe(true);
-  expect(currentSettingsRows(owner.element)).toEqual(["Logs"]);
-});
+it.each([true, false])(
+  "replaces the Settings plugin selection through a failed Logs load (phone=%s)",
+  async (phone) => {
+    if (phone) {
+      mockPhone();
+    }
+    const { owner, runtime, gateway, query } = await mountShell();
+    owner.connect();
+    const tab = {
+      pluginId: "fixture",
+      id: "apps",
+      label: "Connected apps",
+      placement: "settings" as const,
+    };
+    gateway()({ hello: { ...GATEWAY_STORE_TEST_HELLO, controlUiTabs: [tab] } });
+    await runtime.router.navigate("plugin", runtime.context, undefined, {
+      pathname: pathForRoute("plugin"),
+      search: "?plugin=fixture&id=apps",
+      hash: "",
+    });
+    await waitForSolid(() =>
+      expect(currentSettingsRows(owner.element)).toEqual(["Connected apps"]),
+    );
+    const logs = holdPage(runtime, "logs");
+    const navigation = runtime.router.navigate("logs", runtime.context);
+    await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Logs"]));
+    const title = () => query(".topbar-page-title")?.textContent;
+    expect(title()).toBe(phone ? "Loading Logs…" : undefined);
+    if (phone) {
+      expect(query(".topnav-shell__page-actions")?.getAttribute("aria-label")).toBe(
+        "Connected apps actions",
+      );
+    }
+    logs.reject(new Error("Logs unavailable"));
+    await expect(navigation).rejects.toThrow("Logs unavailable");
+    expect(owner.routeState.routeFailed).toBe(true);
+    await waitForSolid(() => expect(title()).toBe(phone ? "Logs" : undefined));
+    expect(currentSettingsRows(owner.element)).toEqual(["Logs"]);
+  },
+);
 
 it("preserves a pending chat selection while a cold Settings page loads", async () => {
   const { owner, runtime } = await mountShell();
@@ -535,6 +559,7 @@ it("preserves a pending chat selection while a cold Settings page loads", async 
   expect(runtime.context.agentSelection.state.selectedId).toBe("research");
   expect(gateway.snapshot.sessionKey).toBe("agent:research:second");
   expect(readShellView(owner).activeRoute).toBe("chat");
+  expect(readShellView(owner).pageTitle).not.toContain("About");
   about.resolve();
   await navigation;
 });
