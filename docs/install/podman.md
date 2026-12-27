@@ -232,6 +232,7 @@ openclaw doctor --json
 - **Container CLI commands hit the wrong target:** Use `openclaw --container <name> ...` or export `OPENCLAW_CONTAINER=<name>`.
 - **`openclaw update` fails with `--container`:** Expected. Rebuild or pull the image, then restart the container or the Quadlet service.
 - **Quadlet service does not start:** Run `systemctl --user daemon-reload`, then `systemctl --user start openclaw.service`. On headless systems, also enable lingering as shown above.
+- **`Agent exec isolation unavailable` warning at startup:** Expected in rootless Podman and Quadlet containers, even with `Delegate=yes` and `DelegateSubgroup=gateway` on the host unit. Inside the container's private, read-only cgroup namespace (`0::/`), the host service's `.service/gateway` delegation is not exposed, so the Gateway continues with shared sampled memory protection. See [Agent exec resource isolation](/platforms/linux#agent-exec-resource-isolation).
 
 ## Related
 

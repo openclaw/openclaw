@@ -387,6 +387,16 @@ restart the Gateway; on Debian 13, reboot instead. If a controller is still
 missing, reboot or check enclosing slices for settings such as
 `DisableControllers=io`.
 
+Containerized Gateways in stock Docker Compose and rootless Podman (including
+Quadlet units) normally log `Agent exec isolation unavailable` at startup and
+continue with shared sampled memory protection. Inside the container,
+`/proc/self/cgroup` is `0::/` and `/sys/fs/cgroup` is read-only without a
+delegated `.service/gateway` cgroup v2 subtree, so setting `Delegate=yes` and
+`DelegateSubgroup=gateway` on the host unit does not expose writable cgroup
+controls inside the container. This fallback is expected; use container resource
+limits or a managed host systemd service when you need separate `agent-exec`
+cgroup isolation.
+
 ### Child-first OOM policy
 
 When memory runs out, Linux kills OpenClaw's child processes first, so the Gateway
