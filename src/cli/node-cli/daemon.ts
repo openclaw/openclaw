@@ -126,15 +126,15 @@ function readGatewayEndpoint(args: readonly string[]) {
   return endpoint.includes("--host") ? endpoint : undefined;
 }
 
-function formatGatewayEndpoint(args: readonly string[]) {
-  const endpoint = readGatewayEndpoint(args);
-  return endpoint ? JSON.stringify(endpoint) : undefined;
+function dialedGatewayUrl(gateway: { host?: string; port?: number; contextPath?: string }) {
+  try {
+    return new URL(formatGatewayCandidateUrl(gateway)).href;
+  } catch {
+    return undefined;
+  }
 }
 
-function readInstalledTlsSelection(
-  installed: readonly string[] | undefined,
-  planned: { host: string; port: number; contextPath?: string },
-) {
+function readInstalledGatewayEndpoint(installed: readonly string[] | undefined) {
   const endpoint = installed ? readGatewayEndpoint(installed) : undefined;
   if (!endpoint) {
     return undefined;
@@ -149,23 +149,17 @@ function readInstalledTlsSelection(
       values.set(arg, endpoint[++index]!);
     }
   }
-  const dialedUrl = (gateway: { host: string; port: number; contextPath?: string }) => {
-    try {
-      return new URL(formatGatewayCandidateUrl(gateway)).href;
-    } catch {
-      return undefined;
-    }
+  const tlsFingerprint = values.get("--tls-fingerprint");
+  const tls = tlsFingerprint ? true : selection.length === 1 ? selection[0] : undefined;
+  return {
+    url: dialedGatewayUrl({
+      host: values.get("--host"),
+      port: Number(values.get("--port")),
+      contextPath: values.get("--context-path"),
+    }),
+    tls,
+    tlsFingerprint,
   };
-  const installedUrl = dialedUrl({
-    host: values.get("--host")!,
-    port: Number(values.get("--port")),
-    contextPath: values.get("--context-path"),
-  });
-  const sameEndpoint =
-    !values.has("--tls-fingerprint") &&
-    installedUrl !== undefined &&
-    installedUrl === dialedUrl(planned);
-  return sameEndpoint && selection.length === 1 ? selection[0] : undefined;
 }
 
 function formatNodeStateSelectors(
@@ -417,13 +411,27 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installDurableCli: true,
       warn,
     });
-  const serviceTls =
-    tls ??
-    readInstalledTlsSelection(existingManagedCommand?.programArguments, {
-      host,
-      port,
-      contextPath,
-    });
+  const plannedUrl = gatewayTarget ? undefined : dialedGatewayUrl({ host, port, contextPath });
+  const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
+  const installedForTarget =
+    plannedUrl && installedEndpoint?.url === plannedUrl ? installedEndpoint : undefined;
+  const savedForTarget =
+    plannedUrl && config?.gateway?.kind !== "openclaw-id" && config?.gateway?.host
+      ? dialedGatewayUrl(config.gateway) === plannedUrl
+        ? config.gateway
+        : undefined
+      : undefined;
+  const recordedTransport =
+    tls === undefined
+      ? installedForTarget?.tls !== undefined
+        ? installedForTarget
+        : savedForTarget
+          ? { tls: savedForTarget.tls ?? false, tlsFingerprint: savedForTarget.tlsFingerprint }
+          : undefined
+      : undefined;
+  const serviceTls = tls ?? recordedTransport?.tls;
+  const serviceTlsFingerprint =
+    tlsFingerprint ?? (serviceTls ? recordedTransport?.tlsFingerprint : undefined);
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
     resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",
@@ -431,7 +439,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     port,
     contextPath,
     tls: serviceTls,
-    tlsFingerprint,
+    tlsFingerprint: serviceTlsFingerprint,
     nodeId: opts.nodeId,
     displayName: opts.displayName,
     installedAppsSharing: opts.shareInstalledApps,
@@ -497,9 +505,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const retainsPrivateWs =
     process.env.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS === "1" &&
-    formatGatewayEndpoint(programArguments) !== undefined &&
-    formatGatewayEndpoint(programArguments) ===
-      formatGatewayEndpoint(existingManagedCommand.programArguments);
+    installedForTarget !== undefined &&
+    (installedForTarget.tls ?? savedForTarget?.tls) === serviceTls;
   if (retainsPrivateWs) {
     environment.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS = "1";
   }

@@ -540,7 +540,7 @@ describe("runNodeDaemonInstall", () => {
     [false, undefined, ["--no-tls"]],
     [undefined, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--no-tls"]],
     [undefined, ["--host", "gateway.internal", "--port", "18789", "--tls"], ["--tls"]],
-    [undefined, ["--host", "other.internal", "--port", "18789", "--no-tls"], []],
+    [undefined, ["--host", "other.internal", "--port", "18789", "--tls"], ["--no-tls"]],
     [true, ["--host", "gateway.internal", "--port", "18789", "--no-tls"], ["--tls"]],
   ] as const)(
     "records TLS only when chosen or already installed (tls=%s, installed=%j)",
@@ -604,6 +604,63 @@ describe("runNodeDaemonInstall", () => {
       expect(installedCommand()).toContain("--no-tls");
     },
   );
+
+  it("keeps the certificate pin when only the host's letter case changes", async () => {
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: { host: "gw.example", port: 443, tls: true, tlsFingerprint: TLS_FINGERPRINT },
+    });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
+        "--host",
+        "gw.example",
+        "--port",
+        "443",
+        "--tls",
+        "--tls-fingerprint",
+        TLS_FINGERPRINT,
+      ],
+    });
+    await runNodeDaemonInstall({ host: "GW.EXAMPLE", port: "443", force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "GW.EXAMPLE",
+      "--port",
+      "443",
+      "--tls",
+      "--tls-fingerprint",
+      TLS_FINGERPRINT,
+    ]);
+  });
+
+  it("keeps the private plaintext opt-in when a flagless service is reinstalled", async () => {
+    vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", undefined);
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: { host: "gateway.internal", port: 18789, tls: false },
+    });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
+        "--host",
+        "gateway.internal",
+        "--port",
+        "18789",
+      ],
+      environment: { OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1" },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(installedCommand()).toContain("--no-tls");
+    expect(installedPlan().environment?.OPENCLAW_ALLOW_INSECURE_PRIVATE_WS).toBe("1");
+  });
 
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {
     await withEnvAsync(
