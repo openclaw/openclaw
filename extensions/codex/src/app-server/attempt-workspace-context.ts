@@ -93,10 +93,8 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const executionWorkspace = params.executionWorkspace ?? params.resolvedWorkspace;
   const inheritsAgentWorkspace = executionWorkspace !== params.resolvedWorkspace;
   const injectOpenClawContext = shouldIncludeAgentHarnessRuntimeContext(params.params);
-  const hostExecutionRequired =
-    params.params.hostCapabilities?.preparedEnvironment?.().hostExecutionRequired === true;
   const projectDocNeedsOpenClawCarrier =
-    (params.params.pluginHarnessToolPolicyRestricted === true || hostExecutionRequired) &&
+    params.nativeFileTools.length === 0 &&
     !params.params.disableTools &&
     !isMessageOnlyCodexSourceReply(params.params) &&
     params.params.bootstrapContextMode !== "lightweight";
