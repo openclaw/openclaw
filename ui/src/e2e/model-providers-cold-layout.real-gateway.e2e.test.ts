@@ -399,6 +399,7 @@ function defineLayoutCases({ suite }: typeof saved, actions: Action[]) {
                     JSON.stringify({ entry, width, visit, ...result }),
                   );
                   expect(result.ms).toBeGreaterThan(0);
+                  expect(result.shifts).toEqual([]);
                   for (const name of ["LM Studio", "Ollama"]) {
                     const group = page.locator(".model-providers__catalog-group").filter({
                       has: page.getByRole("button", { name: "Refresh local models", exact: true }),

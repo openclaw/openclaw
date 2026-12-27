@@ -430,19 +430,23 @@ export function LocalCatalog(props: {
     return { choices, shared };
   });
   const localConnected = (provider: LocalCatalogProvider) => connections().choices.has(provider.id);
-  const manageOnRow = (provider: LocalCatalogProvider) =>
-    localConnected(provider) && !connections().shared.has(normalizeProviderId(provider.brandId));
+  const connectedBrands = createMemo(
+    () =>
+      new Set(
+        local()
+          .map((provider) => normalizeProviderId(provider.brandId))
+          .filter((brand) => props.connected.has(brand)),
+      ),
+  );
   const sharedBrands = createMemo(() =>
-    Array.from(connections().shared).filter((brand) =>
-      local().some((option) => normalizeProviderId(option.brandId) === brand),
-    ),
+    Array.from(connectedBrands()).filter((brand) => connections().shared.has(brand)),
   );
   return (
     <CatalogGroup
       visible={!props.query || local().length > 0}
       title={t("modelProviders.catalog.local")}
       count={local().length}
-      connected={local().filter(manageOnRow).length + sharedBrands().length}
+      connected={connectedBrands().size}
       query={props.query}
       actions={
         <>
@@ -495,13 +499,13 @@ export function LocalCatalog(props: {
                     : undefined
               }
               actionLabel={
-                manageOnRow(provider())
+                localConnected(provider())
                   ? t("modelProviders.catalog.manage")
                   : provider().actionLabel
               }
-              disabled={!manageOnRow(provider()) && props.disabled}
+              disabled={!localConnected(provider()) && props.disabled}
               onConnect={() =>
-                manageOnRow(provider())
+                localConnected(provider())
                   ? props.onManage(provider().brandId)
                   : provider().onConnect()
               }

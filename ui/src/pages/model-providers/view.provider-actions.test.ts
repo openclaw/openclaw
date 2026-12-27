@@ -114,6 +114,7 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
   const [prepared, setPrepared] = createSignal(false);
   const onManage = vi.fn();
   const onConnect = vi.fn();
+  const connectServer = vi.fn();
   const managed = {
     id: "llama-cpp",
     brandId: "llama-cpp",
@@ -136,7 +137,7 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
             prepared: prepared(),
             detected: prepared(),
             actionLabel: "Connect server",
-            onConnect: vi.fn(),
+            onConnect: connectServer,
           },
         ];
       },
@@ -158,14 +159,14 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
     Array.from(container.querySelectorAll("button")).find((button) =>
       text(button).startsWith("Manage:"),
     );
-  const expectChoices = () => {
+  const expectChoices = (serverAction: string) => {
     expect(text(action("llama-cpp"))).toBe("Set up model");
-    expect(text(action("llama-cpp-existing-server"))).toBe("Connect server");
+    expect(text(action("llama-cpp-existing-server"))).toBe(serverAction);
     expect(
       text(container.querySelector(".model-providers__catalog-heading .settings-status--ok")),
     ).toBe("1 connected");
   };
-  expectChoices();
+  expectChoices("Connect server");
   const manage = manageBrand()!;
   manage.click();
   expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
@@ -176,11 +177,15 @@ it("keeps llama.cpp Manage focused and managed setup available through external 
   flush();
   expect(manageBrand()).toBe(manage);
   expect(document.activeElement).toBe(manage);
-  expectChoices();
+  expectChoices("Manage");
   expect(text(action("llama-cpp-existing-server").closest("article")!)).toContain("Connected");
   expect(text(action("llama-cpp").closest("article")!)).not.toContain("Connected");
   manage.click();
   expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  onManage.mockClear();
+  action("llama-cpp-existing-server").click();
+  expect(onManage).toHaveBeenCalledExactlyOnceWith("llama-cpp");
+  expect(connectServer).not.toHaveBeenCalled();
   setQuery("managed");
   flush();
   expect(text(action("llama-cpp"))).toBe("Set up model");
