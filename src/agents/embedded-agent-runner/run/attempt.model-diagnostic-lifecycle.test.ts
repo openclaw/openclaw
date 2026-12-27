@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   providerRequestObservation,
+  providerSnapshotText,
   type ProviderRequestObservation,
 } from "@openclaw/ai/internal/shared";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
@@ -1199,34 +1200,51 @@ describe("model diagnostic lifecycle", () => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const model = responsesModel();
-      for (const [original, final, delivered, bound] of [
+      for (const [original, final, delivered, bound, initial] of [
         ["original", "replacement", "new", 100],
         ["original", "original", "seed", 20],
         ["original", undefined, "seed", 20],
         [undefined, "original", "seed", 20],
         ["m", "m", "final", 100],
         ["m", "m", "prefix draft suffix", 20],
+        ["m", "m", "answer", 20, "<think>plan</think>answer"],
+        ["m", "m", "retained", 20, ["removed", "retained"]],
+        ["m", "m", "other", 100, ["removed", "discarded"]],
       ] as const) {
         const events = await collect(async () => {
           const source = createAssistantMessageEventStream();
           let requestObservation: ProviderRequestObservation | undefined;
-          const stream = await wrap((_model, _context, options) => {
+          let projectSnapshotText: ReturnType<typeof providerSnapshotText.get>;
+          const produce: StreamFn = (_model, _context, options) => {
             requestObservation = requireRequestObservation(options);
+            projectSnapshotText = providerSnapshotText.get(options);
             return source;
-          })(model, { messages: [] });
+          };
+          const invoke =
+            typeof initial === "string"
+              ? wrapStreamFnTextTransforms({
+                  streamFn: produce,
+                  output: [{ from: "<think>plan</think>", to: "" }],
+                })
+              : produce;
+          const stream = await wrap(invoke)(model, { messages: [] });
           const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-          const item = (id: string | undefined, text: string) => ({
+          const item = (id: string | undefined, value: string | readonly string[]) => ({
             type: "message",
             id,
             role: "assistant",
-            content: [{ type: "output_text", text, annotations: [] }],
+            content: (typeof value === "string" ? [value] : value).map((text) => ({
+              type: "output_text",
+              text,
+              annotations: [],
+            })),
           });
           async function* wire() {
             now += 20;
             yield {
               type: "response.output_item.added",
               output_index: 0,
-              item: item(original, original === "m" ? "draft" : "seed"),
+              item: item(original, initial ?? (original === "m" ? "draft" : "seed")),
             };
             now += 80;
             if (completion === "item") {
@@ -1241,7 +1259,10 @@ describe("model diagnostic lifecycle", () => {
               response: { id: "resp", status: "completed", output: [item(final, delivered)] },
             };
           }
-          await processResponsesStream(wire(), message, source, model, { requestObservation });
+          await processResponsesStream(wire(), message, source, model, {
+            requestObservation,
+            projectSnapshotText,
+          });
           source.push({ type: "done", reason: "stop", message });
           source.end(message);
           await drain(stream);
@@ -1257,7 +1278,7 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each(["empty", "live", "retained", "early", "terminal-only"] as const)(
+  it.each(["empty", "live", "retained", "early", "terminal-only", "later-summary"] as const)(
     "only times provisional Responses reasoning retained by the caller (%s)",
     async (scenario) => {
       let now = 1_800_000_000_000;
@@ -1276,7 +1297,12 @@ describe("model diagnostic lifecycle", () => {
           id: "thought",
           summary: [{ type: "summary_text", text: "draft" }],
         };
-        const finished = scenario === "retained" ? seeded : { ...seeded, summary: [] };
+        const retainedText =
+          scenario === "retained" ? "draft" : scenario === "later-summary" ? "kept" : "";
+        const finished = {
+          ...seeded,
+          summary: retainedText ? [{ type: "summary_text", text: retainedText }] : [],
+        };
         async function* wire() {
           now += 20;
           yield { type: "response.output_item.added", output_index: 0, item: seeded };
@@ -1286,6 +1312,9 @@ describe("model diagnostic lifecycle", () => {
             await reader.return?.();
           }
           now += 40;
+          if (scenario === "later-summary") {
+            yield { type: "response.reasoning_summary_text.done", output_index: 0, text: "kept" };
+          }
           if (scenario === "live") {
             yield {
               type: "response.output_item.added",
@@ -1311,7 +1340,7 @@ describe("model diagnostic lifecycle", () => {
           await drain(stream);
           const result = await stream.result();
           expect(result.content).toMatchObject([
-            { type: "thinking", thinking: scenario === "retained" ? "draft" : "" },
+            { type: "thinking", thinking: retainedText },
             ...(scenario === "live" ? [{ type: "text", text: "live" }] : []),
           ]);
         }
@@ -1322,8 +1351,11 @@ describe("model diagnostic lifecycle", () => {
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
       }
-      if (scenario === "retained" || scenario === "early") {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 20);
+      if (scenario === "retained" || scenario === "early" || scenario === "later-summary") {
+        expect(events[1]).toHaveProperty(
+          "timeToFirstTokenUpperBoundMs",
+          scenario === "later-summary" ? 60 : 20,
+        );
       } else {
         expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       }

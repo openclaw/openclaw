@@ -83,11 +83,11 @@ export function createResponsesOutputTracker(
     timestamp: number;
     kind: "initial" | "subsequent";
     confirmed: boolean;
-    seed?: string;
     completedPart?: boolean;
   };
   let snapshot: Snapshot | undefined;
-  let candidates: Map<object | undefined, Snapshot> | undefined;
+  let candidates: Set<Snapshot> | undefined;
+  const byItem = new WeakMap<object, Map<string, Snapshot>>();
   let hasConfirmedSnapshot = false;
   let completionParts: WeakMap<object, Map<number, string>> | undefined;
   const selectSnapshot = (next: Snapshot | undefined) => {
@@ -158,20 +158,17 @@ export function createResponsesOutputTracker(
       partText: (part: unknown) => string,
       update?: { index: number; text: string; completed: boolean },
     ) {
-      if (
-        hasConfirmedSnapshot ||
-        (candidates?.has(item) && !update?.completed) ||
-        (update && (typeof update.text !== "string" || !update.text))
-      ) {
+      if (hasConfirmedSnapshot || (update && (typeof update.text !== "string" || !update.text))) {
         return;
       }
-      const seed = update?.text ?? content.map(partText).join("");
+      const parts = !update || options?.projectSnapshotText ? content.map(partText) : [];
+      const seed = update?.text ?? parts.join("");
       if (!seed) {
         return;
       }
+      let visible = seed;
       if (options?.projectSnapshotText) {
         const completed = completionParts?.get(item);
-        const parts = content.map(partText);
         let prefix: string;
         if (completed || (update && update.index !== parts.length)) {
           const indexed = new Map(parts.entries());
@@ -184,9 +181,10 @@ export function createResponsesOutputTracker(
             .map(([, value]) => value)
             .join("");
         } else {
-          prefix = parts.join("") + (update?.text ?? "");
+          prefix = update ? parts.join("") + seed : seed;
         }
-        if (!prefix || options.projectSnapshotText(prefix) === "") {
+        const projected = options.projectSnapshotText(prefix);
+        if (!prefix || projected === "") {
           if (update?.completed && parts[update.index] !== update.text) {
             const overlays = completed ?? new Map<number, string>();
             overlays.set(update.index, update.text);
@@ -194,28 +192,43 @@ export function createResponsesOutputTracker(
           }
           return;
         }
+        if (projected && !projected.includes(seed)) {
+          visible = options.projectSnapshotText(seed) || projected;
+        }
       }
-      if (!candidates?.has(item)) {
-        this.observeSnapshot(item, seed);
+      if (!update && parts.length > 1 && visible === seed) {
+        for (const part of parts) {
+          if (part) {
+            this.observeSnapshot(item, part);
+          }
+        }
+        return;
       }
-      const candidate = candidates?.get(item);
-      if (candidate && update?.completed) {
-        candidate.completedPart = true;
-      }
+      this.observeSnapshot(item, visible, update?.completed);
     },
-    observeSnapshot(item?: object, seed?: string) {
-      if (hasConfirmedSnapshot || candidates?.has(item)) {
+    observeSnapshot(item?: object, seed?: string, completedPart = false) {
+      if (hasConfirmedSnapshot) {
+        return;
+      }
+      const prior = item && seed ? byItem.get(item)?.get(seed) : undefined;
+      if (prior) {
+        prior.completedPart ||= completedPart;
         return;
       }
       const candidate: Snapshot = {
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
-        seed,
+        completedPart,
       };
       hasConfirmedSnapshot = candidate.confirmed;
+      if (item && seed) {
+        const entries = byItem.get(item) ?? new Map<string, Snapshot>();
+        entries.set(seed, candidate);
+        byItem.set(item, entries);
+      }
       if (item || candidates) {
-        (candidates ??= new Map()).set(item, candidate);
+        (candidates ??= new Set()).add(candidate);
       }
       if (!snapshot) {
         selectSnapshot(candidate);
@@ -226,33 +239,28 @@ export function createResponsesOutputTracker(
       completed: ResponsesOutputIdentityItem,
       text: string,
     ) {
-      const candidate = candidates?.get(item);
-      if (!candidate || !candidates) {
+      const entries = byItem.get(item);
+      if (!entries || !candidates) {
         return;
       }
+      byItem.delete(item);
       const sameMessage = !item.id || !completed.id || item.id === completed.id;
-      const retained = candidate.seed === undefined || text.includes(candidate.seed);
-      if (
-        sameMessage &&
-        retained &&
-        text &&
-        (item.type !== "message" || options?.projectSnapshotText?.(text) !== "")
-      ) {
-        candidate.confirmed = true;
-        hasConfirmedSnapshot = true;
-      } else {
-        candidates.delete(item);
+      const visible =
+        item.type === "message" ? (options?.projectSnapshotText?.(text) ?? text) : text;
+      for (const [seed, candidate] of entries) {
+        if (sameMessage && visible.includes(seed)) {
+          candidate.confirmed = true;
+          hasConfirmedSnapshot = true;
+        } else {
+          candidates.delete(candidate);
+        }
       }
-      if (candidate === snapshot) {
-        selectSnapshot(candidates.values().next().value);
-      }
+      selectSnapshot(candidates.values().next().value);
     },
     settleSnapshots() {
       if (candidates) {
         selectSnapshot(
-          [...candidates.values()].find(
-            (candidate) => candidate.confirmed || candidate.completedPart,
-          ),
+          [...candidates].find((candidate) => candidate.confirmed || candidate.completedPart),
         );
       }
     },

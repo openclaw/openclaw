@@ -36,6 +36,10 @@ type AssistantEventTiming = {
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 
 function markBuffered(event: object): void {
+  const existing = Object.getOwnPropertyDescriptor(event, "buffered");
+  if (existing?.value === true && !existing.enumerable) {
+    return;
+  }
   Object.defineProperty(event, "buffered", {
     value: true,
     enumerable: false,

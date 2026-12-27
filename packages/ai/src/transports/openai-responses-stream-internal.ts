@@ -409,9 +409,15 @@ export async function processResponsesStream<TApi extends Api>(
             outputs.observeTextSnapshot(item, item.content, snapshotText);
           }
         } else if (item.type === "reasoning") {
-          const seed = item.summary?.find(seededReasoning) ?? item.content?.find(seededReasoning);
-          if (seed) {
-            outputs.observeSnapshot(item, seed.text);
+          for (const parts of [item.summary, item.content]) {
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                const seed = seededReasoning(part);
+                if (seed) {
+                  outputs.observeSnapshot(item, seed);
+                }
+              }
+            }
           }
         } else if (item.type === "function_call" && item.arguments) {
           outputs.observeSnapshot();

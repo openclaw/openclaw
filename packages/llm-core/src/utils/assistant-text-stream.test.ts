@@ -53,6 +53,10 @@ describe("queued assistant text appends", () => {
       copyAssistantEventTimes(event, copy);
       strict(copy, keys);
       expect(copy).toHaveProperty("buffered", true);
+      const restored = Object.defineProperty({ ...event }, "buffered", { value: true });
+      copyAssistantEventTimes(event, restored);
+      strict(restored, keys);
+      expect(getAssistantEventTimes(restored)).toEqual(getAssistantEventTimes(event));
       seen.push("delta" in copy ? copy.delta : copy.type);
     }
     expect(seen).toEqual(["Hello world", "plan", "toolcall_start", "{}"]);
