@@ -67,48 +67,67 @@ export function subscribeBoardCommands(
   captureSelection: () => () => boolean,
   handle: (event: BoardCommandEvent) => void,
 ) {
-  const queue: BoardCommandEvent[] = [];
+  const focus: BoardCommandEvent[] = [];
+  let dock: BoardCommandEvent | undefined;
+  let appliedDock: BoardCommandEvent | undefined;
   let waiting: { current: () => boolean; stop: () => void } | undefined;
 
   function clear() {
     waiting?.stop();
     waiting = undefined;
-    queue.length = 0;
+    focus.length = 0;
+    dock = undefined;
+    appliedDock = undefined;
   }
 
-  function drain() {
+  function drain(incoming?: BoardCommandEvent) {
     if (waiting && !waiting.current()) {
       clear();
-      return;
-    }
-    while (queue.length) {
-      const { command } = queue[0]!;
-      if (plugins?.registryStatus === "pending" && !isNativeMobileHost()) {
-        const widgets = visibleBoardSnapshot(provider.snapshot$.value, plugins).widgets.filter(
-          (widget) => command.kind !== "focus_tab" || widget.tabId === command.tabId,
-        );
-        if (widgets.length && widgets.every((widget) => widgetVisibilityPending(widget, plugins))) {
-          waiting = {
-            current: captureSelection(),
-            stop: waiting?.stop ?? plugins.subscribe(drain),
-          };
-          return;
-        }
+      if (!incoming) {
+        return;
       }
-      handle(queue.shift()!);
+    }
+    if (incoming?.command.kind === "focus_tab") {
+      focus.push(incoming);
+    } else if (incoming) {
+      dock = incoming;
+    }
+    const board = visibleBoardSnapshot(provider.snapshot$.value, plugins);
+    const ready = (tabId: string) => {
+      if (plugins?.registryStatus !== "pending" || isNativeMobileHost()) {
+        return true;
+      }
+      const widgets = board.widgets.filter((widget) => widget.tabId === tabId);
+      return !widgets.length || widgets.some((widget) => !widgetVisibilityPending(widget, plugins));
+    };
+
+    for (let i = focus.length - 1; i >= 0; i--) {
+      const event = focus[i]!;
+      const { command } = event;
+      if (command.kind !== "focus_tab" || !board.tabs.some((tab) => tab.tabId === command.tabId)) {
+        focus.splice(i, 1);
+      } else if (ready(command.tabId)) {
+        focus.splice(0, i + 1);
+        handle(event);
+        appliedDock = undefined;
+        break;
+      }
+    }
+    if (dock && dock !== appliedDock && board.tabs.some((tab) => ready(tab.tabId))) {
+      handle(dock);
+      appliedDock = dock;
+    }
+    if (plugins && (focus.length || (board.tabs.length && dock !== appliedDock))) {
+      waiting = {
+        current: captureSelection(),
+        stop: waiting?.stop ?? plugins.subscribe(() => drain()),
+      };
+      return;
     }
     clear();
   }
 
-  const stop = provider.events.subscribe((event) => {
-    if (waiting && !waiting.current()) {
-      clear();
-    }
-    queue.push(event);
-    if (!waiting) {
-      drain();
-    }
-  });
+  const stop = provider.events.subscribe(drain);
   return () => {
     stop();
     clear();

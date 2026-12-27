@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { applyBoardOps } from "../../../../src/boards/board-layout.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { BOARD_GRID_GAP, BOARD_GRID_ROW_HEIGHT } from "../../lib/board/grid.ts";
+import type { BoardViewCallbacks } from "../../lib/board/view-types.ts";
 import "../../lib/toast-host.tsx";
 import "../mcp-app-view.tsx";
 import "./board-view.tsx";
@@ -778,7 +779,7 @@ describe("openclaw-board-view", () => {
     await settleCells(view);
 
     expect(applyOps).toHaveBeenCalledExactlyOnceWith([
-      { kind: "widget_move", name: "alpha", tabId: "ops", position: 1 },
+      { kind: "widget_move", name: "alpha", tabId: "ops" },
     ]);
     expect(cell!.hidden).toBe(true);
     expect(sibling!.hidden).toBe(false);
@@ -931,8 +932,15 @@ describe("openclaw-board-view", () => {
 
   it("leaves a live HTML widget in place until its menu move is confirmed", async () => {
     const save = deferred();
-    const applyOps = vi.fn(() => save.promise);
     const initial = snapshot();
+    const phone = boardWidget({
+      name: "phone",
+      tabId: "ops",
+      position: 1,
+      contentKind: "plugin",
+      pluginKind: "example:board",
+    });
+    const applyOps = vi.fn<BoardViewCallbacks["applyOps"]>(() => save.promise);
     const view = await mount({ snapshot: initial, callbacks: callbacks({ applyOps }) });
     const cell = cellsOf(view)[0]!;
     const frame = cell.querySelector("iframe");
@@ -940,15 +948,22 @@ describe("openclaw-board-view", () => {
     await openBoardMenu(cell);
     view.querySelector<HTMLButtonElement>('[data-value="move:ops"]')!.click();
     await settleCells(view);
+    const saved = applyBoardOps(
+      snapshot({ widgets: [...initial.widgets, phone] }),
+      applyOps.mock.calls[0]![0],
+    );
+    expect(
+      saved.widgets.filter((widget) => widget.tabId === "ops").map((widget) => widget.name),
+    ).toEqual(["ops-only", "phone", "alpha"]);
     expect(applyOps).toHaveBeenCalledExactlyOnceWith([
-      { kind: "widget_move", name: "alpha", tabId: "ops", position: 1 },
+      { kind: "widget_move", name: "alpha", tabId: "ops" },
     ]);
     expect(cell.hidden).toBe(false);
     expect(cell.querySelector("iframe")).toBe(frame);
     view.snapshot = {
       ...initial,
       revision: 2,
-      widgets: [{ ...initial.widgets[0]!, tabId: "ops", position: 1 }, ...initial.widgets.slice(1)],
+      widgets: saved.widgets.filter((widget) => widget.name !== "phone"),
     };
     save.resolve();
     await settleCells(view);

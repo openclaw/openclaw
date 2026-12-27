@@ -297,23 +297,19 @@ export function createBoardViewState(
 
   function moveWidget(
     widget: BoardWidget,
-    position: number,
-    tabId?: string,
+    destination: number | { tabId: string },
     preview?: BoardCommandPreview,
   ): Promise<void> {
-    const target =
-      tabId === undefined
-        ? orderedWidgets(props.snapshot?.widgets ?? [], widget.tabId)[position]
-        : undefined;
+    const placement =
+      typeof destination === "number"
+        ? {
+            position:
+              orderedWidgets(props.snapshot?.widgets ?? [], widget.tabId)[destination]?.position ??
+              destination,
+          }
+        : destination;
     return applyOps(
-      [
-        {
-          kind: "widget_move",
-          name: widget.name,
-          position: target?.position ?? position,
-          ...(tabId === undefined ? {} : { tabId }),
-        },
-      ],
+      [{ kind: "widget_move", name: widget.name, ...placement }],
       t("board.announcement.moved", { title: widget.title || widget.name }),
       preview,
     );
@@ -355,7 +351,6 @@ export function createBoardViewState(
     resizePointerDown: (widget, event) => beginGesture("resize", widget, event),
     moveToTab: (widget, tabId) => {
       const snapshot = props.snapshot;
-      const position = nextPosition(tabId);
       const preview: BoardCommandPreview | undefined =
         widget.contentKind === "plugin" &&
         widget.pluginKind === "session:report" &&
@@ -367,9 +362,9 @@ export function createBoardViewState(
         tabId !== activeTab()?.tabId &&
         snapshot?.widgets.includes(widget) &&
         snapshot.tabs.some((tab) => tab.tabId === tabId)
-          ? { report: { name: widget.name, tabId, position } }
+          ? { report: { name: widget.name, tabId, position: nextPosition(tabId) } }
           : undefined;
-      return moveWidget(widget, position, tabId, preview);
+      return moveWidget(widget, { tabId }, preview);
     },
     resizeTo: (widget, w, h, source) =>
       resizeWidget(
@@ -418,7 +413,7 @@ export function createBoardViewState(
       if (!moved || !neighbor || neighbor.name === widget.name) {
         return;
       }
-      await moveWidget(widget, moved.order, undefined, {
+      await moveWidget(widget, moved.order, {
         geometry: new Map([
           [widget.name, { position: neighbor.position }],
           [neighbor.name, { position: current.position }],
@@ -615,17 +610,18 @@ export function createBoardViewState(
         return;
       }
       if (active.mode === "move") {
-        const originalOrder = active.items.findIndex((item) => item.name === active.name);
-        const position = result.hoverTabId
-          ? nextPosition(result.hoverTabId)
-          : (result.items.find((item) => item.name === active.name)?.order ?? originalOrder);
-        if (!result.hoverTabId && position === originalOrder) {
+        if (result.hoverTabId) {
+          void moveWidget(widget, { tabId: result.hoverTabId }).catch(() => undefined);
           return;
         }
-        if (!result.hoverTabId) {
-          local.drop = { items: result.items };
+        const originalOrder = active.items.findIndex((item) => item.name === active.name);
+        const position =
+          result.items.find((item) => item.name === active.name)?.order ?? originalOrder;
+        if (position === originalOrder) {
+          return;
         }
-        void moveWidget(widget, position, result.hoverTabId || undefined).catch(() => undefined);
+        local.drop = { items: result.items };
+        void moveWidget(widget, position).catch(() => undefined);
         return;
       }
       const resized = result.items.find((item) => item.name === active.name);

@@ -742,7 +742,7 @@ describe("chat pane board shell", () => {
       saved,
       app,
       otherTabs,
-      register() {
+      register: () => {
         ready = true;
         notify();
         pane.syncRetainedBoardSession(pane.resolveBoardView());
@@ -766,25 +766,54 @@ describe("chat pane board shell", () => {
     },
   );
 
-  it("expands the visible chart between pending focus requests for two mobile tabs", () => {
+  it.each([
+    ["phone", true],
+    ["research", true],
+    ["research", false],
+  ] as const)(
+    "keeps Expand when pending focus changes to %s (chart present: %s)",
+    (tabId, chart) => {
+      const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
+      saved.tabs.push(...otherTabs, {
+        tabId: "phone",
+        title: "Phone",
+        position: 2,
+        chatDock: "right",
+      });
+      if (chart) {
+        saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }));
+      }
+      saved.widgets.push({ ...app, name: "phone", tabId: "phone" });
+      provider.emitCommand({ kind: "focus_tab", tabId: "main" });
+      provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
+      if (tabId === "phone" || !chart) {
+        expect(pane.state.sidebarLayout.expanded).toBe(true);
+      }
+      provider.emitCommand({ kind: "focus_tab", tabId });
+      if (tabId === "research") {
+        expect(pane.state.sidebarLayout.expanded).toBe(true);
+        expect(pane.resolveBoardView().activeTabId).toBe("research");
+      }
+      register();
+      expect(pane.state.sidebarLayout.expanded).toBe(true);
+      expect(pane.resolveBoardView().activeTabId).toBe("research");
+    },
+  );
+
+  it("keeps the earlier web focus when the later tab registers as mobile-only", () => {
     const { pane, provider, saved, app, otherTabs, register } = loadingBoard();
-    saved.tabs.push(...otherTabs, {
-      tabId: "phone",
-      title: "Phone",
-      position: 2,
-      chatDock: "right",
-    });
+    saved.tabs.push(...otherTabs, { tabId: "web", title: "Web", position: 2, chatDock: "right" });
     saved.widgets.push(createBoardWidget({ name: "chart", tabId: "research" }), {
       ...app,
-      name: "phone",
-      tabId: "phone",
+      name: "web",
+      tabId: "web",
+      pluginKind: "other:board",
     });
+    pane.selectBoardTab("research");
+    provider.emitCommand({ kind: "focus_tab", tabId: "web" });
     provider.emitCommand({ kind: "focus_tab", tabId: "main" });
-    provider.emitCommand({ kind: "set_chat_dock", dock: "hidden" });
-    provider.emitCommand({ kind: "focus_tab", tabId: "phone" });
     register();
-    expect(pane.state.sidebarLayout.expanded).toBe(true);
-    expect(pane.resolveBoardView().activeTabId).toBe("research");
+    expect(pane.resolveBoardView().activeTabId).toBe("web");
   });
 
   it.each(["native-only", "another panel"])(
