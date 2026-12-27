@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as processIdentity from "../shared/pid-alive.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   acquireUpdateLock,
   allocateStaging,
@@ -442,5 +443,37 @@ it.each(["relative", "external", "dangling"] as const)(
     if (kind !== "dangling") {
       expect((await fs.stat(published)).isDirectory()).toBe(true);
     }
+  },
+);
+
+it.each(["win32", "linux"] as const)(
+  "handles a brief lock on the finished release folder on %s",
+  async (platform) => {
+    const dir = await prefix();
+    await fs.mkdir(path.join(dir, "releases"), { recursive: true });
+    const stage = await allocateStaging({ id: "candidate" }, dir);
+    const target = path.join(stage.releaseRoot, "node_modules", "dep");
+    await fs.mkdir(target, { recursive: true });
+    await fs.symlink(target, path.join(stage.releaseRoot, "dep"), "junction");
+    const rename = fs.rename.bind(fs);
+    const locked = Object.assign(new Error("EPERM: folder is in use"), { code: "EPERM" });
+    const attempt = vi.spyOn(fs, "rename").mockRejectedValueOnce(locked).mockImplementation(rename);
+
+    const publish = withMockedPlatform(platform, () =>
+      publishStaging(stage, { deadlineAtMs: Date.now() + 10_000 }),
+    );
+
+    if (platform === "linux") {
+      await expect(publish).rejects.toBe(locked);
+      expect(attempt).toHaveBeenCalledOnce();
+      expect(await fs.readdir(path.join(dir, "releases"))).toEqual([path.basename(stage.path)]);
+      return;
+    }
+    const releaseRoot = await publish;
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(await fs.readdir(path.join(dir, "releases"))).toEqual(["candidate"]);
+    expect(await fs.readlink(path.join(releaseRoot, "dep"))).toBe(
+      path.join(releaseRoot, "node_modules", "dep"),
+    );
   },
 );

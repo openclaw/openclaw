@@ -277,18 +277,18 @@ Viewing a conversation does not restore it. Administrators can also use **Settin
 
 ## Troubleshoot creation
 
-| Error                         | Action                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `git checkout has no commits` | Create an initial commit in the source repository. `git init` alone is not enough.                     |
-| `git worktree add failed`     | Read the final Git error lines. `Preparing worktree` and `Updating files` are progress, not the cause. |
-| `timed out after 300 seconds` | A checkout hit its five-minute limit. Check repository access and free disk space.                     |
-| `timed out after 120 seconds` | Another Git command hit its two-minute limit.                                                          |
+- `git checkout has no commits`: Commit in the source repository. `git init` alone isn't enough.
+- `git worktree add failed`: Read Git's final error. `Preparing worktree` and `Updating files` show progress.
+- `timed out after 300 seconds`: Checkout timed out. Check repository access and free disk space.
+- `timed out after 120 seconds`: Another Git command timed out.
 
-A failed creation can leave its checkout and branch behind. Look at `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'`, and check for work before you delete anything.
+If the session opens but `git pull` reports no tracking branch, another Git operation may have held the repository config lock at startup. Once it finishes, set the intended upstream in the new worktree. To track `origin/main`, run `git branch --set-upstream-to=origin/main`.
 
-If a checkout's `.git` link points to missing metadata, restore the original repository metadata, then run `git worktree repair`. Another clone cannot recover unpushed history.
+After a failed start, check leftover worktrees and branches for work before deleting them: `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'`.
 
-For slow creation, the `managed worktree preparation` log shows how long each step waited.
+For a broken `.git` link, restore the original repository metadata, then run `git worktree repair`. Another clone can't recover unpushed history.
+
+For slow creation, check per-step waits in the `managed worktree preparation` log.
 
 ## Snapshots, cleanup, and restore
 

@@ -31,8 +31,9 @@ extension OpenClawChatViewModel {
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:
+            guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
-            Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
+            return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
                 self.invalidateModelChoices(awaitingRefresh: true)
@@ -75,12 +76,17 @@ extension OpenClawChatViewModel {
         return nil
     }
 
+    public func recoverAfterReconnect() {
+        self.handleTransportEvent(.seqGap)
+    }
+
     private func handleTransportRecoveryEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never> {
         self.forgetActivityChildrenOnRouteChange(evt)
         self.resetSessionPresence()
         self.resetSessionParticipation()
         self.resetSessionReactions()
         self.invalidateSessionMetadataReadiness()
+        self.invalidateOutboxBranchReconciliation()
         self.syncSessionReactions(refreshMetadata: true)
         self.cancelHistoryInvalidationRefresh()
         #if os(iOS)
@@ -107,6 +113,8 @@ extension OpenClawChatViewModel {
             self.questionAttentionOwnerID = UUID()
             self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
             self.applyProgressCard(nil)
+            self.swarmEnabled = false
+            self.resetSwarmProgress()
             // A gap keeps its connection, so a settled run failure stays visible.
             self.errorText = nil
         default: break
@@ -118,25 +126,61 @@ extension OpenClawChatViewModel {
         // A sequence gap also needs a fresh watch, but does not change the owner.
         self.pullRequestWatch.key = nil
         self.modelAvailabilityIsSessionScoped = false
-        self.invalidateComposerCapabilities()
-        self.swarmEnabled = false
-        self.resetSwarmProgress()
+        if case .seqGap = evt {
+            self.invalidateComposerCapabilities(keepingCatalog: true)
+        } else {
+            self.invalidateComposerCapabilities()
+        }
         self.invalidateHistoryAfterTransportEvent(evt)
         self.invalidateRunSnapshots()
-        if case .seqGap = evt {
-            self.gapReleasedRunIDs.formUnion(self.pendingRuns)
-        } else {
-            self.gapReleasedRunIDs.removeAll()
-        }
-        self.clearPendingRuns()
         self.invalidateIncompleteLiveRunUsage()
-        self.clearStreamingActivity()
-        let context = self.beginHistoryRequest()
+        if case .seqGap = evt {
+            self.holdRunsAcrossGap()
+        } else {
+            self.runsHeldAcrossGap = nil
+            self.gapReleasedRunIDs.removeAll()
+            self.clearPendingRuns()
+            self.clearStreamingActivity()
+        }
+        var context = self.beginHistoryRequest()
+        context.pendingRunIDs.subtract(self.runsHeldAcrossGap?.runIDs ?? [])
         let recoveryID = UUID()
         self.pendingTransportRecoveryID = recoveryID
-        return Task {
-            let history = await self.refreshHistoryAfterRun(historyRequest: context)
-            await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
+        self.transportRecoveryCount &+= 1
+        let recoveryCount = self.transportRecoveryCount
+        return Task { [context] in
+            let requestsPage = context.outboxReceiptIDs.isEmpty
+            let canBundle = await self.transport.subscriptionCanReturnHistory(sessionKey: context.session.key)
+            let subscription = canBundle ? Task {
+                try await self.attachActiveSession(
+                    startingWith: context.session.key,
+                    requestingOpeningPage: requestsPage,
+                    cursor: context.deltaCursor)
+            } : nil
+            let healthConfirmed = await self.confirmHealthAfterRecovery(session: context.session)
+            var openingPage: OpenClawChatOpeningPage?
+            if requestsPage {
+                if let subscription { openingPage = { await (try? subscription.value)?() } }
+            } else {
+                _ = await subscription?.result
+            }
+            let history = await self.refreshHistoryOnOpen(
+                request: context, policy: HistoryRefreshPolicy(), openingPage: openingPage)
+            if self.pendingTransportRecoveryID == recoveryID { self.releaseRunsHeldAcrossGap() }
+            if let error = history.error, !history.cancelled {
+                await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
+            }
+            let missingUpdates = Task {
+                guard case .failure? = await subscription?.result, history.applied,
+                      let error = self.liveUpdatesError else { return }
+                await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
+            }
+            await self.finishTransportRecovery(
+                recoveryID,
+                session: context.session,
+                history: history,
+                healthConfirmed: healthConfirmed && history.applied)
+            await missingUpdates.value
         }
     }
 
@@ -154,12 +198,26 @@ extension OpenClawChatViewModel {
         }
     }
 
+    private func confirmHealthAfterRecovery(session: SessionSnapshot) async -> Bool {
+        guard await self.transport.hasLiveConnection() == true, self.isCurrentSession(session) else { return false }
+        self.lastHealthPollAt = Date()
+        self.applyTransportHealth(true, refreshSessionsOnReconnect: false)
+        return true
+    }
+
+    private func reportFailedRecovery(_ error: any Error, recoveryCount: UInt64, session: SessionSnapshot) async {
+        guard await self.transport.hasLiveConnection() != false,
+              self.transportRecoveryCount == recoveryCount, self.isCurrentSession(session) else { return }
+        self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
+    }
+
     /// Transcript recovery gets the first round trip. A newer reconnect replaces
     /// this pass, so a flapping route does not stack catalog bursts.
     private func finishTransportRecovery(
         _ recoveryID: UUID,
         session: SessionSnapshot,
-        history: RunHistoryRefreshResult) async
+        history: RunHistoryRefreshResult,
+        healthConfirmed: Bool) async
     {
         // iOS may also own a bootstrap history read on the replacement route.
         await self.bootstrapTask?.value
@@ -172,8 +230,13 @@ extension OpenClawChatViewModel {
         // refetch it, since this pass also stands in for health recovery's fetch.
         if !history.applied { self.scheduleProgressCardFetch(for: session) }
         async let catalogs: Void = self.refreshCatalogsAfterRecovery(session: session)
-        async let composer: Void = self.loadComposerCapabilities()
-        await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
+        async let composer: Void = self.loadComposerCapabilities(
+            force: self.composerCapabilityState.missedChanges)
+        if !healthConfirmed { await self.pollHealthIfNeeded(force: true, sessionSnapshot: session) }
+        if self.healthOK, !self.hasCurrentSessionMetadata {
+            await self.fetchSessions(limit: 50, sessionSnapshot: session)
+        }
+        if history.applied { await self.markCurrentSessionReadIfPresented(session) }
         _ = await (catalogs, composer)
     }
 
@@ -221,9 +284,11 @@ extension OpenClawChatViewModel {
         let current = self.legacySessions[index]
         guard let next = apply([current], agentID)?.first else { return false }
         if next != current {
-            self.legacySessions[index] = next
-            if next.key != current.key || next.agentId != current.agentId {
-                self.sessionRosterIndex = nil
+            self.updateLegacySessions {
+                self.legacySessions[index] = next
+                if next.key != current.key || next.agentId != current.agentId {
+                    self.sessionRosterIndex = nil
+                }
             }
         }
         // Even an unchanged row can confirm that a previously live run has ended.
@@ -659,14 +724,13 @@ extension OpenClawChatViewModel {
                // A retry without its sequence cannot be ordered against what is already shown.
                chat.retry == nil || chat.seq != nil
             {
-                if matchesCurrentSession, self.pendingRuns.isEmpty {
-                    self.adoptRun(runId: runID, bufferedText: "")
-                }
+                if matchesCurrentSession { self.adoptRunReportingStatus(runID) }
                 self.reconcileRunStartup(ChatRunStartup(runID: runID, state: state, seq: chat.seq))
             }
             return nil
         }
         if chat.state == "delta", let runID = explicitRunID {
+            self.settleRunsHeldAcrossGap(liveRunID: runID)
             guard self.pendingRuns.isEmpty || self.pendingRuns.contains(runID) else { return nil }
             self.invalidateRunSnapshots()
             let text = OpenClawChatEventText.assistantText(from: chat) ?? ""
@@ -1131,7 +1195,7 @@ extension OpenClawChatViewModel {
         }
         #endif
         if let startup = self.startupState(for: evt) { self.reconcileRunStartup(startup) }
-        self.invalidateRunSnapshots()
+        self.recordLiveUpdate(for: evt.runId, carriesText: evt.stream == "assistant")
 
         switch evt.stream {
         case "assistant":
@@ -1167,9 +1231,9 @@ extension OpenClawChatViewModel {
                 markdown: explanation?.isEmpty == false ? explanation : nil,
                 steps: steps))
         case "item":
-            Self.applyActivityItem(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { Self.applyActivityItem(evt, to: &$0) }
         case "tool":
-            self.applyToolEvent(evt, to: &self.turnToolCallsById)
+            self.updateTurnToolCalls { self.applyToolEvent(evt, to: &$0) }
         default:
             break
         }

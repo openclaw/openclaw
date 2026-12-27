@@ -125,6 +125,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   let toolPolicyScope: "conversation" | "turn" | undefined;
+  let childToolPolicyScope: "conversation" | "restricted-conversation" | undefined;
   const sessionEventSteerEligibility = { eligible: false, narrowed: false };
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
@@ -553,6 +554,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
+        childToolPolicyScope: () => childToolPolicyScope,
         sessionEventSteerEligible: sessionEventSteerEligibility.eligible
           ? () => sessionEventSteerEligibility.eligible
           : undefined,
@@ -856,8 +858,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   return {
     capabilities,
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
-    setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
+    setToolPolicyScope: (
+      scope: "conversation" | "turn" | undefined,
+      steerEligible?: boolean,
+      childScope?: "conversation" | "restricted-conversation",
+    ) => {
       toolPolicyScope = scope;
+      childToolPolicyScope = scope === "conversation" ? childScope : undefined;
       sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
       sessionEventSteerEligibility.narrowed = false;
     },
@@ -888,6 +895,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
                 sessionEventSteerEligibility.eligible = false;
                 sessionEventSteerEligibility.narrowed = true;
+                childToolPolicyScope = undefined;
               }
             }, run),
         );

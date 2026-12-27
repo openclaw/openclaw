@@ -252,7 +252,7 @@ The sandbox does not cover every execution path. Before you invite someone you d
 On v1, unlinking is permanent: every member and device is removed, the address stops working, and no account can use the claw's name again. Conversations and other local data stay. Unlink on the computer that runs the claw, or run `openclaw id unlink`. For v2 behavior and an unreachable Discovery service, see [the CLI reference](/cli/id#unlink).
 </Warning>
 
-**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it.
+**Access page.** Open **Remote access** in the sidebar's Users section, or `/access`. It appears for owners and members with `operator.read` while OpenClaw ID is on, so the `viewer` and `guest` presets do not see it. Members see only their own role. In an approved owner browser, use **People** to invite someone, approve or deny requests, change roles, and remove members. Choosing **Review** in **Notifications** opens a request without approving it. On v2, a device waiting for your approval is also listed here.
 
 - **End someone's access:** remove them on **Access**. **Settings → Devices** and `openclaw devices list` mark OpenClaw ID browsers, but cannot remove them or revoke their tokens.
 - **Member names** come from the OpenClaw ID account, or from the part of the email before the `@`. On their first visit, members can set a name and photo, or do it later in **Settings → Profile**.
@@ -269,7 +269,7 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 Under **Your devices**:
 
-- Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
+- Save an optional recovery kit. It restores your access until you get a new one or turn it off, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
 - [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
@@ -300,7 +300,7 @@ If status reports `keys_missing` or `key_mismatch`, for example after a restore 
 
 ### Owner alerts
 
-Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. You can approve only on an owner device.
+Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. On v2, uses of the owner's own kit don't appear in **Notifications**. You can approve only on an owner device.
 
 ### Membership
 

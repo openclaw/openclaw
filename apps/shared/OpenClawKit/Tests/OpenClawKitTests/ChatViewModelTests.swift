@@ -1050,6 +1050,19 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.stream
     }
 
+    /// Set to answer a resubscription with this history page.
+    let subscriptionPage = Mutex<OpenClawChatHistoryPayload?>(nil)
+
+    func subscriptionCanReturnHistory(sessionKey _: String) async -> Bool {
+        self.subscriptionPage.withLock { $0 != nil }
+    }
+
+    func subscribeWithOpeningPage(sessionKey: String, cursor _: String?) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        guard let page = self.subscriptionPage.withLock({ $0 }) else { return nil }
+        return { page }
+    }
+
     func setActiveSessionKey(_ sessionKey: String) async throws {
         await self.state.record { $0.activeSessionKeys.append(sessionKey) }
         if let setActiveSessionHook {
@@ -3833,6 +3846,623 @@ struct ChatViewModelTests {
         #expect(await historyCalls.current() == 2)
 
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "resumed partial")
+    }
+
+    @Test @MainActor func `a reply still running after a gap stays on screen and catches up`() async {
+        let (transport, vm) = await makeViewModel(historyResponses: ["first partial", "text missed in the gap"].map {
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
+        })
+        vm.load()
+        await vm.bootstrapTask?.value
+        emitAssistantText(transport: transport, runId: "run-active", text: "live partial")
+        await waitForObservedState { vm.streamingAssistantText == "live partial" }
+
+        let cleared = Mutex(false)
+        withObservationTracking { _ = vm.pendingRunCount } onChange: { cleared.withLock { $0 = true } }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.streamingAssistantText == "text missed in the gap")
+        #expect(vm.pendingRunCount == 1)
+        #expect(!cleared.withLock { $0 })
+    }
+
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    @MainActor func `recovery keeps only live updates newer than the gap`(
+        arrivesDuringRecovery: Bool, carriesText: Bool) async
+    {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: ["first partial", "buffered text"].map {
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
+            },
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        func emitLiveUpdates() async {
+            if carriesText { emitAssistantText(transport: transport, runId: "run-active", text: "live text") }
+            emitToolStart(transport: transport, runId: "run-active")
+            await waitForObservedState {
+                !vm.pendingToolCalls.isEmpty && (!carriesText || vm.streamingAssistantText == "live text")
+            }
+        }
+        if !arrivesDuringRecovery { await emitLiveUpdates() }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        if arrivesDuringRecovery { await emitLiveUpdates() }
+        await gapHistory.release()
+        await recovery?.value
+
+        #expect(vm.pendingRuns == ["run-active"])
+        #expect(vm.streamingAssistantText == (arrivesDuringRecovery && carriesText ? "live text" : "buffered text"))
+        #expect(vm.pendingToolCalls.isEmpty == !arrivesDuringRecovery)
+    }
+
+    @Test(arguments: [("run-a", false), ("run-a", true), ("run-b", false)])
+    @MainActor func `a reply that writes during recovery outlives a snapshot without it`(
+        liveRunID: String, historyFails: Bool) async
+    {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+            ],
+            requestHistoryHook: { _ in
+                guard await gaps.current() == 1 else { return }
+                await gapHistory.wait()
+                if historyFails { throw URLError(.badServerResponse) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.pendingRuns == ["run-a"])
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        transport.emit(deltaChatEvent(
+            runId: liveRunID,
+            sessionKey: "main",
+            message: AnyCodable(["role": "assistant", "content": [["type": "text", "text": "still writing"]]])))
+        await waitForObservedState { vm.streamingAssistantText == "still writing" }
+        await gapHistory.release()
+        await recovery?.value
+
+        #expect(vm.pendingRuns == [liveRunID])
+        #expect(vm.streamingAssistantText == "still writing")
+        #expect(vm.errorText == (historyFails ? "Couldn’t load newer messages." : nil))
+        #expect((vm.catchUpRetry(for: vm.errorText) != nil) == historyFails)
+    }
+
+    @Test(arguments: [
+        ("run-a", "before before the gap", "before", "before the gap"),
+        ("run-a", "before before the gap", "before before the gap and after it", nil),
+        ("run-a", "Again. Again.", "Again.", "Again."),
+        ("run-b", "before before the gap", "before", "before before the gap"),
+        (nil, "before before the gap", "before", "before before the gap"),
+    ] as [(String?, String, String, String?)], [false, true])
+    @MainActor func `a snapshot without text keeps the reply until history saves it`(
+        missed: (runID: String?, reply: String, text: String, expected: String?), hasQueuedMessage: Bool) async
+    {
+        let (missedRunID, reply, missedText, expected) = missed
+        var missedRow: [String: Any] = [
+            "role": "assistant",
+            "content": [["type": "text", "text": missedText]],
+            "timestamp": 2,
+        ]
+        if let missedRunID { missedRow["__openclaw"] = ["runId": missedRunID] }
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: reply)),
+            historyPayload(
+                messages: [AnyCodable(missedRow)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.streamingAssistantText == reply)
+        if hasQueuedMessage { vm.pendingRuns.insert("queued-message") }
+
+        for _ in 1...2 {
+            await vm.handleTransportEvent(.seqGap)?.value
+            #expect(vm.pendingRuns == ["run-a"])
+            #expect(vm.streamingAssistantText == expected)
+            #expect(vm.liveText(vm.streamingAssistantText) == expected)
+        }
+    }
+
+    @Test @MainActor func `an older message with the same words does not hide the rest of a held reply`() async {
+        let older = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 1,
+        ] as [String: Any])
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 2,
+            "__openclaw": ["runId": "run-a"],
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(
+                messages: [older],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "Again. Again.")),
+            historyPayload(
+                messages: [older, saved],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        await vm.handleTransportEvent(.seqGap)?.value
+
+        #expect(vm.messages.map(\.workRunID) == [nil, "run-a"])
+        #expect(vm.liveText(vm.streamingAssistantText) == "Again.")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `stop during recovery reaches the reply that replaced the one on screen`(advertised: Bool) async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-b", text: "")),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        _ = await gaps.increment()
+        if advertised { vm.updateActiveSessionRunIDs(["run-b", "run-c"]) }
+        vm.abort()
+        await waitForObservedState { !vm.isAborting }
+        #expect(await transport.calls.abortedRunIds == ["run-b"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapHistory.release()
+        await recovery?.value
+    }
+
+    @Test @MainActor func `text that streams under the session ID during recovery stays on screen`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        emitAssistantText(transport: transport, runId: "sess-main", text: "before the gap")
+        await waitForObservedState { vm.streamingAssistantText == "before the gap" }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        emitAssistantText(transport: transport, runId: "sess-main", text: "still writing", seq: 5)
+        await waitForObservedState { vm.streamingAssistantText == "still writing" }
+        await gapHistory.release()
+        await recovery?.value
+        #expect(vm.pendingRuns.isEmpty)
+        #expect(vm.streamingAssistantText == "still writing")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a failed catch-up in an open chat can be tried again`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Saved"]], "timestamp": 1,
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(messages: hasMessages ? [saved] : [])],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == (hasMessages ? "Couldn’t load newer messages." : "Couldn’t load this chat."))
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+
+        let retry = vm.catchUpRetry(for: vm.errorText)
+        #expect((retry != nil) == hasMessages)
+        guard let retry else { return }
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(await reads.current() == 3)
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() > 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        emitAssistantText(transport: transport, runId: "run-b", text: "new reply")
+        await waitForObservedState { vm.streamingAssistantText == "new reply" }
+        #expect(vm.pendingRuns == ["run-b"])
+
+        vm.errorText = nil
+        retry()
+        await waitForObservedState { vm.errorText != nil }
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.pendingRuns == ["run-b"])
+        #expect(vm.streamingAssistantText == "new reply")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `trying again reads history only once live updates are back`(attaches: Bool) async throws {
+        let attach = SessionSubscribeGate()
+        let failed = AsyncCounter()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } },
+            setActiveSessionHook: { _ in
+                guard await failed.current() == 1 else { return }
+                await attach.wait()
+                if !attaches { throw URLError(.timedOut) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await reads.current() == 2)
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+
+        _ = await failed.increment()
+        vm.errorText = nil
+        retry()
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 2)
+        await attach.release()
+        if attaches {
+            await waitForObservedState { vm.chatLoadFailure == nil }
+            #expect(await reads.current() == 3)
+        } else {
+            await waitForObservedState { vm.errorText != nil }
+            #expect(vm.errorText == "Couldn’t load newer messages.")
+            #expect(await reads.current() == 2)
+        }
+    }
+
+    @Test @MainActor func `catching up while a sent message is unconfirmed waits for live updates`() async throws {
+        let attach = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await attach.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+        let message = try #require(vm.messages.first)
+        vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+        vm.outboxStatesByMessageID[message.id] = .confirming
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 1)
+        await attach.release()
+        await recovery?.value
+        #expect(await reads.current() == 2)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `history without live updates still offers another try`(unconfirmedSend: Bool) async throws {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let message = try #require(vm.messages.first)
+        if unconfirmedSend {
+            vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+            vm.outboxStatesByMessageID[message.id] = .confirming
+        }
+        transport.subscriptionPage.withLock { $0 = textHistory(userText("Written offline", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.messages.count == 1)
+
+        await vm.resumeFromForeground().value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+
+        refusing.withLock { $0 = false }
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `another try does not wait for slow questions`() async {
+        let refusing = Mutex(false)
+        let questions = SessionSubscribeGate()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } },
+            listQuestionsHook: {
+                if refusing.withLock({ $0 }) { await questions.wait() }
+                return []
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Saved reply", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await questions.waitUntilBlocked()
+        for _ in 0..<200 where vm.chatLoadFailure == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+        await questions.release()
+        await recovery?.value
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+    }
+
+    @Test @MainActor func `an empty chat without live updates offers another try`() async {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        vm.refresh()
+        await vm.bootstrapTask?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        refusing.withLock { $0 = false }
+        vm.refresh()
+        await vm.bootstrapTask?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
+            composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog(
+                sessionSettingsAvailable: true,
+                webSearchBaseEnabled: true,
+                webSearchAvailable: true,
+                permissionMutationAvailable: true,
+                sessionSettingsCASAvailable: true,
+                toolOverrideMutationAvailable: true))
+        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+        await vm.loadComposerCapabilities()
+        vm.toggleComposerWebSearch()
+        await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
+        #expect(vm.composerToolOverrides.webSearch == false)
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        let index = try #require(vm.sessions.firstIndex { $0.key == "main" })
+        vm.sessions[index].toolOverrides = OpenClawChatSessionToolOverrides(webSearch: true)
+        #expect(vm.composerToolOverrides.webSearch == true)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `reconnecting refreshes model access without opening the add sheet`(writableBefore: Bool) async {
+        let loads = AsyncCounter()
+        let refresh = SessionSubscribeGate()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            composerCapabilityCatalogHook: { _, _ in
+                let refreshing = await loads.increment() > 1
+                if refreshing { await refresh.wait() }
+                let writable = refreshing != writableBefore
+                return OpenClawChatComposerCapabilityCatalog(
+                    sessionSettingsAvailable: true,
+                    modelMutationAvailable: writable,
+                    effortMutationAvailable: writable,
+                    verboseMutationAvailable: writable,
+                    permissionMutationAvailable: true)
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.loadComposerCapabilities()
+        #expect(await loads.current() == 1)
+        #expect(vm.composerModelMutationAvailable == writableBefore)
+        let level = vm.thinkingLevel
+        let lockReason = vm.composerPhoneEffortLockReason
+        #expect((lockReason == nil) == writableBefore)
+
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await refresh.waitUntilBlocked()
+        #expect(vm.composerCapabilityControlsAvailable)
+        #expect(vm.composerCapabilityMutationDisabled)
+        #expect(!vm.composerModelMutationAvailable)
+        #expect(!vm.composerVerboseMutationAvailable)
+        vm.selectThinkingLevel("high")
+        #expect(vm.thinkingLevel == level)
+        #expect(vm.composerPhoneEffortLockReason == lockReason)
+        await refresh.release()
+        await recovery?.value
+        #expect(await loads.current() == 2)
+        #expect(!vm.composerCapabilityMutationDisabled)
+        #expect(vm.composerModelMutationAvailable != writableBefore)
+        #expect(vm.composerEffortMutationAvailable != writableBefore)
+        #expect(vm.composerVerboseMutationAvailable != writableBefore)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `an empty chat drops its failed catch-up once history loads`(unrelatedError: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.badServerResponse) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.errorText != nil)
+        if unrelatedError { vm.errorText = "Sign in to use this model" }
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == (unrelatedError ? "Sign in to use this model" : nil))
+    }
+
+    @Test @MainActor func `a read from before the gap does not end the reply on screen`() async {
+        let oldRead = SessionSubscribeGate()
+        let gapRead = SessionSubscribeGate()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "caught up")),
+            ],
+            requestHistoryHook: { _ in
+                switch await reads.increment() {
+                case 2: await oldRead.wait()
+                case 3: await gapRead.wait()
+                default: break
+                }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let refresh = Task { await vm.refreshHistoryAfterRun() }
+        await oldRead.waitUntilBlocked()
+
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await oldRead.release()
+        await gapRead.waitUntilBlocked()
+        #expect(vm.pendingRuns == ["run-a"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapRead.release()
+        await recovery?.value
+        _ = await refresh.value
+        #expect(vm.streamingAssistantText == "caught up")
+    }
+
+    @Test @MainActor func `opening the app joins the history its subscription is already bringing`() async {
+        let subscription = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await subscription.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+
+        _ = await gaps.increment()
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Missed reply", at: 2)) }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await subscription.waitUntilBlocked()
+        let opening = vm.resumeFromForeground()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 1)
+        await subscription.release()
+        await recovery?.value
+        await opening.value
+        #expect(await reads.current() == 1)
+        #expect(vm.messages.flatMap { $0.content.compactMap(\.text) } == ["Missed reply"])
+    }
+
+    @Test @MainActor func `the next run shows its status while recovery still holds the one that ended`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        vm.recoverAfterReconnect()
+        await gapHistory.waitUntilBlocked()
+        #expect(vm.streamingAssistantText == "before the gap")
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        await waitForObservedState { vm.pendingRuns == ["run-b"] }
+        #expect(vm.runStartup?.runID == "run-b")
+        await gapHistory.release()
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a chat whose first load was cut off loads or reports after reconnecting`(succeeds: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                if await reads.increment() == 1 { throw CancellationError() }
+                if !succeeds { throw URLError(.badServerResponse) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.messages.isEmpty)
+
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect(vm.messages.isEmpty == !succeeds)
+        #expect((vm.chatLoadFailure == nil) == succeeds)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a reconnect that cannot catch up says so and keeps the chat`(retryable: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                let read = await reads.increment()
+                guard read > 1, !retryable || read == 2 else { return }
+                throw GatewayResponseError(
+                    method: "chat.history",
+                    code: retryable ? "UNAVAILABLE" : "INVALID_REQUEST",
+                    message: "Rejected",
+                    details: ["retryable": AnyCodable(retryable), "retryAfterMs": AnyCodable(1)])
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let rows = vm.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect((vm.chatLoadFailure == nil) == retryable)
+        #expect((vm.errorText == nil) == retryable)
+        #expect(vm.messages.map(\.id) == rows)
+        #expect(await reads.current() == (retryable ? 3 : 2))
+    }
+
+    @Test @MainActor func `a reply that started during a gap replaces the one that ended`() async {
+        let (_, vm) = await makeViewModel(historyResponses: [("run-a", "first reply"), ("run-b", "next reply")].map {
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: $0.0, text: $0.1))
+        })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.pendingRuns == ["run-a"])
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.pendingRuns == ["run-b"])
+        #expect(vm.streamingAssistantText == "next reply")
     }
 
     @Test @MainActor func `active history retains repeated optimistic user when new row is absent`() async throws {
@@ -7337,13 +7967,19 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingToolCalls.isEmpty })
     }
 
-    @Test func `seq gap clears pending runs and auto refreshes history`() async throws {
+    @Test func `seq gap keeps the live reply until refreshed history settles it`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
         let history1 = historyPayload()
         let history2 = textHistory(assistantText("resynced after gap", at: now))
 
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+
         let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
+            requestHistoryHook: { _ in
+                if await gaps.current() == 1 { await gapHistory.wait() }
+            },
             sendMessageStatus: "pending"))
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
@@ -7357,8 +7993,14 @@ struct ChatViewModelTests {
             vm.streamingAssistantText == "stale partial" && vm.pendingToolCalls.count == 1
         })
 
+        _ = await gaps.increment()
         let gapRefresh = await vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        #expect(await MainActor.run {
+            vm.pendingRunCount == 1 && vm.streamingAssistantText == "stale partial" && vm.pendingToolCalls.count == 1
+        })
 
+        await gapHistory.release()
         await gapRefresh?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
         #expect(await MainActor.run { vm.messages.contains(where: { $0.role == "assistant" }) })

@@ -152,14 +152,15 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+function findCliLiveSessionToEvict(
+  context: PreparedCliRunContext,
+): CliBackendLiveSessionHandle | undefined {
   if (liveSessions.size < MAX_LIVE_SESSIONS) {
-    return;
+    return undefined;
   }
   for (const { handle } of liveSessions.values()) {
     if (handle.isIdle()) {
-      handle.close("idle");
-      return;
+      return handle;
     }
   }
   throw createCapacityError(
@@ -167,6 +168,12 @@ function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   );
+}
+
+export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): void {
+  if (acceptsCliLiveSession(context) && !liveSessions.has(buildCliLiveSessionKey(context))) {
+    findCliLiveSessionToEvict(context);
+  }
 }
 
 export async function ensureCliLiveSessionMemory(
@@ -223,7 +230,7 @@ export function createCliLiveSessionCapability(params: {
   abortSignal: AbortSignal;
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
-  onProcessReused?: () => void;
+  onProcessActivated?: (reused: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
@@ -395,7 +402,7 @@ export function createCliLiveSessionCapability(params: {
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
       }
-      ensureCliLiveSessionCapacity(params.context);
+      findCliLiveSessionToEvict(params.context)?.close("idle");
       const cleanup = params.claimResources?.();
       const record: CliLiveSessionRecord = {
         handle,
@@ -429,9 +436,7 @@ export function createCliLiveSessionCapability(params: {
         params.beginCapture(record.capture.key);
       }
       retainCleanup(params.context, record);
-      if (handle !== startedHandle) {
-        params.onProcessReused?.();
-      }
+      params.onProcessActivated?.(handle !== startedHandle);
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
     },
