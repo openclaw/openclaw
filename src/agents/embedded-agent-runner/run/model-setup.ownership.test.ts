@@ -434,6 +434,10 @@ describe("model chat and native model ownership", () => {
               expect(snapshot.authoredContextTokenCap).toBe(authoredContextTokenCap);
               if (authoredContextTokenCap !== undefined) {
                 expect(snapshot.contextWindowInfo?.source).toBe("modelsConfig");
+                expect(snapshot.modelContextWindow).toBe(1_000_000);
+                expect(snapshot.verifiedModelContextWindow).toBe(1_000_000);
+              } else {
+                expect(snapshot.verifiedModelContextWindow).toBeUndefined();
               }
               expect(snapshot.activePreparedAuthPlan).toMatchObject({
                 forwardedAuthProfileId: "openai:account-only",

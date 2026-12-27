@@ -148,6 +148,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   initialReplayState?: EmbeddedRunReplayState;
   contextEngine?: ContextEngine;
   modelContextWindow?: number;
+  verifiedModelContextWindow?: number;
   authoredContextTokenCap?: number;
   contextWindowInfo?: ContextWindowInfo;
   resolvedApiKey?: string;

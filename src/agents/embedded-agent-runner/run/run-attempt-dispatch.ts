@@ -546,6 +546,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...(runtime.modelContextWindow === undefined
       ? {}
       : { modelContextWindow: runtime.modelContextWindow }),
+    ...(runtime.verifiedModelContextWindow === undefined
+      ? {}
+      : { verifiedModelContextWindow: runtime.verifiedModelContextWindow }),
     ...(runtime.authoredContextTokenCap === undefined
       ? {}
       : { authoredContextTokenCap: runtime.authoredContextTokenCap }),

@@ -71,6 +71,31 @@ export function resolveContextWindowInfo(params: {
     : resolved;
 }
 
+export function resolveVerifiedModelContextWindow(params: {
+  cfg: OpenClawConfig | undefined;
+  provider: string;
+  modelId: string;
+  modelContextWindow?: number;
+  modelServingContextWindow?: number;
+  modelContextWindowSource?: "synthetic";
+}): number | undefined {
+  const configured = resolveConfiguredContextTokenLimits(
+    { cfg: params.cfg, provider: params.provider, model: params.modelId },
+    normalizePositiveInt,
+  );
+  const configuredWindow = configured.configuredContextWindow;
+  const nativeWindow =
+    normalizePositiveInt(configured.fixedContextWindow) ??
+    (params.modelContextWindowSource === "synthetic"
+      ? null
+      : normalizePositiveInt(params.modelContextWindow));
+  const baseWindow = configuredWindow ?? nativeWindow ?? undefined;
+  const servingWindow = normalizePositiveInt(params.modelServingContextWindow);
+  return servingWindow !== null && (baseWindow === undefined || servingWindow <= baseWindow)
+    ? servingWindow
+    : baseWindow;
+}
+
 type ContextWindowGuardResult = ContextWindowInfo & {
   hardMinTokens: number;
   warnBelowTokens: number;

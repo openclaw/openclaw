@@ -197,6 +197,7 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "sessionReadScopeKey"
   | "blindPrompt"
   | "authoredContextTokenCap"
+  | "verifiedModelContextWindow"
   | "contextEngineLogicalTurnLease"
   | "onContextEngineTurnCandidate"
   | "pluginHarnessToolPolicySafeDeniedTools"

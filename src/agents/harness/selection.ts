@@ -597,6 +597,7 @@ export async function runAgentHarnessAttempt(
   const {
     contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
     systemAgentTool: _systemAgentTool,
+    verifiedModelContextWindow: _verifiedModelContextWindow,
     ...attemptParams
   } = internalParams;
   // A plugin harness runs native tools under the session's own mode, so every sender ceiling

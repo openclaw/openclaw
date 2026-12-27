@@ -550,11 +550,81 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
     const result = effectiveModel({ contextTokenBudget: 32_000 });
 
     expectBudget(result, 32_000);
+    expect(result.verifiedModelContextWindow).toBe(1_050_000);
     expect(result.contextWindowInfo).toEqual({
       source: "model",
       tokens: 32_000,
       referenceTokens: 272_000,
     });
+  });
+
+  it("separates verified uncapped model context window from configured and catalog input caps", () => {
+    const catalogCapped = modelPolicy({
+      runtimeModel: createRuntimeModel({ contextWindow: 1_050_000, contextTokens: 272_000 }),
+    });
+    expect(catalogCapped.verifiedModelContextWindow).toBe(1_050_000);
+    expect(catalogCapped.contextTokenBudget).toBe(272_000);
+    expect(catalogCapped.contextWindowInfo).toEqual({ source: "model", tokens: 272_000 });
+
+    const configuredCapped = modelPolicy({
+      cfg: modelConfig([
+        createConfiguredModel({
+          id: "gemini-4-neon",
+          contextWindow: 1_048_576,
+          contextTokens: 180_000,
+        }),
+      ]),
+      modelId: "gemini-4-neon",
+      runtimeModel: createRuntimeModel({
+        id: "gemini-4-neon",
+        contextWindow: 200_000,
+        contextTokens: undefined,
+        contextWindowSource: "synthetic",
+      }),
+    });
+    expect(configuredCapped.verifiedModelContextWindow).toBe(1_048_576);
+    expect(configuredCapped.contextTokenBudget).toBe(180_000);
+    expect(configuredCapped.contextWindowInfo).toEqual({
+      source: "modelsConfig",
+      tokens: 180_000,
+    });
+
+    const syntheticCapOnly = modelPolicy({
+      cfg: modelConfig([
+        {
+          ...createConfiguredModel({ id: "cap-only", contextTokens: 180_000 }),
+          contextWindow: undefined as unknown as number,
+        },
+      ]),
+      modelId: "cap-only",
+      runtimeModel: createRuntimeModel({
+        id: "cap-only",
+        contextWindow: 200_000,
+        contextTokens: undefined,
+        contextWindowSource: "synthetic",
+      }),
+    });
+    expect(syntheticCapOnly.verifiedModelContextWindow).toBeUndefined();
+    expect(syntheticCapOnly.contextTokenBudget).toBe(180_000);
+
+    const selected200k = modelPolicy({
+      cfg: undefined,
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      runtimeModel: selectableModel("claude-sonnet-5", 272_000),
+      contextWindow: "200k",
+    });
+    expect(selected200k.verifiedModelContextWindow).toBe(200_000);
+    expect(selected200k.contextTokenBudget).toBe(200_000);
+
+    const default1m = modelPolicy({
+      cfg: undefined,
+      provider: "anthropic",
+      modelId: "claude-sonnet-5",
+      runtimeModel: selectableModel("claude-sonnet-5", 272_000),
+    });
+    expect(default1m.verifiedModelContextWindow).toBe(1_000_000);
+    expect(default1m.contextTokenBudget).toBe(272_000);
   });
 
   it("does not let the caller budget widen a smaller fallback model", () => {
@@ -591,6 +661,7 @@ describe("native model-owned harness policy", () => {
       );
 
       expect(result.contextTokenBudget).toBe(expected);
+      expect(result.verifiedModelContextWindow).toBe(1_050_000);
       expect(result.contextWindowInfo?.source).toBe("modelsConfig");
       expect(result.contextTokensSource).toBeUndefined();
       expect(result.authoredContextTokenCap).toBe(contextTokens);
