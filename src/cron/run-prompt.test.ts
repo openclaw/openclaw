@@ -84,7 +84,10 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain("Recording an outcome is optional");
   expect(commandBody).toContain("return the requested report even when nothing changed");
   expect(commandBody).toContain("Do not record no_change or return NO_REPLY for a required report");
-  expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
+  expect(commandBody).toContain(
+    'If the `automations` tool is available, use {"action":"record_result","outcome":"no_change"}',
+  );
+  expect(commandBody).toContain("not an MCP or connector automation tool");
 });
 
 it.each([
