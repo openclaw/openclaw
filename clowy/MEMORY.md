@@ -69,3 +69,8 @@ See [OpenClaw Dreaming Concepts](https://docs.openclaw.ai/concepts/dreaming) for
 - History bereinigt: Einzelcommit (aktuell `e6dcfa9`, 2026-12-25; Änderungen werden per Amend im Einzelcommit gehalten). Repo wurde auf Svens Löschung hin neu angelegt, damit die alten Objekte weg sind — `00c7d4a`/`a402d89`/`06ea515` antworten jetzt mit **422**; einzig `b69ffc4` (Vor-Amend-Stand, identischer Inhalt ohne STATUS-Zeile) ist noch per exakter SHA im privaten Repo auflösbar. Repo-Löschung + Neuanlage bleibt optionaler Sven-Schritt, falls auch das weg soll.
 - Gates: JSON-Fragmente parsen, CLI-Kommandos gegen lokale --help geprüft, Grep (Brand/Vendor/Host/qwen-provider) im frischen Klon = 0, Secret-Scan = 0, `commits?per_page=100` = 1, private=true.
 - Keine Secrets/Keys/Host-Pfade im Repo (grep clean, nur Platzhalter ${OLLAMA_API_KEY}); privat bestätigt (API: private/visibility private). Lokaler Checkout: artifacts/openclaw-onemillion-context.
+
+## Identity-Snapshot (stehende Regel, 2026-12-27) <!-- project: path:/home/brain/.openclaw/workspace -->
+- Nach Aenderungen an `AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md` oder `skills/<name>/SKILL.md` immer `python3 ~/.openclaw/workspace/tools/sync-clowy-repo.py` ausfuehren (vorher `--dry-run` bei Unsicherheit); ein Lauf = ein Commit im oeffentlichen Repo `svensons001/clowy` unter `clowy/`, kein Force-Push.
+- Das Skript maskiert private IPv4 zu `<lan-ip>` und bricht bei Token-/Schluessel-/Passwortverdacht ab; bei Abbruch die Fundstelle Sven zeigen, nicht umgehen.
+- Nicht veroeffentlicht werden Notizen, Protokolle, Trainingsdaten, `openclaw.json`, `.env`, Vault-Inhalte. Enthaelt eine Aenderung etwas Nicht-Oeffentliches, den Sync fuer diesen Lauf auslassen und Sven sagen.
