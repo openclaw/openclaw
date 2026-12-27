@@ -870,6 +870,72 @@ describe("model diagnostic lifecycle", () => {
     ]);
   });
 
+  it.each([
+    { property: "status", httpStatus: 429 },
+    { property: "statusCode", httpStatus: 502 },
+  ])("preserves $property on model-call errors", async ({ property, httpStatus }) => {
+    const failure = Object.assign(new Error("Synthetic provider failure"), {
+      [property]: httpStatus,
+    });
+    const { ended } = hooks();
+    const wrapped = wrap(() => {
+      throw failure;
+    });
+    const events = await collect(async () => {
+      expect(() => wrapped({} as never, {} as never)).toThrow(failure);
+    });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ type: "model.call.error", httpStatus });
+    expect(ended).toHaveBeenCalledOnce();
+    expect(ended.mock.calls[0]?.[0]).not.toHaveProperty("httpStatus");
+  });
+
+  it.each([200, 502])(
+    "preserves observed HTTP status %s when the stream later fails",
+    async (httpStatus) => {
+      const failure = new Error("Synthetic stream timeout");
+      const wrapped = wrap(async (model, _context, options) => {
+        await options?.onResponse?.({ status: httpStatus, headers: {} }, model);
+        throw failure;
+      });
+      const events = await collect(async () => {
+        await expect(wrapped({} as never, {} as never)).rejects.toBe(failure);
+      });
+      expect(events).toHaveLength(2);
+      expect(events[1]).toMatchObject({ type: "model.call.error", httpStatus });
+    },
+  );
+
+  it.each([undefined, 999, 502.5, "502"])(
+    "omits invalid or absent HTTP status %s on model-call errors",
+    async (status) => {
+      const failure = Object.assign(new Error("Synthetic local timeout"), { status });
+      const wrapped = wrap(() => {
+        throw failure;
+      });
+      const events = await collect(async () => {
+        expect(() => wrapped({} as never, {} as never)).toThrow(failure);
+      });
+      expect(events[1]).toMatchObject({ type: "model.call.error" });
+      expect(events[1]).not.toHaveProperty("httpStatus");
+    },
+  );
+
+  it("does not invoke an HTTP status getter while diagnosing a failed call", async () => {
+    const getStatus = vi.fn(() => 502);
+    const failure = Object.defineProperty(new Error("Synthetic provider failure"), "status", {
+      get: getStatus,
+    });
+    const wrapped = wrap(() => {
+      throw failure;
+    });
+    const events = await collect(async () => {
+      expect(() => wrapped({} as never, {} as never)).toThrow(failure);
+    });
+    expect(events[1]).not.toHaveProperty("httpStatus");
+    expect(getStatus).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "replaces caller traceparent with the trusted exporter span (resolved=%s)",
     async (resolved) => {
