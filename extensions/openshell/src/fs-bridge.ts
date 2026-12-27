@@ -21,7 +21,9 @@ import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend
 import { isMirrorPublishedPath, listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
+  orderOpenShellWorkspaceRoots,
   resolveOpenShellWorkspaceRoot,
+  workspaceShadowPaths,
   type OpenShellWorkspaceRoot,
 } from "./workspace-roots.js";
 
@@ -355,6 +357,41 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       .at(-1);
   }
 
+  private mirrorPublishRoots(): OpenShellWorkspaceRoot<string>[] {
+    const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
+    const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
+    const roots: OpenShellWorkspaceRoot<string>[] = [
+      {
+        remote: normalizeMirrorContainerPath(this.sandbox.containerWorkdir.replace(/\\/g, "/")),
+        owner: "workspace",
+        value: workspaceRoot,
+      },
+    ];
+    if (this.sandbox.workspaceAccess !== "none" && workspaceRoot !== agentRoot) {
+      roots.push({
+        remote: normalizeMirrorContainerPath(
+          (this.backend.remoteAgentWorkspaceDir || "/agent").replace(/\\/g, "/"),
+        ),
+        owner: "agent",
+        value: agentRoot,
+      });
+    }
+    return orderOpenShellWorkspaceRoots(roots);
+  }
+
+  private mirrorShadowPathsForRoot(hostRoot: string): string[] {
+    const roots = this.mirrorPublishRoots();
+    const normalizedHostRoot = path.resolve(hostRoot);
+    const index = roots.findIndex((root) => path.resolve(root.value) === normalizedHostRoot);
+    if (index < 0) {
+      return [];
+    }
+    return workspaceShadowPaths(
+      roots[index]!.remote,
+      roots.slice(index + 1).map((root) => ({ remote: root.remote })),
+    );
+  }
+
   private mirrorPublishedRootFor(containerPath: string):
     | {
         remote: string;
@@ -486,6 +523,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         directoryPath,
         directoryRemotePath: target.containerPath,
         publishedRoots: containerMounts.map((mount) => mount.remote),
+        shadowPaths: this.mirrorShadowPathsForRoot(listingHostRoot),
         hostDirectoryMissing: !hostDirectoryExists,
       });
     } catch (error) {
@@ -519,6 +557,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         !(await isMirrorPublishedPath({
           hostRoot: readTarget.mountHostRoot,
           hostPath: readTarget.hostPath,
+          shadowPaths: this.mirrorShadowPathsForRoot(readTarget.mountHostRoot),
         }))
       ) {
         throw new Error(`Sandbox copy source is not published: ${readTarget.containerPath}`);
@@ -673,6 +712,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       published = await isMirrorPublishedPath({
         hostRoot: target.mountHostRoot,
         hostPath: target.hostPath,
+        shadowPaths: this.mirrorShadowPathsForRoot(target.mountHostRoot),
       });
     } catch (error) {
       throw this.mirrorCopySourceProbeError(target.containerPath, error);

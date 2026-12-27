@@ -505,6 +505,35 @@ it("keeps host filesystem paths out of mirror listing errors", async () => {
   }
 });
 
+it("omits workspace shadow paths from mirror copy sources and listings", async () => {
+  await seedLocal(".openclaw/sandbox-skills/host-only.txt", "hidden");
+  await seedLocal(".openclaw/visible.txt", "visible");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: ".openclaw", isDirectory: true, isFile: false }]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "visible.txt", isDirectory: false, isFile: true }]);
+  await expect(
+    bridge.statCopySource({ filePath: "/sandbox/.openclaw/sandbox-skills/host-only.txt" }),
+  ).resolves.toBeNull();
+  await expect(
+    bridge.statCopySource({ filePath: "/sandbox/.openclaw/visible.txt" }),
+  ).resolves.toMatchObject({ type: "file" });
+  await expect(
+    bridge.readFile({
+      filePath: "/sandbox/.openclaw/sandbox-skills/host-only.txt",
+      expectedPolicyPath: "/sandbox/.openclaw/sandbox-skills/host-only.txt",
+    }),
+  ).rejects.toThrow("boundary checks failed");
+});
+
 it("rejects unpublished mirror copy sources", async () => {
   await seedLocal(".git/config", "secret");
   await seedLocal("hooks/post-checkout", "secret");

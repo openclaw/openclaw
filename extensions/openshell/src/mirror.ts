@@ -61,9 +61,19 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
 export async function isMirrorPublishedPath(params: {
   hostRoot: string;
   hostPath: string;
+  shadowPaths?: readonly string[];
 }): Promise<boolean> {
   const relative = path.relative(params.hostRoot, params.hostPath);
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return false;
+  }
+  const relativePosix = relative.split(path.sep).join("/");
+  if (
+    params.shadowPaths?.some(
+      (shadow) =>
+        relativePosix === shadow || (shadow !== "" && relativePosix.startsWith(`${shadow}/`)),
+    )
+  ) {
     return false;
   }
   const rootStats = await lstatIfExists(params.hostRoot, "ENOENT");
@@ -114,6 +124,7 @@ export async function listMirrorAdmittedDirectory(params: {
   directoryPath: string;
   directoryRemotePath: string;
   publishedRoots: readonly string[];
+  shadowPaths?: readonly string[];
   hostDirectoryMissing?: boolean;
 }): Promise<MirrorAdmittedDirectoryEntry[]> {
   const excludeDirs = params.rootDirectory
@@ -121,9 +132,20 @@ export async function listMirrorAdmittedDirectory(params: {
     : NESTED_GIT_EXCLUDE_DIRS;
   const isExcluded = createExcludeMatcher(params.hostRoot, params.relativeDir, excludeDirs);
   const entries: MirrorAdmittedDirectoryEntry[] = [];
+  const relativeDirPosix = params.relativeDir === "." ? "" : params.relativeDir;
   if (!params.hostDirectoryMissing) {
     for (const name of (await fs.readdir(params.directoryPath)).toSorted()) {
       if (await isExcluded(name)) {
+        continue;
+      }
+      const childRelativePosix = relativeDirPosix ? `${relativeDirPosix}/${name}` : name;
+      if (
+        params.shadowPaths?.some(
+          (shadow) =>
+            childRelativePosix === shadow ||
+            (shadow !== "" && childRelativePosix.startsWith(`${shadow}/`)),
+        )
+      ) {
         continue;
       }
       const entryPath = path.join(params.directoryPath, name);
