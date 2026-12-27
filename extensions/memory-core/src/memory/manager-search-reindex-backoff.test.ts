@@ -190,12 +190,20 @@ describe("memory maintenance reindex backoff", () => {
     fixture.provider.embedBatchPermanentFailure = null;
     fixture.provider.beforeEmbedBatch = embedding;
     time.now += 30_000;
+    const debug = vi.fn();
     let results: Awaited<ReturnType<typeof manager.search>> | undefined;
-    const search = manager.search("zebra").then((found) => {
+    const search = manager.search("zebra", { onDebug: debug }).then((found) => {
       results = found;
     });
     try {
       await vi.waitFor(() => expect(results).toEqual(hit), { timeout: 10_000 });
+      expect(debug).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeddingBootstrap: expect.objectContaining({
+            reason: expect.stringContaining("until the memory index rebuild finishes"),
+          }),
+        }),
+      );
       await vi.waitFor(() => expect(embedding).toHaveBeenCalledTimes(1), { timeout: 10_000 });
       expect(await manager.search("zebra")).toEqual(hit);
       expect(maintenance).toHaveBeenCalledTimes(2);
