@@ -227,27 +227,20 @@ export function reduceReasoningText(
     mode: "hide" | "visible" | "static-strict" | "static-preserve";
     scope: "all" | "leading";
     start?: number;
-    bufferedBefore?: number;
+    onText?: (output: readonly ReasoningTagTextDelta[], offset: number, length: number) => void;
     checkpoint?: ReductionCheckpoint;
   },
 ): ReasoningTagTextDelta[] {
   const output: ReasoningTagTextDelta[] = [];
   const checkpoint = options.checkpoint;
   let openStart: number | undefined;
-  const emit = (kind: ReasoningTagTextDelta["kind"], value: string, offset?: number) => {
+  const emit = (kind: ReasoningTagTextDelta["kind"], value: string) => {
     if (!value) {
       return;
     }
     const previous = output.at(-1);
-    const held =
-      offset === undefined ? 0 : Math.min(value.length, (options.bufferedBefore ?? 0) - offset);
     if (previous?.kind === kind) {
-      if (previous.kind === "text" && held > 0) {
-        previous.bufferedPrefixLength = (previous.bufferedPrefixLength ?? 0) + held;
-      }
       previous.text += value;
-    } else if (kind === "text" && held > 0) {
-      output.push({ kind, text: value, bufferedPrefixLength: held });
     } else {
       output.push({ kind, text: value });
     }
@@ -263,7 +256,8 @@ export function reduceReasoningText(
       state.pending.content += value;
       state.pending.protectedClose ||= scanReasoningTags(value).tags.some((tag) => tag.isClose);
     } else {
-      emit("text", value, offset);
+      emit("text", value);
+      options.onText?.(output, offset, value.length);
     }
   };
 
@@ -296,10 +290,10 @@ export function reduceReasoningText(
     }
 
     if (tag.isSelfClosing) {
-      if (checkpoint && state.depth === 0 && options.scope === "leading" && state.visibleEver) {
-        checkpoint.terminalLiteral = true;
-      }
       if (state.depth === 0 && options.scope === "leading" && state.visibleEver) {
+        if (checkpoint) {
+          checkpoint.terminalLiteral = true;
+        }
         emit("text", text.slice(tag.index));
         cursor = text.length;
         break;

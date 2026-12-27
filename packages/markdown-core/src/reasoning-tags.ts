@@ -69,6 +69,19 @@ export interface ReasoningTagTextPartitioner {
   isInsideReasoning(): boolean;
 }
 
+function trackBufferedText(boundary: number) {
+  if (boundary <= 0) {
+    return undefined;
+  }
+  return (output: readonly ReasoningTagTextDelta[], offset: number, length: number) => {
+    const delta = output.at(-1);
+    if (delta?.kind === "text" && offset < boundary) {
+      delta.bufferedPrefixLength =
+        (delta.bufferedPrefixLength ?? 0) + Math.min(length, boundary - offset);
+    }
+  };
+}
+
 export function createReasoningTagTextPartitioner(settings?: {
   markBufferedText?: boolean;
 }): ReasoningTagTextPartitioner {
@@ -153,7 +166,7 @@ export function createReasoningTagTextPartitioner(settings?: {
       output,
       reduceReasoningText(source.slice(start, reduceEnd), [], reduction, {
         final: false,
-        bufferedBefore: bufferedBefore - start,
+        onText: trackBufferedText(bufferedBefore - start),
         mode: "visible",
         scope: "all",
       }),
@@ -331,7 +344,7 @@ export function createReasoningTagTextPartitioner(settings?: {
         output,
         reduceReasoningText(block, blockCodeSpans, reduction, {
           final,
-          bufferedBefore,
+          onText: trackBufferedText(bufferedBefore),
           recoverUnclosed,
           mode: strictMode ? "hide" : "visible",
           scope: "all",

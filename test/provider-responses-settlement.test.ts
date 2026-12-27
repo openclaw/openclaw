@@ -967,6 +967,123 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   },
 );
 
+it.each(
+  ["return", "error"].flatMap((ending) =>
+    ["before preview", "preview only", "preview then live", "live then preview"].map((order) => ({
+      ending,
+      order,
+    })),
+  ),
+)("interrupted argument delivery: $ending / $order", async ({ ending, order }) => {
+  const start = 1_800_000_000_000;
+  let now = start;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const model = makeProviderModelFixture({
+    provider: "synthetic",
+    baseUrl: "https://example.test/v1",
+    id: "test",
+    api: "openai-responses",
+  });
+  const source = createAssistantMessageEventStream();
+  let options: Parameters<StreamFn>[2];
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    (_model, _context, request) => {
+      options = request;
+      return source;
+    },
+    {
+      runId: "preview",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model-call",
+    },
+  );
+  const stream = await invoke(model, { messages: [] });
+  const preview = '{"q":"draft"}';
+  const tool = {
+    type: "function_call",
+    id: "seed",
+    call_id: "call_seed",
+    name: "read",
+    arguments: "",
+  };
+  const delivered: string[] = [];
+  const expected =
+    order === "before preview"
+      ? []
+      : order === "preview only"
+        ? [preview]
+        : order === "live then preview"
+          ? ["ready", preview]
+          : [preview, "ready"];
+  const read = async () => {
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta" || event.type === "text_delta") {
+        if (event.type === "toolcall_delta") {
+          expect(event.buffered).toBe(true);
+        }
+        delivered.push(event.delta);
+      }
+      if (ending === "return" && delivered.length === expected.length) {
+        break;
+      }
+    }
+  };
+  async function* wire() {
+    now = start + 20;
+    yield { type: "response.output_item.added", output_index: 0, item: tool };
+    for (const [index, value] of expected.entries()) {
+      now = start + 40 + index * 20;
+      if (value === preview) {
+        yield {
+          type: "response.function_call_arguments.done",
+          output_index: 0,
+          item_id: "seed",
+          arguments: preview,
+        };
+      } else {
+        yield {
+          type: "response.output_item.added",
+          output_index: 1,
+          item: { type: "message", id: "live", role: "assistant", content: [] },
+        };
+        yield {
+          type: "response.output_text.delta",
+          output_index: 1,
+          content_index: 0,
+          item_id: "live",
+          delta: "ready",
+        };
+      }
+    }
+    if (ending === "return") {
+      await read();
+    }
+    now = start + 100;
+    yield { type: "error", message: "interrupted" };
+  }
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  await expect(
+    processResponsesStream(wire(), message, source, model, {
+      requestObservation: providerRequestObservation.get(options),
+    }),
+  ).rejects.toThrow("interrupted");
+  const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
+  source.push({ type: "error", reason: "error", error });
+  source.end(error);
+  if (ending === "error") {
+    await read();
+  }
+  expect(delivered).toEqual(expected);
+  expect(await exportedTiming()).toEqual({
+    bound: expected[0] === preview ? 40 : undefined,
+    first: expected[0] === "ready" ? 40 : undefined,
+    generation: undefined,
+  });
+});
+
 it.each(matrix)(
   "Responses settlement: $kind / $seed / $boundary / $outcome",
   async ({

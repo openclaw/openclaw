@@ -41,7 +41,7 @@ type ModelCallObservationState = {
   bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
   pendingSnapshotAtMs?: number;
   snapshotsAtFirstLive?: number;
-  pendingTextBoundMs?: number;
+  pendingOutputBoundMs?: number;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -323,7 +323,7 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
-    if (timing?.pendingOutput === "text" && isRecord(value)) {
+    if (timing?.pendingOutput && isRecord(value)) {
       const text = value.type === "text_end" ? value.content : value.delta;
       if (
         state.timeToFirstTokenMs === undefined &&
@@ -331,7 +331,7 @@ function observeModelResponse(
         typeof text === "string" &&
         text.trim()
       ) {
-        state.pendingTextBoundMs ??= elapsed;
+        state.pendingOutputBoundMs ??= elapsed;
       }
     } else {
       observeOutputMessageContent(state, value, elapsed);
@@ -526,7 +526,7 @@ export function createModelObserver(params: {
           : settled || !request.snapshot?.projected
             ? request.snapshot
             : undefined;
-      const interruptedText = settled ? undefined : state.pendingTextBoundMs;
+      const interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
       const snapshotBeforeLive =
         request.snapshotOrdinal !== undefined && state.snapshotsAtFirstLive !== undefined
           ? request.snapshotOrdinal <= state.snapshotsAtFirstLive
@@ -541,9 +541,9 @@ export function createModelObserver(params: {
           ? { observedAtMs: snapshot.timestamp, outputObserved: snapshot.kind !== "buffered" }
           : undefined);
       const first =
-        buffered || interruptedText !== undefined ? undefined : state.timeToFirstTokenMs;
+        buffered || interruptedOutput !== undefined ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
-        interruptedText ??
+        interruptedOutput ??
         state.timeToFirstTokenUpperBoundMs ??
         (buffered ? state.timeToFirstTokenMs : undefined);
       const observedAt = buffered?.observedAtMs;
