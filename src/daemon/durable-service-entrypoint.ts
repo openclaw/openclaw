@@ -7,6 +7,7 @@ import type { PackageUpdateTransaction } from "../infra/package-update-swap-cont
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import { VERSION } from "../version.js";
 import type { PlannedCliEntrypoint } from "./program-args.js";
+import { readGatewayServiceCommand } from "./service-command.js";
 
 const realpathOrResolve = (target: string) => fs.realpath(target).catch(() => path.resolve(target));
 
@@ -63,6 +64,7 @@ export function resolveDurableServiceBinDir(
 }
 
 export type DurableServiceCliReplacement = {
+  service: "gateway" | "node";
   version: string;
   globalRoot: string;
   packageRoot: string;
@@ -136,6 +138,7 @@ export async function resolveDurableServiceCli(
     ...(options.install
       ? {
           replacement: {
+            service: options.service,
             version,
             globalRoot: layout.globalRoot,
             packageRoot,
@@ -189,6 +192,18 @@ async function installUnderPackageLock(
     () => true,
     () => false,
   );
+  if (replacesExisting && replacement.service === "node") {
+    const gateway = await readGatewayServiceCommand(params.env, {
+      requireEffective: true,
+      allowMissingDefinition: true,
+    });
+    const { gatewayServiceCommandMatchesRoot } = await import("./service-layout.js");
+    if (await gatewayServiceCommandMatchesRoot(replacement.packageRoot, gateway)) {
+      throw new Error(
+        "The node and Gateway share this copy of OpenClaw. Neither service changed. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
+      );
+    }
+  }
   const staged = await stageDurableCopy(params.env, replacement);
   let activation: Promise<void> | undefined;
   let swapped = false;

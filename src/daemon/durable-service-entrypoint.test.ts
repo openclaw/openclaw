@@ -12,6 +12,7 @@ import {
   resolveDurableServiceCli,
 } from "./durable-service-entrypoint.js";
 import { resolveGatewayProgramArguments, resolveNodeProgramArguments } from "./program-args.js";
+import * as serviceCommand from "./service-command.js";
 import { withGatewayServiceInstallationRecovery } from "./service-update-authority.js";
 
 const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoisted(() => ({
@@ -66,6 +67,7 @@ vi.mock("../infra/file-lock.js", async (importOriginal) => {
 describe("resolveDurableServiceCli", () => {
   let root: string;
   beforeEach(() => {
+    vi.spyOn(serviceCommand, "readGatewayServiceCommand").mockResolvedValue(null);
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "durable-cli-")));
   });
   afterEach(() => {
@@ -220,6 +222,25 @@ describe("resolveDurableServiceCli", () => {
   const plan = async (version: string, service: "gateway" | "node") =>
     (await resolveDurableServiceCli(stateEnv(), { install: true, service }, npxEntrypoint(version)))
       ?.replacement;
+
+  it("leaves the Gateway's copy unchanged when a node install needs another version", async () => {
+    const liveVersion = liveCopy();
+    const gateway = await plan("1.0.0", "gateway");
+    vi.mocked(serviceCommand.readGatewayServiceCommand).mockResolvedValue({
+      programArguments: [process.execPath, gateway!.entrypoint, "gateway"],
+    });
+
+    await expect(
+      installDurableServiceCli({
+        env: stateEnv(),
+        replacement: await plan("2.0.0", "node"),
+        install: async (beforeMutation) => await beforeMutation?.(),
+        verify: async () => true,
+        warn: vi.fn(),
+      }),
+    ).rejects.toThrow("update the Gateway first");
+    expect(liveVersion()).toBe("1.0.0");
+  });
 
   async function raceFailedGatewayInstall(nodeVersion: string) {
     const gatewaySwapped = createDeferredCore();
