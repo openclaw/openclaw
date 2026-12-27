@@ -65,6 +65,7 @@ Status does not show a chat session's model override. Use [`/model status`](/con
 | **Unavailable auth profiles**                    | Profiles in cooldown, with the reason and recovery action. JSON: `auth.unusableProfiles`. |
 
 - A stored profile does not prove that its credential works. Use `--probe` to test it.
+- `--probe` and the Models page access check send a short chat request. When the model checked is the agent's memory search embedding model, they send an embeddings request instead, so an embedding-only provider can pass.
 - `indeterminate` means readiness could not be confirmed, often because a `file` or `exec` SecretRef was not resolved. Check the secret source before you replace the credential.
 - `status: unavailable` on a runtime route means the credentials are valid but the runtime plugin is not usable. JSON has separate `authStatus` and `runtimeStatus` fields.
 - Renewable OAuth accounts stay healthy when their access tokens expire. If the grant itself expires, status warns 24 hours before. Sign in again by the displayed date.
