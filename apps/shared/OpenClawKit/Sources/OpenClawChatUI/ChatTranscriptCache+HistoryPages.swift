@@ -66,6 +66,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 return try Data.fetchOne(db, sql: sql, arguments: args)
             }
             return data.flatMap { try? JSONDecoder().decode([OpenClawChatMessage].self, from: $0) }
+                .map(Self.readableMessages)
         } catch is CancellationError {
             return nil
         } catch {

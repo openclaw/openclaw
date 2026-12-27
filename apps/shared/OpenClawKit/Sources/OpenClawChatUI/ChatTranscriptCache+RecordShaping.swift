@@ -15,6 +15,8 @@ extension OpenClawChatSQLiteTranscriptCache {
         cached.activity = nil
         if let conflict = ChatWorkspaceConflict(message) {
             cached.details = conflict.cacheDetails
+        } else if let waiting = ChatTaskNotice.waiting(in: message) {
+            cached.details = AnyCodable(["waiting": AnyCodable(waiting)])
         } else {
             cached.details = self.cacheableDetails(message.details)
         }
@@ -51,6 +53,14 @@ extension OpenClawChatSQLiteTranscriptCache {
             return cached
         }
         return cached
+    }
+
+    static func readableMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        #if os(iOS)
+        messages.filter { $0.role != "custom" || $0.customType != nil }
+        #else
+        messages
+        #endif
     }
 
     private static func cacheableDetails(_ details: AnyCodable?) -> AnyCodable? {

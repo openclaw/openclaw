@@ -169,7 +169,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         guard !self.isRetired else { return [] }
         let scope = [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)]
         let partition = scope.map { Data($0.utf8) }
-        return await self.loadCachedRows(
+        let messages = await self.loadCachedRows(
             OpenClawChatMessage.self,
             select: """
             SELECT rowid, CAST(payload_json AS BLOB) AS payload_json FROM cached_messages
@@ -183,6 +183,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
             try databases.decodedTranscriptMessages.message(
                 rowID: rowID, partition: partition, json: payload, decoder: decoder)
         }
+        return Self.readableMessages(messages)
     }
 
     private func loadCachedRows<Value: Decodable & Sendable>(
