@@ -36,7 +36,10 @@ import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
-import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import {
+  setCurrentExecRequestUnansweredUserReply,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -1370,22 +1373,32 @@ async function startYieldedWait(name: string, commands: string[], signal: AbortS
   const key = `agent:main:telegram:direct:${name}`;
   await seedOrigin(key);
   const runId = `${name}-asker`;
-  const exec = backgroundExec(key, {
-    agentId: "main",
-    runId,
+  const identity = { agentId: "main", sessionKey: key, sessionId: key.replaceAll(":", "-"), runId };
+  const exec = createExecTool({
+    config,
+    ...fullGatewayExec,
+    ...identity,
+    scopeKey: key,
+    notifyOnExit: true,
+    allowBackground: true,
     sessionsYieldAvailabilityRef: { value: true },
     messageProvider: "telegram",
     currentChannelId: "telegram:1001",
   });
   const release = (command: string) => path.join(state.workspaceDir, `release-${name}-${command}`);
-  const started: string[] = [];
-  for (const command of commands) {
-    const details = runningSession((await exec(command, waitForRelease(release(command)))).details);
-    expect(details.followUp).toContain(
-      "If only waiting remains, call sessions_yield with a short acknowledgment now",
-    );
-    started.push(details.sessionId);
-  }
+  await withExecRequestTurn({ identity }, async () => {
+    for (const command of commands) {
+      const result = await exec.execute(command, {
+        command: nodeCommand(waitForRelease(release(command))),
+        yieldMs: 10,
+      });
+      const details = runningSession(result.details);
+      expect(details.followUp).toContain(
+        "If only waiting remains, call sessions_yield with a short acknowledgment now",
+      );
+    }
+    setCurrentExecRequestUnansweredUserReply(true);
+  });
   const yieldAs = (requesterTurnRunId: string) =>
     createRequesterYieldCallback({
       requesterSessionKey: key,
@@ -1407,7 +1420,6 @@ async function startYieldedWait(name: string, commands: string[], signal: AbortS
     draft,
     sent,
     finalRoute,
-    started,
     yieldAs,
     rows: () => draft.push.mock.calls.map(([item]) => `${item.title ?? item.name}: ${item.status}`),
     exit: (command: string) => fs.writeFile(release(command), "release"),
@@ -1474,8 +1486,13 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
   await wait.exit("first");
   await completion(signal);
   expect(wait.sent).toEqual([expect.stringContaining("Still checking the second one.")]);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    return { payloads: [{ text: "Both finished." }], meta: { durationMs: 1 } };
+  });
   await wait.exit("second");
   await completion(signal);
+  expect(wait.sent.at(-1)).toContain("Both finished.");
   await wait.settled();
 });
 
@@ -1565,10 +1582,14 @@ test("tells a visible child whose parent awaits its result to yield instead of e
         );
         setRun(false);
         const laterPoll = await pollText(started.sessionId);
-        expect(laterPoll).toContain("If only waiting remains, end this turn now");
+        expect(laterPoll).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment",
+        );
         expect(laterPoll).not.toContain("Your parent receives");
       } else {
-        expect(started.followUp).toContain("If only waiting remains, end this turn now");
+        expect(started.followUp).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment now",
+        );
       }
     } finally {
       await fs.writeFile(release, "release");

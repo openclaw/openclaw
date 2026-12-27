@@ -116,7 +116,9 @@ export function createSlackRetainedProgress(params: {
         await params.ready;
         if (!params.compact) {
           await editCard(latest, outcome === "failed" ? "error" : "success");
-        } else if (outcome !== "failed") {
+        } else if (outcome === "failed") {
+          await render(latest);
+        } else {
           await message.remove();
         }
         message.release();

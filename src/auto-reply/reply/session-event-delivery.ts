@@ -106,7 +106,8 @@ export function createSessionEventReplyDelivery(params: {
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
-        !metadata?.terminalProviderError;
+        !metadata?.terminalProviderError &&
+        !metadata?.continuationStatus;
       if (!route) {
         if (
           terminalAnswer &&

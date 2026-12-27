@@ -488,7 +488,10 @@ export async function deliverFollowupDecision(params: {
   const kind = params.kind ?? "final";
   const observe = (payload: ReplyPayload) =>
     onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+      kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        !getReplyPayloadMetadata(payload)?.continuationStatus,
     );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
