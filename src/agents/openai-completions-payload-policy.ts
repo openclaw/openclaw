@@ -65,6 +65,33 @@ function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>
   return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
 }
 
+// A detached edit must supply a value. Getters count toward the shape of
+// a copy but can depend on configuration that has not been assigned yet.
+function copiedValues(source: Record<string, unknown>): Record<string, unknown> {
+  const entries: [string, unknown][] = [];
+  for (const key of Object.keys(source)) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    if (field && "value" in field) {
+      entries.push([key, field.value]);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
+function retainedClear(copy: Record<string, unknown>, scalar: PropertyDescriptor) {
+  // A read/write accessor can require the configured assignment first.
+  // A failed read cannot establish a clear. Leave the regular merge in
+  // charge, including any failures from the actual write or serialization.
+  try {
+    return copy.reasoning_effort === null;
+  } catch (error) {
+    if (!scalar.get || !scalar.set) {
+      throw error;
+    }
+    return false;
+  }
+}
+
 // Custom serializers need the original instance. Avoid calling a lazy
 // serializer before transport encoding. Non-callable data is ordinary JSON.
 function hasPayloadSerializer(value: object) {
@@ -114,15 +141,15 @@ function captureCopiedEdits(
       issued &&
       merged.thinking === issued &&
       returnedThinking &&
-      returnedThinking !== issued &&
-      returnedThinking.type === issued.type &&
-      retainsConfiguredKeys(saved, returnedThinking)
+      returnedThinking !== issued
     ) {
-      // Register only a request-local copy. Reconciliation can reapply the
-      // provider patch without mistaking it for a new thinking mode.
-      const edited = { ...returnedThinking };
-      thinking.set(edited, saved);
-      merged.thinking = edited;
+      const edited = copiedValues(returnedThinking);
+      if (edited.type === issued.type && retainsConfiguredKeys(saved, edited)) {
+        // Register only a request-local copy. Reconciliation can reapply the
+        // provider patch without mistaking it for a new thinking mode.
+        thinking.set(edited, saved);
+        merged.thinking = edited;
+      }
     }
     const reasoning = returnedReasoning && asOptionalRecord(original.reasoning);
     if (
@@ -133,7 +160,10 @@ function captureCopiedEdits(
       reasoning !== returnedReasoning &&
       retainsConfiguredKeys(configuredReasoning, returnedReasoning)
     ) {
-      merged.reasoning = { ...reasoning, ...reasoningResponseOptions(returnedReasoning) };
+      merged.reasoning = {
+        ...reasoning,
+        ...reasoningResponseOptions(copiedValues(returnedReasoning)),
+      };
     }
     if (!configured || !input) {
       return;
@@ -150,8 +180,9 @@ function captureCopiedEdits(
           continue;
         }
         const returned = copiedRecord(input, key);
-        if (returned && retainsConfiguredKeys(option, returned)) {
-          edited[key] = returned;
+        const values = returned && copiedValues(returned);
+        if (values && retainsConfiguredKeys(option, values)) {
+          edited[key] = values;
         }
       }
       merged.chat_template_kwargs = edited;
@@ -226,7 +257,7 @@ function createCopiedClearPolicy(
             state.enabled &&
             !hasPayloadSerializer(replacement) &&
             Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
-          const retained = original && scalar && replacement.reasoning_effort === null;
+          const retained = original && scalar && retainedClear(replacement, scalar);
           // A switch setter can share state with the scalar getter. Snapshot
           // the clear before any provider writes a switch or removes a tier.
           const copy =

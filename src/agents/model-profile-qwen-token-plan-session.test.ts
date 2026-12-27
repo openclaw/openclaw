@@ -770,6 +770,31 @@ it.each(["chat_template_kwargs", "thinking", "reasoning"])(
   },
 );
 
+it.each(["uninitialized", "edited"])(
+  "uses provider validation when a copied effort is %s",
+  async (style) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
+    const writes: unknown[] = [];
+    let value: unknown = style === "edited" ? "low" : undefined;
+    const request = await send((input) => {
+      assert(input && typeof input === "object");
+      return {
+        ...input,
+        get reasoning_effort() {
+          assert(value !== undefined, "effort read before assignment");
+          return value;
+        },
+        set reasoning_effort(next: unknown) {
+          writes.push(next);
+          value = next;
+        },
+      };
+    });
+    expect(request).toMatchObject({ reasoning_effort: "high", thinking: { type: "enabled" } });
+    expect(writes).toEqual([null, "high"]);
+  },
+);
+
 it("serializes fields updated, added or removed by a copied switch setter", async () => {
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   let effort: unknown = null;
@@ -1274,6 +1299,58 @@ it.each([
   expect(sent).toMatchObject({ reasoning_effort: null, note: 1 });
   expect(writes).toEqual([]);
   expect(reads).toBe(1);
+});
+
+it.each([
+  ["xiaomi", "mimo-v2.5", "reasoning", "enabled"],
+  ["xiaomi", "mimo-v2.5", "reasoning", "exclude"],
+  ["xiaomi", "mimo-v2.5", "thinking", "type"],
+  ["xiaomi", "mimo-v2.5", "thinking", "clear_thinking"],
+  ["qwen", "qwen4-max", "chat_template_kwargs", "compact"],
+] as const)("skips detached getters on %s/%s %s.%s", async (providerId, id, key, getter) => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id,
+    provider: providerId,
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+    compat:
+      key === "reasoning"
+        ? { thinkingFormat: "together", ...highOnly }
+        : key === "chat_template_kwargs"
+          ? binaryTemplate
+          : highOnly,
+  });
+  const template = { language: "en", formatting: { compact: true } };
+  const control =
+    key === "reasoning"
+      ? { enabled: true, exclude: true }
+      : key === "thinking"
+        ? { type: "enabled", clear_thinking: true }
+        : template;
+  const stream = configuredTransport(model, "high", {
+    extra_body: { ...clearEffort, [key]: control },
+  });
+  const { send } = captureCompletion(model, "high");
+  const sent = await send(stream, async (body) => {
+    assert(body && typeof body === "object");
+    const copy = structuredClone(control);
+    if (getter === "enabled") {
+      Object.assign(copy, { exclude: false });
+    }
+    Object.defineProperty("formatting" in copy ? copy.formatting : copy, getter, {
+      enumerable: true,
+      get() {
+        throw new Error("detached getter");
+      },
+    });
+    return { ...body, [key]: copy };
+  });
+  expect(sent).toMatchObject({
+    ...clearEffort,
+    [key]: getter === "enabled" ? { enabled: true, exclude: false } : control,
+  });
+  expect(await send(stream)).toMatchObject({ [key]: control });
 });
 
 it.each([
