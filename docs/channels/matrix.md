@@ -102,7 +102,7 @@ Use full Matrix user IDs in `groupAllowFrom`, `dm.allowFrom`, and `groups.<room>
 | `markdown`                | -           | Markdown rendering config for outbound text.                                                                                                                               |
 | `responsePrefix`          | -           | Text added before outbound replies.                                                                                                                                        |
 | `historyLimit`            | `0`         | Recent room messages included when the agent is triggered. Falls back to `messages.groupChat.historyLimit`.                                                                |
-| `mediaMaxMb`              | `20`        | Media size limit in MB, inbound and outbound.                                                                                                                              |
+| `mediaMaxMb`              | `20`        | Media size limit in MB, inbound and outbound. Applies to each gallery item.                                                                                                |
 
 ### Reaction settings
 

@@ -1,5 +1,5 @@
 ---
-summary: "Inbound restart recovery, streaming previews, voice-note transcription, and reactions"
+summary: "Inbound restart recovery, streaming previews, voice-note transcription, galleries, and reactions"
 read_when:
   - Turning on live reply previews in Matrix
   - Configuring Matrix ack reactions and custom emotes
@@ -101,6 +101,16 @@ Notes:
 OpenClaw transcribes voice notes and audio files, including in encrypted rooms. Saying the bot's name in a voice note counts as a mention.
 
 Set the provider under `tools.media.audio`; see [Media tools overview](/tools/media-overview). Set `tools.media.audio.enabled: false` to turn transcription off for all channels.
+
+## Galleries
+
+Several photos, videos, or files sent as one gallery message ([MSC4274](https://github.com/matrix-org/matrix-spec-proposals/pull/4274)) all reach the agent, in the order sent. OpenClaw does not send galleries.
+
+- Without a caption, the agent sees `[matrix gallery: N attachments]`.
+- OpenClaw downloads up to 20 items, and `mediaMaxMb` applies to each one. Items it cannot deliver are counted in the message, such as `[matrix gallery: 1 of 3 attachments unavailable]`.
+- Audio in a gallery is not checked for mentions.
+- With `historyLimit` set, a gallery that did not trigger the agent appears in room history as text only.
+- Gallery edits are ignored.
 
 ## Reactions
 
