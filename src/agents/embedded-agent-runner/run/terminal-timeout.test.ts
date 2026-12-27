@@ -44,10 +44,10 @@ async function resolveTerminal(
     commentary?: string;
     usageAccumulator?: UsageAccumulator;
     oneShotCliRun?: boolean;
-    earlierSideEffects?: boolean;
+    runSideEffectEvidence?: boolean;
   } = {},
 ) {
-  const { commentary, usageAccumulator, earlierSideEffects } = options;
+  const { commentary, usageAccumulator, runSideEffectEvidence } = options;
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -86,7 +86,7 @@ async function resolveTerminal(
   const timeout = resolveEmbeddedRunTerminalTimeout({
     ...input,
     terminalPrepared: input.prepared,
-    earlierSideEffects,
+    runSideEffectEvidence,
   });
   const resolved = timeout
     ? { action: "complete" as const, result: timeout }
@@ -351,20 +351,42 @@ it.each([true, false])(
 );
 
 const writeTool = { toolName: "write", toolCallId: "write-1", isError: false, replaySafe: false };
+const unreportedTool = { toolName: "edit", toolCallId: "edit-1", isError: false };
 
 it.each<{
   work: string;
   flag: boolean;
   check: boolean;
   attempt?: Partial<EmbeddedRunAttemptResult>;
-  earlierSideEffects?: boolean;
+  runSideEffectEvidence?: boolean;
 }>([
   { work: "nothing to repeat", flag: false, check: false },
   { work: "reads only", flag: true, check: false },
   { work: "no tools", flag: true, check: false, attempt: { toolMetas: [] } },
   { work: "a write", flag: true, check: true, attempt: { toolMetas: [writeTool] } },
   { work: "a new job", flag: true, check: true, attempt: { successfulCronAdds: 1 } },
-  { work: "reads after a retry", flag: true, check: true, earlierSideEffects: true },
+  { work: "reads after a retry", flag: true, check: true, runSideEffectEvidence: true },
+  {
+    work: "a tool with no effect report",
+    flag: true,
+    check: false,
+    attempt: { toolMetas: [unreportedTool] },
+  },
+  {
+    work: "a background task",
+    flag: true,
+    check: true,
+    attempt: { toolMetas: [{ ...unreportedTool, asyncStarted: true }] },
+  },
+  {
+    work: "a new session",
+    flag: true,
+    check: true,
+    attempt: {
+      toolMetas: [unreportedTool],
+      acceptedSessionSpawns: [{ childSessionKey: "agent:main:subagent:1", runId: "child-1" }],
+    },
+  },
   {
     work: "a write with no tool entry",
     flag: true,
@@ -376,14 +398,14 @@ it.each<{
   },
 ])(
   "matches prompt timeout guidance to possible changes: $work",
-  async ({ flag, check, attempt, earlierSideEffects }) => {
+  async ({ flag, check, attempt, runSideEffectEvidence }) => {
     const { result } = await resolveTerminal(
       {
         terminal: { ...timeoutTerminal, phase: "prompt" },
         replayMetadata: { hadPotentialSideEffects: flag, replaySafe: false },
         ...attempt,
       },
-      { earlierSideEffects },
+      { runSideEffectEvidence },
     );
     const text = result.payloads?.find((payload) => payload.isError)?.text;
     expect(text).toContain(

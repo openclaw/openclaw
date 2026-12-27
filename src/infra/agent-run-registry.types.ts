@@ -46,7 +46,11 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   modelCallSequence?: { value: number };
   projectMemoryBudget?: ProjectMemoryBudget;
-  transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
+  transcriptContinuation?: {
+    unsettledTail: boolean;
+    includeToolFailureInstruction?: boolean;
+    sideEffectEvidence?: boolean;
+  };
   reactivelyRefreshedAccounts?: Set<string>;
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;

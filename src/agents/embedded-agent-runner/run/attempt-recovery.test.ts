@@ -979,6 +979,15 @@ describe("recoverEmbeddedRunAttempt", () => {
     beforeEach(() => registerAgentRunContext(runId, {}));
     afterEach(() => clearAgentRunContext(runId));
 
+    it("hands recorded side effects to the next model", async () => {
+      const fixture = await recoverAfterTransportDrop({ ...silent, sideEffectEvidence: true });
+      fixture.recovery = await fixture.recover();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({
+        unsettledTail: true,
+        sideEffectEvidence: true,
+      });
+    });
+
     it("retries once, then hands the settled transcript to the next model", async () => {
       const fixture = await recoverAfterTransportDrop(silent);
       expect(fixture.recovery.action).toBe("retry");

@@ -2400,10 +2400,9 @@ export async function runAcpHarnessAttempt(params: {
     executedToolCalls: _calls,
     ...deliveredFacts
   } = toolFacts ?? {};
-  if (!ranBeyondReads()) {
-    for (const tool of toolUpdates.values()) {
-      tool.replaySafe = true;
-    }
+  const readOnlyTools = !ranBeyondReads();
+  for (const tool of toolUpdates.values()) {
+    tool.replaySafe = readOnlyTools;
   }
   const toolMetas = [...toolUpdates.values()];
   const result: EmbeddedRunAttemptResult = {

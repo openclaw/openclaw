@@ -6157,7 +6157,7 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
 
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
     expect(result.assistantTexts).toEqual(["Done."]);
-    expect(result.toolMetas).toEqual([expect.not.objectContaining({ replaySafe: true })]);
+    expect(result.toolMetas).toEqual([expect.objectContaining({ replaySafe: false })]);
   });
 
   const hostRan = (...executedToolCalls: Array<{ name: string; args: object }>) => ({

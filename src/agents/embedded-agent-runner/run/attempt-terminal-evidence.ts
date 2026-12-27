@@ -40,14 +40,31 @@ export function isCurrentAttemptReplaySafe(
   return replayMetadata.replaySafe && !replayMetadata.hadPotentialSideEffects;
 }
 
+function hasHostRecordedSideEffects(params: ReplayMetadataAttempt): boolean {
+  return (
+    params.toolMetas.some((entry) => entry.asyncStarted === true) ||
+    hasMessagingToolDeliveryEvidence(params) ||
+    hasAcceptedSessionSpawn(params.acceptedSessionSpawns) ||
+    (params.successfulCronAdds ?? 0) > 0
+  );
+}
+
+export function hasExplicitSideEffectEvidence(
+  attempt: ReplayMetadataAttempt & Pick<EmbeddedRunAttemptResult, "currentAttemptReplayMetadata">,
+): boolean {
+  return (
+    attempt.currentAttemptReplayMetadata?.hadPotentialSideEffects ??
+    (attempt.toolMetas.some((entry) => entry.replaySafe === false) ||
+      hasHostRecordedSideEffects(attempt))
+  );
+}
+
 export function buildAttemptReplayMetadata(
   params: ReplayMetadataAttempt,
 ): EmbeddedRunAttemptResult["replayMetadata"] {
   const hadPotentialSideEffects =
-    params.toolMetas.some((entry) => entry.replaySafe !== true || entry.asyncStarted === true) ||
-    hasMessagingToolDeliveryEvidence(params) ||
-    hasAcceptedSessionSpawn(params.acceptedSessionSpawns) ||
-    (params.successfulCronAdds ?? 0) > 0;
+    params.toolMetas.some((entry) => entry.replaySafe !== true) ||
+    hasHostRecordedSideEffects(params);
   return {
     hadPotentialSideEffects,
     replaySafe: !hadPotentialSideEffects,

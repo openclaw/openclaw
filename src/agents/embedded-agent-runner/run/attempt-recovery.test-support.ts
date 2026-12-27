@@ -111,6 +111,7 @@ export type TransportDropScenario = {
   yieldDetected?: boolean;
   preparedRuntimeSupersededRetries?: number;
   priorEffects?: Partial<EmbeddedRunAttemptWithReceiptEvidence>;
+  sideEffectEvidence?: boolean;
 };
 
 function helper(runId: string, owes?: "collection" | "announcement") {
@@ -383,6 +384,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   };
   const recover = () =>
     recoverEmbeddedRunAttempt({
+      sideEffectEvidence: scenario.sideEffectEvidence,
       runtime,
       runInput: {
         runParams: {

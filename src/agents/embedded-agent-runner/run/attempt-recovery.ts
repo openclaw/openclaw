@@ -119,6 +119,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   lastRetryFailoverReason: FailoverReason | null;
   traceAttempts: TraceAttempt[];
   sessionAgentId: string;
+  sideEffectEvidence?: boolean;
 }): Promise<
   | { action: "complete"; result: EmbeddedAgentRunResult }
   | { action: "refresh_runtime" }
@@ -870,6 +871,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     const continuation = {
       unsettledTail: !rejectedWithoutOutput,
+      ...(input.sideEffectEvidence ? { sideEffectEvidence: true } : {}),
       ...(sessionPromptState.activePrompt.includeToolFailureInstruction &&
       !turnHoldsToolFailureInstruction(
         attempt.messagesSnapshot,

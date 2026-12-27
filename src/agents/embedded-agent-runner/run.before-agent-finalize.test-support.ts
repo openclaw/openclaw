@@ -1,4 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -62,12 +67,15 @@ function silentAnswer(route: SilentRoute, beforeAgentFinalizeRevisionReason?: st
   });
 }
 
-function runRequiredResultTurn({ provider, model, api }: SilentRoute) {
+function runRequiredResultTurn(
+  { provider, model, api }: SilentRoute,
+  runId = `run-before-finalize-silent-${provider}`,
+) {
   return runEmbeddedAgent({
     ...session.runParams,
     provider,
     model,
-    runId: `run-before-finalize-silent-${provider}`,
+    runId,
     terminalReplyExpectation: "result-required",
     config: {
       ...session.runParams.config,
@@ -123,6 +131,80 @@ describe("runEmbeddedAgent before_agent_finalize", () => {
     expect(prompts[1]).toBe(REASONING_ONLY_RETRY_INSTRUCTION);
     expect(prompts[2]).toContain("Tighten the recovered answer.");
   });
+
+  const READ_TOOL = { toolName: "read", replaySafe: true };
+  const WRITE_TOOL = { toolName: "write", replaySafe: false };
+  const UNREPORTED_TOOL = { toolName: "edit" };
+
+  it.each([
+    { label: "only reads", first: [READ_TOOL], second: [READ_TOOL], mayHaveChanged: false },
+    { label: "a late write", first: [READ_TOOL], second: [WRITE_TOOL], mayHaveChanged: true },
+    { label: "an early write", first: [WRITE_TOOL], second: [READ_TOOL], mayHaveChanged: true },
+    {
+      label: "unreported tools",
+      first: [UNREPORTED_TOOL],
+      second: [UNREPORTED_TOOL],
+      mayHaveChanged: false,
+    },
+  ])(
+    "words the run limit after a revision with $label",
+    async ({ first, second, mayHaveChanged }) => {
+      const replayMetadata = { hadPotentialSideEffects: true, replaySafe: false };
+      attempt
+        .mockResolvedValueOnce({
+          ...finalAnswer("Draft.", {
+            replayMetadata,
+            beforeAgentFinalizeRevisionReason: "Read it again.",
+          }),
+          toolMetas: first,
+        })
+        .mockResolvedValueOnce({
+          ...session.makeAttemptResult({
+            terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
+            assistantTexts: [],
+            replayMetadata,
+          }),
+          toolMetas: second,
+        });
+
+      const result = await runFinalize("run-before-finalize-revision-timeout");
+
+      expect(attempt).toHaveBeenCalledTimes(2);
+      const text = result.payloads?.map((payload) => payload.text).join("\n");
+      if (mayHaveChanged) {
+        expect(text).toContain("Check what already happened before trying again.");
+      } else {
+        expect(text).toContain("the run reached its");
+        expect(text).toContain("Please try again, or raise the limit");
+        expect(text).not.toContain("Check what already happened");
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "words the run limit after a model handoff with write evidence: %s",
+    async (sideEffectEvidence) => {
+      const runId = `run-before-finalize-handoff-${sideEffectEvidence}`;
+      registerAgentRunContext(runId, {});
+      Object.assign(getAgentRunContext(runId) ?? {}, {
+        transcriptContinuation: { unsettledTail: false, sideEffectEvidence },
+      });
+      attempt.mockResolvedValueOnce(
+        session.makeAttemptResult({
+          terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
+          assistantTexts: [],
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        }),
+      );
+
+      const result = await runRequiredResultTurn(SILENT_ROUTES[1], runId);
+      clearAgentRunContext(runId);
+
+      expect(result.payloads?.map((payload) => payload.text).join("\n")).toContain(
+        sideEffectEvidence ? "Check what already happened" : "the run reached its",
+      );
+    },
+  );
 
   it.each(SILENT_ROUTES)(
     "prefers a finalize revision over silent required-result recovery on $api",

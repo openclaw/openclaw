@@ -31,7 +31,10 @@ import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
 import { createAttemptCarryover } from "./run/attempt-result.js";
-import { resolveCurrentAttemptAssistant } from "./run/attempt-terminal-evidence.js";
+import {
+  hasExplicitSideEffectEvidence,
+  resolveCurrentAttemptAssistant,
+} from "./run/attempt-terminal-evidence.js";
 import { hasCodexAppServerRecoveryRetryBudget } from "./run/codex-app-server-recovery.js";
 import { createEmbeddedRunCompactionRuntime } from "./run/compaction-runtime.js";
 import { admitEmbeddedContextEngine } from "./run/context-engine-admission.js";
@@ -249,6 +252,7 @@ export async function runPreparedEmbeddedLoop(
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
+    let sideEffectEvidence = transcriptContinuation?.sideEffectEvidence === true;
     const attemptCarryover = createAttemptCarryover();
     while (true) {
       abortSignal?.throwIfAborted();
@@ -504,6 +508,7 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
         lastRunPromptUsage = normalizedAttempt.lastRunPromptUsage;
         accumulatedReplayState = normalizedAttempt.replayState;
+        sideEffectEvidence ||= hasExplicitSideEffectEvidence(normalizedAttempt.attempt);
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
           sessionPromptState.continueFromCurrentTranscript({
@@ -561,6 +566,7 @@ export async function runPreparedEmbeddedLoop(
           lastRetryFailoverReason,
           traceAttempts,
           sessionAgentId,
+          sideEffectEvidence,
         });
         if (recovery.action === "complete") {
           return providerReview.finish(recovery.result);
@@ -674,7 +680,7 @@ export async function runPreparedEmbeddedLoop(
           resolveReplayInvalid: resolveReplayInvalidForAttempt,
           setTerminalLifecycleMeta,
           startedAtMs: started,
-          earlierSideEffects: normalization.replayState.hadPotentialSideEffects,
+          runSideEffectEvidence: sideEffectEvidence,
         });
         if (terminalTimeoutResult) {
           return providerReview.finish(terminalTimeoutResult);
