@@ -207,6 +207,9 @@ export async function settleAgentFallbackCycle(params: {
       deferredTerminal.metadata.errorObservation = { failoverReason: embeddedError.reason };
     }
     const failureReason = failureObservation?.failoverReason;
+    turn.followupRun.run.internalEventExecution?.onResultFailure?.(
+      failureReason ?? embeddedError?.reason,
+    );
     const hostMissingFinal =
       embeddedError?.kind === "incomplete_turn" &&
       hostMissingReplyError !== undefined &&
@@ -222,6 +225,9 @@ export async function settleAgentFallbackCycle(params: {
       suppressPendingExecFailureNotice(turn, cycle.runId)
     ) {
       runResult.meta.suppressErrorNotice = true;
+      deferredTerminal.metadata.suppressErrorNotice = true;
+    }
+    if (turn.followupRun.run.internalEventExecution?.suppressErrorNotice) {
       deferredTerminal.metadata.suppressErrorNotice = true;
     }
     emitSettledLifecycleError(

@@ -262,43 +262,6 @@ test("a paused chat keeps its result for as long as the pause lasts", async () =
   await expect(result.settled).resolves.toBe(true);
 });
 
-test("a failure the chat already shows is not sent again on every retry", async () => {
-  mocks.enqueue
-    // Cleared from the queue: nothing was sent, so the first real error must still get through.
-    .mockImplementationOnce(() =>
-      turn({
-        status: "cancelled",
-        executionStarted: false,
-        delivered: false,
-        admissionDeferred: true,
-      }),
-    )
-    .mockImplementationOnce(() =>
-      turn({
-        status: "failed",
-        executionStarted: false,
-        delivered: false,
-        deliveryAttempted: true,
-        errorNoticeShown: true,
-      }),
-    )
-    .mockImplementationOnce(notStarted)
-    .mockImplementation(readsRow);
-  owed("a");
-  await vi.advanceTimersByTimeAsync(15_000);
-  expect(
-    mocks.enqueue.mock.calls.map(([, options]) => [
-      options.suppressErrorDelivery,
-      options.suppressErrorNotice,
-    ]),
-  ).toEqual([
-    [undefined, undefined],
-    [undefined, undefined],
-    [true, true],
-    [true, true],
-  ]);
-});
-
 test("a result keeps the Gateway busy until its turn takes over, but not between retries", async () => {
   const busyWith = gatewayWork.getActiveGatewayRootWorkHolders;
   const running = createDeferredCore<SessionEventOutcome>();

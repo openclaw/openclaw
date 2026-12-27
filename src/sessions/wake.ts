@@ -93,8 +93,7 @@ type Waiting = Omit<OwedWake, "admit"> & {
   taken?: boolean;
   lastTry?: true;
   attemptId?: string;
-  messageAttempted?: true;
-  noticeShown?: true;
+  warnings: NonNullable<SessionEventOptions["execWarnings"]>;
   cancelTurn?: () => boolean;
 };
 
@@ -158,6 +157,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       admits: new Set([admit]),
       standIn,
       parts: [part],
+      warnings: { startup: {}, signIn: {} },
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(requestOwners, () =>
         withhold(wake.owed, stopCause(requestOwners)),
@@ -447,8 +447,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             execResultStored: true,
             retryingExecResult:
               item.attemptId !== undefined || item.options?.recoverQueuedInput !== undefined,
-            suppressErrorDelivery: item.messageAttempted,
-            suppressErrorNotice: item.noticeShown,
+            execWarnings: item.warnings,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
@@ -462,10 +461,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
   item.cancelTurn = receipt.cancel;
   item.attemptId = receipt.id;
   try {
-    const outcome = await receipt.settled;
-    item.noticeShown ||= outcome.errorNoticeShown;
-    item.messageAttempted ||= outcome.deliveryAttempted || undefined;
-    return outcome;
+    return await receipt.settled;
   } finally {
     item.cancelTurn = undefined;
   }

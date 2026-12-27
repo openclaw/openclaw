@@ -165,7 +165,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
-        onDispatch: () => eventExecution?.onStarted(params.runId),
+        onDispatch: () => {
+          eventExecution?.onResultRead?.();
+          eventExecution?.onStarted(params.runId);
+        },
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,

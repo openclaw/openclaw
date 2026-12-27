@@ -7,6 +7,7 @@ import {
 } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   listSessionPendingInputs,
@@ -41,6 +42,7 @@ import {
 } from "../../sessions/session-controller.stop-runtime.js";
 import * as wakeOwner from "../../sessions/wake.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
@@ -67,6 +69,9 @@ const route = { channel: "telegram", to: "123" };
 
 it.for([
   { scenario: "retry", route },
+  { scenario: "timeout after model routing", routingHook: true },
+  { scenario: "sign-in fails twice after a timeout", route, signIn: true },
+  { scenario: "pre-upgrade block rewrite", rewrite: "blocks", restart: true, legacy: true },
   { scenario: "no model is configured", route, noModel: true },
   { scenario: "error after the result is read", route, failsAfterRead: true },
   {
@@ -148,12 +153,23 @@ it.for([
         initializeGlobalHookRunner(registry);
         onTestFinished(resetGlobalHookRunner);
       };
-      if (rewrite && !test.lateHook) {
+      const resolveModel = vi.fn(async () => undefined);
+      if (test.routingHook) {
+        const registry = createEmptyPluginRegistry();
+        registry.typedHooks.push({
+          hookName: "before_model_resolve",
+          pluginId: "routing",
+          source: "test",
+          handler: resolveModel,
+        });
+        initializeGlobalHookRunner(registry);
+        onTestFinished(resetGlobalHookRunner);
+      } else if (rewrite && !test.lateHook) {
         installHook();
       }
       model.mockReset();
       const errors: { status: string | undefined; suppressed: boolean }[] = [];
-      if (test.interruptStart) {
+      if (test.interruptStart || test.signIn) {
         onTestFinished(
           onAgentEvent((event) => {
             if (event.stream === "lifecycle" && event.data.phase === "error") {
@@ -196,7 +212,10 @@ it.for([
             .spyOn(routedReplies, "routePreparedReply")
             .mockResolvedValue({ ok: true, delivered: true })
         : undefined;
-      if (test.interruptStart || (test.route && !test.noModel && !busy)) {
+      if (test.signIn) {
+        const login = new FailoverError("Invalid API key", { reason: "auth", status: 401 });
+        model.mockRejectedValueOnce(login).mockRejectedValueOnce(login);
+      } else if (test.interruptStart || (test.route && !test.noModel && !busy)) {
         model.mockRejectedValueOnce(new Error("Sandbox container mount inspection timed out."));
         if (!test.failsAfterRead && !test.interruptStart) {
           model.mockRejectedValueOnce(new Error("Sandbox container mount inspection timed out."));
@@ -268,6 +287,17 @@ it.for([
         if (restart) {
           expect(model).toHaveBeenCalledOnce();
           resetGatewayWorkAdmission();
+          if (test.legacy) {
+            // Before execWritePrepared, an approved block rewrite was stored without the flag.
+            const { db } = openOpenClawAgentDatabase({ agentId: scope.agentId, env: state.env });
+            const updated = db
+              .prepare(
+                `UPDATE session_pending_inputs SET message_json = json_remove(message_json, '$.execWritePrepared')
+               WHERE state = 'queued' AND json_type(message_json, '$.content') = 'array'`,
+              )
+              .run();
+            expect(updated.changes).toBe(1);
+          }
           if (test.lateHook) {
             installHook();
           }
@@ -302,6 +332,15 @@ it.for([
         if (rewrite) {
           expect(hookInputs).toEqual(restart && rewrite === "metadata" ? [text, text] : [text]);
         }
+        if (test.routingHook) {
+          expect(resolveModel).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ prompt: expect.stringContaining(text) }),
+            expect.anything(),
+          );
+          expect(model).toHaveBeenCalledOnce();
+          expect(items).toMatchObject([{ state: "cancelled", endCause: "failed" }]);
+          return;
+        }
         expect(items).toEqual([]);
         if (busy) {
           expect(attempts).toBe(2);
@@ -315,6 +354,13 @@ it.for([
             { status: "killed", suppressed: false },
             { status: "failed", suppressed: false },
           ]);
+        } else if (test.signIn) {
+          expect(routed?.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([
+            { isError: true },
+            { isError: true, text: expect.stringMatching(/sign in/i) },
+            { text: "Result received." },
+          ]);
+          expect(errors.map((error) => error.suppressed)).toEqual([false, false, true]);
         } else if (routed) {
           expect(model).toHaveBeenCalledTimes(test.noModel ? 1 : test.failsAfterRead ? 3 : 4);
           expect(routed.mock.calls.map(([{ plan }]) => plan.payload)).toMatchObject([

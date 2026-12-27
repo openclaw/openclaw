@@ -205,7 +205,8 @@ export function enqueueSessionEventForHost(
   const acceptance = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
   let accepted = false;
   let startedAtMs: number | undefined;
-  let nativeWorkStarted = false;
+  let resultRead = false;
+  let warning = options.execWarnings?.startup;
   let errorNoticeShown: true | undefined;
   let admissionStarted = false;
   let deferred = false;
@@ -467,7 +468,7 @@ export function enqueueSessionEventForHost(
   const inputFailurePolicy = (sourceSignal?: AbortSignal, error?: unknown) =>
     options.source === "exec" &&
     options.execResultStored &&
-    !nativeWorkStarted &&
+    !resultRead &&
     !signal.aborted &&
     !sourceSignal?.aborted &&
     !operation?.abortSignal.aborted &&
@@ -589,6 +590,10 @@ export function enqueueSessionEventForHost(
         options.execResultStored === true &&
         failure instanceof SessionWorkStartError &&
         failure.reason === "provider_review";
+      if (warning && status === "failed") {
+        warning.noticeShown ||= errorNoticeShown;
+        warning.messageAttempted ||= delivery.deliveryAttempted;
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -597,7 +602,6 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
-        errorNoticeShown: status === "failed" ? errorNoticeShown : undefined,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -637,9 +641,8 @@ export function enqueueSessionEventForHost(
       finish();
     }
   };
-  const resultUnread = options.execResultStored
-    ? () => !nativeWorkStarted && !inputRecorder?.isPendingInputConsumed?.()
-    : undefined;
+  const resultUnread = () =>
+    options.execResultStored === true && !resultRead && !inputRecorder?.isPendingInputConsumed?.();
   const delivery = createSessionEventReplyDelivery({
     options,
     agentId,
@@ -651,7 +654,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
-    resultUnread,
+    suppressExecWarning: () => warning?.messageAttempted === true && resultUnread(),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
@@ -980,14 +983,20 @@ export function enqueueSessionEventForHost(
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
           onStarted,
-          resultUnread,
           get reportResultFailure() {
             // Recovery errors stay visible; ordinary exec turns keep their usual policy.
-            return options.retryingExecResult === true || resultUnread?.() === true;
+            return options.retryingExecResult === true || resultUnread();
           },
-          suppressErrorNotice: options.suppressErrorNotice,
-          onNativeWorkStarted: () => {
-            nativeWorkStarted = true;
+          get suppressErrorNotice() {
+            return warning?.noticeShown === true && resultUnread();
+          },
+          onResultRead: () => {
+            resultRead = true;
+          },
+          onResultFailure: (reason) => {
+            if (reason === "auth" || reason === "auth_permanent") {
+              warning = options.execWarnings?.signIn;
+            }
           },
           onTerminalEvent: (event) => {
             if (event.data.phase === "error" && event.data.suppressErrorNotice !== true) {

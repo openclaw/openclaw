@@ -66,8 +66,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
-  /** For a saved result: until something reads it, whatever is sent can only say why it waits. */
-  resultUnread?: () => boolean;
+  suppressExecWarning?: () => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -124,8 +123,8 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
-        (params.options.suppressErrorDelivery &&
-          (params.resultUnread ? params.resultUnread() : payload.isError === true)) ||
+        (params.options.suppressErrorDelivery && payload.isError === true) ||
+        params.suppressExecWarning?.() ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
         return;

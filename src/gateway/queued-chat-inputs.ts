@@ -420,7 +420,8 @@ export async function continueSessionQueuedInputs(
           requester,
           admit: admitRequester,
           options:
-            asOptionalRecord(message)?.execWritePrepared === true
+            // Owed results start as strings. Blocks came from a write hook, even before the marker.
+            Array.isArray(message.content) || asOptionalRecord(message)?.execWritePrepared === true
               ? { recoverQueuedInput: row }
               : undefined,
         });

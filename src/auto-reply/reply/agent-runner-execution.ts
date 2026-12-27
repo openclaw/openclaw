@@ -329,7 +329,7 @@ async function executeAgentTurnInternalLoop(
     ) => {
       if (!nativeWorkObserved && isNativeWorkExecutionPhase(info.phase)) {
         nativeWorkObserved = true;
-        params.followupRun.run.internalEventExecution?.onNativeWorkStarted?.();
+        params.followupRun.run.internalEventExecution?.onResultRead?.();
       }
       if (!active) {
         return;
@@ -463,13 +463,7 @@ async function executeAgentTurnInternalLoop(
       }
       // A before_agent_run block is a decision, not a failed start: a saved result must not ask again.
       if (fallbackResult.result.meta?.error?.kind === "hook_block") {
-        params.followupRun.run.internalEventExecution?.onNativeWorkStarted?.();
-      } else if (
-        params.followupRun.run.internalEventExecution?.suppressErrorNotice &&
-        (params.followupRun.run.internalEventExecution.resultUnread?.() ?? !nativeWorkObserved) &&
-        fallbackResult.terminal.outcome.status !== "ok"
-      ) {
-        fallbackResult.terminal.metadata.suppressErrorNotice = true;
+        params.followupRun.run.internalEventExecution?.onResultRead?.();
       }
       cycleParams.timing.logIfSlow({
         runId: cycleParams.runId,
