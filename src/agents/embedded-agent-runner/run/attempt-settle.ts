@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readMessageIdempotencyKey } from "../../../config/sessions/transcript-message-identity.js";
@@ -140,7 +141,7 @@ async function runSettledPhase(
     getBeforeAgentFinalizeRevisionReason,
     getBeforeAgentFinalizeRevisionEntryId,
   } = preparedStream;
-  const { unsubscribe, waitForPendingEvents } = subscription;
+  const { unsubscribe, waitForPendingEvents, interruptApprovalDelivery } = subscription;
   const {
     getRunAbortDeadlineAtMs,
     onRunAbortDeadlineChanged,
@@ -166,24 +167,41 @@ async function runSettledPhase(
     });
   };
 
+  const isFailureFreeRunBudgetTimeout = (): boolean => {
+    const terminal = readTerminal();
+    return terminal.timedOutByRunBudget && !terminal.failed;
+  };
+  const runSignal = input.runAbortController.signal;
+  let releasedEvents: Promise<void> | undefined;
+  const stopWaitingForApproval = (reason?: "abort") => {
+    releasedEvents = interruptApprovalDelivery?.(reason) ?? releasedEvents;
+  };
+  const onAbort = () => {
+    if (!isFailureFreeRunBudgetTimeout()) {
+      stopWaitingForApproval("abort");
+    }
+  };
+  if (interruptApprovalDelivery) {
+    runSignal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     const { promptStartedAt, transcriptLeafId } = await runEmbeddedAttemptPromptPhase(
       input,
       promptState,
     );
 
-    const isFailureFreeRunBudgetTimeout = (): boolean => {
-      const terminal = readTerminal();
-      return terminal.timedOutByRunBudget && !terminal.failed;
-    };
     const runBudgetTimeoutTerminal = isFailureFreeRunBudgetTimeout();
+    if (runSignal.aborted && !runBudgetTimeoutTerminal) {
+      stopWaitingForApproval("abort");
+    }
     const drainPendingEventsBounded = (afterRunBudgetTimeout: boolean) =>
       joinWithRunLivenessDeadline({
         joinWork: afterRunBudgetTimeout
           ? () => waitForPendingEvents({ includePartialReplies: false })
           : waitForPendingEvents,
-        ...(afterRunBudgetTimeout ? {} : { runAbortSignal: input.runAbortController.signal }),
+        ...(afterRunBudgetTimeout ? {} : { runAbortSignal: runSignal }),
         onTimeout: () => {
+          stopWaitingForApproval();
           log.warn(
             `pending subscription events did not settle within ${RUN_LIVENESS_JOIN_TIMEOUT_MS}ms; ` +
               `proceeding to stream settlement: runId=${attempt.runId}`,
@@ -196,6 +214,9 @@ async function runSettledPhase(
     }
     if (runBudgetTimeoutTerminal || isFailureFreeRunBudgetTimeout()) {
       await drainPendingEventsBounded(true);
+    }
+    if (releasedEvents) {
+      await Promise.race([releasedEvents, yieldToEventLoop()]);
     }
     if (isFailureFreeRunBudgetTimeout()) {
       subscription.flushPartialAssistantText();
@@ -422,6 +443,7 @@ async function runSettledPhase(
       }
     }
   } finally {
+    runSignal.removeEventListener("abort", onAbort);
     const attachment = preparedStreamRuntime.stream.registration;
     const deferredLifecycleOwner = preparedStreamRuntime.stream.deferredLifecycleOwner;
     clearAttemptTimeoutTimers();

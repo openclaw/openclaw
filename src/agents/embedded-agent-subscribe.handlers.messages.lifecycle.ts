@@ -79,7 +79,9 @@ export function handleMessageStart(
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
   ctx.state.assistantReplyToId = sourceMessageId;
-  emitAssistantMessageStart(ctx);
+  if (!ctx.state.presentationClosed) {
+    emitAssistantMessageStart(ctx);
+  }
 }
 
 export function handleMessageEnd(
@@ -96,13 +98,17 @@ export function handleMessageEnd(
       lastAssistant: ctx.state.lastAssistant,
       keptAnswer: ctx.state.keptAnswer,
       sourceReplyDeliveryState: ctx.state.sourceReplyDeliveryState,
+      ...(ctx.state.unconfirmedApproval ? { approvalDeliveryUnconfirmed: true } : {}),
     });
+    ctx.state.unconfirmedApproval = undefined;
     ctx.state.inputAnswer = undefined;
     ctx.state.keptAnswer = undefined;
     ctx.state.sourceReplyDeliveryState = "missing";
     ctx.state.messageToolOnlySourceReplyDelivered = false;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
+    ctx.state.pendingApprovalAtCutoff = false;
+    ctx.state.terminalApprovalWait = undefined;
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;
@@ -118,6 +124,7 @@ export function handleMessageEnd(
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
+  const recordOnly = ctx.state.presentationClosed;
   const suppressVisibleAssistantOutput = assistantPhase === "commentary";
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
@@ -138,12 +145,15 @@ export function handleMessageEnd(
       }),
       ctx.params.sessionKey,
     );
-  if (!suppressSourceReplyOutput) {
+  if (!recordOnly && !suppressSourceReplyOutput) {
     emitReasoningEnd(ctx);
   }
   ctx.noteLastAssistant(assistantMessage);
   ctx.state.keptAnswer = undefined;
   if (suppressVisibleAssistantOutput) {
+    if (recordOnly) {
+      return;
+    }
     appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
     emitAssistantCommentaryStreamData(ctx, assistantMessage, true);
     const suppressedTrimmedReasoning = ctx.state.includeReasoning
@@ -160,8 +170,8 @@ export function handleMessageEnd(
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
   const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
   const rawVisibleText = snapshot.text;
-  appendRawMessage(getRawText);
-  {
+  if (!ctx.state.unsubscribed) {
+    appendRawMessage(getRawText);
     const structuredToolInvocation = assistantMessage.content.some((block) =>
       isToolCallBlockType(block.type),
     );
@@ -234,9 +244,58 @@ export function handleMessageEnd(
       : "";
   ctx.resetPartialReplyDirectives();
   const parsedText = parseReplyDirectives(text);
-  recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
+  const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
   const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
+  const recordInputAnswer = () => {
+    const answersInput =
+      !ctx.params.silentExpected &&
+      assistantMessage.stopReason === "stop" &&
+      assistantMessage.endTurn !== false &&
+      preparedReply.terminalReply.disposition === "visible" &&
+      Boolean(cleanedText.trim() || mediaUrls.length > 0);
+    const addsNothing =
+      assistantMessage.stopReason === "stop" &&
+      (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
+      mediaUrls.length === 0 &&
+      !parsedText.audioAsVoice &&
+      !assistantMessage.openclawDelivery?.audioAsVoice &&
+      !assistantMessage.openclawDelivery?.tts?.text?.trim();
+    ctx.state.keptAnswer = addsNothing ? ctx.state.inputAnswer : undefined;
+    if (
+      !addsNothing &&
+      assistantMessage.stopReason !== "toolUse" &&
+      assistantMessage.endTurn !== false
+    ) {
+      ctx.state.inputAnswer = undefined;
+    }
+    if (answersInput) {
+      ctx.state.inputAnswer = {
+        assistant: applyAssistantDeliveryDirectives(
+          snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
+        ),
+        messageIndex: recordOnly
+          ? ctx.state.assistantMessageIndex
+          : ctx.state.lastAssistantTextMessageIndex,
+      };
+      const sourceReceipt = readAgentAssistantSource(assistantMessage);
+      if (sourceReceipt) {
+        bindAgentAssistantSource(ctx.state.inputAnswer.assistant, sourceReceipt);
+      }
+    }
+  };
+  if (recordOnly) {
+    if (!ctx.state.unsubscribed) {
+      ctx.finalizeAssistantTexts({
+        text: finalAssistantText,
+        addedDuringMessage: ctx.state.assistantTexts.length > ctx.state.assistantTextBaseline,
+        chunkerHasBuffered: false,
+      });
+    }
+    recordInputAnswer();
+    return;
+  }
+  recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const managedMediaUrls = resolveManagedStreamMediaUrls(ctx.state, mediaUrls);
 
   const sourceMessage = { ...assistantMessage, content: sourceContent };
@@ -316,7 +375,6 @@ export function handleMessageEnd(
     );
   }
 
-  const finalAssistantText = ctx.params.silentExpected ? "" : cleanedText;
   const lastVisibleItemRecorded =
     lastSourceIndex !== undefined &&
     ctx.state.lastAssistantTextMessageIndex >= ctx.state.assistantMessageStartIndex &&
@@ -332,28 +390,6 @@ export function handleMessageEnd(
     addedDuringMessage,
     chunkerHasBuffered,
   });
-  const answersInput =
-    !ctx.params.silentExpected &&
-    assistantMessage.stopReason === "stop" &&
-    assistantMessage.endTurn !== false &&
-    preparedReply.terminalReply.disposition === "visible" &&
-    Boolean(cleanedText.trim() || mediaUrls.length > 0);
-  const addsNothing =
-    assistantMessage.stopReason === "stop" &&
-    (preparedReply.terminalReply.disposition !== "visible" || !cleanedText.trim()) &&
-    mediaUrls.length === 0 &&
-    !parsedText.audioAsVoice &&
-    !assistantMessage.openclawDelivery?.audioAsVoice &&
-    !assistantMessage.openclawDelivery?.tts?.text?.trim();
-  ctx.state.keptAnswer = addsNothing ? ctx.state.inputAnswer : undefined;
-  if (
-    !addsNothing &&
-    assistantMessage.stopReason !== "toolUse" &&
-    assistantMessage.endTurn !== false
-  ) {
-    ctx.state.inputAnswer = undefined;
-  }
-
   const onBlockReply = ctx.params.onBlockReply;
   emitPersistentReasoning(ctx, rawThinking);
 
@@ -369,18 +405,7 @@ export function handleMessageEnd(
       });
     }
   }
-  if (answersInput) {
-    ctx.state.inputAnswer = {
-      assistant: applyAssistantDeliveryDirectives(
-        snapshotAssistantMessage(assistantMessage, assistantReasoning).snapshot,
-      ),
-      messageIndex: ctx.state.lastAssistantTextMessageIndex,
-    };
-    const sourceReceipt = readAgentAssistantSource(assistantMessage);
-    if (sourceReceipt) {
-      bindAgentAssistantSource(ctx.state.inputAnswer.assistant, sourceReceipt);
-    }
-  }
+  recordInputAnswer();
 
   if (!ctx.params.silentExpected && rawThinking) {
     ctx.emitReasoningStream(rawThinking);

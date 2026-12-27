@@ -49,6 +49,7 @@ import {
   applyToolSendReceiptForExtraction,
   buildPatchSummaryText,
   buildProcessTerminalDiagnostic,
+  canStartApprovalDelivery,
   didShellCronAddSucceed,
   emitToolResultOutput,
   extractExecOutput,
@@ -148,7 +149,8 @@ export async function prepareToolExecutionEnd(
   toolStartData.delete(toolStartKey);
   ctx.state.execLiveUpdateStateById?.delete(toolCallId);
   const initialCallSummary = ctx.state.toolMetaById.get(toolCallId);
-  const initialArgs = asRecord(startData?.args);
+  const initialArgs = asRecord(startData?.args ?? initialCallSummary?.args);
+  const parentToolCallId = startData?.parentToolCallId ?? initialCallSummary?.parentToolCallId;
   const adjustedArgs = consumeAdjustedParamsForToolCall(toolCallId, runId);
   const trackedExecutionStarted = consumeTrackedToolExecutionStarted(toolCallId, runId);
   const executionPrevented = consumePreExecutionBlockedToolCall(toolCallId, runId);
@@ -189,7 +191,7 @@ export async function prepareToolExecutionEnd(
   const terminalMeta: (typeof ctx.state.toolMetas)[number] = {
     toolName,
     toolCallId,
-    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
+    ...(parentToolCallId ? { parentToolCallId } : {}),
     meta,
     replaySafe: !executionStarted || callSummary.replaySafe,
     isError: observerIsError,
@@ -433,12 +435,11 @@ export async function prepareToolExecutionEnd(
       : undefined;
   const endedAt = Date.now();
   const execDetails = readExecToolDetails(sanitizedResult);
+  const approvalNotice =
+    execDetails?.status === "approval-pending" || execDetails?.status === "approval-unavailable";
   const hideFromChannelProgress =
     explicitHideFromChannelProgress ||
-    (readAutomationDisplayState(runId) !== "ordinary" &&
-      !isToolError &&
-      execDetails?.status !== "approval-pending" &&
-      execDetails?.status !== "approval-unavailable");
+    (readAutomationDisplayState(runId) !== "ordinary" && !isToolError && !approvalNotice);
   const itemData = {
     ...projectAgentToolActivity({
       toolCallId,
@@ -460,7 +461,7 @@ export async function prepareToolExecutionEnd(
     phase: "result",
     name: toolName,
     toolCallId,
-    ...(startData?.parentToolCallId ? { parentToolCallId: startData.parentToolCallId } : {}),
+    ...(parentToolCallId ? { parentToolCallId } : {}),
     meta,
     isError: isToolError,
     commandBearing: callSummary.commandBearing,
@@ -499,6 +500,23 @@ export async function prepareToolExecutionEnd(
   return Object.assign(terminal, { isError: observerIsError, publishPresentation });
 
   async function publish(): Promise<void> {
+    const settleOutput = () =>
+      emitToolResultOutput({
+        ctx,
+        nested: nestedToolUsageId !== undefined,
+        toolName,
+        rawToolName: evt.toolName,
+        meta,
+        isToolError,
+        result,
+        sanitizedResult,
+      });
+    if (ctx.state.presentationClosed) {
+      if (!isToolError && !approvalNotice && !planUpdate) {
+        await settleOutput();
+      }
+      return;
+    }
     if (planUpdate) {
       const planEvent = {
         stream: "plan" as const,
@@ -531,12 +549,9 @@ export async function prepareToolExecutionEnd(
     ctx.state.toolActivityPresentation.complete(terminalMeta);
     finalizeToolActivity(ctx);
 
-    if (isExecToolName(toolName)) {
+    if (isExecToolName(toolName) && (!approvalNotice || canStartApprovalDelivery(ctx))) {
       const commandItemId = buildCommandItemId(toolCallId);
-      if (
-        execDetails?.status === "approval-pending" ||
-        execDetails?.status === "approval-unavailable"
-      ) {
+      if (approvalNotice) {
         const approvalStatus =
           execDetails.status === "approval-pending" ? "pending" : "unavailable";
         emitToolActivityEvent(ctx, {
@@ -639,16 +654,11 @@ export async function prepareToolExecutionEnd(
       }
     }
 
-    if (!planUpdate) {
-      await emitToolResultOutput({
-        ctx,
-        toolName,
-        rawToolName: evt.toolName,
-        meta,
-        isToolError,
-        result,
-        sanitizedResult,
-      });
+    if (!planUpdate && (await settleOutput()) === "interrupted") {
+      return;
+    }
+    if (ctx.state.presentationClosed) {
+      return;
     }
     await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
       ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);

@@ -33,9 +33,27 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
-    const run = () => {
+    const run = (): unknown => {
+      if (
+        ctx.state.unsubscribed &&
+        evt.type !== "tool_execution_end" &&
+        evt.type !== "tool_execution_start" &&
+        evt.type !== "message_start" &&
+        evt.type !== "message_end"
+      ) {
+        return undefined;
+      }
+      if (
+        ctx.state.presentationClosed &&
+        (evt.type === "message_update" || evt.type === "tool_execution_update")
+      ) {
+        return undefined;
+      }
+      if (evt.type === "agent_end" && ctx.state.approvalDelivery) {
+        return ctx.state.approvalDelivery.settled.promise.then(run);
+      }
       try {
-        if (evt.type !== "message_update") {
+        if (!ctx.state.presentationClosed && evt.type !== "message_update") {
           ctx.flushAssistantStream();
         }
         return handler();
@@ -67,6 +85,9 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   };
 
   return (evt: AgentSessionEvent) => {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
     const widgetPreview =
       evt.type === "message_update" &&
       evt.message.role === "assistant" &&
@@ -142,8 +163,18 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       case "compaction_end":
         void scheduleEvent(evt, () => handleCompactionEnd(ctx, evt));
         return;
-      case "agent_end":
-        return scheduleEvent(evt, () => handleAgentEnd(ctx, evt));
+      case "agent_end": {
+        ctx.state.terminalPhase = "queued";
+        const terminal = scheduleEvent(evt, () => {
+          ctx.state.terminalPhase = "deciding";
+          ctx.state.terminalApprovalWait = undefined;
+          return handleAgentEnd(ctx, evt);
+        });
+        if (ctx.state.approvalDelivery) {
+          ctx.state.boundApprovalWait(ctx.params.runAbortSignal);
+        }
+        return terminal;
+      }
       default:
     }
   };

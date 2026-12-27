@@ -42,7 +42,11 @@ import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.h
 import { isAssistantMessage } from "./embedded-agent-utils.js";
 import { classifySpecificProviderAccessFailure } from "./failover/provider-access-failure.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
-import { summarizeToolValidationError } from "./tool-error-summary.js";
+import {
+  readToolValidationErrorSummary,
+  summarizeToolValidationError,
+  UNCONFIRMED_APPROVAL_DELIVERY,
+} from "./tool-error-summary.js";
 
 type SessionCompactionStartEvent = Extract<AgentSessionEvent, { type: "compaction_start" }>;
 type SessionCompactionEndEvent = Extract<AgentSessionEvent, { type: "compaction_end" }>;
@@ -284,6 +288,15 @@ function emitLifecycleAgentEvent(
 }
 
 export function handleAgentStart(ctx: EmbeddedAgentSubscribeContext) {
+  if (
+    ctx.state.unconfirmedApproval === "current" &&
+    !ctx.state.approvalDeliveryClosed &&
+    !ctx.params.runAbortSignal?.aborted &&
+    !ctx.params.isTerminalAborted?.()
+  ) {
+    ctx.state.pendingApprovalAtCutoff = false;
+    ctx.state.unconfirmedApproval = "earlier";
+  }
   ctx.state.deferBlockReplyDelivery =
     typeof ctx.params.onBeforeTerminalDelivery === "function" &&
     ctx.params.deferTerminalDelivery !== false;
@@ -432,16 +445,27 @@ export function handleAgentEnd(
   }
 
   const emitLifecycleTerminal = () => {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
     finalizeToolActivity(ctx);
     const terminalStopReason =
       ctx.params.resolveTerminalStopReason?.() ??
       ctx.state.terminalStopReason ??
       (!isError && isAssistantMessage(lastAssistant) ? lastAssistant.stopReason : undefined);
     const terminalAborted = ctx.state.terminalAborted ?? ctx.params.isTerminalAborted?.();
-    const toolErrorSummary =
+    const validation =
       terminalAborted === true && ctx.state.lastToolError
         ? summarizeToolValidationError(ctx.state.lastToolError)
         : undefined;
+    const approval = ctx.state.approvalLifecycleWarningPending
+      ? UNCONFIRMED_APPROVAL_DELIVERY.error
+      : undefined;
+    const toolErrorSummary =
+      validation && approval
+        ? (readToolValidationErrorSummary([validation, approval].join(". ")) ??
+          ["Tool validation failed.", approval].join(" "))
+        : (validation ?? approval);
     const data = {
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
@@ -458,6 +482,7 @@ export function handleAgentEnd(
       ...(livenessState ? { livenessState } : {}),
       ...(replayInvalid ? { replayInvalid } : {}),
     };
+    ctx.state.approvalLifecycleWarningPending = false;
     emitLifecycleAgentEvent(ctx, data, { ...data, endedAt: Date.now() });
   };
 
@@ -470,6 +495,9 @@ export function handleAgentEnd(
   };
 
   const flushPendingMediaAndChannel = () => {
+    if (ctx.state.presentationClosed) {
+      return undefined;
+    }
     if (ctx.params.onBlockReply && !ctx.state.pendingToolMediaDeliveryFailed) {
       const pendingToolMediaReply = readPendingToolMediaReply(ctx.state);
       if (pendingToolMediaReply && hasAssistantVisibleReply(pendingToolMediaReply)) {
@@ -478,6 +506,9 @@ export function handleAgentEnd(
     }
 
     const flushChannel = () => {
+      if (ctx.state.presentationClosed) {
+        return undefined;
+      }
       const result = ctx.params.onBlockReplyFlush?.({ reason: "terminal" });
       return isPromiseLike<void>(result) ? result : undefined;
     };
@@ -499,7 +530,7 @@ export function handleAgentEnd(
 
   let lifecycleTerminalEmitted = false;
   const emitLifecycleTerminalOnce = (): void | Promise<void> => {
-    if (lifecycleTerminalEmitted) {
+    if (lifecycleTerminalEmitted || ctx.state.unsubscribed) {
       return;
     }
     lifecycleTerminalEmitted = true;
@@ -514,16 +545,25 @@ export function handleAgentEnd(
   };
 
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
+    ctx.state.terminalPhase = undefined;
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
       ctx.clearDeferredBlockReplies();
-      finalizeAgentEnd();
+      if (!ctx.state.unsubscribed) {
+        finalizeAgentEnd();
+      }
       return undefined;
     }
-    if (decision?.continueCurrentTurn === true) {
+    if (decision?.continueCurrentTurn === true || ctx.state.presentationClosed) {
       ctx.releaseDeferredReplies();
+      if (ctx.state.unsubscribed) {
+        return undefined;
+      }
       finalizeAgentEnd();
-      return ctx.flushBlockReplyBuffer();
+      if (decision?.continueCurrentTurn === true) {
+        return ctx.state.presentationClosed ? undefined : ctx.flushBlockReplyBuffer();
+      }
+      return emitLifecycleTerminalOnce();
     }
     try {
       ctx.releaseDeferredReplies();
@@ -561,6 +601,7 @@ export function handleAgentEnd(
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||
+          ctx.state.pendingApprovalAtCutoff ||
           ctx.state.deterministicApprovalPromptSent ||
           hasCompletionMessageSessionSpawn(ctx.state.acceptedSessionSpawns) ||
           hasAsyncActivity(ctx.state.toolMetas),

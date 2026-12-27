@@ -10,6 +10,7 @@ import {
   isExecLikeToolName,
   summarizeToolValidationError,
   type ToolErrorSummary,
+  UNCONFIRMED_APPROVAL_DELIVERY,
 } from "../../tool-error-summary.js";
 
 function formatWarningToolLabel(
@@ -107,6 +108,13 @@ function buildFailureWarning(params: {
   return `⚠️ ${toolSummary} ${failureVerb}${errorSuffix}`;
 }
 
+export function createUnconfirmedApprovalNotice(): ReplyPayload {
+  return setReplyPayloadMetadata(
+    { text: "⚠️ " + UNCONFIRMED_APPROVAL_DELIVERY.error },
+    { hostNotice: true },
+  );
+}
+
 /** The run's tool-failure warning payload, unless a user-facing reply already answered it. */
 export function createToolFailureWarningPayload(params: {
   lastToolError: ToolErrorSummary;
@@ -116,21 +124,33 @@ export function createToolFailureWarningPayload(params: {
   verboseLevel?: VerboseLevel;
   useMarkdown: boolean;
 }): ReplyPayload | undefined {
-  if (params.runStopReason === "restart") {
-    return setReplyPayloadMetadata({ text: "Gateway restarting…" }, { hostNotice: true });
-  }
-  const text = buildFailureWarning({
-    lastToolError: params.lastToolError,
-    hasUserFacingReply: params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
-    verboseLevel: params.verboseLevel,
-    useMarkdown: params.useMarkdown,
-  });
-  return text
-    ? setReplyPayloadMetadata(
-        { text, isError: true },
-        { toolErrorWarning: { toolName: params.lastToolError.toolName } },
-      )
+  const approval = params.lastToolError.approvalDeliveryUnconfirmed
+    ? UNCONFIRMED_APPROVAL_DELIVERY.error
     : undefined;
+  if (params.runStopReason === "restart") {
+    const status = "Gateway restarting…";
+    return setReplyPayloadMetadata(
+      { text: approval ? [status, approval].join("\n") : status },
+      { hostNotice: true },
+    );
+  }
+  const warning =
+    approval && params.lastToolError.errorCode === UNCONFIRMED_APPROVAL_DELIVERY.errorCode
+      ? undefined
+      : buildFailureWarning({
+          lastToolError: params.lastToolError,
+          hasUserFacingReply:
+            params.hasUserFacingReply || hasMeaningfulAutomationResult(params.runId),
+          verboseLevel: params.verboseLevel,
+          useMarkdown: params.useMarkdown,
+        });
+  if (!warning) {
+    return approval ? createUnconfirmedApprovalNotice() : undefined;
+  }
+  return setReplyPayloadMetadata(
+    { text: approval ? [warning, approval].join("\n") : warning, isError: true },
+    { toolErrorWarning: { toolName: params.lastToolError.toolName } },
+  );
 }
 
 function formatExecLikeFailureSubject(meta: string | undefined, markdown: boolean): string {

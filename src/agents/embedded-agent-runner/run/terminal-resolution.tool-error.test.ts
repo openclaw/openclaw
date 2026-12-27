@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
+import { UNCONFIRMED_APPROVAL_DELIVERY } from "../../tool-error-summary.js";
 import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { toolAssistant } from "./settled-turn-fixtures.test-support.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";
@@ -174,6 +175,32 @@ it.each([
     ).toEqual(sourceReplyDeliveryMode ? [true, true] : [undefined, undefined]);
   },
 );
+
+it("keeps a recovered answer with approval status separate from provider errors", async () => {
+  const answer = "Already answered.";
+  const assistant = textAssistant(answer);
+  const input = makeTerminalInput({
+    assistant,
+    attemptOverrides: {
+      assistantTexts: [answer],
+      assistantTranscriptOwned: true,
+      terminal: { kind: "failed", source: "prompt", error: rejectedAudio },
+      lastToolError: UNCONFIRMED_APPROVAL_DELIVERY,
+    },
+  });
+  input.prepared = await prepareAttempt({ ...input, currentAttemptCompletedAssistant: assistant });
+  const resolved = await resolveEmbeddedRunTerminal(input);
+  expectComplete(resolved);
+  expect(resolved.result.payloads?.map(({ text }) => text)).toEqual([
+    answer,
+    "⚠️ Approval message delivery is unconfirmed. The message may still arrive.",
+  ]);
+  const status = resolved.result.payloads?.[1];
+  expect(status?.isError).not.toBe(true);
+  const metadata = status && getReplyPayloadMetadata(status);
+  expect(metadata?.hostNotice).toBe(true);
+  expect(metadata?.assistantTranscriptOwned).toBeUndefined();
+});
 
 it("does not report a terminal provider error for a cancelled turn", async () => {
   const input = makeTerminalInput({
