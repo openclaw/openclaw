@@ -159,29 +159,32 @@ describe("createWorkerLiveRuntime", () => {
     }
   });
 
-  it("retains the target and a bounded command when a dispatched start overflows", () => {
-    const { send, emitted } = liveFixture();
-    const command = "echo draft\n".repeat(4_000);
-    send({
-      type: "tool_execution_start",
-      toolName: "dispatch_action",
-      toolCallId: "check",
-      args: { id: "openclaw:core:exec", args: { command, env: { LANG: "C" } } },
-    });
-    expect(emitted[0]).toMatchObject({
-      kind: "tool",
-      payload: {
-        phase: "start",
-        args: {
-          id: "openclaw:core:exec",
-          args: { command: expect.stringMatching(/^echo draft\n[\s\S]*…$/u) },
+  it.each(["openclaw:core:exec", " openclaw:core:exec "])(
+    "retains the target and a bounded command when a dispatched start overflows: %j",
+    (id) => {
+      const { send, emitted } = liveFixture();
+      const command = "echo draft\n".repeat(4_000);
+      send({
+        type: "tool_execution_start",
+        toolName: "dispatch_action",
+        toolCallId: "check",
+        args: { id, args: { command, env: { LANG: "C" } } },
+      });
+      expect(emitted[0]).toMatchObject({
+        kind: "tool",
+        payload: {
+          phase: "start",
+          args: {
+            id: "openclaw:core:exec",
+            args: { command: expect.stringMatching(/^echo draft\n[\s\S]*…$/u) },
+          },
         },
-      },
-    });
-    expect(JSON.stringify(emitted)).not.toContain("LANG");
-    expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(5 * 1024);
-    expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
-  });
+      });
+      expect(JSON.stringify(emitted)).not.toContain("LANG");
+      expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(5 * 1024);
+      expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+    },
+  );
 
   it("keeps oversized poll receipts quiet without hiding a nonzero exit or a process log", () => {
     const { send, emitted } = liveFixture();

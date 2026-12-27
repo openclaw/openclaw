@@ -72,6 +72,7 @@ it("shows the matched core command outcome on the dispatcher while its worker ch
   let seq = 0;
   for (const [id, exitCode, exitReason, status] of [
     ["openclaw:core:exec", 2, "exit", "failed"],
+    [" openclaw:core:exec ", 2, "exit", "failed"],
     ["exec", 2, "exit", "failed"],
     ["openclaw:core:exec", 0, "exit", "completed"],
     ["openclaw:core:exec", 2, "manual-cancel", "completed"],
@@ -79,7 +80,7 @@ it("shows the matched core command outcome on the dispatcher while its worker ch
   ] as const) {
     const dispatcher = { name: "dispatch_action", toolCallId: `call-${seq}` };
     const child = { name: "exec", toolCallId: `child-${seq}` };
-    const targetId = id === "exec" ? "openclaw:core:exec" : id;
+    const targetId = id.startsWith("mcp:") ? id : "openclaw:core:exec";
     const args = { id, args: { command: "check draft" } };
     const result = {
       content: [{ type: "text", text: "draft" }],

@@ -31,6 +31,10 @@ export function isToolCallDispatcherName(name: string | undefined): boolean {
   );
 }
 
+export function readDispatcherDisplayId(args: Record<string, unknown> | undefined) {
+  return typeof args?.id === "string" ? args.id.trim() : undefined;
+}
+
 export function readDispatchedCommand(name: string, result: unknown) {
   if (!isToolCallDispatcherName(name)) {
     return undefined;
@@ -108,7 +112,7 @@ export function unwrapToolCallForDisplay<Name extends string | undefined>(call: 
 }): { name: Name | string; args?: unknown } {
   const name = call.name === undefined ? call.name : stripOpenClawMcpToolPrefix(call.name);
   const args = asOptionalRecord(call.args);
-  const id = typeof args?.id === "string" ? args.id.trim() : "";
+  const id = readDispatcherDisplayId(args);
   if (!TOOL_CALL_DISPLAY_NAMES.has(name?.trim().toLowerCase() ?? "") || !id) {
     return name === call.name ? call : { name, args: call.args };
   }

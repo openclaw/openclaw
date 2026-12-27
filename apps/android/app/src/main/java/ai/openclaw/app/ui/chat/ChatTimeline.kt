@@ -659,7 +659,7 @@ private class TranscriptTool(
 }
 
 internal val ChatToolActivity.isOmittedChildResult: Boolean
-  get() = parentToolCallId != null && result == "[Nested tool output omitted: exceeds display limit]"
+  get() = parentToolCallId != null && resultOmitted
 
 internal val ChatToolActivity.hasTerminalOutcome: Boolean
   get() = activity?.takeIf { it.phase == "end" }?.status in setOf("completed", "failed", "blocked", "skipped")
@@ -741,7 +741,7 @@ private fun projectTranscriptToolActivity(
           lookup[message.runId] = owner
         }
         val preview = if (tool.isOmittedChildResult) toolLinks.omittedResultPreview(toolIdentity(message.runId, tool.toolCallId)) else null
-        owner.activity = mergeToolActivity(owner.activity, if (preview == null) tool else tool.copy(result = preview))
+        owner.activity = mergeToolActivity(owner.activity, if (preview == null) tool else tool.copy(result = preview, resultOmitted = false))
         // A received result settles the call even when its display text is empty.
         owner.savedResult = tool
         if (tool.activityPrepared) {
@@ -778,6 +778,7 @@ private fun mergeToolActivity(
     name = previous.name.takeUnless { it == "tool" } ?: next.name,
     detail = previous.detail ?: next.detail,
     result = next.result ?: previous.result,
+    resultOmitted = next.resultOmitted,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
     activity = if (next.activityPrepared) next.activity else previous.activity,

@@ -21,6 +21,7 @@ import {
   isProcessPollResultDetails,
   isToolCallDispatcherName,
   readDispatchedCommand,
+  readDispatcherDisplayId,
 } from "../agents/tool-display-call.js";
 import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
@@ -75,8 +76,8 @@ function boundLiveValue(value: unknown): unknown {
 function boundLiveArgs(name: string, args: unknown): unknown {
   const input = asOptionalRecord(args);
   const dispatched = isToolCallDispatcherName(name);
-  const id = dispatched ? input?.id : name;
-  if (typeof id !== "string" || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
+  const id = dispatched ? readDispatcherDisplayId(input) : name;
+  if (!id || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
     return boundLiveValue(args);
   }
   const source = dispatched ? asOptionalRecord(input?.args) : input;

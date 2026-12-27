@@ -540,6 +540,40 @@ describe("historical page recovery context", () => {
     });
   });
 
+  it("marks an omitted nested result without treating identical command output as missing", async () => {
+    const marker = "[Nested tool output omitted: exceeds display limit]";
+    const child = (toolCallId: string, text: string) =>
+      nested({
+        toolCallId,
+        parentToolCallId: "wrapper-" + toolCallId,
+        result: {
+          content: [{ type: "text", text }],
+          details: { status: "completed", exitCode: 0 },
+        },
+      });
+    await withTranscript(
+      [
+        ["user", user],
+        ["literal", child("literal", marker)],
+        ["omitted", child("omitted", "x".repeat(33_000))],
+      ],
+      async ({ read }) => {
+        const { messages } = await read({ max: 2 });
+        const result = { type: "toolResult", content: [{ type: "text", text: marker }] };
+        expect(messages).toMatchObject([
+          { content: [{ type: "toolCall" }, { ...result, toolCallId: "literal" }] },
+          {
+            content: [
+              { type: "toolCall" },
+              { ...result, toolCallId: "omitted", resultOmitted: true },
+            ],
+          },
+        ]);
+        expect(messages[0]).not.toHaveProperty("content.1.resultOmitted");
+      },
+    );
+  });
+
   it("projects isolated waits and approvals from executed outcomes before sanitation", async () => {
     const poll = nested({
       afterEntryId: "requested",

@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.completedToolResultPresentation
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
 import androidx.room3.Room
@@ -732,6 +733,49 @@ class RoomChatTranscriptCacheTest {
           .toolActivity
           ?.result,
       )
+    }
+
+  @Test
+  fun offlineCommandUsesTheSavedOutcomeRatherThanTheRawErrorFlag() =
+    runTest {
+      for ((status, expected) in listOf("failed" to "Failed", "blocked" to "Blocked", "skipped" to "Skipped", "completed" to null)) {
+        val tool = ChatToolActivity("exec", "exec", null, "saved output", status == "blocked", parentToolCallId = "dispatch")
+        val command =
+          ChatMessage(
+            id = "command",
+            role = "custom",
+            content = listOf(ChatMessageContent(type = "toolResult", toolActivity = tool)),
+            timestampMs = 2,
+            runId = "run",
+            activity = listOf(ChatAgentActivity("tool:exec", "tool", "end", "Exec", "exec", "exec", status)),
+          )
+        saveTranscript(listOf(command))
+        for (messages in listOf(listOf(command), loadTranscript())) {
+          val items = prepareChatHistory(messages, "main", "main").rows
+          val row =
+            items
+              .filterIsInstance<ChatTimelineItem.ToolActivity>()
+              .single()
+              .tools
+              .single()
+              .activity
+          assertEquals("dispatch", row.parentToolCallId)
+          assertEquals("saved output", row.result)
+          assertEquals(expected, completedToolResultPresentation(row).outcome)
+        }
+      }
+    }
+
+  @Test
+  fun offlineToolRowsKeepQuietGroupsButNotUnrelatedOrRunningActivity() =
+    runTest {
+      val poll = ChatToolActivity("poll", "process", null, "done", false)
+      val part = ChatMessageContent(type = "toolResult", toolActivity = poll)
+      val quiet = ChatMessage("quiet", "toolresult", listOf(part), 1, activity = emptyList())
+      val running = ChatAgentActivity("tool:poll", "tool", "start", "Process", "poll", "process", "running")
+      val unrelated = ChatAgentActivity("tool:other", "tool", "end", "Other tool", "other", "exec", "failed")
+      saveTranscript(listOf(quiet, quiet.copy(id = "filtered", activity = listOf(running, unrelated))))
+      assertEquals(listOf(emptyList<ChatAgentActivity>(), emptyList()), loadTranscript().map { it.activity })
     }
 
   @Test

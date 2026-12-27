@@ -240,6 +240,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
   val dispatcher: Boolean = false,
   val parentToolCallId: String? = null,
+  val resultOmitted: Boolean = false,
 )
 
 @Serializable

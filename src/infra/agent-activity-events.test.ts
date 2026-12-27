@@ -160,6 +160,8 @@ test("keeps the matched command outcome on saved dispatchers without duplicating
   const saved = projectAgentHistoryActivity([start, receipt]);
   const failed = { toolCallId: parent, name: "exec", status: "failed", meta: command.command };
   expect(saved.map((entry) => entry.items)).toMatchObject([[failed], [failed]]);
+  const padded = call("padded", parent, run, name, { ...args, id: " openclaw:core:exec " });
+  expect(projectAgentHistoryActivity([padded, receipt])[1]?.items).toMatchObject([failed]);
   const child = nestedEntry("child", {
     parentToolCallId: parent,
     toolName: "exec",

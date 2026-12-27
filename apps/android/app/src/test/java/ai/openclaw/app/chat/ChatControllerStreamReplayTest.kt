@@ -1750,6 +1750,36 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun savedChildUsesTheDispatcherPreviewOnlyForAnOmittedResult() =
+    runTest {
+      val marker = "[Nested tool output omitted: exceeds display limit]"
+      for (omitted in listOf(false, true)) {
+        val gateway = ScriptedGateway(json)
+        val flag = if (omitted) """"resultOmitted":true,""" else ""
+        gateway.respondWith(
+          "chat.history",
+          """{
+            "sessionId":"session-1",
+            "messages":[
+              {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"child","runId":"run"},"content":[
+                {"type":"toolCall","id":"exec","name":"exec","parentToolCallId":"call","arguments":{"command":"check draft"}},
+                {"type":"toolResult","toolCallId":"exec","toolName":"exec","parentToolCallId":"call",$flag"details":{"exitCode":0},"content":[{"type":"text","text":"$marker"}]}
+              ]},
+              {"role":"toolResult","__openclaw":{"id":"receipt","runId":"run"},"toolCallId":"call","toolName":"dispatch_action","content":"dispatcher preview"}
+            ]
+          }""",
+        )
+        val controller = newController(gateway)
+        controller.load("main")
+        runCurrent()
+        val row = controller.attachedRows().single()
+        assertEquals("exec", row.toolCallId)
+        assertEquals(if (omitted) "dispatcher preview" else marker, row.result)
+      }
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun savedNestedCommandFillsOmittedInputFromItsOwnDispatcher() =
     runTest {
       val gateway = ScriptedGateway(json)

@@ -135,8 +135,8 @@ export function isNestedToolActivityResultOmitted({ details }: NestedToolActivit
   );
 }
 
-export function nestedToolActivityContent({ details }: NestedToolActivity) {
-  const { input, result, ...call } = details;
+export function nestedToolActivityContent(activity: NestedToolActivity) {
+  const { input, result, ...call } = activity.details;
   return [
     {
       type: "toolCall",
@@ -147,7 +147,12 @@ export function nestedToolActivityContent({ details }: NestedToolActivity) {
       parentToolCallId: call.parentToolCallId,
       timestamp: call.startedAt,
     },
-    { ...call, ...result, type: "toolResult" },
+    {
+      ...call,
+      ...result,
+      type: "toolResult",
+      ...(isNestedToolActivityResultOmitted(activity) ? { resultOmitted: true } : {}),
+    },
   ] as const;
 }
 

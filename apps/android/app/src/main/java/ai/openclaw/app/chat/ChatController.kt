@@ -10044,6 +10044,7 @@ private fun parseToolActivityContent(
         arguments = toolPresentationArguments(displayCall.args),
         dispatcher = isToolDispatcher(name),
         parentToolCallId = obj.nonBlankString("parentToolCallId"),
+        resultOmitted = resultBlock && obj["resultOmitted"] == JsonPrimitive(true),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
       ),
   )

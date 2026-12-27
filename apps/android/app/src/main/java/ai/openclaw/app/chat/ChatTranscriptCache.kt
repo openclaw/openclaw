@@ -42,6 +42,7 @@ private data class CachedMessageContent(
 @Serializable
 private data class CachedMessagePayload(
   val content: List<CachedMessageContent>,
+  val activity: List<ChatAgentActivity>? = null,
   val provenance: ChatMessageProvenance? = null,
   @SerialName("__openclaw") val transcriptMarker: ChatTranscriptMarker? = null,
   val senderLabel: String? = null,
@@ -380,6 +381,7 @@ class RoomChatTranscriptCache internal constructor(
         phase = payload.phase,
         isError = payload.isError,
         interrupted = payload.interrupted,
+        activity = payload.activity,
       )
     }
   }
@@ -484,6 +486,7 @@ class RoomChatTranscriptCache internal constructor(
           val payload =
             CachedMessagePayload(
               content = content,
+              activity = message.cachedToolActivity(content),
               provenance = message.provenance,
               transcriptMarker = message.transcriptMarker,
               senderLabel = message.senderLabel,
@@ -594,6 +597,13 @@ class RoomChatTranscriptCache internal constructor(
   }
 
   private fun scopedCacheId(value: String): String? = value.trim().takeIf { it.isNotEmpty() }
+
+  private fun ChatMessage.cachedToolActivity(content: List<CachedMessageContent>): List<ChatAgentActivity>? {
+    val prepared = activity ?: return null
+    val callIds = content.mapNotNullTo(mutableSetOf()) { it.toolActivity?.toolCallId }
+    if (callIds.isEmpty()) return null
+    return prepared.filter { it.kind == "tool" && it.phase == "end" && it.toolCallId in callIds }
+  }
 
   private fun decodeCachedMessage(encoded: String): CachedMessagePayload =
     runCatching { json.decodeFromString(cachedPayloadSerializer, encoded) }.getOrElse {

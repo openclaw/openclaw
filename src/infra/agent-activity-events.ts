@@ -10,6 +10,7 @@ import {
 import {
   isProcessPollResultDetails,
   readDispatchedCommand,
+  readDispatcherDisplayId,
   unwrapToolCallForDisplay,
 } from "../agents/tool-display-call.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
@@ -175,11 +176,12 @@ export function projectStandaloneToolActivity(
     });
   }
   const invocation = asOptionalRecord(tool.args);
+  const id = readDispatcherDisplayId(invocation);
   if (
     activity.status !== "completed" ||
     !invocation ||
     activity.name !== target.name ||
-    (invocation.id !== target.id && invocation.id !== target.name)
+    (id !== target.id && id !== target.name)
   ) {
     return activity;
   }
