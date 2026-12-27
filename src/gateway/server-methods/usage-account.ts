@@ -6,14 +6,14 @@ import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import {
   fingerprintUsageProfile,
   getProviderUsageRuntimeSnapshot,
+  publicUsageError,
 } from "./provider-usage-runtime.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler } from "./types.js";
 
 function accountUsageFailure(error?: string, credentialType?: string): string {
-  // Some hooks append private provider diagnostics after the HTTP status.
-  switch (error?.split(":", 1)[0]) {
+  switch (publicUsageError(error ?? "")) {
     case "HTTP 401":
     case "Token expired":
     case "sign-in expired":

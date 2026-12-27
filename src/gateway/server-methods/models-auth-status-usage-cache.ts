@@ -13,6 +13,7 @@ import { formatForLog } from "../ws-log.js";
 import {
   clearProviderUsageRuntimeSnapshot,
   getProviderUsageRuntimeSnapshot,
+  publicUsageError,
 } from "./provider-usage-runtime.js";
 
 const log = createSubsystemLogger("provider-usage-cache");
@@ -303,6 +304,9 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
   const providers = summary.providers.map(({ authProfileId, ...usage }) => {
     if (options.agentId) {
       delete usage.accountEmail;
+      if (usage.error) {
+        usage.error = publicUsageError(usage.error);
+      }
     }
     if (authProfileId) {
       usage.usageSource = "profile";

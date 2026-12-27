@@ -253,8 +253,11 @@ describe("usage.status provider usage cache", () => {
     },
   );
 
-  it("points to the saved API key when the provider rejects it", async () => {
-    const descriptor = { provider: "deepseek", displayName: "DeepSeek" };
+  it.each([
+    ["deepseek", "HTTP 401"],
+    ["clawrouter", "ClawRouter usage request failed (HTTP 401)"],
+  ])("points to the saved API key when %s rejects it", async (provider, failure) => {
+    const descriptor = { provider, displayName: provider };
     mocks.listDescriptors.mockReturnValue([{ ...descriptor, profileTypes: ["api_key"] }]);
     publishStore({
       version: 1,
@@ -267,7 +270,7 @@ describe("usage.status provider usage cache", () => {
           ...descriptor,
           authProfileId: "work",
           windows: [],
-          error: "HTTP 401",
+          error: failure,
         },
       ],
     });
@@ -368,6 +371,30 @@ describe("usage.status provider usage cache", () => {
       expect(error.message).not.toContain("private error details");
     },
   );
+
+  it.each([
+    ["HTTP 401: private diagnostics", "HTTP 401"],
+    ["private diagnostics", "Usage unavailable"],
+    ["Timeout", "Timeout"],
+  ])("limits selected-agent errors to a safe category for %s", async (error, expected) => {
+    mocks.loadSummary.mockResolvedValue({
+      updatedAt: now,
+      providers: [{ ...providerDescriptor, windows: [], error }],
+    });
+    const [ok, result] = usageReply(
+      await invokeUsage("usage.status", { agentId: "main" }, config, {
+        client: {
+          ...statusClient,
+          connect: { ...statusClient.connect, scopes: ["operator.read"] },
+        },
+        context: { getRuntimeConfig: () => config },
+      }),
+    );
+    expect(ok).toBe(true);
+    expect(result.providers[0].error).toBe(expected);
+    expect((await runUsageStatus()).providers[0]?.error).toBe(error);
+    expect(mocks.loadSummary).toHaveBeenCalledTimes(1);
+  });
 
   it("isolates provider summaries and caches by selected agent", async () => {
     const scoped: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
