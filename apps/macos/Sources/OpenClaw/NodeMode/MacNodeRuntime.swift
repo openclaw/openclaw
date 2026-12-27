@@ -947,7 +947,7 @@ extension MacNodeRuntime {
         return CLLocation(
             coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: min(180, max(-180, longitude))),
             altitude: 0,
-            horizontalAccuracy: max(fix.horizontalAccuracy, 2000),
+            horizontalAccuracy: fix.horizontalAccuracy < 0 ? -1 : max(fix.horizontalAccuracy + 1600, 2000),
             verticalAccuracy: -1,
             timestamp: fix.timestamp)
     }
