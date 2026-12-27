@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -26,6 +28,7 @@ import {
 import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import type { StartChatDispatchParams } from "./server-methods/chat-send-agent-dispatch.types.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
 import {
   chatSendOwner,
   dashboardTitleScheduleMocks,
@@ -598,3 +601,78 @@ test("recovers a create after the original connection closes during profile prep
     }
   }
 });
+
+test.for([
+  { outcome: "succeeds", exitCode: 0 },
+  { outcome: "fails", exitCode: 1 },
+])(
+  "does not repeat worktree setup that $outcome after the original connection closes",
+  async ({ outcome, exitCode }, { signal }) => {
+    const { dir } = await createSessionStoreDir();
+    const repo = await initializeRepository(dir, "setup-once");
+    const runs = path.join(dir, "setup-runs");
+    const release = path.join(dir, "setup-release");
+    const setup = path.join(repo, ".openclaw", "worktree-setup.sh");
+    await fs.mkdir(path.dirname(setup));
+    await fs.writeFile(
+      setup,
+      `#!/bin/sh\necho run >> "${runs}"\nwhile [ ! -e "${release}" ]; do sleep 0.05; done\nexit ${exitCode}\n`,
+      { mode: 0o755 },
+    );
+    const connection = {
+      client: { id: "cli", version: "1.0.0", platform: "test", mode: "cli" },
+      scopes: ["operator.admin"],
+    } satisfies Parameters<typeof openClient>[0];
+    const params = {
+      agentId: "main",
+      cwd: repo,
+      idempotencyKey: `setup-${outcome}`,
+      worktree: true,
+      worktreeName: "setup-once",
+    };
+    const { ws } = await openClient(connection);
+    const first = rpcReq(ws, "sessions.create", params, signal).catch(() => undefined);
+    let next: typeof ws | undefined;
+    try {
+      await Promise.race([
+        vi.waitFor(async () => expect(await fs.readFile(runs, "utf8")).toBe("run\n"), 20_000),
+        first.then((reply) => {
+          throw new Error(`setup did not start: ${JSON.stringify(reply?.error)}`);
+        }),
+      ]);
+      const closed = once(ws, "close");
+      ws.close();
+      await closed;
+      next = (await openClient(connection)).ws;
+      const retry = rpcReq<{ key: string }>(next, "sessions.create", params, signal);
+      const conflict = await rpcReq(
+        next,
+        "sessions.create",
+        { ...params, worktreeName: "different" },
+        signal,
+      );
+      expect(conflict.error?.code).toBe("INVALID_REQUEST");
+      await fs.writeFile(release, "");
+
+      const reply = await retry;
+      const { sessions } = await accepted(
+        rpcReq<{ sessions: { key: string }[] }>(next, "sessions.list", {}),
+      );
+      const created = sessions.filter(({ key }) => key.includes(":dashboard:"));
+      expect(await fs.readFile(runs, "utf8")).toBe("run\n");
+      if (exitCode === 0) {
+        expect(reply).toMatchObject({ ok: true, payload: { key: expect.any(String) } });
+        expect(created.map(({ key }) => key)).toEqual([reply.payload?.key]);
+      } else {
+        expect(reply.ok).toBe(false);
+        expect(reply.error?.message).toContain("worktree setup failed");
+        expect(created).toEqual([]);
+      }
+    } finally {
+      await fs.writeFile(release, "");
+      await first;
+      ws.close();
+      next?.close();
+    }
+  },
+);

@@ -490,6 +490,7 @@ async function createGatewaySessionInScope(
         parentSelectedAgentId ?? resolveAgentIdFromSessionKey(canonicalParentSessionKey) ?? agentId,
       );
       const workspaceDir = resolveAgentWorkspaceDir(params.cfg, parentAgentId);
+      params.markEffects?.();
       if (hasInternalHookListeners("command", "new")) {
         await triggerInternalHook(
           createInternalHookEvent("command", "new", canonicalParentSessionKey, {
@@ -640,6 +641,9 @@ async function createGatewaySessionInScope(
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
+    if (incognito) {
+      params.markEffects?.();
+    }
     startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {

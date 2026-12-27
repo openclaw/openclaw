@@ -502,6 +502,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       prepareLifecycle = async (target) => {
         const caller = await setupCaller();
         const spawn = (await spawnRepositoryOperator)?.authority;
+        options.markSessionCreateEffects?.();
         return prepareSessionRepositoryWorkspace(repository, {
           branchPrefix: cfg.repositoryBranchPrefix,
           runSetupScript: caller
@@ -555,6 +556,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       prepareLifecycle = async (lifecycleTarget) => {
         const caller = creationParams.worktree === true && (await setupCaller());
         const setup = caller && sessionWorktreeSetupRequest(caller);
+        if (!deferWorktree) {
+          options.markSessionCreateEffects?.();
+        }
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
@@ -654,6 +658,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
+      markEffects: options.markSessionCreateEffects,
       onLifecycleCleanupError: (error) =>
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,

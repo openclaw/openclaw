@@ -210,29 +210,44 @@ it.each(["responds", "throws"] as const)(
     expectCached(retries[1]!.respond, "agent:main:recovered");
     expectRejected(downgraded.respond, "FORBIDDEN", "missing scope: operator.admin");
     expectRejected(changedRole.respond, "FORBIDDEN");
-    expect(closed.respond).not.toHaveBeenCalledWith(true, expect.anything());
-    expect(original.respond).not.toHaveBeenCalledWith(true, expect.anything());
+    for (const { respond } of [original, closed]) {
+      expect(respond.mock.calls.map(([ok]) => ok)).toEqual(failure === "throws" ? [] : [false]);
+    }
   },
 );
 
-it("shares a failure without repeating the create while its source is connected", async () => {
-  const release = createDeferredCore();
-  const { execute, invoke } = createFixture(async (request) => {
-    await release.promise;
-    request.respond(false, undefined, { code: "FORBIDDEN", message: "not allowed" });
-  });
-  const requests = [invoke(hello), invoke(hello)];
-  release.resolve();
-  await Promise.all(requests.map((request) => request.done));
-
-  expect(execute).toHaveBeenCalledOnce();
-  for (const { respond } of requests) {
-    expect(respond.mock.calls[0]?.[2]).toMatchObject({
-      code: "FORBIDDEN",
-      message: "not allowed",
+it.each(["source is connected", "create has started effects"] as const)(
+  "shares a failure without repeating the create when its %s",
+  async (reason) => {
+    const release = createDeferredCore();
+    const { client, execute, invoke } = createFixture(async (request) => {
+      if (reason === "create has started effects") {
+        request.markSessionCreateEffects?.();
+      }
+      await release.promise;
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "not allowed" });
     });
-  }
-});
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const requests = [invoke(hello, sourceClient), invoke(hello)];
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    if (reason === "create has started effects") {
+      source.abort();
+    }
+    release.resolve();
+    await Promise.all(requests.map((request) => request.done));
+
+    expect(execute).toHaveBeenCalledOnce();
+    for (const { respond } of requests) {
+      expect(respond.mock.calls).toHaveLength(1);
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]).toMatchObject({
+        code: "FORBIDDEN",
+        message: "not allowed",
+      });
+    }
+  },
+);
 
 it("enforces capacity per owner without evicting retained successful creations", async () => {
   const { client, execute, invoke, call } = createFixture();

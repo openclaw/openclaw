@@ -28,7 +28,7 @@ type SessionCreateEntry = {
     | {
         kind: "inflight";
         work: Promise<GatewayInflightResult>;
-        sourceEnded: () => boolean;
+        canRetry: () => boolean;
       }
     | { kind: "completed"; result: GatewayInflightResult };
 };
@@ -136,7 +136,7 @@ export function idempotentSessionCreate(
       if (state.kind === "completed") {
         result = state.result;
       } else {
-        const canTakeOver = () => state.sourceEnded() && !requestSourceEnded(request);
+        const canTakeOver = () => state.canRetry() && !requestSourceEnded(request);
         try {
           result = await state.work;
         } catch (error) {
@@ -176,6 +176,7 @@ export function idempotentSessionCreate(
         entriesByOwner.delete(owner);
       }
     };
+    let effectsStarted = false;
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;
@@ -184,6 +185,9 @@ export function idempotentSessionCreate(
             request,
             {
               ...request,
+              markSessionCreateEffects: () => {
+                effectsStarted = true;
+              },
               respond: (ok, payload, error, meta) => {
                 result = { ok, payload, error, meta };
               },
@@ -211,7 +215,11 @@ export function idempotentSessionCreate(
       requestIdentity,
       authorization,
       expiresAt: now + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
-      state: { kind: "inflight", work, sourceEnded: () => requestSourceEnded(request) },
+      state: {
+        kind: "inflight",
+        work,
+        canRetry: () => !effectsStarted && requestSourceEnded(request),
+      },
     };
     entries.set(idempotencyKey, entry);
     const result = await work;
