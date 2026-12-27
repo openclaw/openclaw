@@ -67,7 +67,7 @@ export async function prepareReplySessionParentFork(params: {
       !header.inheritedThrough?.length
     ) {
       assertCurrentSessionTranscriptHeader(header);
-      return { ...params.sessionEntry, forkedFromParent: true };
+      return params.sessionEntry;
     }
   }
   const fork = await forkSessionFromParent(forkParams);

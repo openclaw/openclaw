@@ -761,8 +761,10 @@ it.each([undefined, "another-parent"])(
       return;
     }
     const entry = await prepared;
-    expect(entry).toEqual({ ...child, forkedFromParent: true });
+    expect(entry).toEqual(child);
     await replaceSessionEntry(scope, entry);
+    expect(loadSessionEntry(scope)?.forkedFromParent).toBeUndefined();
+    expect(loadSessionEntry(scope)?.forkSource).toBeUndefined();
     await appendTranscriptMessage(target, {
       eventId: "reply",
       parentId: "post",
