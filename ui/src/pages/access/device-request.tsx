@@ -12,21 +12,19 @@ export type PendingDevice = {
 
 /** The Gateway returns only a request that this person may decide, and none once it has expired. */
 export async function readPendingDevice(request: AccessRequest): Promise<PendingDevice | null> {
-  try {
-    const { pending } = await request<{ pending: PendingDevice | null }>(
-      "openclawId.enrollment.pending",
-      {},
-    );
-    return pending;
-  } catch {
-    return null;
-  }
+  const { pending } = await request<{ pending: PendingDevice | null }>(
+    "openclawId.enrollment.pending",
+    {},
+  );
+  return pending;
 }
 
 export function DeviceRequest(props: {
   device: PendingDevice;
   inventory: Membership;
   disabled: boolean;
+  /** The code check is opening or open. The button stays focusable, so focus can return to it. */
+  opening: boolean;
   onReview: () => void;
 }) {
   const title = () => {
@@ -59,6 +57,7 @@ export function DeviceRequest(props: {
               type="button"
               class="btn btn--sm primary"
               disabled={props.disabled}
+              aria-disabled={props.opening ? "true" : undefined}
               onClick={() => props.onReview()}
             >
               {roleText("deviceRequestReview")}

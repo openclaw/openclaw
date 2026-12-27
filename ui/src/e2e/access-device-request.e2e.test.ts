@@ -139,12 +139,19 @@ suite.define(() => {
               await surface.screenshot({ animations: "disabled" }),
             );
           }
-          await surface.getByRole("button", { name: "Review request" }).click();
+          await surface.getByRole("button", { name: "Review request" }).press("Enter");
           const dialog = page.getByRole("dialog", { name: "Approve another device" });
           await dialog.getByText(device.code).waitFor();
           const readsBeforeClosing = reads;
           await dialog.getByRole("button", { name: "Close", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
+          await expect
+            .poll(() =>
+              surface
+                .getByRole("button", { name: "Review request" })
+                .evaluate((el) => el === document.activeElement),
+            )
+            .toBe(true);
           await section.waitFor();
           // Another request took its place: the button must not open that one's code instead.
           // The refresh after closing has to finish first, or the row already names the new request.

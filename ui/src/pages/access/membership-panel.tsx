@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, latest } from "solid-js";
 import { DEFAULT_NODE_INVITE_LIFETIME_SECONDS } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { openMemberKit } from "../../lib/openclaw-id/member-kit.ts";
 import {
@@ -327,8 +327,12 @@ export function MembershipPanel(props: {
           <DeviceRequest
             device={device()}
             inventory={props.inventory}
-            disabled={disabled() || reviewing()}
+            disabled={disabled()}
+            opening={reviewing()}
             onReview={() => {
+              if (latest(reviewing)) {
+                return;
+              }
               setError(undefined);
               setReviewing(true);
               void props.host

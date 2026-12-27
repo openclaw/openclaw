@@ -23,6 +23,7 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
   const harness = hostFor([]);
   let pending = first;
   let stalled = false;
+  let failing = false;
   const link = { linked: true, clawId: "claw-1" };
   harness.request.mockImplementation(async (method: string) => {
     if (method === "openclawId.status") {
@@ -35,6 +36,9 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
     }
     if (method === "openclawId.enrollment.pending") {
       const answer = { pending };
+      if (failing) {
+        throw new Error("unavailable");
+      }
       await new Promise<void>((resolve) => {
         setTimeout(resolve, delay);
       });
@@ -79,6 +83,9 @@ async function setup(role: "owner" | "member", first: Pending | null, delay = 0,
     reviewDevice,
     settle,
     connect: harness.connect,
+    fail: (next: boolean) => {
+      failing = next;
+    },
     stallInventory: () => {
       stalled = true;
     },
@@ -217,8 +224,28 @@ it("opens one code check however often the button is pressed", async () => {
   button(view.container, "Review request")!.click();
   flush();
   expect(view.reviewDevice).toHaveBeenCalledOnce();
+  expect(button(view.container, "Review request")!.disabled).toBe(false);
+  expect(button(view.container, "Review request")!.getAttribute("aria-disabled")).toBe("true");
   view.stallInventory();
   opened.resolve();
   await view.settle();
-  expect(button(view.container, "Review request")!.disabled).toBe(false);
+  expect(button(view.container, "Review request")!.getAttribute("aria-disabled")).toBeNull();
+});
+
+it("keeps a request through a failed check, and finds one whose check failed", async () => {
+  const view = await setup("owner", waiting("owner"));
+  view.fail(true);
+  await view.changed();
+  expect(view.container.textContent).toContain(title);
+  view.set(null);
+  view.fail(false);
+  await view.settle(5_000);
+  expect(view.container.textContent).not.toContain(title);
+  view.fail(true);
+  view.set(waiting("owner"));
+  await view.changed();
+  expect(view.container.textContent).not.toContain(title);
+  view.fail(false);
+  await view.settle(5_000);
+  expect(view.container.textContent).toContain(title);
 });

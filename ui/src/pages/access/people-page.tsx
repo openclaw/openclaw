@@ -82,6 +82,7 @@ function memberRole(status: StatusResult): string {
 }
 
 const MEMBER_REFRESH_MS = 10_000;
+const PENDING_RETRY_MS = 5_000;
 
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = () => props.host;
@@ -101,16 +102,25 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let pendingLookups = 0;
   let pendingShown = 0;
   let checksDevices = false;
+  let pendingRetry: ReturnType<typeof setTimeout> | undefined;
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
   // Separate from the inventory, so neither waits for the other. Later answers win.
   const checkPendingDevice = async () => {
+    clearTimeout(pendingRetry);
     const lookup = ++pendingLookups;
-    const device = await readPendingDevice(host().bindRequest());
-    if (!disposed && lookup > pendingShown) {
-      pendingShown = lookup;
-      setPendingDevice(device);
+    try {
+      const device = await readPendingDevice(host().bindRequest());
+      if (!disposed && lookup > pendingShown) {
+        pendingShown = lookup;
+        setPendingDevice(device);
+      }
+    } catch {
+      // A failed check says nothing about the request, so what is shown stays until one succeeds.
+      if (!disposed && lookup === pendingLookups && lookup > pendingShown) {
+        pendingRetry = setTimeout(() => void checkPendingDevice(), PENDING_RETRY_MS);
+      }
     }
   };
   const refreshMembership = () => {
@@ -201,6 +211,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setPendingDevice(null);
       // Answers from the old connection must not reach the new one.
       pendingShown = pendingLookups;
+      clearTimeout(pendingRetry);
       checksDevices = false;
       setError(null);
       setNotice(null);
@@ -214,6 +225,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     return () => {
       disposed = true;
       stopRequests();
+      clearTimeout(pendingRetry);
       observer?.dispose();
     };
   });
