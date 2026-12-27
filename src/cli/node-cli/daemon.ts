@@ -380,7 +380,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     host,
     port,
     contextPath,
-    tls: Boolean(tls),
+    tls,
     tlsFingerprint,
     nodeId: opts.nodeId,
     displayName: opts.displayName,

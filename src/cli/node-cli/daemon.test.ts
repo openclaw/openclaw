@@ -534,6 +534,23 @@ describe("runNodeDaemonInstall", () => {
     }
   });
 
+  it.each([
+    [undefined, []],
+    [true, ["--tls"]],
+    [false, ["--no-tls"]],
+  ] as const)("records TLS for a new Gateway only when chosen (tls=%s)", async (tls, flags) => {
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    await runNodeDaemonInstall({ host: "gateway.internal", port: "18789", tls, force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "gateway.internal",
+      "--port",
+      "18789",
+      ...flags,
+    ]);
+  });
+
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {
     await withEnvAsync(
       { OPENCLAW_GATEWAY_TOKEN: "node-token", OPENCLAW_GATEWAY_PASSWORD: "node-password" },
