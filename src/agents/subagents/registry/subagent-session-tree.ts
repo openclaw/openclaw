@@ -4,6 +4,7 @@ import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -49,8 +50,6 @@ function isOwnedByAdmittedSession(entry: OwnedRun, owner: AdmittedSubagentOwner)
 }
 
 export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
-  const runs = new Set<SubagentRunRecord>();
-  const parentsByKey = new Map<string, SubagentRunRecord[]>();
   const ownsRoot = (entry: OwnedRun) => isOwnedByAdmittedSession(entry, owner);
   const spawnedBy = (entry: SubagentRunRecord, parent: SubagentRunRecord) => {
     const spawner = entry.requesterTurnRunId
@@ -83,28 +82,20 @@ export function collectSessionSubagentTree(owner: AdmittedSubagentOwner) {
       : owner.storePaths.includes(store);
   };
 
-  const belongs = (entry: SubagentRunRecord) =>
-    ownsRoot(entry) ||
-    (parentsByKey.get(resolveControllerSessionKey(entry)) ?? []).some((parent) =>
-      spawnedBy(entry, parent),
-    );
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const entry of subagentRuns.values()) {
-      if (!runs.has(entry) && belongs(entry) && !isDashboardSessionKey(entry.childSessionKey)) {
+  const roots = listRunsForControllerFromRuns(subagentRuns, owner.key).filter(
+    (entry) => ownsRoot(entry) && !isDashboardSessionKey(entry.childSessionKey),
+  );
+  const runs = new Set(roots);
+  for (const parent of runs) {
+    for (const entry of listRunsForControllerFromRuns(subagentRuns, parent.childSessionKey)) {
+      if (
+        !runs.has(entry) &&
+        !isDashboardSessionKey(entry.childSessionKey) &&
+        spawnedBy(entry, parent)
+      ) {
         runs.add(entry);
-        parentsByKey.set(entry.childSessionKey, [
-          ...(parentsByKey.get(entry.childSessionKey) ?? []),
-          entry,
-        ]);
-        grew = true;
       }
     }
   }
-  return {
-    runs,
-    ownsRoot,
-    live: [...runs].filter(captureSubagentRetainedWork()),
-    roots: [...runs].filter(ownsRoot),
-  };
+  return { runs, ownsRoot, roots, live: [...runs].filter(captureSubagentRetainedWork()) };
 }

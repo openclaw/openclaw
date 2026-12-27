@@ -1,5 +1,6 @@
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { withAgentHarnessDescendantCancellation } from "../agents/harness/descendant-cancellation.js";
+import { matchesSubagentChildSessionOwner } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import {
   isUndeliveredSubagentResult,
   listUndeliveredSubagentResults,
@@ -13,10 +14,14 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { captureExecRequestCustodySelection } from "../infra/exec-request-context.js";
 import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+} from "../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
   isCurrentSessionControllerOperation,
@@ -26,6 +31,7 @@ import {
   stopSession,
   type SessionControllerStopCapture,
 } from "../sessions/session-controller.stop.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { waitForChatAbortAcknowledgment } from "./chat-abort-lifecycle-internal.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "./chat-abort-ops.js";
 import { prepareChatSessionAbort } from "./server-methods/chat-abort-session-plan.js";
@@ -270,12 +276,22 @@ export function forceKillAdmittedSession(params: {
       const commandCancelled = captureExecRequestCancellation({
         runId: entry.runId,
         sessionKey: entry.childSessionKey,
+        sessionId: entry.childSessionIdentity?.sessionId,
+        agentId: entry.childAgentId,
       }).cancel();
       if (commandCancelled) {
         subagentsSignalled += 1;
       }
-      const source = getRpcSource(entry.runId);
+      const source = getRpcSourceForGateway(entry.runId, context.resolveGatewayContext);
       if (!source) {
+        continue;
+      }
+      const identity = getRpcSourceIdentity(source);
+      if (
+        !matchesSubagentChildSessionOwner(entry, identity.sessionKey, identity.agentId) ||
+        (entry.childSessionIdentity?.sessionId &&
+          entry.childSessionIdentity.sessionId !== identity.sessionId)
+      ) {
         continue;
       }
       const stopped = stopSession({
@@ -388,7 +404,7 @@ export function forceKillAdmittedSession(params: {
       resultsPending,
       failures,
     },
-    cleanup: reap(),
+    cleanup: runOutsideAsyncWorkScope(() => runWithRetainedGatewayRootWork(reap)),
   };
 }
 

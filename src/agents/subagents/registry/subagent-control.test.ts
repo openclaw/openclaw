@@ -31,7 +31,6 @@ import {
   admittedSessionSnapshot,
   forceKillTestContext,
   startForceKillTestCommand,
-  startForceKillTestTurn,
 } from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
@@ -58,6 +57,8 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { registerRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
+import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -2494,6 +2495,35 @@ describe("killSubagentRunAdmin", () => {
     );
   });
 
+  it("force-kill finishes helper cancellation after the request scope closes", async () => {
+    const owner = runOwner("agent:main:force-kill-request");
+    const { run, storePath } = await storedRun("force-kill-request-child", owner);
+    const producer = startProducer(
+      run.childSessionKey,
+      run.childSessionIdentity!.sessionId,
+      storePath,
+    );
+    const request = new AsyncWorkScope();
+    const cfg = cfgWithSessionStore(storePath);
+    const { cleanup } = request.run(() =>
+      forceKillAdmittedSession({
+        context: forceKillTestContext(cfg),
+        sessionKey: owner.controllerSessionKey,
+        snapshot: admittedSessionSnapshot({
+          sessionKey: owner.controllerSessionKey,
+          sessionId: "force-kill-request",
+          storePath: run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+          cfg,
+        }),
+      }),
+    );
+    await request.drain();
+    await cleanup;
+
+    expect(producer.operation.abortSignal.aborted).toBe(true);
+    expect(subagentRuns.get(run.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  });
+
   it("force-kill stops a finished helper’s command and spares its replacement turn", async () => {
     const owner = runOwner("agent:main:force-kill-replaced-parent");
     const run = await addRun(
@@ -2508,11 +2538,18 @@ describe("killSubagentRunAdmin", () => {
       "sess-force-kill-replaced-child",
       run.runId,
     );
-    const { operation } = startForceKillTestTurn(
-      run.childSessionKey,
-      "replacement-session",
-      "/synthetic/force-kill-replaced",
-    );
+    const replacement = reserveSessionControllerSource(run.childSessionKey, {
+      target: captureSessionTarget({
+        sessionKey: run.childSessionKey,
+        incarnation: "replacement-session",
+        storeScope: "/synthetic/force-kill-replaced",
+        agentId: "main",
+      }),
+      protocolRunId: run.runId,
+      policy: { mode: "followup" },
+    });
+    registerRpcSource(run.runId, { input: replacement, adapter: { kind: "agent" } });
+    onTestFinished(() => retireSessionControllerInput(replacement));
 
     const cfg = cfgWithSessionStore();
     const { receipt, cleanup } = forceKillAdmittedSession({
@@ -2529,7 +2566,7 @@ describe("killSubagentRunAdmin", () => {
     await cleanup;
 
     expect(receipt).toMatchObject({ subagentsSignalled: 1, subagentsPending: 0 });
-    expect(operation.abortSignal.aborted).toBe(false);
+    expect(replacement.abortSignal.aborted).toBe(false);
   });
 
   it("force-kill reaches nested subagents only through a recorded parent", async () => {
