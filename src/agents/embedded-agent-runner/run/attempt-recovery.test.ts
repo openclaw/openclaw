@@ -878,6 +878,45 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.attempt.messagesSnapshot).toContainEqual(steer);
     });
 
+    it.each([
+      { label: "a pending answer", retry: false },
+      { label: "a pending answer after a read", retry: false, replaySafe: true },
+      {
+        label: "a pending attachment",
+        retry: false,
+        text: "MEDIA:https://example.test/result.png",
+      },
+      { label: "a sent answer", retry: true, sent: true },
+      { label: "tool commentary", retry: true, commentary: true },
+    ])("keeps $label with its input before a quota failure", async (scenario) => {
+      const text = ("text" in scenario && scenario.text) || "Here is the previous result.";
+      const prior = buildEmbeddedRunnerAssistant({
+        stopReason: "commentary" in scenario ? "toolUse" : "stop",
+        content: [{ type: "text", text }],
+      });
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        replaySafe: "replaySafe" in scenario,
+        assistantTexts: [text],
+        afterToolMessages: [prior, steer],
+        answerSegments: [
+          {
+            textEnd: 1,
+            messageEnd: 2,
+            finalMessageStart: 2,
+            lastAssistant: prior,
+            sourceReplyDeliveryState: "sent" in scenario ? "delivered" : "missing",
+          },
+        ],
+      });
+      const outcome = await handleAssistantFailureAfterRecovery(fixture);
+      expect(outcome.action).toBe(scenario.retry ? "retry" : "proceed");
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledTimes(
+        scenario.retry ? 1 : 0,
+      );
+      expect(fixture.onTranscriptContinuation).toHaveBeenCalledTimes(scenario.retry ? 1 : 0);
+    });
+
     const otherSteer = { ...followUp, __openclaw: { steerTargetRunId: "other" } };
     it.each<[string, TransportDropScenario]>([
       ["a different turn", { afterToolMessages: [followUp, steer] }],
@@ -1054,6 +1093,7 @@ describe("recoverEmbeddedRunAttempt", () => {
         });
         expect(fixture.onTranscriptContinuation).toHaveBeenCalledExactlyOnceWith(
           getAgentRunContext(runId)?.transcriptContinuation,
+          false,
         );
         expect(sleepWithAbort).not.toHaveBeenCalled();
         await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({

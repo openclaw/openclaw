@@ -37,6 +37,7 @@ import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import {
   hasAsyncActivity,
   hasAttemptTerminalState,
@@ -98,6 +99,33 @@ type IncompleteTurnRecoveryParams = {
   timedOut: boolean;
   attempt: IncompleteTurnAttempt;
 };
+
+export function hasUnsentPrecedingAnswer(attempt: EmbeddedRunAttemptWithReceiptEvidence): boolean {
+  return (
+    attempt.answerSegments?.some(({ lastAssistant, keptAnswer, sourceReplyDeliveryState }) => {
+      if (sourceReplyDeliveryState === "delivered") {
+        return false;
+      }
+      if (keptAnswer || sourceReplyDeliveryState === "pending") {
+        return true;
+      }
+      if (lastAssistant.stopReason === "toolUse" || lastAssistant.endTurn === false) {
+        return false;
+      }
+      const answer = classifyAssistantTurn({
+        payloadCount: 0,
+        attempt: { assistantTexts: [], currentAttemptAssistant: lastAssistant },
+      });
+      return Boolean(
+        !answer.silent &&
+        (answer.visibleText ||
+          answer.hasMedia ||
+          lastAssistant.openclawDelivery?.tts?.text ||
+          lastAssistant.openclawDelivery?.audioAsVoice),
+      );
+    }) ?? false
+  );
+}
 
 export async function resolveReplyAfterFailedModelStep(
   attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
@@ -465,6 +493,7 @@ export function resolveSettledToolBatchEvidence(
     assistant,
     allToolCallsRecorded,
     allToolsProvenSettled,
+    toolsPrecedeSteer: assistantIndex >= 0 && assistantIndex < latestSteer,
     parkedCodeModeRun,
     failedToolNames,
     hasStaleToolError,

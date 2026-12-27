@@ -542,8 +542,8 @@ export async function runPreparedEmbeddedLoop(
           normalizedAttempt,
           runtimePlan,
           sessionPromptState,
-          onTranscriptContinuation: (handoff) => {
-            refresh.retainAttempt(attempt, handoff);
+          onTranscriptContinuation: (handoff, toolsPrecedeSteer) => {
+            refresh.retainAttempt(attempt, handoff, toolsPrecedeSteer);
             nextHandoff = handoff;
           },
           failoverRetryController,

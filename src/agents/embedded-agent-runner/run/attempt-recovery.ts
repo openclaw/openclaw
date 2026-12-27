@@ -7,6 +7,7 @@ import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { hasUnansweredSteeredUserInput } from "../../../sessions/reply-operation-steered-input.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -64,6 +65,7 @@ import {
 import { buildErrorAgentMeta } from "./helpers.js";
 import {
   canContinueSettledTranscript,
+  hasUnsentPrecedingAnswer,
   isEmptyLengthStop,
   resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
@@ -108,6 +110,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   sessionPromptState: SessionPromptState;
   onTranscriptContinuation: (
     continuation: NonNullable<AgentRunContext["transcriptContinuation"]>,
+    toolsPrecedeSteer: boolean,
   ) => void;
   failoverRetryController: FailoverRetryController;
   compactionRuntime: CompactionRuntime;
@@ -658,6 +661,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     runContext !== undefined &&
     (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
+  if (canFallback && settledRunTools && failureReason === "rate_limit" && !promptError) {
+    const answered =
+      attempt.sourceReplyDeliveryState === "delivered" &&
+      !hasUnansweredSteeredUserInput(params.replyOperation);
+    if (answered || hasUnsentPrecedingAnswer(attempt)) {
+      recordRecoveryDecision("rejected", answered ? "reply_delivered" : "reply_composed");
+      return { action: "proceed", settledToolContinuation: "same_model" };
+    }
+  }
   const failoverRefusal =
     canFallback &&
     !promptError &&
@@ -888,7 +900,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
-      input.onTranscriptContinuation(continuation);
+      input.onTranscriptContinuation(continuation, settledEvidence.toolsPrecedeSteer);
     }
     if (refusalHandoff) {
       recordRecoveryDecision("accepted", "settled_tools_fallback");

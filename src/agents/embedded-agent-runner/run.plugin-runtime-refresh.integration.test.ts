@@ -733,7 +733,11 @@ it.each([false, true])("requires producer-owned finalization context (%s)", asyn
   }
 });
 
-async function queueAccountRetry(text: string, delivery: Parameters<typeof makeAttemptResult>[0]) {
+async function queueAccountRetry(
+  text: string,
+  delivery: Parameters<typeof makeAttemptResult>[0],
+  steer?: string,
+) {
   const { registerAgentRunContext, clearAgentRunContext } =
     await import("../../infra/agent-run-registry.js");
   const { runId, provider, model } = fixtureRunParams();
@@ -771,9 +775,28 @@ async function queueAccountRetry(text: string, delivery: Parameters<typeof makeA
   attempt.mockImplementationOnce(async (params) => {
     const original = userMessage(params.prompt);
     params.onUserMessagePersisted?.(original);
+    const batch = settledTool(text);
+    const call = batch[0];
+    if (call?.role !== "assistant") {
+      throw new Error("Expected a message tool call");
+    }
+    const inputs = steer
+      ? [{ ...userMessage(steer, 3), __openclaw: { steerTargetRunId: runId } }]
+      : [];
     return emptyAttempt({
       ...delivery,
-      messagesSnapshot: [original, ...settledTool(text), rejected],
+      messagesSnapshot: [original, ...batch, ...inputs, rejected],
+      answerSegments: steer
+        ? [
+            {
+              textEnd: 0,
+              messageEnd: 1,
+              finalMessageStart: 1,
+              lastAssistant: call,
+              sourceReplyDeliveryState: "delivered",
+            },
+          ]
+        : undefined,
       toolMetas: [{ toolName: "message", toolCallId: "committed-message", isError: false }],
       lastAssistant: rejected,
       currentAttemptAssistant: rejected,
@@ -786,35 +809,31 @@ it.each([false, true])(
   "keeps a final source reply scoped to its input across account rotation (steered: %s)",
   async (steered) => {
     const text = "Status delivered by the message tool.";
-    const repeated = "Another answer for the original input.";
-    const next = "Answer for the new input.";
-    await queueAccountRetry(text, {
-      ...delivered({ text }),
-      sourceReplyDeliveryState: "delivered",
-      sourceReplyDelivered: true,
-      didDeliverSourceReplyViaMessageTool: true,
-    });
-    const last = assistant(steered ? next : repeated);
-    attempt.mockResolvedValueOnce(
-      makeAttemptResult({
+    const partials: string[] = [];
+    const blocks: string[] = [];
+    await queueAccountRetry(
+      text,
+      {
+        ...delivered({ text }),
+        sourceReplyDeliveryState: steered ? "missing" : "delivered",
+        sourceReplyDelivered: true,
+        didDeliverSourceReplyViaMessageTool: true,
+      },
+      steered ? "Please repeat the exact same status." : undefined,
+    );
+    attempt.mockImplementationOnce(async (params) => {
+      const answer = steered ? text : "Another answer for the original input.";
+      await params.onPartialReply?.({ text: answer });
+      await params.onBlockReply?.({ text: answer });
+      const last = assistant(answer);
+      return makeAttemptResult({
         sourceReplyDeliveryState: "missing",
-        assistantTexts: steered ? [repeated, next] : [repeated],
-        answerSegments: steered
-          ? [
-              {
-                textEnd: 1,
-                messageEnd: 1,
-                finalMessageStart: 1,
-                lastAssistant: assistant(repeated),
-                sourceReplyDeliveryState: "missing",
-              },
-            ]
-          : undefined,
+        assistantTexts: [answer],
         lastAssistant: last,
         currentAttemptAssistant: last,
-        lastAssistantTextMessageIndex: steered ? 2 : 1,
-      }),
-    );
+        lastAssistantTextMessageIndex: 1,
+      });
+    });
     const { buildEmbeddedRunPayloads } =
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -824,10 +843,31 @@ it.each([false, true])(
       messageChannel: "telegram",
       messageTo: "telegram:123",
       sourceReplyDeliveryMode: "automatic",
+      onPartialReply: (payload) => {
+        partials.push(payload.text ?? "");
+        return true;
+      },
+      onBlockReply: (payload) => {
+        blocks.push(payload.text ?? "");
+      },
     });
-    expect(attempt).toHaveBeenCalledTimes(2);
-    expect(result.meta.error).toBeUndefined();
-    expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(steered ? [next] : []);
+    expect(attempt).toHaveBeenCalledTimes(steered ? 2 : 1);
+    const expected = steered ? [text] : [];
+    expect(partials).toEqual(expected);
+    expect(blocks).toEqual(expected);
+    expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(expected);
+    const final = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
   },
 );
 

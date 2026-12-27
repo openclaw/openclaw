@@ -89,11 +89,21 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   function retainAttempt(
     attempt: ReturnType<typeof normalizeEmbeddedRunAttemptResult>,
     handoff?: TranscriptHandoff,
+    toolsPrecedeSteer = false,
   ) {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
     delivered = copyAttemptDeliveryState(attempt);
+    if (toolsPrecedeSteer) {
+      delivered.sourceReplyDelivered = undefined;
+      delivered.didDeliverSourceReplyViaMessageTool = false;
+      delivered.didSendViaMessagingTool = false;
+      delivered.messagingToolSentTargets = [];
+      delivered.messagingToolSentTexts = [];
+      delivered.messagingToolSentMediaUrls = [];
+      delivered.messagingToolSourceReplyPayloads = [];
+    }
     pendingToolMedia.capture(attempt);
     if (handoff) {
       deliveryByHandoff.set(handoff, { pendingToolMedia, successfulToolNames, delivered });
@@ -219,11 +229,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       delivered
         ? Object.assign(
             attempt,
-            copyAttemptDeliveryState(
-              normalizeEmbeddedRunAttemptResult(attempt),
-              delivered,
-              callbacks.replyOperation,
-            ),
+            copyAttemptDeliveryState(normalizeEmbeddedRunAttemptResult(attempt), delivered),
           )
         : attempt,
     withDeliveryCallbacks: (
