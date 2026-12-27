@@ -151,6 +151,18 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/report.ts", "JSON.stringify({ timeoutMs: 5000 });");
   write(
+    "src/allowlist.ts",
+    [
+      'const fields = ["timeoutMs"] as const; request(JSON.parse(JSON.stringify({ timeoutMs: 5000 }, fields)));',
+      "const alias = fields; const again = alias; request(JSON.parse(JSON.stringify({ timeoutMs: 5100, timeout: 5200 }, again)));",
+      "JSON.stringify({ timeoutMs: 5300 }, again);",
+      'const ambiguous = ["timeoutMs"]; function send(ambiguous) { request(JSON.parse(JSON.stringify({ timeoutMs: 5400 }, ambiguous))); }',
+      "function cycle() { const a = b, b = a; request(JSON.parse(JSON.stringify({ timeoutMs: 5500 }, a))); }",
+      'const changed = ["timeoutMs"]; const writable = changed; writable.pop(); request(JSON.parse(JSON.stringify({ timeoutMs: 5600 }, changed)));',
+      'const throughObject = ["timeoutMs"]; const box = { throughObject }; box.throughObject.pop(); request(JSON.parse(JSON.stringify({ timeoutMs: 5700 }, throughObject)));',
+    ].join("\n"),
+  );
+  write(
     "src/cloned.ts",
     [
       "structuredClone({ timeoutMs: 5000 });",
@@ -310,6 +322,20 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   );
   write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
   write(
+    "crates/client/src/bindings.rs",
+    [
+      "let typed: RequestOptions = RequestOptions { timeout: 30 }; client.send(typed);",
+      "let mut edited = RequestOptions { timeout: 31 }; edited.headers = headers; client.send(edited);",
+      "let mut pair: http::Options<Reply> = http::Options { read_timeout: 32, write_timeout: 33 };",
+      "pair.read_timeout = configured; client.send(&pair);",
+      "let mut replaced: Options = Options { timeout: 34 }; { replaced = configured; } client.send(replaced);",
+      "let unused: RequestOptions = RequestOptions { timeout: 35 };",
+      "let mut hidden = Options { timeout: 36 }; { let hidden = configured; client.send(hidden); }",
+      "let mut changed = Options { timeout: 37 }; changed.set_timeout(configured); client.send(changed);",
+      "let mut kept: Options = Options { timeout: 38 }; stats.kept.timeout = configured; if kept.timeout <= limit { client.send(kept); }",
+    ].join("\n"),
+  );
+  write(
     "src/extra.ts",
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
@@ -325,6 +351,17 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
           /^skills\/tmux\/scripts\/wait-for-text\.sh:\d+ fixed timeout=[1-9]\d*$/u,
         ),
         "apps/android/Client.kt:6 fixed timeout = 14",
+        "crates/client/src/bindings.rs:3 fixed read_timeout: 32",
+        "crates/client/src/bindings.rs:5 fixed timeout: 34",
+        "crates/client/src/bindings.rs:6 fixed timeout: 35",
+        "crates/client/src/bindings.rs:7 fixed timeout: 36",
+        "crates/client/src/bindings.rs:8 fixed timeout: 37",
+        "src/allowlist.ts:2 fixed timeout: 5200",
+        "src/allowlist.ts:3 fixed timeoutMs: 5300",
+        "src/allowlist.ts:4 fixed timeoutMs: 5400",
+        "src/allowlist.ts:5 fixed timeoutMs: 5500",
+        "src/allowlist.ts:6 fixed timeoutMs: 5600",
+        "src/allowlist.ts:7 fixed timeoutMs: 5700",
         "crates/client/src/request.rs:11 fixed timeout: 33",
         "crates/client/src/request.rs:19 fixed timeout: 36",
         "crates/client/src/request.rs:23 fixed timeout: 37",
@@ -365,6 +402,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/linux/worker.py:1 fixed timeout=3",
     "apps/linux/worker.py:4 fixed timeout=4",
     "apps/linux/worker.py:6 fixed timeout=8",
+    "crates/client/src/bindings.rs:1 fixed timeout: 30",
+    "crates/client/src/bindings.rs:2 fixed timeout: 31",
+    "crates/client/src/bindings.rs:3 fixed write_timeout: 33",
+    "crates/client/src/bindings.rs:9 fixed timeout: 38",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "crates/client/src/request.rs:2 fixed timeout: 30",
     "crates/client/src/request.rs:6 fixed timeout: 31",
@@ -382,6 +423,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "scripts/download.sh:4 fixed --max-time=0.5",
     "scripts/download.sh:4 fixed --connect-timeout=4",
     "scripts/download.sh:5 fixed --timeout-ms 250",
+    "src/allowlist.ts:1 fixed timeoutMs: 5000",
+    "src/allowlist.ts:2 fixed timeoutMs: 5100",
     "src/array.ts:1 fixed timeoutMs: 3300",
     "src/axios.ts:1 fixed timeout: 5000",
     "src/browser.ts:1 fixed timeout: 9000",

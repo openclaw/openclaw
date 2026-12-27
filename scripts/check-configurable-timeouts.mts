@@ -15,7 +15,8 @@ const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
 
 function rustCallArguments(text: string) {
-  const offsets = new Set<number>();
+  const consumed = new Set<number>();
+  const mutable = new WeakSet<Set<number>>();
   const tokens = Array.from(
     text.matchAll(
       /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:fn|let|for|if|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
@@ -32,11 +33,13 @@ function rustCallArguments(text: string) {
     arms?: Locals;
     fields?: Set<number>;
     binding?: string;
+    nameAt?: number;
   };
+  let initializer: number | undefined;
   const startsArgument = (before: string) => before.endsWith("(") || before === ",";
   const endsArgument = (after: string) => after === ")" || after === ",";
   const groups: Group[] = [{ kind: "other", locals: new Map() }];
-  for (const [i, { 0: token, index }] of tokens.entries()) {
+  for (const [i, [token]] of tokens.entries()) {
     const group = groups.at(-1)!;
     const prev = at(i - 1);
     const next = at(i + 1);
@@ -49,7 +52,16 @@ function rustCallArguments(text: string) {
     const locals = group.header ?? group.locals;
     if (token === "for" || token === "let") {
       group.pattern = true;
+      const name = i + (next === "mut" ? 2 : 1);
+      group.nameAt =
+        token === "let" &&
+        /^\w+$/u.test(at(name)) &&
+        (at(name + 1) === "=" || (at(name + 1) === ":" && at(name + 2) !== ":"))
+          ? name
+          : undefined;
     } else if (token === "=" || token === "in" || token === "=>") {
+      initializer = token === "=" && group.pattern ? group.nameAt : undefined;
+      group.nameAt = undefined;
       group.pattern = false;
     }
     if (token.endsWith("(") || token === "[") {
@@ -60,14 +72,19 @@ function rustCallArguments(text: string) {
       });
     } else if (token.endsWith("{")) {
       const argument = group.kind === "call" && startsArgument(prev);
-      const binding = token !== "{" && prev === "=" && at(i - 3) === "let" ? at(i - 2) : undefined;
+      const bound = token !== "{" && prev === "=" ? initializer : undefined;
+      const fields =
+        bound !== undefined ? new Set<number>() : argument && token !== "{" ? consumed : undefined;
+      if (bound !== undefined && fields && at(bound - 1) === "mut") {
+        mutable.add(fields);
+      }
       groups.push({
         kind: argument && token === "{" ? "argument-block" : "other",
         locals: group.pattern ? locals : new Map(locals),
         pattern: group.matchBody || group.pattern,
         arms: group.matchBody ? locals : undefined,
-        fields: binding ? new Set() : argument && token !== "{" ? offsets : undefined,
-        binding,
+        fields,
+        binding: bound !== undefined ? at(bound) : undefined,
       });
       if (!group.pattern) {
         group.header = undefined;
@@ -87,7 +104,7 @@ function rustCallArguments(text: string) {
       }
     } else {
       if (next === ":") {
-        group.fields?.add(index);
+        group.fields?.add(i);
       }
       if (group.arms && token === ",") {
         group.pattern = true;
@@ -97,8 +114,25 @@ function rustCallArguments(text: string) {
         group.header = undefined;
         group.pattern = false;
       }
-      const fields = locals.get(token);
+      const fields =
+        prev === "." || (prev === ":" && at(i - 2) === ":") ? undefined : locals.get(token);
       if (fields) {
+        if (mutable.has(fields) && !group.pattern) {
+          const member = next === "." ? at(i + 2) : undefined;
+          const op = member === undefined ? i + 1 : i + 3;
+          const write =
+            /^(?:=(?!=)|(?:[+*/%&|^-]|<<|>>)=)/u.test(at(op) + at(op + 1) + at(op + 2)) ||
+            (prev === "mut" && at(i - 2) === "&");
+          if (member?.endsWith("(") || (write && member === undefined)) {
+            fields.clear();
+          } else if (write) {
+            for (const field of fields) {
+              if (at(field) === member) {
+                fields.delete(field);
+              }
+            }
+          }
+        }
         const direct =
           group.kind === "call" &&
           startsArgument(prev === "&" ? at(i - 2) : prev) &&
@@ -110,7 +144,7 @@ function rustCallArguments(text: string) {
           endsArgument(at(i + 2));
         if (!group.pattern && (direct || tail)) {
           for (const field of fields) {
-            offsets.add(field);
+            consumed.add(field);
           }
         }
         if (group.pattern || (!direct && !tail && next !== ".")) {
@@ -119,7 +153,7 @@ function rustCallArguments(text: string) {
       }
     }
   }
-  return offsets;
+  return new Set(Array.from(consumed, (field) => tokens[field]!.index));
 }
 
 function nativeCallArguments(text: string) {
@@ -283,10 +317,78 @@ function optionValue(property: ts.Node) {
   return undefined;
 }
 
+function namedJsonLists(
+  source: ts.SourceFile,
+  constants: Map<string, ts.Expression>,
+  checker: Checker,
+) {
+  function arrayFor(expression: ts.Identifier) {
+    const seen = new Set<ts.Expression>();
+    let value: ts.Expression = expression;
+    while (ts.isIdentifier(value)) {
+      const initializer = constants.get(value.text);
+      if (!initializer || seen.has(initializer)) {
+        return undefined;
+      }
+      const symbol = ts.isShorthandPropertyAssignment(value.parent)
+        ? checker.getShorthandAssignmentValueSymbol(value.parent)
+        : checker.getSymbolAtLocation(value);
+      const declaration = symbol?.valueDeclaration?.resolve();
+      if (
+        !declaration ||
+        !ts.isVariableDeclaration(declaration) ||
+        declaration.initializer !== initializer
+      ) {
+        return undefined;
+      }
+      seen.add(initializer);
+      value = unwrapExpression(initializer);
+    }
+    return ts.isArrayLiteralExpression(value) ? value : undefined;
+  }
+  const allowed = new Set<ts.Node>();
+  const escaped = new Set<ts.ArrayLiteralExpression>();
+  for (const initializer of constants.values()) {
+    const declaration = initializer.parent;
+    if (
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableStatement(declaration.parent.parent) &&
+      !declaration.parent.parent.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      )
+    ) {
+      allowed.add(declaration.name);
+      allowed.add(unwrapExpression(initializer));
+    }
+  }
+  function visit(node: ts.Node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments[1] &&
+      dataTransform(node.expression, checker) === "stringify"
+    ) {
+      allowed.add(unwrapExpression(node.arguments[1]));
+    }
+    if (ts.isIdentifier(node) && !allowed.has(node)) {
+      const array = arrayFor(node);
+      if (array) {
+        escaped.add(array);
+      }
+    }
+    node.forEachChild(visit);
+  }
+  visit(source);
+  return (name: ts.Identifier) => {
+    const array = arrayFor(name);
+    return array && !escaped.has(array) ? array : undefined;
+  };
+}
+
 function inputForm(
   node: ts.CallExpression | ts.NewExpression,
   form: OptionsForm,
   checker: Checker,
+  namedList: (name: ts.Identifier) => ts.ArrayLiteralExpression | undefined,
 ): OptionsForm | KeyFilter | undefined {
   const method = objectMethod(node.expression);
   const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
@@ -314,7 +416,8 @@ function inputForm(
     if (isNullish(argument, checker)) {
       return () => true;
     }
-    const list = argument && unwrapExpression(argument);
+    const value = argument && unwrapExpression(argument);
+    const list = value && ts.isIdentifier(value) ? namedList(value) : value;
     if (list && ts.isArrayLiteralExpression(list)) {
       const keys = new Set(
         list.elements
@@ -458,6 +561,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
         fixedValue(node) !== undefined)
     );
   }
+  let lists: ReturnType<typeof namedJsonLists> | undefined;
+  const namedList = (name: ts.Identifier) =>
+    constants.has(name.text)
+      ? (lists ??= namedJsonLists(source, constants, checker))(name)
+      : undefined;
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
@@ -480,7 +588,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
-      const input = first && inputForm(node, form, checker);
+      const input = first && inputForm(node, form, checker, namedList);
       if (first && typeof input === "function") {
         const serialized = new Map(keys);
         collectOptions(
