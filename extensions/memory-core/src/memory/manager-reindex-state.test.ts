@@ -316,6 +316,13 @@ describe("memory reindex state", () => {
       code,
       owner: "configuration",
     });
+    const mixed = createIdentityParams({
+      ...params,
+      configuredSources: ["memory", "sessions"],
+      configuredScopeHash: "added-folder",
+    });
+    const state = resolveMemoryIndexIdentityState(mixed);
+    expect(canRepairIndexConfiguration(state, mixed.meta)).toBe(false);
   });
 
   it("retains the primary provider identity when its model is empty", () => {
