@@ -993,11 +993,29 @@ function settleUnreadExit(session: ProcessSession) {
   }
 }
 
-function forgetUnreadExit(session: ProcessSession) {
+function forgetUnreadExit(session: TaskCommandOwner) {
   const scope = session.sessionKey ?? session.scopeKey;
   const exits = scope ? unreadExits.get(scope) : undefined;
   if (scope && exits?.delete(processSessionStartOrders.get(session)!) && !exits.size) {
     unreadExits.delete(scope);
+  }
+}
+
+export function settleUnreadExitOwnership(
+  scope: string,
+  pending: NonNullable<TaskCommandOwner["pendingSubagentTask"]>,
+  taskRunId: string | undefined,
+) {
+  for (const exit of listUnreadExitSummaries(scope)) {
+    if (exit.pendingSubagentTask !== pending) {
+      continue;
+    }
+    if (!taskRunId) {
+      forgetUnreadExit(exit);
+      continue;
+    }
+    exit.startedByTaskRunId = taskRunId;
+    delete exit.pendingSubagentTask;
   }
 }
 

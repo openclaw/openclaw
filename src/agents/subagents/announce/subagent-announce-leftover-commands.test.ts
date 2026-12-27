@@ -235,6 +235,42 @@ it("keeps an unconfirmed stop on evicted commands that exited at task end", asyn
   expect(text).toMatch(/- pnpm finalizing \(ran \w+, stop not confirmed\)/);
 });
 
+it.each(["scope", "command"])(
+  "frees %s capacity after rejecting provisional ownership",
+  async (limit) => {
+    exitCommand(startCommand("lint", "pnpm lint", startedAt), 3, startedAt + 1);
+    const rejected = Array.from({ length: 127 }, (_, i) => {
+      const scope = limit === "scope" ? `agent:main:subagent:rejected-${i}` : childSessionKey;
+      const session = startCommand(`rejected-${i}`, "pnpm ignored", startedAt + 2 + i, scope);
+      session.taskOwnershipChecked = true;
+      session.pendingSubagentTask = {
+        taskRunId: "leftover-run",
+        runtimeKey: {},
+        binding: Promise.resolve(true),
+      };
+      exitCommand(session, 0, startedAt + 3 + i);
+      return session;
+    });
+    finishUnrelatedCommands(50);
+    for (const session of rejected) {
+      settlePendingSubagentProcessTask(session);
+    }
+    await vi.waitFor(() =>
+      expect(rejected.every((session) => !session.pendingSubagentTask)).toBe(true),
+    );
+
+    const scope = limit === "scope" ? "agent:main:subagent:last" : childSessionKey;
+    exitCommand(startCommand("last", "pnpm last", startedAt + 200, scope), 1, startedAt + 201);
+    finishUnrelatedCommands(100);
+    const report = await readFindings();
+    expect(report).toContain("- pnpm lint (code 3)");
+    expect(report).not.toContain("pnpm ignored");
+    if (limit === "command") {
+      expect(report).toContain("- pnpm last (code 1)");
+    }
+  },
+);
+
 it("frees the place of a subagent whose evicted exits were all read", async () => {
   exitCommand(startCommand("lint", "pnpm lint", startedAt), 3, startedAt + 1);
   const read = Array.from({ length: 127 }, (_, i) => {

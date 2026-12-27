@@ -22,6 +22,7 @@ import {
   listRunningSessions,
   listRunningYieldedCommands,
   listUnreadExitSummaries,
+  settleUnreadExitOwnership,
   type ProcessSession,
   type TaskCommandOwner,
 } from "../../bash-process-registry.js";
@@ -320,10 +321,8 @@ export function settlePendingSubagentProcessTask(session: ProcessSession) {
             session.startedByTaskRunId = taskRunId;
           }
           delete session.pendingSubagentTask;
-          for (const member of [
-            ...listExecSessionsForCancellation(),
-            ...listUnreadExitSummaries(sessionKey),
-          ]) {
+          settleUnreadExitOwnership(sessionKey, pendingTask, taskRunId);
+          for (const member of listExecSessionsForCancellation()) {
             if (member.pendingSubagentTask === pendingTask) {
               member.startedByTaskRunId = taskRunId;
               delete member.pendingSubagentTask;
