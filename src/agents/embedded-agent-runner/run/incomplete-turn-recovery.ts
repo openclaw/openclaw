@@ -18,7 +18,10 @@ import {
 } from "../../../sessions/reply-operation-steered-input.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
-import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
+import type {
+  CompletedAssistantAnswer,
+  EmbeddedAgentSubscribeState,
+} from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
   observeReplyDelivery,
@@ -40,7 +43,6 @@ import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
-import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import {
   hasAsyncActivity,
   hasAttemptTerminalState,
@@ -104,10 +106,10 @@ type IncompleteTurnRecoveryParams = {
 };
 
 export function settledReplyStopReason(
-  attempt: Pick<
-    EmbeddedRunAttemptWithReceiptEvidence,
-    "answerSegments" | "sourceReplyDeliveryState"
-  >,
+  attempt: {
+    answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
+    sourceReplyDeliveryState?: ReplyDeliveryState;
+  },
   operation: object | undefined,
 ): "reply_delivered" | "reply_composed" | undefined {
   if (
