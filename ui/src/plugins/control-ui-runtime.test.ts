@@ -1001,6 +1001,7 @@ it("clears a plugin view when a Gateway module replaces its bundled owner", asyn
 
 it.each([
   "sign-in is refused",
+  "access is lost",
   "the plugin is removed",
   "the plugin is removed and the settings refresh fails",
 ])("keeps a plugin's page through a reconnect until %s", async (ending) => {
@@ -1037,6 +1038,9 @@ it.each([
   expect(abort?.signal.aborted).toBe(false);
   if (ending === "sign-in is refused") {
     Object.assign(snapshot, { phase: "reconnecting", hello: null });
+    onConnection(snapshot);
+  } else if (ending === "access is lost") {
+    Object.assign(snapshot, { phase: "reconnecting", accessLost: true });
     onConnection(snapshot);
   } else {
     plugins = [];

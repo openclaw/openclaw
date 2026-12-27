@@ -99,6 +99,7 @@ export class PluginPageOwner {
   private gatewaySource?: ApplicationContext["gateway"];
   private gatewayClient: GatewayBrowserClient | null = null;
   private gatewayConnected = false;
+  private gatewayAccessLost = false;
   private gatewayHello: ApplicationContext["gateway"]["snapshot"]["hello"] = null;
   private gatewayConnectionRevision = 0;
   private externalAuthTargetKey: string | null = null;
@@ -544,23 +545,27 @@ export class PluginPageOwner {
   private updateGatewaySource(gateway: ApplicationContext["gateway"]) {
     const { client, hello } = gateway.snapshot;
     const connected = gateway.snapshot.phase === "connected";
+    const accessLost = gateway.snapshot.accessLost === true;
     if (
       this.gatewaySource === gateway &&
       this.gatewayClient === client &&
       this.gatewayHello === hello &&
       this.gatewayConnectionRevision === gateway.connectionRevision &&
-      this.gatewayConnected === connected
+      this.gatewayConnected === connected &&
+      this.gatewayAccessLost === accessLost
     ) {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
-    const sameClient = this.gatewaySource === gateway && this.gatewayClient === client;
+    const sameClient =
+      this.gatewaySource === gateway && this.gatewayClient === client && !accessLost;
     this.retireActions();
     this.gatewaySource = gateway;
     this.gatewayClient = client;
     this.gatewayHello = hello;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayConnected = connected;
+    this.gatewayAccessLost = accessLost;
     this.externalAuthRenewed = false;
     if (sameClient && this.externalAuthReadyKey) {
       if (connected) {

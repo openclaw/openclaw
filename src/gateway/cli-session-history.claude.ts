@@ -443,6 +443,7 @@ export function parseClaudeCliHistoryEntry(
 }
 
 export async function resolveClaudeCliSessionFilePathAsync(params: {
+  abortSignal?: AbortSignal;
   cliSessionId: string;
   projectsDir?: string;
 }): Promise<string | undefined> {
@@ -450,6 +451,7 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
   if (!sessionId) {
     return undefined;
   }
+  params.abortSignal?.throwIfAborted();
   const projectsDir = params.projectsDir ?? resolveClaudeCliProjectsDir();
   let projectEntries: fs.Dirent[];
   try {
@@ -460,6 +462,7 @@ export async function resolveClaudeCliSessionFilePathAsync(params: {
 
   const batchSize = 16;
   for (let offset = 0; offset < projectEntries.length; offset += batchSize) {
+    params.abortSignal?.throwIfAborted();
     const candidates = await Promise.all(
       projectEntries.slice(offset, offset + batchSize).map(async (entry) => {
         if (!entry.isDirectory()) {
@@ -493,7 +496,9 @@ export async function visitClaudeCliProjectEntries(
   throughCheckpointId: string | undefined,
   visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  signal?.throwIfAborted();
   if (byteLength === 0) {
     return throughCheckpointId === undefined;
   }
@@ -505,7 +510,7 @@ export async function visitClaudeCliProjectEntries(
       encoding: "utf8",
       ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
     });
-    const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+    const lines = readline.createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY, signal });
     return {
       lines,
       close() {
@@ -525,6 +530,7 @@ export async function visitClaudeCliProjectEntries(
     rewind ??= replayCursor.lines[Symbol.asyncIterator]();
     while (rewindLine < through) {
       const next = await rewind.next();
+      signal?.throwIfAborted();
       if (next.done) {
         throw new Error("Claude history ended before its buffered reply");
       }
@@ -551,6 +557,7 @@ export async function visitClaudeCliProjectEntries(
         bytesSinceYield = 0;
         await yieldToEventLoop();
       }
+      signal?.throwIfAborted();
       if (!line.trim()) {
         continue;
       }
@@ -566,6 +573,7 @@ export async function visitClaudeCliProjectEntries(
         return true;
       }
     }
+    signal?.throwIfAborted();
     await draft.finish();
     return throughCheckpointId === undefined;
   } finally {

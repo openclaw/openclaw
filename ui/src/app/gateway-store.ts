@@ -333,7 +333,10 @@ export function createApplicationGateway(
       allowedScopes: next.scopes ?? [],
     });
 
-  const connect = (overrides: ApplicationGatewayConnectOptions = {}, accessWithdrawnClient = false) => {
+  const connect = (
+    overrides: ApplicationGatewayConnectOptions = {},
+    accessWithdrawnClient = false,
+  ) => {
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -683,7 +686,7 @@ export function createApplicationGateway(
       client?.gatewayUrl === clientOptions.url &&
       client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
     ) {
-      nextClient.inheritFeatureCatalog(client);
+      nextClient.inheritReconnectState(client);
     }
     client?.stop();
     client = nextClient;

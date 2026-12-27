@@ -9,6 +9,9 @@ import {
   wsInstances,
 } from "../../api/gateway-socket.test-support.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
+import { createGatewayCredentials } from "../../app/gateway-store.credentials.ts";
+import { createApplicationGateway } from "../../app/gateway-store.ts";
+import { loadSettings } from "../../app/settings.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -44,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the initial transcript and buffered streaming final exactly once in the real pane", async () => {
+it("keeps the buffered final once and pipelines the cursor on token reconnect", async () => {
   const key = "agent:main:current";
   const runId = "boot-stream-run";
   const row = {
@@ -56,14 +59,18 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     activeRunIds: [runId],
     status: "running" as const,
   };
+  const cursor = "saved-cursor";
   const history: ChatHistoryResult = {
     messages: [untimedMessage("user", "Initial question", { id: "boot-question", seq: 1 })],
     sessionId: row.sessionId,
     sessionInfo: row,
+    deltaCursor: cursor,
     inFlightRun: { runId, text: "", startedAt: 1 },
   };
+  const hello = sessionMutationGatewayHello();
   const request = makeRequestMock({
-    connect: sessionMutationGatewayHello(),
+    connect: { ...hello, auth: { ...hello.auth, method: "token", recoveryScope: "account" } },
+    "users.self": { profile: { id: "account", emails: [] } },
     "agents.list": makeBootRoster(),
     "sessions.list": sessionsResult([row], 1),
     "sessions.describe": { session: row },
@@ -137,15 +144,16 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
   });
 
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
-  onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
   pane.connectedClient = null;
-  expect(
-    early.adopt({
-      ...options,
-      onEvent: (event) => emitGatewayEvent(event.event, event.payload),
-    }),
-  ).toBe(early.client);
+  const { url: gatewayUrl, token } = options;
+  const settings = { ...loadSettings(), gatewayUrl, token, sessionKey: key };
+  const earlyGateway = { transport: early, credentials: createGatewayCredentials(true) };
+  const gateway = createApplicationGateway(settings, "", "", { earlyGateway });
+  onTestFinished(() => gateway.stop());
+  onTestFinished(gateway.subscribeEvents((event) => emitGatewayEvent(event.event, event.payload)));
+  gateway.start();
+  expect(gateway.snapshot.client).toBe(early.client);
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();
@@ -166,4 +174,26 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     ),
   ).toHaveLength(1);
   expect(wsInstances).toHaveLength(1);
+  expect(pane.state.chatHistoryCursor?.cursor).toBe("saved-cursor");
+  onTestFinished(gateway.subscribe((snapshot) => pane.applyGatewaySnapshot(snapshot)));
+  socket.emitClose(1006, "disconnected");
+  await vi.advanceTimersByTimeAsync(2_000);
+  for (const replace of [false, true]) {
+    if (replace) {
+      expect(Object.keys(localStorage)).not.toContainEqual(expect.stringMatching(/bootRecord/));
+      gateway.connect({ sessionKey: key });
+    }
+    expect(gateway.snapshot.client === early.client).toBe(!replace);
+    expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account");
+    expect(wsInstances).toHaveLength(replace ? 3 : 2);
+    const retry = getLatestWebSocket();
+    retry.emitOpen();
+    const capabilities = ["chat-cursor-subscribe-pipeline-v1"];
+    retry.emitConnectChallenge({ nonce: "retry", ts: Date.now(), capabilities });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { method: "connect", params: { auth: { token: options.token } } },
+      { method: "sessions.messages.subscribe", params: { key, initialHistory: { cursor } } },
+    ]);
+  }
 });

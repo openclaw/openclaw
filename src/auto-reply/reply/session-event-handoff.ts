@@ -7,8 +7,11 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
@@ -27,7 +30,10 @@ import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
-import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
+import {
+  hasUnansweredUserReplyExecRequestOwner,
+  setExecRequestOwnersUnansweredUserReply,
+} from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
@@ -47,6 +53,7 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
@@ -61,6 +68,7 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
@@ -246,6 +254,8 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
+  let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let answerOwed = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -368,6 +378,7 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
+  let waitProgress: ExecWakeProgress | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -444,6 +455,10 @@ export function enqueueSessionEventForHost(
     }
   };
   const onStarted = (runId: string) => {
+    answerOwed ||= hasUnansweredUserReplyExecRequestOwner(input.execRequestOwners);
+    if (options.source === "exec" && options.resumesRunId) {
+      waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+    }
     if (!beforeNoticeExposure) {
       start(runId);
     }
@@ -545,10 +560,25 @@ export function enqueueSessionEventForHost(
         );
       }
       if (readmittedReceipt) {
+        waitProgress?.leave();
         resolve(readmittedReceipt.settled);
         return;
       }
       const { status } = terminal;
+      if (answerOwed && delivery.answerConfirmed === false) {
+        setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
+      }
+      const answered =
+        delivery.answerConfirmed ??
+        (sourceReplyDelivery === "delivered" ||
+          sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      const unconfirmed =
+        status === "completed" &&
+        !answered &&
+        (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
+      waitProgress?.leave(
+        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+      );
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -630,7 +660,16 @@ export function enqueueSessionEventForHost(
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver = delivery.deliver;
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (
+      getReplyPayloadMetadata(payload)?.continuationStatus &&
+      waitProgress?.carry() &&
+      !hasUnansweredSteeredUserInput(operation)
+    ) {
+      return;
+    }
+    await delivery.deliver(payload, kind);
+  };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
@@ -987,6 +1026,14 @@ export function enqueueSessionEventForHost(
           onTerminal: async (runId, outcome, deliveryEvidence) => {
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
+            }
+            if (
+              outcome === "completed" &&
+              deliveryEvidence &&
+              !deliveryEvidence.meta?.yielded &&
+              !deliveryEvidence.meta?.continuationPending
+            ) {
+              sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

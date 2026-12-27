@@ -24,6 +24,11 @@ copied to another Gateway, account, or SSH tunnel address.
 If the Dashboard cannot load, use **Reload** (Shift-Cmd-R) or **Connection Settings…** on
 the recovery page.
 
+In the Web experience, the Dock badge counts unread sessions loaded in the main
+Dashboard sidebar. A pinned session counts once, even when it also appears in a
+group. Other Gateway windows do not add to the count. The badge clears when
+there are no unread sessions, the main window closes, or its Gateway disconnects.
+
 Native chat opens the selected agent's primary session. Quick Chat is native in either
 experience.
 
