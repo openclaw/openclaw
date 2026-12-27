@@ -2907,6 +2907,19 @@ describe("Barnacle maintainer handoffs", () => {
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
     assert.equal((await decision(due + 7 * DAY - 1)).reason, "warning-grace");
     assert.equal((await decision(due + 7 * DAY)).action, "close");
+    h.run.pull_requests = [{ number: 10 }];
+    h.state.workflowRuns.push({ ...blockedCi(), id: 899, created_at: firstProof });
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    const verifiedDue = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await decision(due + 7 * DAY)).action, "warn");
+    h.state.comments.pop();
+    assert.equal((await decision(verifiedDue - 1)).eligibleAt, new Date(verifiedDue).toISOString());
+    assert.equal((await decision(verifiedDue)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(verifiedDue).toISOString()));
+    assert.equal((await decision(verifiedDue + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await decision(verifiedDue + 7 * DAY)).action, "close");
     assert.deepEqual(h.writes, []);
   });
 

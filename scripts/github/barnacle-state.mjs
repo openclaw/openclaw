@@ -678,13 +678,17 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function observedApprovalHistory(io, intervals, unexecuted, checkOverlap) {
+function resolvingStart(execution, approval) {
+  return execution?.executedRunAt > approval ? execution.firstStart : Infinity;
+}
+
+async function observedApprovalHistory(io, ci, unexecuted, checkOverlap) {
   const approvalIntervals = [];
   let pending = 0;
   let released = 0;
-  let executedRunAt = 0;
+  let resolvedAt = Infinity;
   let incomplete = false;
-  for (const { since, through, replacement } of intervals ?? []) {
+  for (const { since, through, replacement } of ci.approvalIntervals ?? []) {
     pending ||= since;
     if (singleSkip(replacement) || unexecuted.has(replacement)) {
       if (pending) {
@@ -697,7 +701,7 @@ async function observedApprovalHistory(io, intervals, unexecuted, checkOverlap) 
     if (outcome.jobless) {
       continue;
     }
-    executedRunAt = Math.max(executedRunAt, outcome.executedRunAt ?? 0);
+    resolvedAt = Math.min(resolvedAt, resolvingStart(outcome, ci.unattributedApproval));
     released = Math.max(released, outcome.released ?? 0);
     incomplete ||= !outcome.released && !outcome.unexecuted;
     approvalIntervals.push(...(outcome.approvalIntervals ?? []));
@@ -708,7 +712,7 @@ async function observedApprovalHistory(io, intervals, unexecuted, checkOverlap) 
     }
     pending = 0;
   }
-  return { approvalIntervals, pending, released, executedRunAt, incomplete };
+  return { approvalIntervals, pending, released, resolvedAt, incomplete };
 }
 
 async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
@@ -730,7 +734,7 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     }
     const history = await observedApprovalHistory(
       io,
-      ci.approvalIntervals,
+      ci,
       unexecuted,
       checkApproval || Boolean(ci.task),
     );
@@ -765,15 +769,14 @@ async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource)
     if (!result.released) {
       return { ...result, approvalIntervals };
     }
-    const released = Math.max(result.released, history.released);
-    const executedRunAt = Math.max(execution?.executedRunAt ?? 0, history.executedRunAt);
-    if (history.incomplete) {
+    const resolvedAt = ci.unattributedApproval
+      ? Math.min(history.resolvedAt, resolvingStart(execution, ci.unattributedApproval))
+      : 0;
+    if (history.incomplete || !Number.isFinite(resolvedAt)) {
       return { protection: "unknown-ci-authorization", approvalIntervals };
     }
+    const released = Math.max(result.released, history.released, resolvedAt);
     if (pr.base?.repo?.id) {
-      if (ci.unattributedApproval && executedRunAt <= ci.unattributedApproval) {
-        return { protection: "unknown-ci-authorization" };
-      }
       for (const run of ci.unattributedRuns ?? []) {
         const outcome = await forkRunOutcome(io, run, false, 0);
         if (outcome.jobless && time(run.created_at) < released) {
