@@ -26,6 +26,88 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   git("commit", "--allow-empty", "-m", "base");
   const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
   const cases = [
+    ["rs", "clone", rust + "client.send(opts.clone());", true],
+    ["rs", "borrow-clone", rust + "client.send(&opts.clone());", true],
+    ["rs", "read-copy", rust + "let next = opts.clone(); client.send(next);", true],
+    [
+      "rs",
+      "copy-set",
+      rust + "let mut next = opts.clone(); next.timeout = configured; client.send(next);",
+      false,
+    ],
+    [
+      "rs",
+      "discard-copy",
+      rust + "let mut next = opts.clone(); next.timeout = configured; client.send(opts);",
+      true,
+    ],
+    ["py", "module", "timeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)", true],
+    [
+      "py",
+      "parameter",
+      "timeout = 30\ndef fetch(timeout):\n    requests.get(url, timeout=timeout)",
+      false,
+    ],
+    [
+      "py",
+      "module-shadow",
+      "timeout = 30\ndef fetch():\n    timeout = cfg.timeout\n    requests.get(url, timeout=timeout)",
+      false,
+    ],
+    [
+      "py",
+      "sibling",
+      "timeout = 30\ndef local(timeout):\n    pass\ndef fetch():\n    requests.get(url, timeout=timeout)",
+      true,
+    ],
+    [
+      "py",
+      "local-only",
+      "def local():\n    timeout = 30\ndef fetch():\n    requests.get(url, timeout=timeout)",
+      false,
+    ],
+    [
+      "ts",
+      "truthy",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => value)));",
+      true,
+    ],
+    [
+      "ts",
+      "boolean",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => Boolean(value))));",
+      true,
+    ],
+    [
+      "ts",
+      "negated",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => !value)));",
+      false,
+    ],
+    [
+      "ts",
+      "positive",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => value > 0)));",
+      true,
+    ],
+    [
+      "ts",
+      "boolean-entry",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(Boolean)));",
+      true,
+    ],
+    [
+      "ts",
+      "negated-twice",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => !!value)));",
+      true,
+    ],
+    [
+      "ts",
+      "bound-filter",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 5000 }).filter(([,value]) => { return value; })));",
+      true,
+    ],
     ["rs", "checked", rust + "opts.validate()?; client.send(opts);", true],
     ["rs", "inspect", rust + "opts.is_valid(); client.send(opts);", true],
     ["rs", "headers", rust + "opts.set_headers(headers); client.send(opts);", true],

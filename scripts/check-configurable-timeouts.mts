@@ -146,10 +146,20 @@ function rustCallArguments(text: string) {
             }
           }
         }
+        const clone =
+          next === "." && /^(?:clone|to_owned)\s*\($/u.test(at(i + 2)) && at(i + 3) === ")";
+        const after = clone ? at(i + 4) : next;
+        if (prev === "=" && initializer !== undefined && after === ";") {
+          const copied = new Set(fields);
+          if (at(initializer - 1) === "mut") {
+            mutable.add(copied);
+          }
+          locals.set(at(initializer), copied);
+        }
         const direct =
           group.kind === "call" &&
           startsArgument(prev === "&" ? at(i - 2) : prev) &&
-          endsArgument(next);
+          endsArgument(after);
         const tail =
           group.kind === "argument-block" &&
           prev === ";" &&
@@ -169,20 +179,27 @@ function rustCallArguments(text: string) {
   return new Set(Array.from(consumed, (field) => tokens[field]!.index));
 }
 
-function nativeCallArguments(text: string) {
+function nativeCallArguments(text: string, python: boolean) {
   const offsets = new Set<number>();
   const groups: ("call" | "signature" | "group")[] = [];
-  const bindings = new Map<string, number>();
+  const moduleBindings = new Map<string, number>();
+  let bindings = moduleBindings;
+  let declarationLine = -1;
   const assignment = /(\w+)\s*([:=])\s*(\w+)/uy;
   const tokens =
-    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
+    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=,)])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
     if (/^["'#/]/u.test(token)) {
       continue;
     }
+    const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+    if (python && !groups.length && lineStart > declarationLine && !/\s/u.test(text[lineStart]!)) {
+      bindings = moduleBindings;
+    }
     if (token.endsWith("(")) {
       if (/^(?:class|def|fun|func)\s/u.test(token)) {
-        bindings.clear();
+        declarationLine = lineStart;
+        bindings = new Map(moduleBindings);
         groups.push("signature");
       } else {
         groups.push(token === "(" ? "group" : "call");
@@ -206,7 +223,9 @@ function nativeCallArguments(text: string) {
             offsets.add(binding);
           }
         }
-      } else if (match?.[2] === "=" && groups.at(-1) !== "signature" && text[index - 1] !== ".") {
+      } else if (groups.at(-1) === "signature") {
+        bindings.delete(token);
+      } else if (match?.[2] === "=" && text[index - 1] !== ".") {
         if (/^[\d_]+$/u.test(match[3]!)) {
           bindings.set(token, index);
         } else {
@@ -256,7 +275,7 @@ function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>
   const args = file.endsWith(".rs")
     ? rustCallArguments(text)
     : /\.(?:kt|py|swift)$/u.test(file)
-      ? nativeCallArguments(text)
+      ? nativeCallArguments(text, file.endsWith(".py"))
       : undefined;
   let offset = 0;
   const fixed =
@@ -505,14 +524,45 @@ function inputForm(
   return undefined;
 }
 
-function excludesNullish(expr: ts.Expression, value: string, checker: Checker): boolean {
+function globalBoolean(expr: ts.Expression, checker: Checker) {
+  return ts.isIdentifier(expr) && expr.text === "Boolean" && !checker.getSymbolAtLocation(expr);
+}
+
+function retainsPositive(expr: ts.Expression, value: string, checker: Checker): boolean {
   const node = unwrapExpression(expr);
+  if (ts.isIdentifier(node)) {
+    return node.text === value;
+  }
+  if (ts.isCallExpression(node) && globalBoolean(node.expression, checker) && node.arguments[0]) {
+    return retainsPositive(node.arguments[0], value, checker);
+  }
+  if (
+    ts.isPrefixUnaryExpression(node) &&
+    node.operator === ts.SyntaxKind.ExclamationToken &&
+    ts.isPrefixUnaryExpression(node.operand) &&
+    node.operand.operator === ts.SyntaxKind.ExclamationToken
+  ) {
+    return retainsPositive(node.operand.operand, value, checker);
+  }
   if (!ts.isBinaryExpression(node)) {
     return false;
   }
   const { left, right, operatorToken } = node;
   if (operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-    return excludesNullish(left, value, checker) && excludesNullish(right, value, checker);
+    return retainsPositive(left, value, checker) && retainsPositive(right, value, checker);
+  }
+  if (
+    ts.isIdentifier(left) &&
+    left.text === value &&
+    ts.isNumericLiteral(right) &&
+    Number(right.text) === 0
+  ) {
+    return [
+      ts.SyntaxKind.GreaterThanToken,
+      ts.SyntaxKind.GreaterThanEqualsToken,
+      ts.SyntaxKind.ExclamationEqualsToken,
+      ts.SyntaxKind.ExclamationEqualsEqualsToken,
+    ].includes(operatorToken.kind);
   }
   return (
     (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken ||
@@ -526,7 +576,10 @@ function excludesNullish(expr: ts.Expression, value: string, checker: Checker): 
 function entryFilter(
   predicate: ts.Expression | undefined,
   checker: Checker,
-): KeyFilter | "non-nullish" | undefined {
+): KeyFilter | "positive" | undefined {
+  if (predicate && globalBoolean(predicate, checker)) {
+    return () => true;
+  }
   if (
     !predicate ||
     (!ts.isArrowFunction(predicate) && !ts.isFunctionExpression(predicate)) ||
@@ -558,9 +611,9 @@ function entryFilter(
     !value.dotDotDotToken &&
     value.name &&
     ts.isIdentifier(value.name) &&
-    excludesNullish(body, value.name.text, checker)
+    retainsPositive(body, value.name.text, checker)
   ) {
-    return "non-nullish";
+    return "positive";
   }
   if (
     !binding ||
