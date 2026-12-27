@@ -642,7 +642,11 @@ it.each([
 
 it("names the resolved session target for keyless --session current", async () => {
   const { stderr } = await addDeclared(
-    { created: false, updated: true, job: { ...declaredJob, sessionTarget: "current" } },
+    {
+      created: false,
+      updated: true,
+      job: { ...declaredJob, sessionTarget: "current", sessionKey: undefined },
+    },
     "--name",
     "first",
     "--session",
@@ -730,7 +734,7 @@ it.each([
   { add: ["--description", "   "], fields: ["description"], instruction: "--description=" },
   { add: ["--session", " MAIN "], fields: ["sessionTarget"], instruction: "--session main" },
   {
-    add: ["--session", "current"],
+    add: ["--session", "isolated"],
     stored: { sessionTarget: "current" },
     fields: ["sessionTarget"],
     instruction: "--session isolated",
@@ -761,6 +765,19 @@ it.each([
   },
   { add: ["--wake", "now"], fields: ["wakeMode"], instruction: "--wake now" },
   {
+    add: ["--session", "current", "--session-key", "agent:main:two"],
+    stored: { sessionTarget: "current" },
+    value: "agent:main:two",
+    fields: ["sessionKey"],
+    instruction: `--session-key${DYNAMIC}`,
+  },
+  {
+    add: ["--delete-after-run"],
+    stored: { deleteAfterRun: false },
+    fields: ["deleteAfterRun"],
+    instruction: "--delete-after-run",
+  },
+  {
     add: ["--keep-after-run"],
     stored: { deleteAfterRun: true },
     fields: ["deleteAfterRun"],
@@ -786,6 +803,9 @@ it.each([
       ...addArgs,
     );
     expect(JSON.parse(stdout)).toMatchObject({ created: false, job: { id: "daily report" } });
+    if (fields.includes("deleteAfterRun")) {
+      expect(stderr).toContain(`kept its stored ${instruction}.`);
+    }
     expect(stderr).toContain(`plus: ${instruction}.`);
     expect(stderr.endsWith("Job id (also job.id in the JSON output): daily report")).toBe(true);
     expect(stderr).not.toContain("edit daily report");
@@ -851,7 +871,28 @@ it("refers to JSON when the terminal would display a different job id", async ()
   expect(stderr.endsWith("The job id is job.id in the JSON output.")).toBe(true);
 });
 
+it.each(["", "   "])("guides an explicit current session key clear (%j)", async (key) => {
+  const { stderr } = await addDeclared(
+    { created: false, job: { ...keyedStoredJob, sessionTarget: "current" } },
+    "--name",
+    "first",
+    "--session",
+    "current",
+    `--session-key=${key}`,
+  );
+  expect(stderr).toContain("plus: --session isolated; --clear-session-key.");
+});
+
 it.each([
+  { args: [], stored: { sessionTarget: "current" } },
+  { args: ["--session", "current"], stored: { sessionTarget: "current" } },
+  {
+    args: ["--session", "current", "--session-key", "agent:main:one"],
+    stored: { sessionTarget: "current" },
+  },
+  { args: ["--keep-after-run"], stored: { deleteAfterRun: undefined } },
+  { args: ["--delete-after-run"], stored: { deleteAfterRun: true } },
+  { args: [], stored: { deleteAfterRun: true } },
   { args: ["--wake", "now"], stored: { wakeMode: "now" } },
   { args: ["--session-key="], stored: { sessionKey: undefined } },
   { args: [], stored: {} },

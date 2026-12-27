@@ -50,6 +50,7 @@ const DECLARATION_UNRECONCILED_FIELDS = {
   "--session-key": "sessionKey",
   "--wake": "wakeMode",
   "--delete-after-run": "deleteAfterRun",
+  "--keep-after-run": "deleteAfterRun",
 } as const;
 
 type DeclarationOptionRequest = {
@@ -59,14 +60,10 @@ type DeclarationOptionRequest = {
 };
 
 function warnUnappliedDeclarationOptions(
-  res: unknown,
+  job: Record<string, unknown>,
   requested: ReadonlyArray<DeclarationOptionRequest>,
   gateway: Pick<GatewayRpcOpts, "url" | "port" | "token" | "password">,
 ): void {
-  if (!isRecord(res) || res.created !== false || !isRecord(res.job)) {
-    return;
-  }
-  const job = res.job;
   const unapplied = requested.filter(({ flag, value }) => {
     const stored = job[DECLARATION_UNRECONCILED_FIELDS[flag]];
     return (
@@ -484,14 +481,24 @@ export function registerCronAddCommand(cron: Command) {
 
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
-            if (declarationKey) {
+            if (declarationKey && isRecord(res) && res.created === false && isRecord(res.job)) {
+              const job = res.job;
               const resolvedSession =
                 sessionSource === "cli"
-                  ? resolveCronCurrentSessionTarget({ sessionTarget, sessionKey })
+                  ? resolveCronCurrentSessionTarget({
+                      sessionTarget,
+                      sessionKey:
+                        opts.sessionKey === undefined && job.sessionTarget === "current"
+                          ? normalizeOptionalString(job.sessionKey)
+                          : sessionKey,
+                    })
                   : undefined;
               const explicitWake = cmd.getOptionValueSource("wake") === "cli";
+              const deletionFlag = params.deleteAfterRun
+                ? "--delete-after-run"
+                : "--keep-after-run";
               warnUnappliedDeclarationOptions(
-                res,
+                job,
                 [
                   { flag: "--name", value: name },
                   {
@@ -518,9 +525,9 @@ export function registerCronAddCommand(cron: Command) {
                     editArgs: `--wake ${wakeMode}`,
                   },
                   {
-                    flag: "--delete-after-run",
+                    flag: deletionFlag,
                     value: params.deleteAfterRun,
-                    editArgs: params.deleteAfterRun ? "--delete-after-run" : "--keep-after-run",
+                    editArgs: deletionFlag,
                   },
                 ],
                 opts,
