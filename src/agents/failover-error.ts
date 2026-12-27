@@ -175,7 +175,10 @@ export function resolveFailoverStatus(reason: FailoverReason, code?: string): nu
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
 
-function normalizeFailoverStatus(status: number | undefined, code?: string): number | undefined {
+export function normalizeFailoverStatus(
+  status: number | undefined,
+  code?: string,
+): number | undefined {
   return code === "selected_auth_profile_unavailable" ? undefined : status;
 }
 
@@ -492,20 +495,22 @@ function resolveFailoverClassificationFromErrorInternal(
   return null;
 }
 
+function isNonFailoverClassificationError(err: unknown): boolean {
+  return (
+    isAgentHarnessPreflightError(err) ||
+    Boolean(findLocalWorkerTaskFailure(err)) ||
+    collectErrorGraphCandidates(err, resolveNestedErrors).some(
+      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+    ) ||
+    (!isFailoverError(err) && hasRuntimeCoordinationFailure(err))
+  );
+}
+
 export function resolveFailoverClassificationFromError(
   err: unknown,
   providerHint?: string,
 ): FailoverClassification | null {
-  if (
-    isAgentHarnessPreflightError(err) ||
-    findLocalWorkerTaskFailure(err) ||
-    collectErrorGraphCandidates(err, resolveNestedErrors).some(
-      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
-    )
-  ) {
-    return null;
-  }
-  if (!isFailoverError(err) && hasRuntimeCoordinationFailure(err)) {
+  if (isNonFailoverClassificationError(err)) {
     return null;
   }
   return resolveFailoverClassificationFromErrorInternal(err, new Set<object>(), 0, providerHint);
@@ -595,6 +600,7 @@ export function describeFailoverError(err: unknown): {
 }
 
 type FailoverErrorContext = {
+  reason?: FailoverReason;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   rateLimitRetriesExhausted?: number;
   provider?: string;
@@ -616,6 +622,12 @@ export function coerceToFailoverError(
   err: unknown,
   context?: FailoverErrorContext,
 ): FailoverError | null {
+  if (
+    context?.reason !== undefined &&
+    (isNonFailoverClassificationError(err) || hasModelFallbackStop(err))
+  ) {
+    return null;
+  }
   if (isFailoverError(err)) {
     if (findLocalWorkerTaskFailure(err)) {
       return null;
@@ -665,7 +677,14 @@ export function coerceToFailoverError(
     }
     return err;
   }
-  const reason = resolveFailoverReasonFromError(err, context?.provider);
+  if (isNonFailoverClassificationError(err)) {
+    return null;
+  }
+  const preclassifiedReason =
+    context?.reason && context.reason !== "unknown" && context.reason !== "unclassified"
+      ? context.reason
+      : undefined;
+  const reason = preclassifiedReason ?? resolveFailoverReasonFromError(err, context?.provider);
   if (!reason) {
     return null;
   }
@@ -673,7 +692,8 @@ export function coerceToFailoverError(
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
   const code = signal.code;
-  const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const status =
+    normalizeFailoverStatus(signal.status, code) ?? resolveFailoverStatus(reason, code);
   const retryAfterMs =
     reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 

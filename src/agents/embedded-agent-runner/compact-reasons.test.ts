@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
-import { FailoverError, resolveFailoverReasonFromError } from "../failover-error.js";
+import {
+  coerceToFailoverError,
+  FailoverError,
+  resolveFailoverReasonFromError,
+} from "../failover-error.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import {
   classifyCompactionReason,
@@ -9,7 +13,7 @@ import {
   isBenignCompactionSkipReason,
   resolveCompactionFailoverError,
   resolveCompactionFailure,
-  resolveCompactionResultFailoverError,
+  resolveCompactionResultFailoverReason,
 } from "./compact-reasons.js";
 
 it("explains transcript conflicts without discarding their typed cause", () => {
@@ -91,8 +95,16 @@ it("unwraps CheckpointSummaryError requestFailures and preserves classified fail
     rawError: "429 status code (no body); Retry-After: 30 seconds",
   });
   expect(
-    resolveCompactionResultFailoverError(rateLimitRetry, rateLimitRetry.message, model)
-      ?.rateLimitResetAt,
+    coerceToFailoverError(
+      Object.assign(new Error(rateLimitRetry.rawError ?? rateLimitRetry.message), {
+        status: rateLimitRetry.status,
+      }),
+      {
+        provider: model.provider,
+        model: model.id,
+        reason: resolveCompactionResultFailoverReason(rateLimitRetry),
+      },
+    )?.rateLimitResetAt,
   ).toBeTypeOf("number");
   expect(
     describeCompactionFailure(
@@ -100,13 +112,21 @@ it("unwraps CheckpointSummaryError requestFailures and preserves classified fail
     ),
   ).toMatchObject({ reason: "billing", provider: "openai" });
   expect(
-    resolveCompactionResultFailoverError(
-      { reason: "auth", status: 401, code: "selected_auth_profile_unavailable", rawError: "auth" },
-      "auth",
-      model,
+    coerceToFailoverError(
+      Object.assign(new Error("auth"), { status: 401, code: "selected_auth_profile_unavailable" }),
+      {
+        provider: model.provider,
+        model: model.id,
+        reason: resolveCompactionResultFailoverReason({
+          reason: "auth",
+          status: 401,
+          code: "selected_auth_profile_unavailable",
+          rawError: "auth",
+        }),
+      },
     ),
   ).toMatchObject({ reason: "auth", status: undefined });
   expect(
-    resolveCompactionResultFailoverError({ reason: "model_selection_locked" }, "locked", model),
+    resolveCompactionResultFailoverReason({ reason: "model_selection_locked" }),
   ).toBeUndefined();
 });

@@ -11,13 +11,13 @@ import {
   describeFailoverError,
   hasModelFallbackStop,
   isFailoverError,
+  normalizeFailoverStatus,
   resolveFailoverReasonFromError,
-  resolveFailoverStatus,
 } from "../failover-error.js";
 import { failoverReasonFromClassification } from "../failover/classification-rules.js";
 import { classifyFailoverSignal, extractFailoverSignalDetails } from "../failover/classify.js";
 import { FailoverError } from "../failover/error.js";
-import { extractFailoverHttpStatus, resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { extractFailoverHttpStatus } from "../failover/retry-evidence.js";
 import { FAILOVER_REASONS, type FailoverReason, type FailoverSignal } from "../failover/signal.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
@@ -119,13 +119,6 @@ function describeCheckpointFailure(
   );
 }
 
-function normalizeCompactionStatus(
-  status: number | undefined,
-  code: string | undefined,
-): number | undefined {
-  return code === "selected_auth_profile_unavailable" ? undefined : status;
-}
-
 export function describeCompactionFailure(
   error: unknown,
   provider?: string,
@@ -185,38 +178,20 @@ export function resolveCompactionFailoverError(
         provider: model.provider,
         model: model.id,
         rawError,
-        status: normalizeCompactionStatus(status, code),
+        status: normalizeFailoverStatus(status, code),
         code,
         cause: error,
       })
     : undefined;
 }
 
-export function resolveCompactionResultFailoverError(
+export function resolveCompactionResultFailoverReason(
   failure: EmbeddedAgentCompactResult["failure"],
-  message: string,
-  model: { provider: string; id: string },
-): FailoverError | undefined {
-  const reason = FAILOVER_REASONS.find(
+): FailoverReason | undefined {
+  return FAILOVER_REASONS.find(
     (candidate) =>
       candidate === failure?.reason && candidate !== "unknown" && candidate !== "unclassified",
   );
-  if (!reason) {
-    return undefined;
-  }
-  const rawError = failure?.rawError ?? message;
-  const retryAfterMs = reason === "rate_limit" ? resolveRetryAfterMs(rawError) : undefined;
-  return new FailoverError(message, {
-    reason,
-    provider: model.provider,
-    model: model.id,
-    rawError,
-    status:
-      normalizeCompactionStatus(failure?.status, failure?.code) ??
-      resolveFailoverStatus(reason, failure?.code),
-    code: failure?.code,
-    ...(retryAfterMs === undefined ? {} : { rateLimitResetAt: Date.now() + retryAfterMs }),
-  });
 }
 
 export function classifyCompactionReason(

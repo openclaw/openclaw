@@ -54,7 +54,7 @@ import type { CompactionAppendPersistenceAsync } from "../sessions/session-compa
 import {
   buildCompactionFailureResult,
   describeCompactionFailure,
-  resolveCompactionResultFailoverError,
+  resolveCompactionResultFailoverReason,
 } from "./compact-reasons.js";
 import { runForegroundCompactionWork } from "./compact.foreground-work.js";
 import type {
@@ -617,15 +617,18 @@ export async function compactEmbeddedAgentSessionDirect(
             if (!reason) {
               return null;
             }
-            const failureError = Object.assign(new Error(result.failure?.rawError ?? reason), {
-              status: result.failure?.status,
-              code: result.failure?.code,
+            const failureError = Object.assign(
+              new Error(result.failure?.rawError?.trim() || reason),
+              {
+                status: result.failure?.status,
+                code: result.failure?.code,
+              },
+            );
+            const failoverError = coerceToFailoverError(failureError, {
+              provider,
+              model,
+              reason: resolveCompactionResultFailoverReason(result.failure),
             });
-            const failoverError =
-              resolveCompactionResultFailoverError(result.failure, failureError.message, {
-                provider,
-                id: model,
-              }) ?? coerceToFailoverError(failureError, { provider, model });
             return failoverError ? { error: failoverError } : null;
           },
           run: async (provider, model, options) =>

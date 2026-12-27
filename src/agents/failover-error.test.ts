@@ -15,6 +15,7 @@ import {
   isNonProviderRuntimeCoordinationError,
   isSignalTimeoutReason,
   isTimeoutError,
+  recordModelFallbackStop,
   resolveFailoverReasonFromError,
   resolveModelFallbackError,
 } from "./failover-error.js";
@@ -22,7 +23,10 @@ import { isLikelyContextOverflowError } from "./failover/classify.js";
 import { getFailoverErrorCode } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import type { FailoverReason } from "./failover/signal.js";
-import { AgentHarnessPreflightError } from "./harness/errors.js";
+import {
+  AgentHarnessModelRequestPolicyError,
+  AgentHarnessPreflightError,
+} from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 
@@ -694,4 +698,24 @@ describe("isNonProviderRuntimeCoordinationError", () => {
 it("does not treat an AbortError matching transport timeout wording as a signal timeout", () => {
   const err = Object.assign(new Error("request aborted"), { name: "AbortError" });
   expect(isSignalTimeoutReason(err)).toBe(false);
+});
+
+it("refuses to coerce policy denials or model-fallback stops even with a preclassified reason", () => {
+  const denial = new AgentHarnessModelRequestPolicyError();
+  const stopped = new Error("rate limit");
+  recordModelFallbackStop(stopped);
+  const stoppedFailover = new FailoverError("rate limit", { reason: "rate_limit", status: 429 });
+  recordModelFallbackStop(stoppedFailover);
+  const policyFailover = new FailoverError("policy", { reason: "auth", cause: denial });
+  for (const candidate of [
+    denial,
+    new Error("wrapped", { cause: denial }),
+    stopped,
+    stoppedFailover,
+    policyFailover,
+  ]) {
+    expect(
+      coerceToFailoverError(candidate, { provider: "openai", reason: "rate_limit" }),
+    ).toBeNull();
+  }
 });
