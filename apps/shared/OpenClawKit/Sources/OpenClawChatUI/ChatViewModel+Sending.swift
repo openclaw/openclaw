@@ -84,7 +84,6 @@ extension OpenClawChatViewModel {
     var replyingRunIDs: [String]? {
         let runIDs = self.abortableRunIDs
         let held = self.gatewayHeldInputRunIDs
-        if runIDs.count == 1, !held.contains(runIDs[0]) { return runIDs }
         let replying = runIDs.filter { self.pendingRuns.contains($0) && !held.contains($0) || self.runStarted($0) }
         return replying.isEmpty ? nil : replying
     }

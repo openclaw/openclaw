@@ -910,8 +910,9 @@ public final class OpenClawChatViewModel {
             var stopping = replying ?? []
             if replying == nil {
                 do {
-                    stopping = try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: [])
-                        .replyingRunIDs(among: runIDs)
+                    let history = try await transport.requestHistory(
+                        sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+                    stopping = history.replyingRunIDs(among: runIDs)
                 } catch {
                     if self.currentAbortKey == abortKey {
                         self.reportFailure(

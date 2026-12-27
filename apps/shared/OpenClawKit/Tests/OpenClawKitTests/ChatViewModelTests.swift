@@ -873,6 +873,7 @@ private struct ChatTransportRecords: Sendable {
     var commandSessionKeys: [String] = []
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
+    var historyInputRunIDs: [[String]] = []
     var waitCompletionRunIds: [String] = []
     var patchedModels: [String?] = []
     var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
@@ -1072,6 +1073,14 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func hasLiveConnection() async -> Bool? {
         self.liveConnection
+    }
+
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        await self.state.record { $0.historyInputRunIDs.append(inputRunIDs) }
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
@@ -13337,7 +13346,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
-    @Test(arguments: ["followed", "started", "snapshot", "queue", "alone"])
+    @Test(arguments: ["followed", "started", "snapshot", "queue", "off page", "alone"])
     func `stop leaves the messages waiting behind the reply`(known: String) async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
@@ -13348,6 +13357,10 @@ struct ChatViewModelTests {
             "messages": [Any](),
             "pendingInputs": ["items": [["runId": "a-waiting", "state": "queued"]]],
         ]
+        if known == "off page" {
+            busyResponse["pendingInputs"] = nil
+            busyResponse["inputReceipts"] = [["runId": "a-waiting", "state": "pending", "queued": true]]
+        }
         if known == "snapshot" { busyResponse["inFlightRun"] = ["runId": "z-reply", "text": ""] }
         let busy = try JSONDecoder().decode(
             OpenClawChatHistoryPayload.self,
@@ -13363,7 +13376,6 @@ struct ChatViewModelTests {
         await MainActor.run {
             // The Gateway lists queued inputs with the reply, in ID order.
             vm.updateActiveSessionRunIDs(known == "alone" ? ["a-waiting"] : ["a-waiting", "z-reply"])
-            vm.gatewayHeldInputRunIDs = known == "alone" ? ["a-waiting"] : []
             if known == "followed" { vm.pendingRuns = ["z-reply"] }
             if known == "started" { vm.acceptLiveRunSequence(runID: "z-reply", sequence: 1) }
             vm.abort()
@@ -13371,6 +13383,9 @@ struct ChatViewModelTests {
         await waitForObservedState { !vm.isAborting }
 
         #expect(await transport.calls.abortedRunIds == (known == "alone" ? [] : ["z-reply"]))
+        if known == "off page" {
+            #expect(await transport.calls.historyInputRunIDs.last == ["a-waiting", "z-reply"])
+        }
     }
 
     @Test func `abort requests do not clear pending until aborted event`() async throws {
