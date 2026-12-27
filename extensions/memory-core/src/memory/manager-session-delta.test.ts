@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -73,6 +74,82 @@ describe("memory session delta publication", () => {
     ).toEqual(indexedPaths());
     expect(manager.status().dirty).toBe(false);
   });
+
+  it.each(["targeted", "startup"] as const)(
+    "cleans up an excluded cron archive after a mixed %s session batch yields",
+    async (scope) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const cron = { sessionId: "mixed-cron", sessionKey: "agent:main:cron:mixed-job" };
+      const chat = { sessionId: "mixed-chat", sessionKey: "agent:main:chat:mixed-chat" };
+      const seed = (session: typeof cron, content: string) =>
+        seedSessionTranscript({
+          ...session,
+          messages: [{ role: "user", timestamp: Date.now(), content, senderIsOwner: true }],
+        });
+      await seed(cron, "mixedcronwitness original");
+      await seed(chat, "mixedchatwitness original");
+      const manager = await getFreshManager(
+        createConfig({ sources: ["sessions"], sessionMemory: true, cacheEnabled: true }),
+      );
+      onTestFinished(() => manager.close());
+      await manager.sync({ reason: "initial", force: true });
+      const database = Reflect.get(manager, "db") as DatabaseSync;
+      const waitIdle = () =>
+        (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+      const paths = async (query: string) =>
+        (await manager.search(query, { lexicalOnly: true, minScore: 0 })).map((hit) => hit.path);
+      const cronPath = "sessions/main/mixed-cron.jsonl";
+      const chatPath = "sessions/main/mixed-chat.jsonl";
+      expect(await paths("mixedcronwitness")).toContain(cronPath);
+      expect(await paths("mixedchatwitness")).toContain(chatPath);
+      if (scope === "targeted") {
+        await vi.advanceTimersByTimeAsync(30_000);
+        await waitIdle();
+      }
+
+      await expect(
+        deleteSessionEntry({
+          agentId: "main",
+          sessionKey: cron.sessionKey,
+          expectedSessionId: cron.sessionId,
+          archiveTranscript: true,
+        }),
+      ).resolves.toBe(true);
+      await seed(chat, "mixednewwitness appended");
+      await publishSessionTranscriptUpdateByIdentity({ agentId: "main", ...chat });
+      await waitIdle();
+      expect([...Reflect.get(manager, "sessionPendingFiles")]).toContainEqual(
+        expect.stringContaining("mixed-cron.jsonl.deleted"),
+      );
+      expect(Reflect.get(manager, "sessionFullSyncPending")).toBe(scope === "startup");
+      let interrupted = false;
+      fixture.provider.beforeEmbedBatch = async () => {
+        fixture.provider.beforeEmbedBatch = null;
+        interrupted = true;
+        activity.listener?.(true);
+      };
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitIdle();
+      expect(interrupted).toBe(true);
+      expect(readPublishedSessionIndex(database, chatPath, "mixednewwitness").search).toEqual([]);
+
+      activity.listener?.(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitIdle();
+      expect(await paths("mixednewwitness")).toContain(chatPath);
+      expect(await paths("mixedchatwitness")).toContain(chatPath);
+      expect(await paths("mixedcronwitness")).toEqual([]);
+      expect(readPublishedSessionIndex(database, cronPath, "mixedcronwitness")).toEqual({
+        source: undefined,
+        chunks: [],
+        search: [],
+      });
+      expect(manager.status().dirty).toBe(false);
+    },
+  );
 
   it("keeps the published index when a background rebuild is interrupted", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
