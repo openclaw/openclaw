@@ -164,6 +164,54 @@ describe("resolveCodexProviderWebSearchSupport", () => {
     },
   );
 
+  it.each([undefined, "openai"])(
+    "settles an undeclared-search custom provider while the daemon default is %s",
+    async (defaultProvider) => {
+      const read = vi.fn(async (method: string) =>
+        method === "config/read"
+          ? {
+              config: {
+                model_provider: defaultProvider,
+                model_providers: {
+                  "custom-responses": {
+                    base_url: "https://inference.example.com/v1",
+                    wire_api: "responses",
+                  },
+                },
+              },
+            }
+          : { webSearch: true },
+      );
+      clientFactory.mockResolvedValue({ request: read } as unknown as CodexAppServerClient);
+      await expect(resolveSupport({ modelProviderOverride: "custom-responses" })).resolves.toBe(
+        "unsupported",
+      );
+      expect(read.mock.calls.map(([method]) => method)).toEqual(["config/read"]);
+    },
+  );
+
+  it("keeps a declared standalone custom provider unknown while another provider is the default", async () => {
+    const read = vi.fn(async (method: string) =>
+      method === "config/read"
+        ? {
+            config: {
+              model_providers: {
+                "custom-responses": {
+                  base_url: "https://inference.example.com/v1",
+                  supports_standalone_web_search: true,
+                },
+              },
+            },
+          }
+        : { webSearch: true },
+    );
+    clientFactory.mockResolvedValue({ request: read } as unknown as CodexAppServerClient);
+    await expect(resolveSupport({ modelProviderOverride: "custom-responses" })).resolves.toBe(
+      "unknown",
+    );
+    expect(read.mock.calls.map(([method]) => method)).toEqual(["config/read"]);
+  });
+
   it.each(["expectedNativeModelProvider", "modelProviderOverride"] as const)(
     "does not borrow default OpenAI capabilities for a copilot %s",
     async (field) => {
