@@ -152,7 +152,7 @@ internal class WearProxyClient(
             if (error is CancellationException) currentCoroutineContext().ensureActive()
             val change =
               when {
-                error.reportsMissingWearPhone() -> WearPhoneChange(null)
+                error.reportsMissingWearPhone() -> WearPhoneChange(null, talkStart, WearPhoneChange.Cause.Availability)
                 method == WearRpcMethod.TalkStart -> WearPhoneChange(null, talkStart, WearPhoneChange.Cause.SendFailure)
                 else -> WearPhoneChange.Uncertain
               }

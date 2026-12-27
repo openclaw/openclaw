@@ -59,6 +59,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -641,10 +642,24 @@ class WearChatEventFlowTest {
       R.string.phone_unavailable,
     )
 
+  @Test
+  fun confirmedLegacySendFailureKeepsThePhoneNoticeWithoutRestoringTheAttempt() =
+    assertFailedStartSend(
+      ApiException(Status(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED)),
+      R.string.phone_unavailable,
+      legacy = true,
+    )
+
   private fun assertFailedStartSend(
     failure: Throwable,
     message: Int,
+    legacy: Boolean = false,
   ) = withFlow { flow ->
+    if (legacy) {
+      flow.gatewayRoute = null
+      flow.vm.refresh()
+      flow.idle()
+    }
     val app = RuntimeEnvironment.getApplication() as WearApplication
     val original = checkNotNull(flow.state.selectedSession)
     val reads = flow.historyRequests
@@ -652,14 +667,19 @@ class WearChatEventFlowTest {
     val fixture = WearTalkTestFixture(app, client) { error("Start must use the message transport") }
     client.setTalkTestField("repository", app.gatewayRepository)
     flow.talkSendFailure = failure
-    flow.vm.startRealtimeTalk()
-    flow.idle()
+    runTest {
+      val invalidation = async(start = CoroutineStart.UNDISPATCHED) { app.proxyClient.preferredPhoneChanges.first() }
+      flow.vm.startRealtimeTalk()
+      flow.idle()
+      assertEquals(checkNotNull(flow.failedTalkAttempt), invalidation.await().unansweredTalkStart)
+    }
     assertEquals(1, flow.rpcs.count { it == WearRpcMethod.TalkStart })
     assertEquals(1, fixture.channelCloses.get())
     assertTrue(flow.historyRequests > reads)
     assertEquals(original, flow.state.selectedSession)
     assertTrue(flow.state.talkStartFailed)
     assertEquals(app.getString(message), flow.state.realtimeTalk.statusText)
+    if (legacy) assertNull(flow.state.realtimeTalk.attemptId)
     assertFalse(flow.state.talkBusy)
     assertFalse(client.isCapturing.value)
   }
@@ -4653,6 +4673,7 @@ class WearChatEventFlowTest {
     val rpcs = mutableListOf<WearRpcMethod>()
     var sendRequests = 0
     var talkSendFailure: Throwable? = null
+    var failedTalkAttempt: String? = null
     var sendFails = false
     var dropSendAck = false
     var failedSendRunId: String? = null
@@ -5046,6 +5067,7 @@ class WearChatEventFlowTest {
       val result =
         when (request.method) {
           WearRpcMethod.TalkStart -> {
+            failedTalkAttempt = checkNotNull(request.params["attemptId"]).jsonPrimitive.content
             throw checkNotNull(talkSendFailure)
           }
 
