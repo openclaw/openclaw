@@ -844,7 +844,9 @@ async function submitChat(
       }
       const canAdmit =
         !reservation?.cancelled &&
-        (reservation?.ordered ? accountIsCurrent() : submissionOwnerIsCurrent()) &&
+        (!reservation?.ordered || accountIsCurrent()) &&
+        (submissionOwnerIsCurrent() ||
+          (reservation?.ordered && host.sessionKey !== submittedSessionKey)) &&
         editIsCurrent();
       const hold = canAdmit ? admissionHoldReason() : undefined;
       const error =
