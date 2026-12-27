@@ -490,6 +490,7 @@ export function createSubagentSweepContext(
     isSubagentPausedByYield(entry) ||
     entry.delivery?.status === "in_progress" ||
     (entry.delivery?.status === "pending" &&
+      entry.suppressCompletionDelivery !== true &&
       (entry.delivery.disposition === "session_queued" ||
         entry.expectsCompletionMessage === true ||
         entry.delivery.payload !== undefined));

@@ -3020,6 +3020,26 @@ describe("diagnostics-otel service", () => {
     });
   });
 
+  test("exports tool-call turns with the GenAI tool_call finish reason", async () => {
+    const attrs = await captureModelContent({
+      outputMessages: [
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "lookup", arguments: { q: "trace" } }],
+          stopReason: "toolUse",
+        },
+      ],
+    });
+
+    expect(JSON.parse(stringAttribute(attrs, "gen_ai.output.messages"))).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "tool_call", id: "call-1", name: "lookup", arguments: { q: "trace" } }],
+        finish_reason: "tool_call",
+      },
+    ]);
+  });
+
   test("never exports provider-internal thinking payloads in model message attributes", async () => {
     const canary = "provider-internal-canary";
     const attrs = await captureModelContent(

@@ -886,13 +886,14 @@ describe("startCodexAttemptThread", () => {
     result.releaseSharedClientLease();
   });
 
+  const perRpcTimeoutPluginConfig = {
+    ...pluginConfig,
+    appServer: { command: "codex", requestTimeoutMs: 1_000 },
+    computerUse: { enabled: true, marketplaceDiscoveryTimeoutMs: 1 },
+  } satisfies CodexPluginConfig;
+
   it("clears the shared app-server when a startup RPC times out", async () => {
     vi.useFakeTimers();
-    const perRpcTimeoutPluginConfig = {
-      ...pluginConfig,
-      appServer: { command: "codex", requestTimeoutMs: 1_000 },
-      computerUse: { enabled: true, marketplaceDiscoveryTimeoutMs: 1 },
-    } satisfies CodexPluginConfig;
     const { harness, run } = startThreadWithHarness(5_000, new AbortController().signal, {
       pluginConfig: perRpcTimeoutPluginConfig,
     });
@@ -909,4 +910,36 @@ describe("startCodexAttemptThread", () => {
     expect((cause as Error).message).toBe("plugin/list timed out");
     expect(harness.process.stdin.destroyed).toBe(true);
   });
+
+  it.each(["aborted", "timed_out"] as const)(
+    "joins the existing client exit wait when startup is %s during RPC timeout cleanup",
+    async (reason) => {
+      vi.useFakeTimers();
+      const stop = new AbortController();
+      const harness = createAttemptClientHarness({ autoEmitExit: false });
+      const close = vi.spyOn(harness.client, "closeAndWait");
+      const { run, startSpy } = startThreadWithHarness(1_500, stop.signal, {
+        harness,
+        pluginConfig: perRpcTimeoutPluginConfig,
+      });
+      const settled = vi.fn();
+      const outcome = readError(run).finally(settled);
+      try {
+        await answerInitialize(harness);
+        await waitForRequest(harness, "plugin/list");
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(close).toHaveBeenCalledOnce();
+        if (reason === "aborted") {
+          stop.abort();
+        }
+        await vi.advanceTimersByTimeAsync(500);
+        expect(settled).not.toHaveBeenCalled();
+      } finally {
+        harness.emitExit();
+      }
+      expect(isCodexAppServerStartupError(await outcome, reason)).toBe(true);
+      expect(close).toHaveBeenCalledOnce();
+      expect(startSpy).toHaveBeenCalledOnce();
+    },
+  );
 });

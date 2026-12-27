@@ -66,7 +66,9 @@ You can send up to 15 more frames, each at most 64 KiB, right after `connect` wi
 
 ### Hello response
 
-The Gateway closes the connection if the handshake takes longer than 30 seconds. To change this, set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway and use the same timeout in your client.
+After the WebSocket upgrade, the Gateway allows 65 seconds for a handshake with a nonempty `Origin` header. Worker connections and connections without an origin still have 30 seconds. The header selects a timeout, not who can sign in.
+
+Set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway to override these defaults. This does not change the timeout in your browser.
 
 ```json
 {

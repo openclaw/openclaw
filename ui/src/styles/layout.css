@@ -3108,6 +3108,15 @@ openclaw-sidebar-attention {
   line-height: 1;
 }
 
+.sidebar-issues-button__waiting {
+  position: absolute;
+  inset: 2px 2px auto auto;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+}
+
 .sidebar-identity-card {
   display: flex;
   align-items: center;

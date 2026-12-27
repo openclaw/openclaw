@@ -7,7 +7,10 @@ import {
 } from "../../../packages/gateway-client/src/websocket.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import { connectRfbAttachment, type DesktopRfbAttachment } from "./attachment.js";
@@ -233,6 +236,7 @@ function acceptDesktopObserver(
   const isCurrent = () => hasCurrentDesktopObserveRequester(entry.requester, req);
   const release = entry.release;
   desktopObserverWss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
     if (release) {
       socket.off("close", release);
     }

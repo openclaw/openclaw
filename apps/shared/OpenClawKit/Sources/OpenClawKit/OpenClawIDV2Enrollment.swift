@@ -132,6 +132,15 @@ public struct OpenClawIDV2Enrollment: Sendable {
         public let stagedID: UUID?
     }
 
+    /// The Gateway refused the request before challenging it, so this attempt staged no keys.
+    public struct Refused: Error, Sendable, Equatable {
+        public let reason: String?
+
+        public init(reason: String? = nil) {
+            self.reason = reason
+        }
+    }
+
     func enroll(
         kit: String?,
         askOwner: Bool = false,
@@ -323,7 +332,11 @@ struct OpenClawIDV2Relay: Sendable {
                 }
                 if let result = state["result"] { return result }
             } else {
-                guard state["result"] == nil else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+                if let result = state["result"] {
+                    let answer = try result.fields(["ok"], optional: ["reason"])
+                    guard answer["ok"] == .bool(false) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+                    throw try OpenClawIDV2Enrollment.Refused(reason: answer["reason"]?.text())
+                }
                 if let request = state["request"] {
                     let key = try MLDSA87.PublicKey(rawRepresentation: OpenClawIDNodeIdentity.decodeBase64URL(
                         gateway, count: 2592))

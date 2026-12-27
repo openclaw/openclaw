@@ -88,7 +88,8 @@ for (const [initial, desired] of [
 }
 
 for (const [flag, message] of Object.entries({
-  acceptsChange: "BotFather Threaded Mode could not be confirmed.",
+  acceptsChange:
+    "BotFather Threaded Mode could not be confirmed: failed while changing the switch.",
   closeFails: "BotFather browser cleanup failed.",
 })) {
   test(`${flag} failure does not leak the signed URL`, async (context) => {
@@ -101,6 +102,34 @@ for (const [flag, message] of Object.entries({
     assert.equal(f.state.closed, true);
   });
 }
+
+test("a missing browser is named without exposing where the run lives", async (context) => {
+  const f = fixture(context);
+  f.chromium.launch = async () => {
+    throw new Error("browserType.launch: Executable doesn't exist at /private/run/chrome");
+  };
+  await assert.rejects(setBotFatherThreadedMode({ ...f, enabled: true }), (error) => {
+    assert.match(error.message, /Chromium is not installed.*PLAYWRIGHT_BROWSERS_PATH/u);
+    assert.equal(error.message.includes("/private/run"), false);
+    return true;
+  });
+});
+
+test("a navigation failure keeps its network code and drops the signed URL", async (context) => {
+  const f = fixture(context);
+  f.chromium.launch = async () => ({
+    newPage: async () => ({
+      async goto() {
+        throw new Error(`page.goto: net::ERR_NAME_NOT_RESOLVED at ${f.url}`);
+      },
+    }),
+    async close() {},
+  });
+  await assert.rejects(setBotFatherThreadedMode({ ...f, enabled: true }), {
+    message:
+      "BotFather Threaded Mode could not be confirmed: failed while opening the Mini App. net::ERR_NAME_NOT_RESOLVED.",
+  });
+});
 
 test("a world-readable URL file is rejected before opening a browser", async (context) => {
   const f = fixture(context);
