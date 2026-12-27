@@ -180,6 +180,37 @@ it("creates, no-ops, and converges in place while preserving state and enablemen
   expect(await cron.update(created.id, { displayName: null })).not.toHaveProperty("displayName");
 });
 
+it.each([undefined, 300, 45])(
+  "preserves the stored script timeout %s on reapply",
+  async (saved) => {
+    const { cron, storePath } = await setup();
+    const script = { kind: "script", script: "return {};", toolsAllow: [] } as const;
+    const input = declaration({
+      delivery: { mode: "none" },
+      payload: { ...script, toolsAllow: [] },
+    });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"cron.script":600000}');
+    try {
+      const created = await add(cron, {
+        ...input,
+        payload: { ...input.payload, ...(saved === undefined ? {} : { timeoutSeconds: saved }) },
+      });
+      const before = await storedJob(storePath, created.id);
+      const expected = saved === undefined ? {} : { timeoutSeconds: saved };
+      expect(before.payload).toEqual({ ...script, toolBudget: 50, ...expected });
+      cron.stop();
+      const reopened = createCronService(storePath);
+      for (const preference of [900000, undefined]) {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "cron.script": preference }));
+        expect((await add(reopened, input)).updated).toBe(false);
+        expect(await storedJob(storePath, created.id)).toEqual(before);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("keeps fixed-hour declarations stable without a stagger window", async () => {
   const { cron } = await setup();
   const schedule = { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" } as const;

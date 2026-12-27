@@ -61,7 +61,7 @@ The reply appears first; files finish saving in the background, and the next tur
 
 <a id="quiescence-and-platform-compatibility" />
 
-If saving fails with a timeout, check the worker's load, then retry. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
+If saving fails with a timeout, check the worker's load, then retry. The [`gateway.workspace.transfer` timeout](/gateway/configuration-reference#operation-timeouts) controls how long the Gateway waits for workspace I/O. It does not change the ten-minute lifetime of workspace upload or download credentials. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
 
 ### Publish worker changes
 

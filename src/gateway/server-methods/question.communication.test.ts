@@ -272,7 +272,9 @@ it("does not leak bound questions through broad question list/get scopes", async
 });
 
 it("cancellation and expiration settle without approval and cannot be released by later policy changes", async () => {
-  await fixture(async ({ ask }) => {
+  await fixture(async ({ ask, cfg }) => {
+    cfg.timeouts = { "gateway.session-communication-approval": 1_800_000 };
+    setRuntimeConfigSnapshot(cfg);
     const controller = new AbortController();
     const cancelled = ask(controller.signal);
     const cancelledCheck = expect(cancelled).rejects.toThrow();
@@ -280,6 +282,8 @@ it("cancellation and expiration settle without approval and cannot be released b
     await cancelledCheck;
     const expired = ask();
     const expiredCheck = expect(expired).rejects.toThrow("not authorized");
+    const question = manager.list()[0]!;
+    expect(question.expiresAtMs - question.createdAtMs).toBe(900_000);
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
     await expiredCheck;
     expect(manager.list()).toEqual([]);

@@ -210,6 +210,36 @@ describe("createPluginApprovalHandlers", () => {
   });
 
   describe("plugin.approval.request", () => {
+    it.each([
+      { preference: 2_500, expected: 120_000 },
+      { preference: 300_000, expected: 120_000 },
+      { preference: 700_000, timeoutMs: 123, expected: 123 },
+      { preference: 2_500, timeoutMs: 600_000, expected: 600_000 },
+    ])(
+      "keeps plugin record validity independent of a $preference ms observation budget",
+      async ({ preference, timeoutMs, expected }) => {
+        const nowMs = 1_800_000_000_000;
+        vi.spyOn(Date, "now").mockReturnValue(nowMs);
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "approvals.plugin": preference }));
+        try {
+          const { id, respond, pending } = await startRequest(
+            timeoutMs === undefined ? {} : { timeoutMs },
+          );
+          try {
+            expect(expectResponseOk(respond)).toMatchObject({
+              createdAtMs: nowMs,
+              expiresAtMs: nowMs + expected,
+            });
+          } finally {
+            await manager.expire(id);
+            await pending;
+          }
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+
     it("retains full reviewer evidence privately on the canonical live request", async () => {
       const full = "  " + "x".repeat(20_000) + "\u200B\r\nEND  ";
       const first = await startRequest({ reviewEvidence: full, detail: "legacy detail" });

@@ -1,5 +1,6 @@
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import { EXEC_APPROVAL_DECISIONS, type ExecApprovalDecision } from "./exec-approvals-core.js";
 
@@ -93,12 +94,19 @@ export function truncatePluginApprovalDetail(value: string): string {
   return `${truncateCodePoints(bounded, contentLimit)}${PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX}`;
 }
 
-export function resolvePluginApprovalTimeoutMs(value?: unknown): number {
+export function resolvePluginApprovalTimeoutMs(value: unknown): number {
   const candidate =
     typeof value === "number" && Number.isFinite(value)
       ? value
-      : resolveTimeoutMs("approvals.plugin", DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS);
+      : DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
   return Math.min(MAX_PLUGIN_APPROVAL_TIMEOUT_MS, Math.max(1, Math.floor(candidate)));
+}
+
+export function pluginApprovalTransportTimeoutMs(explicitMs?: number): number {
+  return addSafeTimeoutDelayGraceMs(
+    explicitMs ?? resolveTimeoutMs("approvals.plugin", DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS),
+    PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+  );
 }
 
 export function approvalDecisionLabel(decision: ExecApprovalDecision): string {

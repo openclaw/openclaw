@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { sendHttpRequestRejection } from "../infra/http-request-lifecycle.js";
 import { deleteMediaBuffer, saveMediaStream, type SavedMedia } from "../media/store.js";
 import { discardPreparedInboundMedia } from "./chat-attachments.js";
 import { sendGatewayAuthFailure, sendJson } from "./http-common.js";
@@ -20,6 +21,7 @@ type Slot = {
   saved?: SavedMedia & { contentType: string };
   dispose: () => void;
 };
+const CHAT_VIDEO_RESERVATION_TTL_MS = 5 * 60_000;
 const slots = new Map<string, Slot>();
 const tickets = new Map<string, Slot>();
 
@@ -76,10 +78,7 @@ export function reserveChatVideo(
     }
   };
   const slot: Slot = { id, ticket, index, connection, binding, size, busy: false, dispose };
-  const timer = setTimeout(
-    dispose,
-    resolveTimeoutMs("gateway.chat-video-upload.reserve-chat-video", 5 * 60_000),
-  );
+  const timer = setTimeout(dispose, CHAT_VIDEO_RESERVATION_TTL_MS);
   timer.unref();
   slots.set(id, slot);
   tickets.set(ticket, slot);
@@ -123,6 +122,22 @@ export async function receiveChatVideo(
     return true;
   }
   slot.busy = true;
+  const bodyTimer = setTimeout(
+    () => {
+      slot.dispose();
+      void sendHttpRequestRejection(
+        req,
+        res,
+        408,
+        JSON.stringify({ error: "Video upload timed out." }),
+        "application/json; charset=utf-8",
+      );
+    },
+    resolveTimeoutMs("gateway.chat-video-upload.reserve-chat-video", 5 * 60_000),
+  );
+  bodyTimer.unref();
+  const stopBodyTimer = () => clearTimeout(bodyTimer);
+  req.once("end", stopBodyTimer);
   try {
     const saved = await saveMediaStream(
       req,
@@ -154,9 +169,12 @@ export async function receiveChatVideo(
     res.end();
   } catch {
     slot.dispose();
-    if (!res.destroyed) {
+    if (!res.destroyed && !res.headersSent) {
       sendJson(res, 400, { error: "Video upload did not finish. Try again." });
     }
+  } finally {
+    stopBodyTimer();
+    req.off("end", stopBodyTimer);
   }
   return true;
 }

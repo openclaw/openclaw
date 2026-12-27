@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { McpAppViewLease } from "../agents/mcp-ui-resource.js";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   sanitizeExecApprovalDisplayText,
   sanitizeExecApprovalWarningText,
 } from "../infra/exec-approval-text-sanitize.js";
 import {
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   truncatePluginApprovalDetail,
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
@@ -44,10 +44,6 @@ export async function requestMcpAppToolApproval(params: {
         2,
       ),
     ),
-  );
-  const timeoutMs = resolveTimeoutMs(
-    "gateway.mcp-app-tool-approval.request-mcp-app-tool-approval",
-    120_000,
   );
   const toolCallId = randomUUID();
   const payload: PluginApprovalRequestPayload = {
@@ -91,7 +87,11 @@ export async function requestMcpAppToolApproval(params: {
     turnSourceAccountId: null,
     turnSourceThreadId: null,
   };
-  const record = manager.create(payload, timeoutMs, "plugin:" + randomUUID());
+  const record = manager.create(
+    payload,
+    DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+    "plugin:" + randomUUID(),
+  );
   record.approvalAuthority = () => {
     assertCurrent();
     return true;
@@ -100,7 +100,7 @@ export async function requestMcpAppToolApproval(params: {
     (signal): signal is AbortSignal => signal !== undefined,
   );
   bindApprovalRequesterMetadata({ record, client: options.client });
-  const { decision } = await manager.register(record, timeoutMs);
+  const { decision } = await manager.register(record, DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS);
   assertCurrent();
   await handlePendingApprovalRequestWithDelivery({
     approvalKind: "plugin",

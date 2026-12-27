@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 /**
  * Owns request/wait routing, embedded approval bridging, deferred approvals,
  * timeout classification, and owner-provided approval outcomes.
@@ -15,9 +14,9 @@ import {
 } from "../infra/exec-approval-surface.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
-  resolvePluginApprovalTimeoutMs,
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
-  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+  pluginApprovalTransportTimeoutMs,
 } from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -71,13 +70,13 @@ function pluginApprovalDeniedOutcome(baseParams: unknown): HookOutcome {
   );
 }
 
-function resolvePluginToolApprovalTimeoutMs(approval: PluginApprovalRequest): number {
+function explicitPluginToolApprovalTimeoutMs(approval: PluginApprovalRequest): number | undefined {
   if (
     typeof approval.timeoutMs !== "number" ||
     !Number.isFinite(approval.timeoutMs) ||
     approval.timeoutMs <= 0
   ) {
-    return resolvePluginApprovalTimeoutMs();
+    return undefined;
   }
   return Math.min(Math.floor(approval.timeoutMs), MAX_PLUGIN_APPROVAL_TIMEOUT_MS);
 }
@@ -217,12 +216,10 @@ type PluginToolApprovalParams = {
 };
 
 async function requestPluginToolApproval(params: PluginToolApprovalParams): Promise<HookOutcome> {
-  const deadlineMonotonicMs =
-    monotonicNow() +
-    (addTimerTimeoutGraceMs(
-      resolvePluginToolApprovalTimeoutMs(params.approval),
-      PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
-    ) ?? resolvePluginApprovalTimeoutMs() + PLUGIN_APPROVAL_RESPONSE_GRACE_MS);
+  const explicitMs = explicitPluginToolApprovalTimeoutMs(params.approval);
+  const timeoutMs = explicitMs ?? DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
+  const gatewayTimeoutMs = pluginApprovalTransportTimeoutMs(explicitMs);
+  const deadlineMonotonicMs = monotonicNow() + gatewayTimeoutMs;
   let pending = true;
   let resolved = false;
   const release = params.ctx?.runId
@@ -232,7 +229,7 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
       )
     : undefined;
   try {
-    return await requestPluginToolApprovalDecision(params, () => {
+    return await requestPluginToolApprovalDecision(params, timeoutMs, gatewayTimeoutMs, () => {
       resolved = true;
     });
   } finally {
@@ -243,16 +240,14 @@ async function requestPluginToolApproval(params: PluginToolApprovalParams): Prom
 
 async function requestPluginToolApprovalDecision(
   params: PluginToolApprovalParams,
+  timeoutMs: number,
+  gatewayTimeoutMs: number,
   markHumanDecision: () => void,
 ): Promise<HookOutcome> {
   const approval = params.approval;
   const policySubject = params.ctx?.toolOwnerPluginId
     ? { pluginKey: params.ctx.toolOwnerPluginId, tool: params.toolName }
     : undefined;
-  const timeoutMs = resolvePluginToolApprovalTimeoutMs(approval);
-  const gatewayTimeoutMs =
-    addTimerTimeoutGraceMs(timeoutMs, PLUGIN_APPROVAL_RESPONSE_GRACE_MS) ??
-    resolvePluginApprovalTimeoutMs() + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const allowedDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions(approval);
   const resolveDecision = (decision: unknown): HookOutcome | undefined => {
     const resolution = resolvePermittedPluginApprovalResolution(decision, allowedDecisions);

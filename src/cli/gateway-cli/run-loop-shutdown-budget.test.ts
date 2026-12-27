@@ -21,7 +21,10 @@ vi.mock("../../daemon/launchd-exec.js", async (importOriginal) => ({
 }));
 
 const parentPid = vi.hoisted(() => vi.fn<() => number | undefined>());
-vi.mock("../../../cli-parent-lifetime.mjs", () => ({ getCliParentPid: parentPid }));
+vi.mock("../../../cli-parent-lifetime.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../cli-parent-lifetime.mjs")>()),
+  getCliParentPid: parentPid,
+}));
 
 const info = vi.fn();
 const warn = vi.fn();

@@ -260,12 +260,12 @@ export type ExecApprovalsResolved = {
 export const DEFAULT_EXEC_APPROVAL_TIMEOUT_MS = 1_800_000;
 
 export function defaultExecApprovalTimeoutMs() {
-  return resolveTimeoutMs("approvals.exec", DEFAULT_EXEC_APPROVAL_TIMEOUT_MS);
+  return DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
 }
 
 export function execApprovalTransportTimeoutMs() {
   return addSafeTimeoutDelayGraceMs(
-    defaultExecApprovalTimeoutMs(),
+    resolveTimeoutMs("approvals.exec", DEFAULT_EXEC_APPROVAL_TIMEOUT_MS),
     resolveTimeoutMs("approvals.exec-grace", 10_000),
   );
 }

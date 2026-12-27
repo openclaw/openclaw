@@ -36,6 +36,7 @@ export async function executeScriptCronJob(
   await options?.assertRunCurrent?.();
   const result = await state.deps
     .runScriptJob({
+      timeoutMs: options?.jobTimeoutMs,
       occurrence,
       deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
       job,

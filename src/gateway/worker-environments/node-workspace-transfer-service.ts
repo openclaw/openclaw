@@ -28,6 +28,7 @@ import {
 } from "./workspace-manifest-worker.js";
 
 const getTransferTimeoutMs = () => resolveTimeoutMs("gateway.workspace.transfer", 10 * 60_000);
+const TRANSFER_CREDENTIAL_TTL_MS = 10 * 60_000;
 const MANIFEST_REF_PATTERN = /^sha256:[a-f0-9]{64}$/u;
 
 type TransferBinding = {
@@ -186,7 +187,7 @@ export function createNodeWorkspaceTransferService(options: {
       direction: "download",
       token,
       manifestRef,
-      expiresAtMs: now() + getTransferTimeoutMs(),
+      expiresAtMs: now() + TRANSFER_CREDENTIAL_TTL_MS,
       isAuthorized,
       ...(signal ? { signal } : {}),
     });
@@ -382,7 +383,7 @@ export function createNodeWorkspaceTransferService(options: {
         token,
         baseManifestRef,
         ...(resultVersion ? { resultVersion } : {}),
-        expiresAtMs: now() + getTransferTimeoutMs(),
+        expiresAtMs: now() + TRANSFER_CREDENTIAL_TTL_MS,
         state: "ready",
         isAuthorized: () => isOperationAuthorized(authorize),
         abortController: new AbortController(),

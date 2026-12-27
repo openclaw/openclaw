@@ -66,6 +66,47 @@ afterEach(() => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
+it.each([
+  { prefs: {}, record: 120_000, observer: 130_000 },
+  { prefs: { "approvals.plugin": 300_000 }, record: 120_000, observer: 310_000 },
+  { prefs: { "approvals.plugin": 2_500 }, record: 120_000, observer: 12_500 },
+  {
+    prefs: { "approvals.plugin": 700_000 },
+    timeoutMs: 800_000,
+    record: 600_000,
+    observer: 610_000,
+  },
+  { prefs: { "approvals.plugin": 300_000 }, timeoutMs: 5_000, record: 5_000, observer: 15_000 },
+])(
+  "separates plugin observation ($observer ms) from the registration lifetime",
+  async ({ prefs, timeoutMs, record, observer }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(prefs));
+    try {
+      hookRunner.runBeforeToolCall.mockResolvedValue({
+        requireApproval: {
+          title: "Review",
+          description: "Review fixture",
+          pluginId: "fixture",
+          timeoutMs,
+        },
+      });
+      mockCallGateway
+        .mockResolvedValueOnce({ id: "plugin:fixture" })
+        .mockResolvedValueOnce({ id: "plugin:fixture", decision: null });
+      await runBeforeToolCallHook({ toolName: "fixture", params: {}, ctx: { agentId: "main" } });
+      expect(mockCallGateway.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: record });
+      expect(
+        mockCallGateway.mock.calls.map(([method, options]) => [method, options.timeoutMs]),
+      ).toEqual([
+        ["plugin.approval.request", observer],
+        ["plugin.approval.waitDecision", observer],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("uses one request for an in-process tool approval without reviewer scope", async () => {
   requireApproval("diffs");
   mockCallGateway.mockResolvedValueOnce({ id: "plugin:approved", decision: "allow-once" });

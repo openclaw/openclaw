@@ -5,9 +5,11 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
 import type { GatewayApprovalBroker } from "../agents/harness/gateway-approval-broker.js";
-import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
+import {
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  pluginApprovalTransportTimeoutMs,
+} from "../infra/plugin-approvals.js";
 
-const APPROVAL_TRANSPORT_SLACK_MS = 10_000;
 const ACP_GRANT_SCOPE_ID = "acp-turn-approvals";
 let permissionGrants:
   | typeof import("../agents/harness/native-hook-relay-permissions.js")
@@ -133,10 +135,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
             }
             return toOutcome(request.canAllow, decision, terminalReason);
           };
-          const approvalTimeoutMs = resolvePluginApprovalTimeoutMs();
-          let wait = attempt.beginWait(
-            Date.now() + approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
-          );
+          const transportTimeoutMs = pluginApprovalTransportTimeoutMs();
+          let wait = attempt.beginWait(Date.now() + transportTimeoutMs);
           try {
             broker ??= createBroker(params, attempt.ownerPluginId, assertActive);
             const gateway = await broker;
@@ -156,8 +156,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
                 : request.canAllow
                   ? ["allow-once", "deny"]
                   : ["deny"],
-              timeoutMs: approvalTimeoutMs,
-              transportTimeoutMs: approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
+              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+              transportTimeoutMs,
               signal,
             });
             if (requested && Object.hasOwn(requested, "decision")) {
@@ -174,8 +174,8 @@ export function createAcpTurnApprovals(params: AcpTurnApprovalsParams): AcpTurnA
             }
             const result = await gateway.waitForApproval({
               approvalId: requested.id,
-              timeoutMs: approvalTimeoutMs,
-              transportTimeoutMs: approvalTimeoutMs + APPROVAL_TRANSPORT_SLACK_MS,
+              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+              transportTimeoutMs,
               signal,
             });
             assertActive();

@@ -16,6 +16,7 @@ import {
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import type { SystemAgentOperation } from "../../system-agent/operation-types.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import type { WorkerSessionTurnClaim } from "../worker-environments/placement-record.js";
 import { prepareDelegatedSystemAgentApproval } from "./system-agent-approval.js";
@@ -378,10 +379,15 @@ describe("prepareDelegatedSystemAgentApproval", () => {
       { active: true },
       false,
     );
-    const firstApprovalId = await queue(workerTurnClaim("turn-2"));
+    const firstApprovalId = await withEnvAsync(
+      { OPENCLAW_TIMEOUTS: '{"approvals.system-agent":1800000}' },
+      () => queue(workerTurnClaim("turn-2")),
+    );
     const secondApprovalId = await queue(workerTurnClaim("turn-2"), true);
     expect(secondApprovalId).toBe(firstApprovalId);
-    expect(await manager.listPendingRecords()).toHaveLength(1);
+    const pending = await manager.listPendingRecords();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]!.expiresAtMs - pending[0]!.createdAtMs).toBe(600_000);
     expect(session.engine.resolveOperatorApproval).not.toHaveBeenCalled();
     const completion = session.pendingApproval?.completion;
     await manager.expire(firstApprovalId);

@@ -13,15 +13,18 @@ function clampPositiveInteger(value: unknown, fallback: number, maximum: number)
   return Math.min(maximum, Math.max(1, Math.floor(value)));
 }
 
-function normalizeScriptTimeoutSeconds(value: number | undefined): number {
+function normalizeScriptTimeoutSeconds(value: number): number {
   return clampPositiveInteger(
     value,
-    Math.min(
-      MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
-      resolveTimeoutSeconds("cron.script", DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS),
-    ),
+    DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
     MAX_CRON_SCRIPT_TIMEOUT_SECONDS,
   );
+}
+
+export function resolveCronScriptTimeoutMs(timeoutSeconds: number | undefined): number {
+  const seconds =
+    timeoutSeconds ?? resolveTimeoutSeconds("cron.script", DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS);
+  return normalizeScriptTimeoutSeconds(Math.max(1, seconds)) * 1000;
 }
 
 export function buildCronScriptSwitchPayload(
@@ -51,11 +54,15 @@ export function buildCronScriptSwitchPayload(
 
 export function normalizeCronScriptPayload(
   payload: Extract<CronPayload, { kind: "script" }>,
+  previousTimeoutSeconds?: number,
 ): Extract<CronPayload, { kind: "script" }> {
+  const { timeoutSeconds = previousTimeoutSeconds, ...fields } = payload;
   return {
-    ...payload,
+    ...fields,
     script: payload.script.trim(),
-    timeoutSeconds: normalizeScriptTimeoutSeconds(payload.timeoutSeconds),
+    ...(timeoutSeconds === undefined
+      ? {}
+      : { timeoutSeconds: normalizeScriptTimeoutSeconds(timeoutSeconds) }),
     toolBudget: clampPositiveInteger(
       payload.toolBudget,
       DEFAULT_CRON_SCRIPT_TOOL_BUDGET,

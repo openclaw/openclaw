@@ -8,8 +8,8 @@ import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
-  resolvePluginApprovalTimeoutMs,
-  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  pluginApprovalTransportTimeoutMs,
 } from "../../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AdmittedRunContext } from "../admitted-run-context.js";
@@ -77,23 +77,23 @@ export async function offerNativeRuntimeConsent(params: {
   const agentName = params.config?.agents?.entries?.[params.agentId]?.name ?? params.agentId;
   let decision: string | null | undefined;
   try {
-    const timeoutMs = resolvePluginApprovalTimeoutMs();
+    const transportTimeoutMs = pluginApprovalTransportTimeoutMs();
     const requested = await broker.requestApproval({
       title: nativeRuntimeConsentTitle(params.harness.label),
       description: nativeRuntimeConsentDescription(params.harness.label, agentName),
       severity: "warning",
       toolName: params.harness.id,
       allowedDecisions: ["allow-always", "deny"],
-      timeoutMs,
-      transportTimeoutMs: timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+      timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+      transportTimeoutMs,
       signal: params.signal,
     });
     decision = requested?.id
       ? (
           await broker.waitForApproval({
             approvalId: requested.id,
-            timeoutMs,
-            transportTimeoutMs: timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+            timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+            transportTimeoutMs,
             signal: params.signal,
           })
         )?.decision
