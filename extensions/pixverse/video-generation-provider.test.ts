@@ -102,30 +102,36 @@ describe("pixverse video generation provider", () => {
     );
   });
 
-  it.each(["HTTP", "connection"] as const)(
-    "keeps the submitted task ID after repeated %s poll failures",
+  it.each([503, 401, "connection"] as const)(
+    "keeps the submitted task ID and error details after %s poll failures",
     async (failure) => {
       vi.useFakeTimers();
       onTestFinished(() => vi.useRealTimers());
       post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+      const connectionError = new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
       poll.mockImplementation(async () => {
-        if (failure === "HTTP") {
-          return new Response("bad tenant studio", { status: 503 });
+        if (failure !== "connection") {
+          return new Response("bad tenant studio", { status: failure });
         }
-        throw new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
+        throw connectionError;
       });
 
       const result = generateVideo({ cfg: mockTenantConfig() }).catch((error: unknown) => error);
       await vi.runAllTimersAsync();
-      expect(await result).toMatchObject({
+      const error = await result;
+      expect(error).toMatchObject({
         message:
-          failure === "HTTP"
-            ? "PixVerse video generation task 123: PixVerse video status request failed (HTTP 503): bad tenant ***"
-            : "PixVerse video generation task 123: fetch failed",
-        cause: expect.any(Error),
+          failure === "connection"
+            ? "PixVerse video generation task 123: fetch failed"
+            : `PixVerse video generation task 123: PixVerse video status request failed (HTTP ${failure}): bad tenant ***`,
       });
+      if (failure === "connection") {
+        expect(error).toBe(connectionError);
+      } else {
+        expect(error).toMatchObject({ status: failure });
+      }
       expect(post).toHaveBeenCalledOnce();
-      expect(poll).toHaveBeenCalledTimes(2);
+      expect(poll).toHaveBeenCalledTimes(failure === 401 ? 1 : 2);
     },
   );
 

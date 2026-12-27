@@ -365,7 +365,9 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         if (message.startsWith(deadline.label)) {
           throw error;
         }
-        throw new Error(`${deadline.label}: ${message}`, { cause: error });
+        const failure = error instanceof Error ? error : new Error(message, { cause: error });
+        Object.defineProperty(failure, "message", { value: `${deadline.label}: ${message}` });
+        throw failure;
       });
       const completed = readResult(completedEnvelope);
       const url = normalizeOptionalString(completed.url);
