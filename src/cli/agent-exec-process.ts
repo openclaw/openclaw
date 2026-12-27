@@ -219,7 +219,9 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     ) {
       reportedCode = message.code;
       if (!message.drained) {
-        failure ??= new Error("Agent exec could not confirm delivery of its output before exit.");
+        failure ??= new Error(
+          "Agent exec could not confirm delivery of its output. Check the output destination and inspect the run before retrying because the command may have completed.",
+        );
       }
       // No further command work is admitted. Prefer natural close but a rejecting
       // disposer may have stopped tracking its promise while leaving a live handle.
@@ -263,16 +265,18 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     // exact Job or process group even when the leader already wrote a successful result.
     stop();
     await stopping;
+    if (state?.disposition === "retained") {
+      // A worker may receive a signal directly. It entrusted this diagnostic to
+      // the parent regardless of which process first observed the interruption.
+      process.stderr.write(`Retained state: ${state.directory}\n`);
+    } else if (forcedCancel) {
+      process.stderr.write(
+        state
+          ? `Agent exec cleanup exceeded its cancellation deadline. Inspect this state directory if present: ${state.directory}\n`
+          : "Agent exec cleanup exceeded its cancellation deadline. Inspect the invocation state before retrying.\n",
+      );
+    }
     if (interrupted) {
-      if (state?.disposition === "retained") {
-        process.stderr.write(`Retained state: ${state.directory}\n`);
-      } else if (forcedCancel) {
-        process.stderr.write(
-          state
-            ? `Agent exec cleanup exceeded its cancellation deadline. Inspect this state directory if present: ${state.directory}\n`
-            : "Agent exec cleanup exceeded its cancellation deadline. Inspect the invocation state before retrying.\n",
-        );
-      }
       return 128 + constants.signals[interrupted];
     }
     if (failure) {

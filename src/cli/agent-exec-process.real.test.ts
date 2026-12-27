@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { runSupervisedAgentExec } from "./agent-exec-process.js";
@@ -19,6 +19,7 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
     `
     import { spawn } from "node:child_process";
     import { writeFileSync } from "node:fs";
+    import { dirname } from "node:path";
     if (process.argv[2] === ${JSON.stringify(AGENT_EXEC_WORKER_ARG)}) {
       process.once("message", (start) => {
         if (start.type !== "openclaw.agent-exec.start") throw new Error("Missing owner");
@@ -27,6 +28,14 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
           // The finite timer also retires this fixture if an older supervisor leaves it alive.
           const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {stdio:"ignore"});
           child.once("spawn", () => { writeFileSync(process.argv[6], String(child.pid)); child.unref(); });
+        } else if (mode === "worker-interrupted") {
+          process.once("SIGTERM", () => {
+            process.exitCode = 143;
+            process.send({type:"openclaw.agent-exec.state", token:start.token, disposition:"retained",
+              directory:dirname(process.argv[6])}, () => process.send({type:"openclaw.agent-exec.terminal",
+              token:start.token, code:143, drained:true}));
+          });
+          process.emit("SIGTERM");
         } else if (mode === "held-terminal" || mode === "natural-status" || mode === "undelivered") {
           writeFileSync(process.argv[6], String(process.pid));
           if (mode === "held-terminal") setTimeout(() => {}, 10_000);
@@ -67,4 +76,13 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
   expect(performance.now() - held).toBeLessThan(8_000);
   expect(isPidDefinitelyDead(Number(await fs.readFile(receipt, "utf8")))).toBe(true);
   await expect(run("undelivered")).rejects.toThrow("could not confirm delivery");
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    expect(await run("worker-interrupted")).toBe(143);
+    expect(stderr.mock.calls.filter(([line]) => line === `Retained state: ${root}\n`)).toHaveLength(
+      1,
+    );
+  } finally {
+    stderr.mockRestore();
+  }
 }, 30_000);
