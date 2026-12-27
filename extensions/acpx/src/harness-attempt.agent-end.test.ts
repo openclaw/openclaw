@@ -3848,6 +3848,54 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
   );
 
+  it.each([
+    { name: "exhausted retries", notice: generationExhausted, tool: false },
+    { name: "a wrapped HTTP 400", notice: wrappedInvalidArgument, tool: false },
+    { name: "exhausted retries before a tool call", notice: generationExhausted, tool: true },
+  ])("keeps $name through a tagged silent wake-up", async ({ notice, tool }) => {
+    for (const chunks of [
+      ["<final>NO_REPLY</final>"],
+      ["<", "final", ">NO", "_REPLY", "</fi", "nal>"],
+    ]) {
+      streamMock.consume.mockImplementation(
+        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await params.onPromptStarted?.({ authoritative: true });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: `Checking.\n⚠ ${notice}`,
+          });
+          await params.onEvent?.(usageUpdate(10_000));
+          if (tool) {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Read notes.md",
+              text: "Read notes.md",
+              status: "completed",
+            });
+          }
+          for (const text of chunks) {
+            await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+          }
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      const runtime = makeRuntime();
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+      const onPartialReply = vi.fn();
+      const { terminal } = await runAttempt(
+        makeInput({ onPartialReply }),
+        runtime,
+        ["fixture"],
+        "antigravity",
+      );
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|final|NO_REPLY/);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    }
+  });
+
   const wrapped503 = "UNAVAILABLE (code 503): Try again later.";
   it.each([
     { name: "silence", events: ["NO_REPLY"], failed: true },
@@ -3880,7 +3928,10 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     async (scenario) => {
       let requests = 0;
       let hostCalls = 0;
-      toolsMock.open.mockResolvedValue({ ...loopback(), getToolCallCount: () => hostCalls });
+      toolsMock.open.mockResolvedValue({
+        ...loopback(),
+        getExecutedToolCallCount: () => hostCalls,
+      });
       streamMock.consume.mockImplementation(
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
           hostCalls += scenario.hostCalls?.[requests] ?? 0;

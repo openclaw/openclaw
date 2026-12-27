@@ -430,9 +430,7 @@ describe("openHarnessToolLoopback", () => {
 
   it("returns message, spawn and cron facts from the captured calls, then revokes", async () => {
     const { loopback, capture } = await open();
-    expect(loopback.getToolCallCount?.()).toBe(0);
     capture.onToolCallStart?.({ toolName: "message", args: {} });
-    expect(loopback.getToolCallCount?.()).toBe(1);
     capture.onToolCallResult({
       toolName: "message",
       args: { action: "send", target: "chat-1", message: "hello" },
@@ -477,6 +475,21 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(resolveGrant(loopback)).toBeUndefined();
     expect(await loopback.close()).toBe(facts);
+  });
+
+  it("counts only the calls that ran", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallStart?.({ toolName: "missing", args: {} });
+    capture.onToolCallResult({
+      toolName: "exec",
+      args: {},
+      outcome: "blocked",
+      deniedReason: "tool_result_blocked",
+    });
+    expect(loopback.getExecutedToolCallCount?.()).toBe(0);
+    capture.onToolCallResult({ toolName: "exec", args: {}, outcome: "completed", result: {} });
+    capture.onToolCallResult({ toolName: "exec", args: {}, outcome: "failed" });
+    expect(loopback.getExecutedToolCallCount?.()).toBe(2);
   });
 
   it("counts a confirmed send on the turn's own route as its final reply", async () => {
