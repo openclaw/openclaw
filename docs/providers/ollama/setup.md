@@ -75,8 +75,14 @@ sidebarTitle: "Setup"
     local host and an installed model with tool support and at least 16K of context.
 
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
-      qualifies. If the installed models cannot chat, setup stops instead. Pull a
-      chat model or sign in, then retry.
+      qualifies. If the download fails, setup falls back to an installed chat
+      model. Without `--reset`, setup stops only when no chat model is left: the
+      host is signed out with cloud models but no local chat model, or the
+      download fails and no installed model can chat. Pull a chat model or sign
+      in, then retry.
+    - With `--reset`, setup checks the installed models before resetting and
+      stops before any download unless an installed model can chat. Pull a chat
+      model, then retry.
     - If the model you name is missing, setup downloads it.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
