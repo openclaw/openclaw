@@ -726,6 +726,7 @@ async function planFromExplanation(params: {
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
       !params.explanation.shapes.includes("top-level-special-assignment") &&
+      !params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
   if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {

@@ -786,7 +786,7 @@ export async function assertPendingMigrationsAdmitted(params: {
     .join(", ");
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
-    `A Gateway (PID ${owner.pid}) owns the state and this update does not stop it. Stop it via its service manager or Ctrl+C, then rerun ${formatCliCommand("openclaw update", params.env)}. Database: ${stores}`,
+    `A Gateway (PID ${owner.pid}) owns the state. Stop it with Ctrl+C or its service manager. Rerun your original update command. Then restart the Gateway. Database: ${stores}`,
   );
 }
 

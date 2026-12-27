@@ -774,6 +774,8 @@ public final class OpenClawChatViewModel {
     }
 
     var lastHealthPollAt: Date?
+    /// Set on entering the background; kept until chat history has applied again.
+    @ObservationIgnored var needsForegroundCatchUp = false
 
     public init(
         sessionKey: String,

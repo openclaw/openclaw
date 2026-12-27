@@ -660,7 +660,7 @@ it("stops Windows staging rename retries at the update deadline", async () => {
   });
 
   await expect(
-    renameStagedNpmPackageRoot(source, destination, "win32", start + 1_000),
+    renameStagedNpmPackageRoot(source, destination, "win32", { deadlineAtMs: start + 1_000 }),
   ).rejects.toThrow(/staging rename failed after 3 attempts/u);
 
   expect(attempts).toBe(3);
@@ -686,7 +686,7 @@ it("publishes the Windows staging rename when the lock clears before the deadlin
     return rename(from, to);
   });
 
-  await renameStagedNpmPackageRoot(source, destination, "win32", now + 1_000);
+  await renameStagedNpmPackageRoot(source, destination, "win32", { deadlineAtMs: now + 1_000 });
 
   expect(attempts).toBe(2);
   await expectFile(path.join(destination, "marker.txt"), "staged");

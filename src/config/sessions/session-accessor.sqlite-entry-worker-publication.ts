@@ -536,7 +536,7 @@ export function retainSessionEntryWorkerPublication(params: {
                   }
                 : undefined;
         }
-        const currentFacts = (): SessionRowFacts | undefined => {
+        const currentFacts = (mode: "check" | "read"): SessionRowFacts | undefined => {
           if (!known || !currentMetadata(sessionKey)) {
             return undefined;
           }
@@ -548,7 +548,8 @@ export function retainSessionEntryWorkerPublication(params: {
             ? {
                 kind: "replacement",
                 membership: currentEntry.projection.membership,
-                communicationBinding: communicationEntryBinding(currentEntry.entry),
+                communicationBinding:
+                  mode === "read" ? communicationEntryBinding(currentEntry.entry) : undefined,
                 lifecycleChanged: !generationUnchanged.has(sessionKey),
               }
             : undefined;
@@ -558,10 +559,10 @@ export function retainSessionEntryWorkerPublication(params: {
           storePath: ownsCreation ? creationSource.path : params.storePath,
           sessionKey,
           get facts() {
-            return currentFacts();
+            return currentFacts("read");
           },
           get factsInvalidated() {
-            return currentFacts() ? undefined : true;
+            return currentFacts("check") ? undefined : true;
           },
           ...(receipt && !unknown ? { scope: "session-entry" as const } : {}),
         };
