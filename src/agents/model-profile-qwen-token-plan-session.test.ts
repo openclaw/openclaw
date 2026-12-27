@@ -203,6 +203,61 @@ it.each(["same", "shallow", "deep", "explicit reset"])(
   },
 );
 
+it.each(["retain", "first reset", "last reset", "plain patch"])(
+  "composes copied clears across provider patches with %s",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "chained",
+      provider: "example",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const edits: string[] = [];
+    function layer(next: StreamFn, name: string): StreamFn {
+      return (target, context, options) =>
+        streamWithPayloadPatch(
+          next,
+          target,
+          context,
+          options,
+          (payload) => {
+            payload.reasoning_effort = "high";
+            if (name === "first") {
+              delete payload.enable_thinking;
+            }
+          },
+          (payload, restore) => {
+            edits.push(name);
+            expect(payload.reasoning_effort).toBeNull();
+            if (style === name + " reset") {
+              restore();
+            }
+          },
+          { preserveCopiedClear: name !== "plain" },
+        );
+    }
+    const last = layer(createOpenAICompletionsTransportStreamFn(), "last");
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(
+      layer(style === "plain patch" ? layer(last, "plain") : last, "first"),
+      [{ extra_body: { reasoning_effort: null, enable_thinking: true } }],
+    );
+    const { send } = captureCompletion(model, "high");
+    for (const deep of [false, true]) {
+      edits.length = 0;
+      const wire = await send(stream, (payload) => {
+        assert(payload && typeof payload === "object");
+        return deep ? Promise.resolve(structuredClone(payload)) : { ...payload };
+      });
+      expect(wire).toHaveProperty("reasoning_effort", style === "retain" ? null : "high");
+      expect(wire).not.toHaveProperty("enable_thinking");
+      expect(edits).toEqual(
+        style === "first reset" || style === "plain patch" ? ["first"] : ["first", "last"],
+      );
+    }
+  },
+);
+
 function configuredTransport(
   model: Model,
   level: ThinkingLevel,
@@ -536,16 +591,14 @@ function qwenTemplateCopy(payload: unknown, enabled: boolean) {
   const template = payload.chat_template_kwargs;
   assert(template && typeof template === "object");
   const validated: Record<string, unknown> = { ...template };
-  // When the provider drops an effort on an off turn, its switch stays off too.
-  if (!enabled && "reasoning_effort" in validated) {
+  if (!enabled) {
     delete validated.reasoning_effort;
-    validated.enable_thinking = false;
   }
   return {
     ...payload,
     chat_template_kwargs: {
       ...validated,
-      enable_thinking: "enable_thinking" in validated ? validated.enable_thinking : enabled,
+      enable_thinking: enabled,
       preserve_thinking: true,
     },
   };
@@ -669,6 +722,48 @@ it.each([
         });
       }
       expect(await send(stream)).toMatchObject(body);
+    }
+  },
+);
+
+it.each(["qwen-chat-template", "qwen"] as const)(
+  "leaves the validated %s switch in place on copied clears",
+  async (thinkingFormat) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+      compat: { thinkingFormat },
+    });
+    for (const level of ["off", "high"] as const) {
+      const nested = thinkingFormat === "qwen-chat-template";
+      const setting = { enable_thinking: level === "off" };
+      const body = {
+        ...clearEffort,
+        ...(nested ? { chat_template_kwargs: setting } : setting),
+      };
+      const stream = configuredTransport(model, level, { extra_body: body });
+      const { send } = captureCompletion(model, level);
+      const original = await send(stream);
+      expect(original).toMatchObject(body);
+      expect(await send(stream, (input) => input)).toEqual(original);
+      for (const deep of [false, true]) {
+        const copy = await send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return deep ? Promise.resolve(structuredClone(input)) : { ...input };
+        });
+        expect(copy).toHaveProperty("reasoning_effort", null);
+        expect(copy).toHaveProperty(
+          nested ? "chat_template_kwargs.enable_thinking" : "enable_thinking",
+          level !== "off",
+        );
+        if (nested) {
+          expect(copy).not.toHaveProperty("enable_thinking");
+        }
+      }
+      expect(await send(stream)).toEqual(original);
     }
   },
 );
@@ -1322,11 +1417,18 @@ it.each([
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
     if (effort === null) {
-      const copy =
-        providerId === "qwen" &&
-        (("chat_template_kwargs" in extraBody && extraBody.chat_template_kwargs) || templateParams)
-          ? qwenTemplateCopy(body, reasoning !== "off")
-          : body;
+      let copy = body;
+      if (providerId === "qwen") {
+        if (
+          ("chat_template_kwargs" in extraBody && extraBody.chat_template_kwargs) ||
+          templateParams
+        ) {
+          copy = qwenTemplateCopy(body, reasoning !== "off");
+        } else if ("enable_thinking" in extraBody) {
+          assert(body && typeof body === "object");
+          copy = { ...body, enable_thinking: reasoning !== "off" };
+        }
+      }
       await completion.checkCopiedClear(stream, copy);
     }
   },
@@ -1448,7 +1550,7 @@ it.each([
     "qwen4-max",
     "high",
     "extra_body",
-    { ...binaryTemplate, ...highAsOff },
+    clearTemplateEffort,
     templateWithClear,
     undefined,
     { ...templateOff, ...clearEffort },
@@ -1540,10 +1642,13 @@ it.each([
       expect(shared).toEqual(changed);
     }
     if (expected.reasoning_effort === null) {
-      const copy =
-        ("chat_template_kwargs" in body && body.chat_template_kwargs) || templateParams
-          ? qwenTemplateCopy(payload, reasoning !== "off")
-          : payload;
+      let copy = payload;
+      if (("chat_template_kwargs" in body && body.chat_template_kwargs) || templateParams) {
+        copy = qwenTemplateCopy(payload, reasoning !== "off" && compat !== clearTemplateEffort);
+      } else if (providerId === "qwen" && "enable_thinking" in body) {
+        assert(payload && typeof payload === "object");
+        copy = { ...payload, enable_thinking: reasoning !== "off" };
+      }
       await completion.checkCopiedClear(stream, copy);
       if (providerId === "qwen" || providerId === "qwen-token-plan") {
         const conflicting = await completion.send(stream, (input) => {

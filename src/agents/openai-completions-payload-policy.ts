@@ -71,18 +71,7 @@ function prepareCopiedClear(
   const reasoning = isDeepStrictEqual(payload.reasoning, body.reasoning)
     ? payload.reasoning
     : undefined;
-  // Compare only configured reasoning controls. A deep copy loses object
-  // identity, and a newly injected field still needs full provider cleanup.
-  const keepSwitch =
-    Object.hasOwn(body, "enable_thinking") &&
-    isDeepStrictEqual(payload.enable_thinking, body.enable_thinking);
   const restore = (checked: Record<string, unknown>) => {
-    checked.reasoning_effort = null;
-    // A template-only provider removes the top-level switch. Restoring
-    // it would send two potentially conflicting controls on a copy.
-    if (keepSwitch && Object.hasOwn(checked, "enable_thinking")) {
-      checked.enable_thinking = payload.enable_thinking;
-    }
     // The provider owns the whole thinking object. Even when the mode is
     // unchanged, it may have removed a budget while normalizing replay.
     const mode = asOptionalRecord(checked.thinking);
@@ -95,22 +84,6 @@ function prepareCopiedClear(
         checked.enable_thinking === undefined &&
         validated?.enable_thinking === undefined;
       retainReasoningOptions(checked, reasoning, disabled);
-    }
-    // The provider owns effort admission and its paired switch. Restoring a
-    // rejected effort bypasses account limits. Restoring its switch alone
-    // can turn thinking back on at the provider's default tier.
-    if (
-      input &&
-      configured &&
-      validated &&
-      Object.hasOwn(configured, "enable_thinking") &&
-      Object.hasOwn(validated, "enable_thinking") &&
-      input.enable_thinking === configured.enable_thinking &&
-      configured.reasoning_effort === undefined &&
-      input.reasoning_effort === undefined &&
-      validated.reasoning_effort === undefined
-    ) {
-      checked.chat_template_kwargs = { ...validated, enable_thinking: input.enable_thinking };
     }
   };
 
@@ -168,7 +141,7 @@ function createCopiedClearPolicy(
     object,
     { body: Record<string, unknown>; template: typeof template }
   >();
-  const copies = new WeakMap<object, ReturnType<typeof prepareCopiedClear>>();
+  const copies = new WeakMap<object, { prepare?: ReturnType<typeof prepareCopiedClear> }>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   return {
     // Both merges must use the same request-local controls. Cloning again
@@ -179,6 +152,8 @@ function createCopiedClearPolicy(
         controls.delete(payload);
         return original;
       }
+      // A returned copy can become the input of a later payload hook.
+      copies.delete(payload);
       const local = { body: { ...body }, template: template && structuredClone(template) };
       for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
         const source = asOptionalRecord(body[key]);
@@ -211,7 +186,7 @@ function createCopiedClearPolicy(
             }
             // Record the retained clear before the extra body is reapplied to a copy.
             if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-              copies.set(copy, prepareCopiedClear(copy, body, template, thinking));
+              copies.set(copy, { prepare: prepareCopiedClear(copy, body, template, thinking) });
             } else {
               copies.delete(copy);
             }

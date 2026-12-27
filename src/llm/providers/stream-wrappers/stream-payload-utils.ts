@@ -31,22 +31,30 @@ type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
     thinking?: WeakMap<object, object>;
     copies: WeakMap<
       object,
-      (original: Record<string, unknown>, merged: Record<string, unknown>) => () => void
+      {
+        prepare?: (
+          original: Record<string, unknown>,
+          merged: Record<string, unknown>,
+        ) => () => void;
+      }
     >;
   };
 };
 
-// Finalizers that own their wire constraints run after the host merge.
-// Only the returned copy can prove the clear survived the caller's edit.
+// Only an own null retained on the copy can survive into a later provider
+// patch. An earlier patch or explicit restore can remove or replace it.
+function copiedClear(payload: Record<string, unknown>, options: PatchOptions | undefined) {
+  const clear = options?.[copiedPayloadOverrides]?.copies.get(payload);
+  return clear && Object.hasOwn(payload, "reasoning_effort") && payload.reasoning_effort === null
+    ? clear
+    : undefined;
+}
+
 export function keepsCopiedClear(
   payload: Record<string, unknown>,
   options: Parameters<StreamFn>[2],
 ) {
-  const patchOptions: PatchOptions | undefined = options;
-  return (
-    payload.reasoning_effort === null &&
-    patchOptions?.[copiedPayloadOverrides]?.copies.has(payload) === true
-  );
+  return copiedClear(payload, options) !== undefined;
 }
 
 // Generation controls belong to the provider. A copied clear may also
@@ -124,7 +132,6 @@ export function streamWithPayloadPatch(
   const patchOptions: PatchOptions | undefined = copyPolicy.preserveCopiedClear
     ? options
     : undefined;
-  const overrides = patchOptions?.[copiedPayloadOverrides];
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
@@ -135,14 +142,17 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            const prepare = overrides?.copies.get(replacement);
-            if (prepare && edited) {
-              overrides?.copies.delete(replacement);
+            const clear = copiedClear(replacement, patchOptions);
+            if (clear && edited) {
               const before = { ...replacement };
               const validated = { ...before };
-              const restore = prepare(edited, validated);
+              // The host merges nested edits once. Later providers must keep
+              // earlier cleanup and only carry the retained scalar forward.
+              const restore = clear.prepare?.(edited, validated);
+              delete clear.prepare;
               patchPayload(validated);
-              restore();
+              validated.reasoning_effort = null;
+              restore?.();
               applyValidatedPayload(replacement, validated, before);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
