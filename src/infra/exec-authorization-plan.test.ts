@@ -50,6 +50,17 @@ it.each([
   ]),
   direct("bash -c 'cat <(printf hello)'", ["bash", "-c", "cat <(printf hello)"]),
   direct("bash -c 'echo $(printf alpha # (\n)'", ["bash", "-c", "echo $(printf alpha # (\n)"]),
+  direct("bash -c 'echo $(printf omega;# (\n)'", ["bash", "-c", "echo $(printf omega;# (\n)"]),
+  direct("bash -c 'echo $(case y in y) printf yes;; esac)'", [
+    "bash",
+    "-c",
+    "echo $(case y in y) printf yes;; esac)",
+  ]),
+  direct("bash -c 'if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi'", [
+    "bash",
+    "-c",
+    "if [[ 5 =~ [[:digit:]] && 5 == 5 ]]; then echo ok; fi",
+  ]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),

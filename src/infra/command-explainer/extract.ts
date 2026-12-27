@@ -31,7 +31,7 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
-import { commandSpanHasSeparator } from "./command-span-scan.js";
+import { commandSpanHasSeparator, type CommandSpanSourceRange } from "./command-span-scan.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
 import {
   resolveCommandOperators,
@@ -58,6 +58,7 @@ type MutableExplanation = {
   commands: RecordedCommandStep[];
   operatorSources: CommandOperatorSource[];
   risks: CommandRisk[];
+  spanSeparatorDetected: boolean;
   hasParseError: boolean;
   remainingNodes: number;
   assignmentScopes: Set<string | undefined>;
@@ -327,6 +328,40 @@ function appendTestCommandArguments(
 
 const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
+const PARSER_OWNED_COMMAND_SPAN_NODE_TYPES = new Set([
+  "command_substitution",
+  "process_substitution",
+  "test_command",
+  "arithmetic_expansion",
+  "expansion",
+  "heredoc_body",
+]);
+
+function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRange[] {
+  if (PARSER_OWNED_COMMAND_SPAN_NODE_TYPES.has(node.type)) {
+    return [{ startIndex: 0, endIndex: node.text.length }];
+  }
+  const base = node.startIndex;
+  const ranges: CommandSpanSourceRange[] = [];
+  const stack = node.namedChildren.toReversed();
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (PARSER_OWNED_COMMAND_SPAN_NODE_TYPES.has(current.type)) {
+      ranges.push({
+        startIndex: current.startIndex - base,
+        endIndex: current.endIndex - base,
+      });
+      continue;
+    }
+    for (let index = current.namedChildren.length - 1; index >= 0; index -= 1) {
+      const child = current.namedChildren[index];
+      if (child) {
+        stack.push(child);
+      }
+    }
+  }
+  return ranges;
+}
 
 function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
@@ -1326,6 +1361,12 @@ function visitNode(
         if (state.inFunction) {
           step.functionInvoked = false;
         }
+        if (
+          (context === "top-level" || context === "wrapper-payload") &&
+          commandSpanHasSeparator(node.text, parserOwnedCommandSpanRanges(node))
+        ) {
+          output.spanSeparatorDetected = true;
+        }
         output.commands.push(step);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
@@ -1798,6 +1839,7 @@ export async function explainShellCommand(
       commands: [],
       operatorSources: [],
       risks: [],
+      spanSeparatorDetected: false,
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
       assignmentScopes: new Set(),
@@ -1813,6 +1855,12 @@ export async function explainShellCommand(
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
+    if (output.spanSeparatorDetected) {
+      output.risks.push({
+        kind: "ambiguous-token-separator",
+        span: spanFromNode(tree.rootNode),
+      });
+    }
     applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));
     const topLevelCommands: RecordedCommandStep[] = [];
     const nestedCommands: RecordedCommandStep[] = [];
@@ -1827,22 +1875,6 @@ export async function explainShellCommand(
       (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
     }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
-    let hasSpanSeparator = false;
-    for (const command of output.commands) {
-      if (command.context !== "top-level" && command.context !== "wrapper-payload") {
-        continue;
-      }
-      if (commandSpanHasSeparator(command.text)) {
-        hasSpanSeparator = true;
-        break;
-      }
-    }
-    if (hasSpanSeparator) {
-      output.risks.push({
-        kind: "ambiguous-token-separator",
-        span: spanFromNode(tree.rootNode),
-      });
-    }
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],
