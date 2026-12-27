@@ -154,7 +154,8 @@ export async function handleAgentExecutionError(params: {
   };
   // A retry that failed to start again adds nothing to the notice the chat already has.
   const retryNotice =
-    run.internalEventExecution?.suppressErrorNotice && !params.nativeWorkStarted
+    run.internalEventExecution?.suppressErrorNotice &&
+    (run.internalEventExecution.resultUnread?.() ?? !params.nativeWorkStarted)
       ? { suppressErrorNotice: true }
       : {};
   const currentExpectation = () =>
@@ -187,7 +188,9 @@ export async function handleAgentExecutionError(params: {
         ? payload.text
         : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
       inputProvenance: run.inputProvenance,
-      replyExpectation: currentExpectation(),
+      replyExpectation: run.internalEventExecution?.resultUnread
+        ? "required"
+        : currentExpectation(),
       isGenericRunnerFailure,
       visibleReplyDelivered,
     });

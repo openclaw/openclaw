@@ -11,6 +11,7 @@ import {
   readOwedKind,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
+import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
@@ -128,10 +129,17 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   }
 }
 
-export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
+export async function readPendingOwed(
+  item: Owed,
+  staged?: (row: SessionPendingInputRow) => void,
+): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const message = opened?.pending && asOptionalRecord(JSON.parse(opened.pending.message_json));
+  if (!opened?.pending) {
+    return undefined;
+  }
+  staged?.(opened.pending);
+  const message = asOptionalRecord(JSON.parse(opened.pending.message_json));
   if (message?.execWritePrepared === true || Array.isArray(message?.content)) {
     return item;
   }

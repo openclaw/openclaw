@@ -226,7 +226,7 @@ describe("server-owned pending input display", () => {
     ["revoked", "permission to deliver it here"],
     ["policy-refused", "command notifications are off"],
     ["restart-unrecoverable", undefined],
-    ["failed", undefined],
+    ["failed", "could not be delivered to the agent"],
     ["user-stop", undefined],
   ] as const)("says why a command result was held back: %s", (endCause, reason) => {
     const held = {

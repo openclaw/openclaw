@@ -461,6 +461,16 @@ async function executeAgentTurnInternalLoop(
       } finally {
         await captureAgentWorkspaceReadiness(params.sessionKey)?.waitUntilReady();
       }
+      // A before_agent_run block is a decision, not a failed start: a saved result must not ask again.
+      if (fallbackResult.result.meta?.error?.kind === "hook_block") {
+        params.followupRun.run.internalEventExecution?.onNativeWorkStarted?.();
+      } else if (
+        params.followupRun.run.internalEventExecution?.suppressErrorNotice &&
+        (params.followupRun.run.internalEventExecution.resultUnread?.() ?? !nativeWorkObserved) &&
+        fallbackResult.terminal.outcome.status !== "ok"
+      ) {
+        fallbackResult.terminal.metadata.suppressErrorNotice = true;
+      }
       cycleParams.timing.logIfSlow({
         runId: cycleParams.runId,
         sessionId: cycleParams.turn.followupRun.run.sessionId,
@@ -645,6 +655,9 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
+          ...(params.followupRun.run.internalEventExecution?.resultUnread
+            ? { terminalReplyExpectation: "required" as const }
+            : {}),
           replyOperation: params.replyOperation,
           scheduledAutomation: params.followupRun.run.scheduledAutomation !== undefined,
           trigger: resolveReplyRunTrigger(params),

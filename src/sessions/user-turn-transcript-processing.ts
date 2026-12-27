@@ -105,7 +105,7 @@ export async function settleUserTurnPendingInput(
       recorder?.releasePendingInput?.();
     } else if (
       (accepted && (endCause === undefined || endCause === "restart-unrecoverable")) ||
-      (failurePolicy === "relinquish" && endCause === "failed")
+      (failurePolicy === "relinquish" && (endCause === undefined || endCause === "failed"))
     ) {
       recorder?.relinquishPendingInput?.();
     } else {

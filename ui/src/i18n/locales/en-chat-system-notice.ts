@@ -17,6 +17,7 @@ const heldReason = {
     "An update from a background job was held back because permission to deliver it here couldn’t be confirmed.",
   "policy-refused":
     "An update from a background job was held back because command notifications are off.",
+  failed: "An update from a background job could not be delivered to the agent.",
 };
 const checkFirst =
   "If you still need it, ask the agent to check what the job did before running it again.";
@@ -39,6 +40,7 @@ const catalog = {
       heldResult: {
         revoked: `${heldReason.revoked} ${checkFirst}`,
         "policy-refused": `${heldReason["policy-refused"]} ${checkFirst}`,
+        failed: `${heldReason.failed} ${checkFirst}`,
       },
       endCause: {
         ...reason,

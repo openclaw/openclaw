@@ -72,6 +72,8 @@ export type SessionEventOutcome = {
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
+  /** Put off by a provider review or a settings change: not a failed try. */
+  paused?: true;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
 };
 export type SessionEventReceipt = {
@@ -259,6 +261,7 @@ export type SessionEventExecution = {
   ) => void;
   onStarted: (runId: string) => void;
   onNativeWorkStarted?: () => void;
+  resultUnread?: () => boolean;
   suppressErrorNotice?: true;
   onTerminalEvent?: (event: Omit<AgentEventPayload, "seq" | "ts">) => void;
   onTerminal: (

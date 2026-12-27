@@ -121,6 +121,23 @@ describe("user turn transcript persistence", () => {
     return { dir, target, recorder, persistence, admitted, mediaInput, committedEntries };
   }
 
+  it("keeps an unread result queued when the access policy is temporarily unavailable", async () => {
+    const target = makeTarget();
+    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const recorder = record(userInput("saved result", "exec:policy"), target);
+    await recorder.stageApproved!({ runId: "delivery", assertCurrent: () => {} });
+    await settleUserTurnPendingInput(
+      recorder,
+      undefined,
+      new GatewayOperatorAccessUnavailableError(),
+      false,
+      "cancelled",
+      false,
+      "relinquish",
+    );
+    expect((await listSessionPendingInputs(target)).items).toMatchObject([{ state: "queued" }]);
+  });
+
   it.each(["user-stop", "delete", "reset", "revoked"] as const)(
     "records explicit %s despite a simultaneous authority outage",
     async (endCause) => {

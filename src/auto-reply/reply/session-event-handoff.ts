@@ -13,6 +13,7 @@ import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
   isQueueClearedWithoutStop,
+  readAgentRunAbortCause,
 } from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
@@ -225,15 +226,16 @@ export function enqueueSessionEventForHost(
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
   let staysOwed = false;
+  let paused = false;
   const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
+    const reason = (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))
+      ?.reason;
     staysOwed ||=
       options.execResultStored === true &&
       !recorder?.isPendingInputConsumed?.() &&
-      ((admissionPolicy.changed && !signal.aborted) ||
-        isQueueClearedWithoutStop(
-          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
-        ));
+      ((admissionPolicy.changed && !signal.aborted) || isQueueClearedWithoutStop(reason));
     if (staysOwed) {
+      paused ||= admissionPolicy.changed || readAgentRunAbortCause(reason) === "provider-review";
       recorder?.relinquishPendingInput?.();
       await recorder?.waitForPendingInputSettlement?.();
     }
@@ -583,6 +585,10 @@ export function enqueueSessionEventForHost(
           };
         }
       }
+      paused ||=
+        options.execResultStored === true &&
+        failure instanceof SessionWorkStartError &&
+        failure.reason === "provider_review";
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -591,7 +597,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
-        errorNoticeShown,
+        errorNoticeShown: status === "failed" ? errorNoticeShown : undefined,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -599,6 +605,7 @@ export function enqueueSessionEventForHost(
         deliverySuppressionReason,
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
+        paused: paused || undefined,
         admissionDeferred:
           staysOwed ||
           (startedAtMs === undefined &&
@@ -611,11 +618,7 @@ export function enqueueSessionEventForHost(
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
         ...(failure instanceof SessionWorkStartError
-          ? {
-              retryable:
-                failure.retryable ||
-                (options.execResultStored === true && failure.reason === "provider_review"),
-            }
+          ? { retryable: failure.retryable || paused }
           : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
@@ -634,6 +637,9 @@ export function enqueueSessionEventForHost(
       finish();
     }
   };
+  const resultUnread = options.execResultStored
+    ? () => !nativeWorkStarted && !inputRecorder?.isPendingInputConsumed?.()
+    : undefined;
   const delivery = createSessionEventReplyDelivery({
     options,
     agentId,
@@ -645,6 +651,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    resultUnread,
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
@@ -973,6 +980,7 @@ export function enqueueSessionEventForHost(
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
           onStarted,
+          resultUnread,
           suppressErrorNotice: options.suppressErrorNotice,
           onNativeWorkStarted: () => {
             nativeWorkStarted = true;

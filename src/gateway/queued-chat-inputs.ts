@@ -394,6 +394,9 @@ export async function continueSessionQueuedInputs(
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
+        if (!owedText.trim()) {
+          throw new Error("The saved result is blank after a message hook changed it.");
+        }
         const requester = JSON.stringify(owedSource) ?? "";
         const admitRequester =
           admitOwed.get(requester) ??

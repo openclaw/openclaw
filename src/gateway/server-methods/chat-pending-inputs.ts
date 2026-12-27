@@ -77,7 +77,7 @@ export function captureQueuedChatInputRunIds(
 function isHeldCommandResult({ state, endCause, message }: SessionPendingInput): boolean {
   return (
     state === "cancelled" &&
-    (endCause === "revoked" || endCause === "policy-refused") &&
+    (endCause === "revoked" || endCause === "policy-refused" || endCause === "failed") &&
     isExecCompletionInputProvenance(message.provenance)
   );
 }
