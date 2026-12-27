@@ -52,7 +52,10 @@ const oauthServer = (url: string, oauth?: object) => ({
   ...(oauth ? { oauth } : {}),
 });
 
-async function startOAuthFixture({ rejectRegistration = false } = {}) {
+async function startOAuthFixture({
+  rejectRegistration = false,
+  grantedScope,
+}: { rejectRegistration?: boolean; grantedScope?: string } = {}) {
   let issuer = "";
   let codeChallenge: string | undefined;
   let tokenRedirectUri: string | undefined;
@@ -121,7 +124,10 @@ async function startOAuthFixture({ rejectRegistration = false } = {}) {
       if (form.get("code") !== "fixture-code" || challenge !== codeChallenge) {
         return reply({ error: "invalid_grant" }, 400);
       }
-      return reply(oauthTokens("fixture-access-token", "fixture-refresh-token"));
+      return reply({
+        ...oauthTokens("fixture-access-token", "fixture-refresh-token"),
+        scope: grantedScope,
+      });
     }
     if (url.pathname === "/mcp" && request.method === "POST") {
       const body = await readBody(request);
@@ -377,6 +383,80 @@ it.each([undefined, "1"])(
           "The service declined OpenClaw's registration (HTTP 400, invalid_client_metadata). There is no sign-in link to open yet. Ask the provider which app registration settings OpenClaw needs.",
         );
         expect(log).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it.each(["browser return", "--code"] as const)(
+  "names the refused scope when a sign-in finished by %s is granted more than strictScope allows",
+  async (finish) => {
+    await withTempHome(`openclaw-mcp-strict-login-${randomUUID()}-`, async () => {
+      const fixture = await startOAuthFixture({ grantedScope: "docs.read docs.write" });
+      try {
+        const output: string[] = [];
+        const authorizationUrl = createDeferred<string>();
+        vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
+          output.push(String(line));
+          if (String(line).startsWith(`${fixture.issuer}/authorize`)) {
+            authorizationUrl.resolve(String(line));
+          }
+        });
+        const error = vi
+          .spyOn(defaultRuntime, "error")
+          .mockImplementation((line) => output.push(String(line)));
+        const redirectUrl =
+          finish === "--code"
+            ? "https://gateway.example.com/oauth/callback"
+            : `http://127.0.0.1:${await getFreePort()}/oauth/callback`;
+        const { run, set } = createCli();
+        await set(
+          oauthServer(`${fixture.issuer}/mcp`, {
+            scope: "docs.read",
+            strictScope: true,
+            redirectUrl,
+          }),
+        );
+
+        const started = run("login", "fixture");
+        let finished = started;
+        if (finish === "--code") {
+          await started;
+          const approval = await fetch(await authorizationUrl.promise, { redirect: "manual" });
+          const callback = new URL(approval.headers.get("location") ?? "").searchParams;
+          finished = run(
+            "login",
+            "fixture",
+            "--code",
+            callback.get("code") ?? "",
+            "--issuer",
+            callback.get("iss") ?? "",
+          );
+        } else {
+          void authorizationUrl.promise.then((url) => fetch(url));
+        }
+
+        await expect(finished).rejects.toMatchObject({ code: 1 });
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          'The sign-in service for MCP server "fixture" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.',
+        );
+        await expect(
+          readMcpOAuthCredentialsStatus(
+            operatorMcpOAuthIdentity("fixture", `${fixture.issuer}/mcp`),
+          ),
+        ).resolves.toMatchObject({ state: "pending-authorization" });
+        const { tokenVerifier } = fixture.exchange();
+        expect(tokenVerifier).toEqual(expect.any(String));
+        for (const secret of [
+          "fixture-code",
+          "fixture-access-token",
+          "fixture-refresh-token",
+          tokenVerifier,
+        ]) {
+          expect(output.join("\n")).not.toContain(secret);
+        }
       } finally {
         await fixture.close();
       }

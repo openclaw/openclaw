@@ -4,6 +4,7 @@ import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
+import { McpOAuthScopeLimitError } from "../agents/mcp-oauth-scope-limit.js";
 import { describeMcpOAuthSignInFailure } from "../agents/mcp-oauth-sign-in-failure.js";
 import {
   clearMcpOAuthCredentials,
@@ -148,13 +149,18 @@ async function loginMcpServer(
     return fail(`MCP server "${name}" needs a valid HTTP transport for OAuth login.`);
   }
   const identity = operatorMcpOAuthIdentity(name, resolved.url);
-  if (code) {
+  const completeLogin = async (callback: { code: string; iss?: string }) => {
     owner.assertCurrent();
-    await completeMcpOAuthAuthorization(identity, resolved, {
-      code,
-      ...(issuer === undefined ? {} : { iss: issuer }),
+    await completeMcpOAuthAuthorization(identity, resolved, callback).catch((error: unknown) => {
+      if (error instanceof McpOAuthScopeLimitError) {
+        return fail(error.message);
+      }
+      throw error;
     });
     defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
+  };
+  if (code) {
+    await completeLogin({ code, ...(issuer === undefined ? {} : { iss: issuer }) });
     return;
   }
 
@@ -247,12 +253,7 @@ async function loginMcpServer(
       return fail("OAuth callback includes multiple issuer values. Retry login.");
     }
     const iss = callback.parameters.get("iss");
-    owner.assertCurrent();
-    await completeMcpOAuthAuthorization(identity, resolved, {
-      code: callback.code,
-      ...(iss === null ? {} : { iss }),
-    });
-    defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
+    await completeLogin({ code: callback.code, ...(iss === null ? {} : { iss }) });
   } finally {
     await callbackServer?.close();
   }
