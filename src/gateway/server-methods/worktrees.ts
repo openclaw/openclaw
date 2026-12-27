@@ -22,11 +22,13 @@ import {
   WorktreeRecordNotFoundError,
   WorktreeRestoreError,
 } from "../../agents/worktrees/errors.js";
+import { withReportedCleanupReason } from "../../agents/worktrees/gc-removal.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../agents/worktrees/git.js";
 import {
   readLiveRegistryWorktreeByPath,
   readRegistryWorktree,
 } from "../../agents/worktrees/registry-read.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
@@ -348,22 +350,20 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     try {
       if (params.ifLossless) {
         let cleanup: ManagedWorktreeRunEndCleanup | undefined;
-        const removed = await managedWorktrees.removeIfLossless(
-          id,
-          params.ownerCleanup
-            ? {
-                ...guard,
-                ownerCleanup: params.ownerCleanup,
-                onCleanup: (outcome) => {
-                  cleanup = outcome;
-                },
-              }
-            : guard,
-        );
+        const removed = await managedWorktrees.removeIfLossless(id, {
+          ...guard,
+          ...(params.ownerCleanup ? { ownerCleanup: params.ownerCleanup } : {}),
+          onCleanup: (outcome) => {
+            cleanup = outcome;
+          },
+        });
         if (!params.ownerCleanup) {
           readingCleanupStatus = true;
-          cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
-            ?.runEndCleanup;
+          cleanup = withReportedCleanupReason(
+            (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+              ?.runEndCleanup,
+            cleanup,
+          );
         }
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
@@ -397,12 +397,16 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       const message = recorded
         ? `Worktree removal was recorded. ${context} ${String(error)}\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.`
         : String(error);
+      // A pending integration refusal can follow sandbox runtime retirement, so it carries
+      // its code but no mutationAccepted: false.
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
           : !recorded && error instanceof UnstagedWorkspacePathError
             ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
-            : {}),
+            : !recorded && error instanceof WorktreePendingMergeError
+              ? { details: { code: "WORKSPACE_INTEGRATION_PENDING" } }
+              : {}),
         retryable: false,
       });
       return;

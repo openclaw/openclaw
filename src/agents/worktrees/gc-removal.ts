@@ -30,6 +30,7 @@ import {
   isWorktreePermissionError,
   isWorktreeRepositoryCorruptionError,
   WorktreeBranchMovedError,
+  WorktreePendingMergeError,
   WorktreeRemovalLockError,
 } from "./removal-errors.js";
 import { requireManagedWorktreeHead } from "./removal-git.js";
@@ -65,6 +66,20 @@ export type WorktreeLosslessRemovalOptions = WorktreeMutationGuard & {
   ownerCleanup?: WorktreeOwnerCleanup;
   onCleanup?: (cleanup: ManagedWorktreeRunEndCleanup) => void;
 };
+
+// The registry keeps no reason for retained outcomes, and a stored reason can belong to an
+// older attempt. Add only the reason this call reported for its own receipt.
+export function withReportedCleanupReason(
+  stored: ManagedWorktreeRunEndCleanup | undefined,
+  reported: ManagedWorktreeRunEndCleanup | undefined,
+): ManagedWorktreeRunEndCleanup | undefined {
+  return stored &&
+    reported?.reason &&
+    stored.outcome === reported.outcome &&
+    stored.at === reported.at
+    ? reported
+    : stored;
+}
 
 export async function removeWorktreeIfLossless(
   params: WorktreeLosslessRemovalOptions & {
@@ -246,6 +261,11 @@ export async function removeWorktreeIfLossless(
     }
     if (claimed) {
       await abortWorktreeRemoval(env, id, claimToken);
+    }
+    // The original github_publish action still owns the merge; keep the checkout.
+    if (error instanceof WorktreePendingMergeError) {
+      await recordOutcome("retained-busy", error);
+      return false;
     }
     const contention = error instanceof WorktreeRemovalContentionError;
     const ownerRetained =

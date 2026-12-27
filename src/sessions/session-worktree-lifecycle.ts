@@ -8,6 +8,7 @@ import {
   SessionWorktreeLifecycleError,
   WorktreeRemovalContentionError,
 } from "../agents/worktrees/errors.js";
+import { withReportedCleanupReason } from "../agents/worktrees/gc-removal.js";
 import { assertManagedWorktreeRemovalComplete } from "../agents/worktrees/git-lock.js";
 import { runGit } from "../agents/worktrees/git.js";
 import {
@@ -25,7 +26,11 @@ import {
   ManagedWorktreeService,
 } from "../agents/worktrees/service.js";
 import { assertSessionWorktreeRecoverable } from "../agents/worktrees/session-recovery.js";
-import type { ManagedWorktreeRecord, WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
+import type {
+  ManagedWorktreeRecord,
+  ManagedWorktreeRunEndCleanup,
+  WorktreeWorkerAuthority,
+} from "../agents/worktrees/types.js";
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
 import {
   captureSessionEntryMetadataRead,
@@ -54,14 +59,24 @@ export async function finalizeDetachedSessionWorktree(params: {
 }): Promise<void> {
   params.context.admission.assertCurrent();
   const worktrees = new ManagedWorktreeService({ env: params.env });
-  if (await worktrees.removeIfLossless(params.id)) {
+  let reported: ManagedWorktreeRunEndCleanup | undefined;
+  const onCleanup = (cleanup: ManagedWorktreeRunEndCleanup) => {
+    reported = cleanup;
+  };
+  if (await worktrees.removeIfLossless(params.id, { onCleanup })) {
     return;
   }
   const retained = await readRegistryWorktree(params.context, params.id);
   if (retained && retained.removedAt === undefined) {
     const safePath = truncateUtf16Safe(sanitizeForLog(retained.path), 256);
+    const cleanup = withReportedCleanupReason(retained.runEndCleanup, reported);
+    // Only this call's retained reason; a stored failure reason can be older.
+    const reason =
+      cleanup?.reason && cleanup.outcome !== "failed"
+        ? ` reason=${truncateUtf16Safe(sanitizeForLog(cleanup.reason), 500)}`
+        : "";
     throw new Error(
-      `worktree retained: branch=${retained.branch} path=${safePath} outcome=${retained.runEndCleanup?.outcome}`,
+      `worktree retained: branch=${retained.branch} path=${safePath} outcome=${cleanup?.outcome}${reason}`,
     );
   }
 }

@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { WorktreeGcProgress } from "../../agents/worktrees/gc-progress.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as registryRead from "../../agents/worktrees/registry-read.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type {
   ManagedWorktreeGcResult,
@@ -310,6 +311,43 @@ it("maps snapshot failures onto a structured removed=false result", async () => 
   await expectResult(invoke("remove", { id: record.id }), {
     removed: false,
     snapshotError: "nested gitlink",
+  });
+});
+
+it("marks a pending integration refusal with its code", async () => {
+  const pending = new WorktreePendingMergeError("Workspace integration is pending");
+  vi.spyOn(managedWorktrees, "remove").mockRejectedValue(pending);
+  const response = await requests()("remove", { id: record.id });
+
+  expect(response?.[0]).toBe(false);
+  expect(response?.[2]).toEqual({
+    code: "UNAVAILABLE",
+    message: String(pending),
+    retryable: false,
+    details: { code: "WORKSPACE_INTEGRATION_PENDING" },
+  });
+});
+
+it("returns only this call's reason for a kept lossless removal", async () => {
+  const kept = { outcome: "retained-busy" as const, at: 5 };
+  const reason = "Workspace integration is pending";
+  vi.spyOn(managedWorktrees, "removeIfLossless").mockImplementation(async (_id, guard) => {
+    guard?.onCleanup?.({ ...kept, reason });
+    return false;
+  });
+  const stored = vi.spyOn(registryRead, "readRegistryWorktree");
+  const invoke = requests();
+
+  stored.mockResolvedValueOnce({ ...record, runEndCleanup: kept });
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true }), {
+    removed: false,
+    cleanup: { ...kept, reason },
+  });
+  // A different stored receipt is not this call's, so it keeps its own fields.
+  stored.mockResolvedValueOnce({ ...record, runEndCleanup: { ...kept, at: 4 } });
+  await expectResult(invoke("remove", { id: record.id, ifLossless: true }), {
+    removed: false,
+    cleanup: { ...kept, at: 4 },
   });
 });
 
