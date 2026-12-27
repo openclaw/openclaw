@@ -23,6 +23,7 @@ import {
 } from "../../../sessions/user-turn-transcript.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { toSandboxProvisioningError } from "../../sandbox/provisioning-error.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../../test-helpers/unsafe-mounted-sandbox.js";
@@ -756,6 +757,17 @@ describe("admitted media references", () => {
       sandbox: sandboxAt(sandboxRoot),
     });
     expect(result.images[0]).toMatchObject(image());
+  });
+  it("stops the turn when the sandbox that holds a named image cannot start", async () => {
+    const sandboxRoot = tempDirs.make("openclaw-native-image-start-failure-");
+    await writeImage(sandboxRoot, "fourth.png");
+    const sandbox = sandboxAt(sandboxRoot);
+    const request = { prompt: "describe ./fourth.png", workspaceDir: sandboxRoot };
+    const failure = toSandboxProvisioningError(new Error("no space left on device"), "podman");
+    vi.spyOn(sandbox.bridge, "readFile").mockRejectedValueOnce(failure);
+
+    await expect(loadImages({ ...request, sandbox })).rejects.toBe(failure);
+    expect((await loadImages({ ...request, sandbox })).images[0]).toMatchObject(image());
   });
   it.each([false, true])(
     "rejects encoded traversal claim-check facts (sandbox=%s)",

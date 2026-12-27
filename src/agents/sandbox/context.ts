@@ -221,7 +221,7 @@ async function resolveSandboxContextWithAuthority(
   try {
     assertSandboxSessionSecretOwnerAvailable(params.config, resolved);
     const returned = Promise.withResolvers<SandboxContext>();
-    const preparation = withWorktreePreparationTiming(
+    const resolution = withWorktreePreparationTiming(
       "sandbox",
       async (): Promise<SandboxContext> => {
         const guard: WorkspaceStateGuard = {
@@ -550,7 +550,7 @@ async function resolveSandboxContextWithAuthority(
         }
       },
     );
-    void preparation.then(returned.resolve, returned.reject);
+    void resolution.then(returned.resolve, returned.reject);
     const context = await returned.promise;
     try {
       assertStateOwner();

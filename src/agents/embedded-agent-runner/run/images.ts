@@ -49,6 +49,7 @@ import {
   resolveSandboxedBridgeMediaPath,
 } from "../../sandbox-media-paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.js";
+import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js";
 import {
   type ImageOmissionReason,
   MAX_IMAGE_INPUT_BYTES,
@@ -256,6 +257,9 @@ async function loadMediaFromRef(
         });
         targetPath = resolved.resolved;
       } catch (error) {
+        if (isSandboxProvisioningError(error)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : "";
         const reason = detail.startsWith("Sandbox media reference is not staged:")
           ? "not-staged"
@@ -301,6 +305,9 @@ async function loadMediaFromRef(
     return media;
   } catch (error) {
     options.signal?.throwIfAborted();
+    if (isSandboxProvisioningError(error)) {
+      throw error;
+    }
     log.warn(
       `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
     );

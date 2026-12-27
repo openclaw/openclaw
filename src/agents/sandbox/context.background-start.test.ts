@@ -11,6 +11,7 @@ import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js"
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
 import { getSandboxStart } from "./starting-context.js";
+import type { SandboxContext } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const createBackend = vi.hoisted(() =>
@@ -26,6 +27,7 @@ vi.mock("./docker-backend.js", async (importOriginal) => ({
 const { resolveSandboxContext, resolveSandboxContextBeforeStart } = await import("./context.js");
 let start = Promise.withResolvers<SandboxBackendHandle>();
 let requested = Promise.withResolvers<void>();
+const openSandboxes: SandboxContext[] = [];
 beforeEach(() => {
   start = Promise.withResolvers();
   requested = Promise.withResolvers();
@@ -33,6 +35,14 @@ beforeEach(() => {
     requested.resolve();
     return start.promise;
   });
+});
+
+afterEach(async () => {
+  start.resolve(startedBackend());
+  for (const sandbox of openSandboxes.splice(0)) {
+    sandbox[Symbol.dispose]?.();
+  }
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 function startedBackend(overrides: Partial<SandboxBackendHandle> = {}): SandboxBackendHandle {
@@ -89,6 +99,7 @@ async function open(
   if (!sandbox?.backend || !sandbox.fsBridge) {
     throw new Error("Expected a sandbox");
   }
+  openSandboxes.push(sandbox);
   return { sandbox, backend: sandbox.backend, bridge: sandbox.fsBridge, workspaceDir };
 }
 
