@@ -95,7 +95,18 @@ async function createOperatorMcpConnect(
       if (!connection) {
         return undefined;
       }
-      const link = { cfg: context.cfg, serverName };
+      const link = {
+        cfg: context.cfg,
+        serverName,
+        readMetadata: (config: OpenClawConfig) =>
+          runOutsidePluginMetadataSnapshotScope(() =>
+            resolvePluginMetadataSnapshot({
+              config,
+              workspaceDir: runtime.workspaceDir,
+              allowWorkspaceScopedCurrent: true,
+            }),
+          ),
+      };
       return async (_toolCallId, input, signal) => {
         signal?.throwIfAborted();
         const callbackUrl = isRecord(input) ? input.callbackUrl : undefined;
@@ -107,14 +118,6 @@ async function createOperatorMcpConnect(
             {
               ...link,
               callbackUrl,
-              readMetadata: (config) =>
-                runOutsidePluginMetadataSnapshotScope(() =>
-                  resolvePluginMetadataSnapshot({
-                    config,
-                    workspaceDir: runtime.workspaceDir,
-                    allowWorkspaceScopedCurrent: true,
-                  }),
-                ),
               sessionOverrides: createMcpOAuthSessionOverrides(
                 () => getInProcessGatewayToolContext() ?? gatewayContext,
               ),

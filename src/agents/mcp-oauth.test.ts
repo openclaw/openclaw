@@ -1064,6 +1064,18 @@ describe("MCP OAuth provider", () => {
     expect(saved.href).toBe(requested.href);
   });
 
+  itWithHome("refuses to write an Incognito chat into the store for any caller", async () => {
+    authMock.mockImplementationOnce(persistRedirect);
+    await expect(
+      startMcpOAuthAuthorization(REMOTE_IDENTITY, resolvedOAuthConfig(REMOTE_IDENTITY), {
+        session: { agentId: "main", sessionKey: "agent:main:dashboard:incognito-owner-chat" },
+      }),
+    ).rejects.toThrow("Incognito");
+    const stored = await readStore();
+    expect(stored.lastAuthorizationUrl).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain("incognito");
+  });
+
   itWithHome("does not retry a pre-registered client on another loopback host", async () => {
     authMock.mockRejectedValueOnce(new Error("invalid_client_metadata: redirect_uri rejected"));
     await expect(

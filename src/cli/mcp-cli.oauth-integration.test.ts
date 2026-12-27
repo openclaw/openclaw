@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -27,10 +28,15 @@ import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/m
 import { readMcpOAuthCredentialsStatus, resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { resetMcpStartupBackoff } from "../agents/mcp-startup-backoff.js";
+import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import { createOpenClawDelegateToolsForRun } from "../agents/tools/openclaw-delegate-tool.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
+  hashRuntimeConfigValue,
+  setRuntimeConfigAppliedHash,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -176,6 +182,7 @@ async function startOAuthFixture({
   onTokenRequest?: () => void;
 } = {}) {
   let issuer = "";
+  const requests: string[] = [];
   const tokenRequests: string[] = [];
   let codeChallenge: string | undefined;
   let tokenRedirectUri: string | undefined;
@@ -183,6 +190,7 @@ async function startOAuthFixture({
   const mcpRequests: Array<Pick<IncomingMessage, "headers"> & { body: string }> = [];
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
+    requests.push(url.pathname);
     const reply = (body: unknown, status = 200) => sendJson(response, body, status);
     if (metadataRedirect && url.pathname.startsWith(metadataRedirect.path)) {
       return response.writeHead(302, { Location: metadataRedirect.location }).end();
@@ -308,6 +316,7 @@ async function startOAuthFixture({
   const close = async () => await (closed ??= closeHttpServer(server));
   return {
     issuer,
+    requests,
     tokenRequests,
     close,
     exchange: () => ({ tokenRedirectUri, tokenVerifier }),
@@ -902,6 +911,128 @@ it("reuses a pending link only for the session that started it", async () => {
         }),
       ).rejects.toThrow("paste the same URL again");
       expect(await finishInBrowser(admitted, disabled)).toMatchObject({ status: 200 });
+    } finally {
+      vi.unstubAllEnvs();
+      await fixture.close();
+    }
+  });
+});
+
+const incognitoSession = {
+  agentId: "main",
+  sessionKey: "agent:main:dashboard:incognito-owner-chat",
+};
+
+async function readStateFiles(): Promise<string> {
+  const path = resolveOpenClawStateSqlitePath();
+  const files = await Promise.all(
+    [path, `${path}-wal`].map((file) => fs.readFile(file, "latin1").catch(() => "")),
+  );
+  expect(files[0]).toContain("SQLite format 3");
+  return files.join("");
+}
+
+it.each(
+  (["connect", "delegate"] as const).flatMap((starter) =>
+    [false, true].map((enabled) => ({ starter, enabled })),
+  ),
+)(
+  "never stores an Incognito chat with its sign-in: $starter tool, on for everyone: $enabled",
+  async ({ starter, enabled }) => {
+    await withTempHome("openclaw-mcp-incognito-", async (workspaceDir) => {
+      const fixture = await startOAuthFixture();
+      const server = {
+        enabled,
+        url: `${fixture.issuer}/mcp`,
+        transport: "streamable-http",
+        auth: "oauth",
+      } as const;
+      const cfg: OpenClawConfig = { mcp: { servers: { fixture: server } } };
+      const { storeKey } = operatorMcpOAuthIdentity("fixture", server.url);
+      await createCli().set(server);
+      const toolOverrides = { mcpServers: { fixture: true } };
+      const runtime = createSessionMcpRuntime({
+        cfg,
+        workspaceDir,
+        sessionId: "incognito",
+        sessionKey: incognitoSession.sessionKey,
+        toolOverrides,
+      });
+      const catalog = await runtime.getCatalog();
+      const start = async () => {
+        if (starter === "connect") {
+          const surface = await resolveMcpConnectSurface(
+            runtime,
+            catalog,
+            { cfg, toolOverrides, senderIsOwner: true, chatType: "direct" },
+            incognitoSession.agentId,
+          );
+          const connect = surface.createExecute("fixture") ?? expect.fail("Missing sign-in tool");
+          return await connect("sign-in", {});
+        }
+        vi.spyOn(inProcessGateway, "callInProcessGatewayTool").mockResolvedValue({ reply: "Ok." });
+        setRuntimeConfigAppliedHash(
+          hashRuntimeConfigValue((await readConfigFileSnapshot()).sourceConfig),
+        );
+        const [delegate] = createOpenClawDelegateToolsForRun({
+          sessionAgentId: incognitoSession.agentId,
+          runSessionKey: incognitoSession.sessionKey,
+          readDelegationConfig: () => cfg,
+          sessionMcpServers: toolOverrides.mcpServers,
+          senderIsOwner: true,
+          currentChatType: "direct",
+        }).tools;
+        return await (delegate ?? expect.fail("Missing delegate tool")).execute("sign-in", {
+          message: "Connect it.",
+          connectMcpServer: "fixture",
+        });
+      };
+      const before = await readMcpOAuthStore(storeKey);
+      fixture.requests.length = 0;
+      try {
+        const started = await start().catch(formatErrorMessage);
+        const link = typeof started === "string" ? undefined : readMcpConnectAction(started);
+        if (enabled) {
+          const pending = await readMcpOAuthStore(storeKey);
+          expect(pending.lastAuthorizationUrl).toBe(link?.authorizationUrl);
+          expect(pending.authorizationSession).toBeUndefined();
+          expect(await readStateFiles()).not.toContain("incognito-owner-chat");
+          const consent = await fetch(pending.lastAuthorizationUrl!, { redirect: "manual" });
+          const callback = new URL(consent.headers.get("location")!);
+          expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 200 });
+          expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
+        } else {
+          const answer = JSON.stringify(started);
+          expect(link).toBeUndefined();
+          expect(answer).toContain("on only in this Incognito chat");
+          expect(answer).toContain("Sign in from an ordinary chat");
+          expect(answer).not.toContain(incognitoSession.sessionKey);
+          expect(fixture.requests).toEqual([]);
+          expect(await readMcpOAuthStore(storeKey)).toEqual(before);
+        }
+        expect(await readStateFiles()).not.toContain("incognito-owner-chat");
+      } finally {
+        setRuntimeConfigAppliedHash(null);
+        await runtime.dispose();
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it("leaves an ordinary chat's pending link alone when an Incognito chat is refused", async () => {
+  await withTempHome("openclaw-mcp-incognito-reuse-", async () => {
+    vi.stubEnv(secretRef.id, clientSecret);
+    const fixture = await startOAuthFixture({ registered: true });
+    const cfg = sharedServerConfig(fixture.issuer, false);
+    const start = (session: typeof chatSession) =>
+      approve({ cfg, serverName: "fixture", serverEnabled: true, session });
+    selectInSession(true);
+    try {
+      const callback = await start(chatSession);
+      await expect(start(incognitoSession)).rejects.toThrow("on only in this Incognito chat");
+      expect((await start(chatSession)).href).toBe(callback.href);
+      expect(await finishInBrowser(callback, cfg)).toMatchObject({ status: 200 });
     } finally {
       vi.unstubAllEnvs();
       await fixture.close();

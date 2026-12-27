@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import {
   hasMcpOAuthAuthorization,
   readMcpOAuthAuthorizationState,
@@ -104,6 +105,9 @@ export function applyMcpOAuthMutation(
       return { store: next, applied: true };
     }
     case "authorizationRedirect": {
+      if (isIncognitoSessionKey(mutation.session?.sessionKey)) {
+        throw new Error("An Incognito chat cannot be stored with an MCP sign-in.");
+      }
       const state = readMcpOAuthAuthorizationState(mutation.authorizationUrl);
       return {
         store: {

@@ -5,12 +5,12 @@ import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { readMcpOAuthAttemptSession } from "./mcp-oauth-authorization-facts.js";
 import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { configuredMcpOAuthClient, reusableMcpOAuthDiscoveryState } from "./mcp-oauth-provider.js";
 import {
   createMcpOAuthAdmission,
-  readMcpOAuthAttemptSession,
   resolveMcpOAuthSession,
   type McpOAuthMetadataReader,
   type McpOAuthSessionOverrides,
@@ -77,6 +77,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
 export async function startOperatorMcpOAuthLink(
   params: ConnectionParams & {
     session?: { agentId?: string; sessionKey: string };
+    readMetadata?: McpOAuthMetadataReader;
     assertCurrent?: () => void;
   },
   connection?: SharedConnection,
@@ -87,7 +88,13 @@ export async function startOperatorMcpOAuthLink(
     params.assertCurrent?.();
     const session =
       params.serverEnabled === true && params.session
-        ? resolveMcpOAuthSession(params.cfg, params.session)
+        ? resolveMcpOAuthSession({
+            cfg: params.cfg,
+            serverName: params.serverName,
+            storeKey: identity.storeKey,
+            readMetadata: params.readMetadata ?? (() => params.metadata),
+            session: params.session,
+          })
         : undefined;
     const stored = await readMcpOAuthStore(identity.storeKey);
     const pendingUrl = URL.parse(stored.lastAuthorizationUrl ?? "");

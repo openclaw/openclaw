@@ -5,12 +5,9 @@ import {
 } from "../agents/mcp-oauth-identity.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
 import { McpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
@@ -156,7 +153,6 @@ beforeEach(() => {
 afterEach(() => {
   projection?.dispose();
   projection = undefined;
-  memorySessionActorOwners.reset();
 });
 
 it("completes the requester row selected by exact OAuth state", async () => {
@@ -303,39 +299,45 @@ it.each([undefined, { ...session, state: "an-earlier-attempt" }])(
   },
 );
 
-it.each(["agent:main:owner-chat", "agent:main:dashboard:incognito-owner-chat"])(
-  "follows the Gateway's session while the code is exchanged: %s",
-  async (sessionKey) => {
-    const chat = { agentId: "main", sessionKey };
-    const incognito = isIncognitoSessionKey(sessionKey);
-    const select = (calendar: boolean) =>
-      (incognito ? replaceSessionEntry : replaceSessionEntrySync)(chat, {
-        sessionId: "owner-chat",
-        updatedAt: Date.now(),
-        ...(incognito ? { incognito } : {}),
-        toolOverrides: { mcpServers: { calendar } },
-      });
-    mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
-    mocks.readStore.mockResolvedValue({
-      ...SHARED_PENDING,
-      authorizationSession: { ...chat, state: "state-1234567890" },
-    });
-    const config = disabledCallbackConfig();
-    await select(true);
-    await loadSessions();
-    const exchange = vi.fn();
+it("follows the Gateway's session while the code is exchanged", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SESSION_PENDING);
+  const config = disabledCallbackConfig();
+  selectCalendarInSession();
+  await loadSessions();
+  const exchange = vi.fn();
 
-    admitAroundExchange(exchange);
-    expectPage(await dispatch(undefined, { config }), 200, "You’re connected");
+  admitAroundExchange(exchange);
+  expectPage(await dispatch(undefined, { config }), 200, "You’re connected");
 
-    admitAroundExchange(() => select(false));
-    expectPage(await dispatch(undefined, { config }));
+  admitAroundExchange(() => selectCalendarInSession(false));
+  expectPage(await dispatch(undefined, { config }));
 
-    admitAroundExchange(exchange);
-    expectPage(await dispatch(undefined, { config }));
-    expect(exchange).toHaveBeenCalledOnce();
-  },
-);
+  admitAroundExchange(exchange);
+  expectPage(await dispatch(undefined, { config }));
+  expect(exchange).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { server: "on for everyone", config: sharedCallbackConfig },
+  { server: "off outside the chat", config: disabledCallbackConfig },
+])("uses up a link that an earlier build stored with an Incognito chat: $server", async (row) => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue({
+    ...SHARED_PENDING,
+    authorizationSession: {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:incognito-owner-chat",
+      state: "state-1234567890",
+    },
+  });
+  const exchange = vi.fn();
+  admitAroundExchange(exchange);
+
+  expectPage(await dispatch(undefined, { config: row.config() }));
+  expect(mocks.complete).toHaveBeenCalledOnce();
+  expect(exchange).not.toHaveBeenCalled();
+});
 
 it("asks the Gateway's session owner instead of the session database", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);

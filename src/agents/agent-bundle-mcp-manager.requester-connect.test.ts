@@ -151,6 +151,7 @@ describe("requester MCP connect runtime", () => {
       expect.objectContaining({
         cfg,
         metadata,
+        readMetadata: expect.any(Function),
         serverName: "calendar",
         serverEnabled: true,
         session,

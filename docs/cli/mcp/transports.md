@@ -132,7 +132,9 @@ also ask the agent to connect in a direct chat and use its **Sign in** button.
 
 If a server is turned off for everyone but on in one chat, connect from that chat and
 keep the server on there until the page says you're connected. Turning it off first
-makes the sign-in link expire.
+makes the sign-in link expire. You cannot do this from an Incognito chat, because
+OpenClaw does not save which Incognito chat started a sign-in. Sign in from an ordinary
+chat first, then use the server in the Incognito chat.
 
 To sign out, run `openclaw mcp logout docs`. If sign-in gets stuck, sign out and try
 again.

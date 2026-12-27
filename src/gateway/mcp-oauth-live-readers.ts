@@ -2,10 +2,8 @@ import type {
   McpOAuthMetadataReader,
   McpOAuthSessionOverrides,
 } from "../agents/mcp-oauth-session-admission.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 export type McpOAuthSessionContext = {
@@ -37,9 +35,6 @@ export function createMcpOAuthSessionOverrides(
         if (!projection) {
           return false;
         }
-        if (isIncognitoSessionKey(sessionKey)) {
-          return true;
-        }
         const query = { agentId, key: sessionKey };
         return await projection.withPreparedExactRows(
           () => [query],
@@ -53,12 +48,8 @@ export function createMcpOAuthSessionOverrides(
       }
     },
     read({ agentId, sessionKey }) {
-      const projection = getSessionRowProjection(readContext());
-      const query = { agentId, key: sessionKey };
-      const entry: SessionEntry | null | undefined = isIncognitoSessionKey(sessionKey)
-        ? projection?.capture(query)?.storedEntry
-        : projection?.sharingTarget(query)?.entry;
-      return entry?.toolOverrides?.mcpServers;
+      return getSessionRowProjection(readContext())?.sharingTarget({ agentId, key: sessionKey })
+        ?.entry.toolOverrides?.mcpServers;
     },
   };
 }

@@ -3,28 +3,50 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { readMcpOAuthAuthorizationState } from "./mcp-oauth-authorization-facts.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import type { McpOAuthSession, McpOAuthStore } from "./mcp-oauth-store.types.js";
-
-export function resolveMcpOAuthSession(
-  cfg: OpenClawConfig,
-  session: { agentId?: string; sessionKey: string },
-): McpOAuthSession {
-  const { agentId, canonicalKey } = resolveSessionStoreIdentity({ cfg, ...session });
-  return { agentId, sessionKey: canonicalKey };
-}
-
-export function readMcpOAuthAttemptSession(
-  store: Pick<McpOAuthStore, "authorizationSession" | "lastAuthorizationUrl">,
-): McpOAuthSession | undefined {
-  const session = store.authorizationSession;
-  return session && session.state === readMcpOAuthAuthorizationState(store.lastAuthorizationUrl)
-    ? { agentId: session.agentId, sessionKey: session.sessionKey }
-    : undefined;
-}
+import { McpOAuthClientConfigError } from "./mcp-oauth-provider.js";
+import type { McpOAuthSession } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthMetadataReader = (config: OpenClawConfig) => PluginMetadataSnapshot | undefined;
+
+type McpOAuthServer = { serverName: string; storeKey: string };
+
+function isCurrentMcpOAuthServer(
+  { serverName, storeKey }: McpOAuthServer,
+  source: {
+    config: OpenClawConfig;
+    metadata?: PluginMetadataSnapshot;
+    serverEnabled?: boolean;
+  },
+): boolean {
+  const connection = resolveOperatorMcpOAuthConnection({ ...source, serverName });
+  return (
+    connection !== undefined &&
+    operatorMcpOAuthIdentity(serverName, connection.config.url).storeKey === storeKey
+  );
+}
+
+export function resolveMcpOAuthSession(
+  params: McpOAuthServer & {
+    cfg: OpenClawConfig;
+    readMetadata: McpOAuthMetadataReader;
+    session: { agentId?: string; sessionKey: string };
+  },
+): McpOAuthSession | undefined {
+  const { cfg, serverName } = params;
+  const { agentId, canonicalKey } = resolveSessionStoreIdentity({ cfg, ...params.session });
+  if (!isIncognitoSessionKey(canonicalKey)) {
+    return { agentId, sessionKey: canonicalKey };
+  }
+  if (isCurrentMcpOAuthServer(params, { config: cfg, metadata: params.readMetadata(cfg) })) {
+    return undefined;
+  }
+  throw new McpOAuthClientConfigError(
+    `MCP server "${serverName}" is on only in this Incognito chat, so you cannot sign in from here. ` +
+      "Sign in from an ordinary chat that has the server on, or turn the server on in the MCP settings and sign in there. Then use it in this chat.",
+  );
+}
 
 export type McpOAuthSessionOverrides = {
   prepare(session: McpOAuthSession): Promise<boolean>;
@@ -40,21 +62,12 @@ export function createMcpOAuthAdmission(params: {
   session?: McpOAuthSession;
 }) {
   const { serverName, session, sessionOverrides } = params;
+  const storedIncognito = isIncognitoSessionKey(session?.sessionKey);
   const readServerAccess = (): "everyone" | "session" | undefined => {
     const config = params.readConfig();
     const metadata = params.readMetadata?.(config);
-    const isCurrent = (serverEnabled?: boolean) => {
-      const connection = resolveOperatorMcpOAuthConnection({
-        config,
-        metadata,
-        serverName,
-        serverEnabled,
-      });
-      return (
-        connection !== undefined &&
-        operatorMcpOAuthIdentity(serverName, connection.config.url).storeKey === params.storeKey
-      );
-    };
+    const isCurrent = (serverEnabled?: boolean) =>
+      isCurrentMcpOAuthServer(params, { config, metadata, serverEnabled });
     if (isCurrent()) {
       return "everyone";
     }
@@ -64,11 +77,15 @@ export function createMcpOAuthAdmission(params: {
     async prepare(): Promise<boolean> {
       return (
         !session ||
+        storedIncognito ||
         readServerAccess() !== "session" ||
         (await sessionOverrides?.prepare(session)) === true
       );
     },
     isAdmitted(): boolean {
+      if (storedIncognito) {
+        return false;
+      }
       try {
         const access = readServerAccess();
         if (access !== "session") {

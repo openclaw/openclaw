@@ -148,7 +148,13 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
-  it.each(["browser", "settings", "chat", "chat with all plugins"] as const)(
+  it.each([
+    "browser",
+    "settings",
+    "chat",
+    "chat with all plugins",
+    "Incognito chat that turned it on",
+  ] as const)(
     "completes a plugin server without a config entry only while its plugin declares it: %s",
     async (path) => {
       const previous = getCurrentPluginMetadataSnapshotState();
@@ -163,8 +169,12 @@ describe("registered mcp.authLogin shared links", () => {
           ],
         });
       const metadata = declare();
+      const incognito = path === "Incognito chat that turned it on";
       const runMetadata =
-        path === "chat" ? projectPluginMetadataSnapshot(metadata, ["another-plugin"]) : metadata;
+        path === "chat" || incognito
+          ? projectPluginMetadataSnapshot(metadata, ["another-plugin"])
+          : metadata;
+      const toolOverrides = incognito ? { mcpServers: { docs: true } } : undefined;
       const settings = (enabled: boolean): OpenClawConfig => ({
         gateway: { port: gateway.port, reload: { mode: "off" } },
         plugins: { entries: { "docs-plugin": { enabled } } },
@@ -172,14 +182,17 @@ describe("registered mcp.authLogin shared links", () => {
       const cfg = settings(true);
       const runtime = await getOrCreateSessionMcpRuntime({
         sessionId: randomUUID(),
+        ...(incognito ? { sessionKey: "agent:main:dashboard:incognito-owner-chat" } : {}),
         workspaceDir: resolveStateDir(),
         cfg,
         manifestRegistry: metadata.manifestRegistry,
+        toolOverrides,
       });
       const chatTool = async () => {
         const surface = await resolveMcpConnectSurface(runtime, await runtime.getCatalog(), {
           cfg: expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config"),
           metadata: runMetadata,
+          toolOverrides,
           senderIsOwner: true,
           chatType: "direct",
         });
