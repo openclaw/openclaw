@@ -1,6 +1,7 @@
 import AVFAudio
 import Observation
 import OpenClawChatUI
+import OpenClawKit
 import XCTest
 @testable import OpenClaw
 
@@ -117,12 +118,10 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         self.postInterruption(.began)
         self.wait(for: [changed], timeout: 0)
         XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
-        XCTAssertFalse(manager.isListening)
 
         capture.audioEngine.pause()
         self.postInterruption(.ended)
         XCTAssertEqual(manager.chatPhase, .listening)
-        XCTAssertTrue(manager.isListening)
     }
 
     func testRelayThatGetsReadyDuringAnInterruptionDoesNotShowListening() throws {
@@ -134,7 +133,6 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
 
         manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
         XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
-        XCTAssertFalse(manager.isListening)
 
         self.postInterruption(.ended)
         XCTAssertEqual(manager.chatPhase, .listening)
@@ -144,25 +142,63 @@ final class RealtimeTalkAudioCaptureTests: XCTestCase {
         for (isCleared, phase) in [(false, OpenClawChatTalkPhase.speaking), (true, .listening)] {
             let (capture, manager) = try self.startTalkWithoutHardware()
             defer { capture.stop() }
-            manager._test_handleRealtimeRelayStatus("Thinking…")
+            manager._test_handleRealtimeRelayStatus("Speaking")
+            manager.isSpeaking = true
             self.postInterruption(.began)
             capture.audioEngine.pause()
-
-            manager.handleRealtimeRelaySpeaking(true)
-            XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
-            XCTAssertFalse(manager.isSpeaking)
-            if isCleared { manager.handleRealtimeRelaySpeaking(false) }
+            if isCleared { manager.isSpeaking = false }
 
             self.postInterruption(.ended)
             XCTAssertEqual(manager.chatPhase, phase)
-            XCTAssertEqual(manager.isSpeaking, !isCleared)
+            XCTAssertEqual(manager.isListening, isCleared)
         }
+    }
+
+    func testWatchAndLiveActivityStayTheSameDuringAnInterruption() async throws {
+        let (capture, manager) = try self.startTalkWithoutHardware()
+        defer { capture.stop() }
+        manager.isEnabled = true
+        let watch = MockWatchMessagingService()
+        let model = NodeAppModel(
+            watchMessagingService: watch,
+            talkMode: manager,
+            audioAdmissionInitiallyAllowed: false)
+
+        for status in ["Listening (Realtime)", "Thinking…", "Speaking"] {
+            manager._test_handleRealtimeRelayStatus(status)
+            manager.isSpeaking = status == "Speaking"
+            let voice = LiveActivityCoordinator.voiceInput(appModel: model)
+            let snapshot = try await self.requestWatchSnapshot(from: watch)
+
+            self.postInterruption(.began)
+            XCTAssertEqual(manager.chatPhase, .issue(.audioInterrupted))
+            XCTAssertEqual(LiveActivityCoordinator.voiceInput(appModel: model), voice)
+            let interrupted = try await self.requestWatchSnapshot(from: watch)
+            XCTAssertEqual(interrupted.talkStatus, snapshot.talkStatus)
+            XCTAssertEqual(interrupted.talkStatusText, snapshot.talkStatusText)
+            XCTAssertEqual(interrupted.talkListening, snapshot.talkListening)
+            XCTAssertEqual(interrupted.talkSpeaking, snapshot.talkSpeaking)
+            self.postInterruption(.ended)
+        }
+    }
+
+    private func requestWatchSnapshot(
+        from watch: MockWatchMessagingService) async throws -> OpenClawWatchAppSnapshotMessage
+    {
+        watch.lastSentAppSnapshot = nil
+        watch.emitAppSnapshotRequest(
+            WatchAppSnapshotRequestEvent(requestId: "talk", sentAtMs: 123, transport: "sendMessage"))
+        for _ in 0..<100 where watch.lastSentAppSnapshot == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try XCTUnwrap(watch.lastSentAppSnapshot)
     }
 
     private func startTalkWithoutHardware() throws -> (IOSRealtimeTalkAudioCapture, TalkModeManager) {
         let capture = try self.startCaptureWithoutHardware()
         let manager = TalkModeManager(allowSimulatorCapture: true)
         manager.realtimeRelayCapture = capture
+        capture.onEngineRestarted = { manager.handleRealtimeRelayAudioRestarted() }
         return (capture, manager)
     }
 
