@@ -2,9 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
-import { runWebPushStoreMutation } from "../../infra/push-web-store.scope.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import * as preferences from "../../state/user-preferences.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -63,13 +61,13 @@ it("runs web-push preference get and set without preparing SQLite on the calling
   const pending = Promise.resolve(pushHandlers["push.web.preferences.set"](options));
   let bindingMutation: Promise<void> | undefined;
   await storage.settle(pending, () => {
-    bindingMutation = runWebPushStoreMutation(
-      captureOpenClawStateWorkerContext(),
-      undefined,
-      async () => {
-        order.push("binding mutation");
-      },
-    );
+    bindingMutation = registerWebPushSubscription({
+      endpoint,
+      keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" },
+      binding: { deviceId: "browser-device", userProfileId: profileId },
+    }).then(() => {
+      order.push("binding mutation");
+    });
   });
   await bindingMutation;
   expect(order).toEqual(["response", "binding mutation"]);

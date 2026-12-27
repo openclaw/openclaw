@@ -1,4 +1,3 @@
-/** Real `/acp cancel` -> controller Stop -> dispatcher -> manager -> ACPX -> stdio ACP peer proof. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -61,7 +60,6 @@ it.each(["queued", "setup"] as const)(
             agent: "cancel-fixture",
             mode: "persistent",
           });
-          // Retain the real ACP record but make runTurn reacquire its provider handle.
           await manager.closeSession({ ...target, reason: "proof-reconnect" });
           if (phase === "queued") {
             const getStatus = runtime.getStatus.bind(runtime);
@@ -117,7 +115,6 @@ it.each(["queued", "setup"] as const)(
               expect(manager.getObservabilitySnapshot().turns.queueDepth).toBe(2),
             );
           }
-          // `/acp cancel` is a client-session Stop; it completes while the turn is still pre-active.
           cancel = getReplyFromConfig({
             ...inbound("/acp cancel", `acp-cancel-${phase}`),
             GatewayClientScopes: ["operator.admin"],

@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { loadSettings } from "../../app/settings.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
@@ -23,10 +24,7 @@ const admission = (host: ReturnType<typeof makeChatHost>, agentId?: string) =>
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function queueHost(items: readonly Partial<ChatQueueItem>[], sessionKey = SESSION_KEY) {
   const host = makeChatHost({
@@ -115,7 +113,6 @@ it.each(["ordered", "equal-time", "write-failure"] as const)(
     );
     const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
     let writes = 0;
-    // A per-row writer would leave a partial permutation after the first write.
     vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
       if (++writes > 1 || scenario === "write-failure") {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -174,7 +171,6 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
 });
 
 it("rejects a two-row batch instead of committing a mixed permutation when one row went stale", () => {
-  // Simulate a second tab writing between the original read and the CAS commit.
   const { host, unsubscribe } = queueHost([{}, {}, {}]);
   unsubscribe();
 
@@ -190,14 +186,14 @@ it("rejects a two-row batch instead of committing a mixed permutation when one r
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued2, { sendAttempts: (expectedQueued2.sendAttempts ?? 0) + 1 }),
     ]),
-  ).toBe(true);
+  ).toBe("committed");
 
   expect(
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued3, { orderKey: expectedQueued2.createdAt }),
       update(expectedQueued2, { orderKey: expectedQueued3.createdAt }),
     ]),
-  ).toBe(false);
+  ).toBe("stale");
   expect(storedOrder(host)).toEqual(order(1, 2, 3));
   expect(storedQueue()[2]!.orderKey).toBe(expectedQueued3.orderKey);
   expect(storedQueue()[1]!.sendAttempts).toBe((expectedQueued2.sendAttempts ?? 0) + 1);

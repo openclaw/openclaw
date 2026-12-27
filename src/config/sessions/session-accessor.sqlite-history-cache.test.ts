@@ -281,7 +281,6 @@ describe("SQLite transcript history cache", () => {
         read(scope);
       }
       const database = openOpenClawAgentDatabase(fixtureScope);
-      // The database closer retires its dependents before native close; replacement uses it too.
       disposeNodeSqliteDependents(requireNativeSqliteDatabase(database.db), reason);
       const parse = vi.spyOn(JSON, "parse");
       const payloadReads = () => parse.mock.calls.filter(([json]) => json.includes(marker));
@@ -353,7 +352,6 @@ describe("SQLite transcript history cache", () => {
         });
       if (outcome === "rollback") {
         expect(transaction).toThrow("rollback pending history");
-        // Reuse the rolled-back physical sequence before any intervening history read.
         await persist(turn("committed"));
       } else {
         transaction();
@@ -409,7 +407,6 @@ describe("SQLite transcript history cache", () => {
     try {
       const original = readOnly();
       expect(original.events.map(historyEventId)).toEqual(["old-reset"]);
-      // Close before renaming so the same replacement proof runs on Windows.
       readerScope.close();
       renameSync(database.path, `${database.path}.previous`);
       renameSync(replacementPath, database.path);

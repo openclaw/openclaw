@@ -30,11 +30,9 @@ it.each([false, true])("persists Gateway-scoped bubbles (legacy preferences=%s)"
     chatShowThinking: false,
     chatShowToolCalls: false,
     chatPersistCommentary: false,
-    composerHoldToRecord: false,
     navWidth: 300,
     chatMessageMaxWidth: "48rem",
   };
-  // v2026.10.1 predates bubble preferences.
   if (legacy) {
     localStorage.setItem(settingsKeyForGateway(gatewayUrl), JSON.stringify(preferences));
   }

@@ -10,6 +10,7 @@ import {
   createCronTestContext,
   createCronTestInvoker,
 } from "./cron.validation.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const getRuntimeConfig = () => ({}) as OpenClawConfig;
 const invokeCron = createCronTestInvoker(cronHandlers, getRuntimeConfig);
@@ -34,18 +35,14 @@ describe("cron.remove config revision", () => {
       expectedConfigRevision,
       commitGuard: expect.any(Function),
     });
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        details: {
-          code: "CRON_JOB_CHANGED",
-          expectedConfigRevision,
-          actualConfigRevision,
-        },
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      details: {
+        code: "CRON_JOB_CHANGED",
+        expectedConfigRevision,
+        actualConfigRevision,
+      },
+    });
   });
 
   it("forwards a current reviewed revision to the service", async () => {

@@ -48,6 +48,5 @@ export function resolveSlackThreadTsFromContext(
   if (isSingleUseReplyToMode(context?.replyToMode ?? "off") && !context?.hasRepliedRef) {
     return undefined;
   }
-  // Planning stays pure so failed sends cannot consume a thread before delivery.
   return threadTs;
 }

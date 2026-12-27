@@ -65,7 +65,6 @@ it("inspects lazily and updates only the current owner", () =>
         acpxMeta(`old-${agentId}`, `record-${agentId}`, `upstream-${agentId}`, 10),
       );
     }
-    // Legacy JSON retains the first duplicate in its promoted column until rewritten.
     runOpenClawStateWriteTransaction(
       ({ db }) =>
         db
@@ -184,7 +183,6 @@ it.each(["global", "shared-project"])(
         origin: "bundled",
         sourcePreferred: true,
       })!.modulePath;
-      // Reuse Vitest's module graph; a second Jiti graph blocks test timers during cold loading.
       const { stateMigrations } = coercePluginDoctorContractModule(
         (await import(modulePath)) as PluginDoctorContractModule,
       );

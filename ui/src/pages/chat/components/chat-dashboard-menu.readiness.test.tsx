@@ -10,7 +10,6 @@ it.each([
   { expanded: false, label: "Expand Dashboard" },
   { expanded: true, label: "Restore split" },
 ])("activates $label on its first DOM observation while opening", async ({ expanded, label }) => {
-  // Keep presentation in opening; activation must not depend on a later frame.
   vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
   const onLayoutChange = vi.fn();
@@ -41,8 +40,6 @@ it.each([
         onLayoutChange={onLayoutChange}
       />
     ));
-  // Resolve the production lazy component in a separate mount, so the target's
-  // first opening takes the warm-content path independently of test ordering.
   const primer = mount();
   primer.container.querySelector<HTMLButtonElement>(".chat-dashboard-menu__trigger")!.click();
   await vi.dynamicImportSettled();
@@ -86,7 +83,6 @@ it.each([
     onTestFinished(() => observer.disconnect());
   });
 
-  // No frame is delivered for this opening: the earliest actionable row must work.
   trigger.click();
   expect(await firstActivation).toEqual({
     connected: true,

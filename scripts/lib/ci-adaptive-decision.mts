@@ -10,6 +10,7 @@ import {
   isObservationPath,
   observationContext,
 } from "./ci-test-observations.mjs";
+import { isRecord } from "./record-shared.mjs";
 
 type Observations = ReturnType<typeof collectTestObservations>;
 type Prior = {
@@ -40,8 +41,6 @@ const sameRuntime = (
     (key) => a[key] === b[key],
   );
 
-// This record is captured from the native inventory callback, before any tests run.
-// It describes a graph proposal; the runner always keeps the original inventory.
 export function captureAdaptiveGraphDecision(options: {
   repositoryRoot: string;
   observations: Observations;
@@ -126,15 +125,21 @@ export function captureAdaptiveGraphDecision(options: {
         ) {
           throw new Error("Invalid prior identity");
         }
-        const baseline = decodeTestObservations(prior.observations.observations);
-        const context = observationContext(baseline.context);
+        const raw = prior.observations.observations;
+        const context = observationContext(isRecord(raw) ? raw.context : null);
+        if (
+          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
+            (key) => context[key] === current.context[key],
+          )
+        ) {
+          fallbackReasons.push("incompatible-prior");
+          continue;
+        }
+        const baseline = decodeTestObservations(raw);
         if (
           baseline.version !== 1 ||
           !Array.isArray(baseline.invocations) ||
           baseline.invocations.length !== current.invocations.length ||
-          !(["repository", "configDigest", "lockDigest", "environmentDigest"] as const).every(
-            (key) => context[key] === current.context[key],
-          ) ||
           !baseline.invocations.every((invocation, index) =>
             sameRuntime(invocation, current.invocations[index]!),
           )
@@ -142,8 +147,6 @@ export function captureAdaptiveGraphDecision(options: {
           fallbackReasons.push("incompatible-prior");
           continue;
         }
-        // Preflight binds the comparison to both exact trees. No history or
-        // network access is needed in this shallow test checkout.
         const comparison = prior.comparison;
         if (
           comparison?.baseRevision !== context.revision ||

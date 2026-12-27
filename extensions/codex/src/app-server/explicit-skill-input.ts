@@ -23,8 +23,6 @@ export async function resolveCodexExplicitSkillInputs(params: {
   if (!params.selections?.length) {
     return [];
   }
-  // The prompt instruction block owns skills unavailable to Codex, so misses and RPC errors
-  // stay fail-open instead of blocking the turn.
   try {
     const response = await params.client.request(
       "skills/list",

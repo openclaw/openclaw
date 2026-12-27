@@ -52,7 +52,7 @@ export function createOnePasswordTool(
     description:
       "List curated 1Password secret slugs or retrieve one secret under its configured access policy.",
     parameters: OnePasswordToolSchema,
-    execute: async (toolCallId, rawParams) => {
+    execute: async (toolCallId, rawParams, signal) => {
       const params = asNonArrayRecord(rawParams);
       try {
         const input = parseToolInput(params);
@@ -61,7 +61,7 @@ export function createOnePasswordTool(
         }
         const nonceValue = params[AUTHORIZATION_NONCE_PARAM];
         const nonce = typeof nonceValue === "string" ? nonceValue : undefined;
-        const secret = await broker.get(toolCallId, input, invocation, nonce);
+        const secret = await broker.get(toolCallId, input, invocation, nonce, signal);
         return jsonResult({ ok: true, ...secret });
       } catch (error) {
         return errorResult(error);

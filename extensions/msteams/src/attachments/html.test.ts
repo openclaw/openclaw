@@ -13,7 +13,6 @@ describe("msteams HTML attachment summaries", () => {
   });
 
   it("returns promptly for many unterminated image and attachment tags", () => {
-    // The former tag regexes re-scanned the rest of the tag from every opening.
     const images = html(`${"<IMGS".repeat(1_000)}${'SRC="S"'.repeat(700)}`);
     const attachments = html(`${"<ATTACHMENTM".repeat(500)}${'ID="M"'.repeat(800)}`);
     const started = performance.now();

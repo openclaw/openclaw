@@ -8,9 +8,6 @@ export function resolveAttemptDispatchApiKey(params: {
   pluginHarnessOwnsTransport: boolean;
 }): string | undefined {
   if (params.runtimeAuthState) {
-    // Core streaming consumes the provider-prepared runtime credential from
-    // authStorage. A transport-owning harness instead needs the original
-    // resolved profile credential promised by its attempt contract.
     return params.pluginHarnessOwnsTransport ? params.runtimeAuthState.sourceApiKey : undefined;
   }
   return params.apiKeyInfo?.apiKey;

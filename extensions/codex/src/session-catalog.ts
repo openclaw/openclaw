@@ -63,7 +63,6 @@ const loadCatalogArchive = createLazyRuntimeModule(() => import("./session-catal
 
 export { createCodexSessionCatalogControl } from "./session-catalog-control.js";
 export { createCodexSessionCatalogNodeHostCommands } from "./session-catalog-listing.js";
-/** Allows read-only catalog and transcript commands on supported paired-node platforms. */
 export function createCodexSessionCatalogNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
   return [
     {
@@ -172,8 +171,6 @@ function catalogHostMapper(
       const home = localHomes.find((candidate) => candidate.hostId === host.hostId);
       const localSourceAvailable =
         localTerminalAvailable && home?.appServer.start.transport === "stdio";
-      // A stdio proxy forwards to a daemon selected by its socket. An arbitrary
-      // command also cannot attest that it reads the selected native home.
       const exportHomeId = home && permitsLocalCatalogExport(home) ? home.sourceHomeId : undefined;
       const local = isLocalCodexCatalogHost(host.hostId);
       return {
@@ -197,8 +194,6 @@ function catalogHostMapper(
                   exportPolicy: {
                     origin: "native-local" as const,
                     automatic: true,
-                    // Every home can switch between primary and qualified host aliases.
-                    // Its pre-existing publication cannot be identified from this row.
                   },
                 }
               : host.kind === "node" || home?.appServer.connectionClass === "remote"
@@ -217,7 +212,6 @@ function catalogHostMapper(
             ...(session.gitBranch ? { gitBranch: session.gitBranch } : {}),
             archived: session.archived,
             ...(session.sessionKey ? { sessionKey: session.sessionKey } : {}),
-            // Local adoption opens a supervised binding, which the runtime refuses unless enabled.
             canContinue:
               (local ? supervisionEnabled : host.canContinueCodex === true) && continuable,
             canArchive: local && continuable,
@@ -306,7 +300,6 @@ export function registerCodexSessionCatalog(params: {
       const mapHost = catalogHostMapper(
         resolveLocalCodexTerminalExecutable() !== undefined,
         localHomes,
-        // Local homes exist only after this config generation parsed; node-only lists skip it.
         localHomes.length > 0 && supervisionEnabled(),
       );
       const operation = createCodexSessionCatalogListOperation({
@@ -365,8 +358,6 @@ export function registerCodexSessionCatalog(params: {
       }
       source.assertCurrent();
       query.signal?.throwIfAborted();
-      // The existing native action guard validates the managed marker, exact rollout
-      // metadata and archive status on the pinned home without enumerating other threads.
       const thread = await control.requireEligibleThread(exportSource.threadId);
       source.assertCurrent();
       query.signal?.throwIfAborted();

@@ -1,30 +1,42 @@
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { labelRuntimeContextText } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PluginHookPromptContinuity } from "../../plugins/hook-before-agent-start.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
 import { buildPromptBuildDropResult } from "../../plugins/prompt-build-drop.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { joinPresentTextSegments } from "../../shared/text/join-segments.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CurrentInboundPromptContext } from "../embedded-agent-runner/run/params.js";
 import { buildCurrentInboundPrompt } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.js";
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
+import { pendingUpdateExecHint } from "../runtime-facts-prompt.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
+import { settlePromptToolNarrowing } from "./prompt-tool-narrowing.js";
 
 const log = createSubsystemLogger("agents/harness");
+
+const warnHookFailure = (hook: string) => (error: unknown) => {
+  log.warn(`${hook} hook failed: ${String(error)}`);
+  return undefined;
+};
+
+const markPromptBuildFailure = (hook: string) => (error: unknown) => {
+  warnHookFailure(hook)(error);
+  return buildPromptBuildDropResult([{ reason: "dispatch-failed" }]);
+};
 
 type AgentHarnessPromptBuildResult = {
   prompt: string;
   developerInstructions: string;
-  /** A before_prompt_build `systemPrompt`, including "", replaced the harness's own policy. */
   systemPromptReplaced?: true;
-  /** Stable policy and per-turn context for harnesses with separate instruction carriers. */
   threadDeveloperInstructions?: string;
   turnDeveloperInstructions?: string;
-  /** Optional per-turn tool restriction requested by before_prompt_build hooks. */
   toolsAllow?: string[];
-  /** Span within prompt containing the original prompt input. */
   promptInputRange?: { start: number; end: number };
 };
 
@@ -46,8 +58,11 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     activeToolNames: () => readonly string[];
     assertActive: () => void;
   };
-  /** The harness session owner's decision for this request; reported to authorized hooks. */
   continuity?: PluginHookPromptContinuity;
+  /** The turn's callable tool names and exec inputs, for per-turn exec guidance. */
+  execContext?: Pick<EmbeddedRunAttemptParams, "execOverrides" | "bashElevated"> & {
+    toolNames: () => readonly string[];
+  };
 }): Promise<AgentHarnessPromptBuildResult> {
   const inputPrompt = buildCurrentInboundPrompt({
     context: params.currentInboundContext,
@@ -56,6 +71,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   const hookRunner = getGlobalHookRunner();
   const hasPromptBuildHooks = Boolean(hookRunner?.hasHooks("before_prompt_build"));
   const hookCtx = buildAgentHookContext(params.ctx);
+  const projectMemoryBudget = projectMemoryBudgetForRun(
+    hookCtx.runId ? getAgentRunContext(hookCtx.runId) : undefined,
+  );
   const currentUserMessage = params.currentUserMessage;
   const currentUserMessageText =
     typeof currentUserMessage === "string"
@@ -91,15 +109,11 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   });
   const promptBuildResult =
     hookRunner && hasPromptBuildHooks
-      ? await hookRunner.runBeforePromptBuild(promptEvent, hookCtx).catch((error: unknown) => {
-          log.warn(`before_prompt_build hook failed: ${String(error)}`);
-          // The contribution is gone; say so in the prompt rather than handing
-          // the agent a context that only looks complete (openclaw-beads-201).
-          // The error stays in the warn above: the marker carries a bounded reason
-          // code, never error-derived text.
-          return buildPromptBuildDropResult([{ reason: "dispatch-failed" }]);
-        })
+      ? await hookRunner
+          .runBeforePromptBuild(promptEvent, hookCtx, projectMemoryBudget)
+          .catch(markPromptBuildFailure("before_prompt_build"))
       : undefined;
+  settlePromptToolNarrowing(promptBuildResult?.toolsAllow);
   const developerInstructions = resolveDeveloperInstructions(
     params.developerInstructions,
     promptBuildResult?.toolsAllow,
@@ -116,20 +130,23 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
               toolAuthorityFingerprint,
               activeToolNames: toolAuthority.activeToolNames(),
               assertHostActive: toolAuthority.assertActive,
+              projectMemoryBudget,
             },
           )
-          .catch((error: unknown) => {
-            log.warn(`authorized before_prompt_build hook failed: ${String(error)}`);
-            // Same contract as the ordinary phase above: this prompt continues,
-            // so the lost contribution must be visible in it. A rejection here is
-            // dispatch-level (event isolation, the authority boundary assertion)
-            // and never reaches runAuthorizedPromptBuild's per-handler drop
-            // collector, so the marker has to be built at this boundary.
-            // Only the dispatch sits inside this catch: `activeToolNames()` is
-            // evaluated as an argument, so a preparation failure still throws
-            // rather than being reported as a dropped contribution.
-            return buildPromptBuildDropResult([{ reason: "dispatch-failed" }]);
-          })
+          .catch(markPromptBuildFailure("authorized before_prompt_build"))
+      : undefined;
+  const exec = params.execContext;
+  const pendingUpdateHint =
+    exec && params.ctx.agentId && params.ctx.sessionKey
+      ? await pendingUpdateExecHint({
+          cfg: params.ctx.config,
+          agentId: params.ctx.agentId,
+          sessionKey: params.ctx.sessionKey,
+          sandboxAvailable: params.ctx.sandboxed,
+          execOverrides: exec.execOverrides,
+          bashElevated: exec.bashElevated,
+          capabilityToolNames: new Set(exec.toolNames()),
+        }).catch(warnHookFailure("pending-update hint"))
       : undefined;
   const replacementSystemPrompt = promptBuildResult?.systemPrompt;
   const systemPromptReplaced = typeof replacementSystemPrompt === "string";
@@ -143,6 +160,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     turnContext.appendContext,
     promptBuildResult?.appendContext,
     authorizedPromptBuildResult?.appendContext,
+    pendingUpdateHint ? labelRuntimeContextText(pendingUpdateHint) : undefined,
   ]);
   const prompt = joinPresentTextSegments([promptPrefix, inputPrompt, promptSuffix]) ?? inputPrompt;
   const promptInputStart =
@@ -193,7 +211,6 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
-/** Runs best-effort before-compaction hooks for a harness session. */
 export async function runAgentHarnessBeforeCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];
@@ -217,7 +234,6 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
   }
 }
 
-/** Runs best-effort after-compaction hooks for a harness session. */
 export async function runAgentHarnessAfterCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];

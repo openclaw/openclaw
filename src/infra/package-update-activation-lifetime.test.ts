@@ -384,8 +384,6 @@ describe.skipIf(process.platform === "win32")(
             expect(JSON.parse(stdout.trim())).toEqual({ cut, pid: child.pid });
             const snapshot = () => fixtures.snapshotControl(f.anchor);
             const afterDeath = snapshot();
-            // Read-only observation must not play back a hot journal or clear sidecars.
-            // A native refusal is a failure here, not implicit repair or an alternate pass.
             const after = openPackageActivationJournal(f.anchor).read();
             expect(fs.statSync(journalPath, { bigint: true })).toMatchObject({
               dev: identity.dev,

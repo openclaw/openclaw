@@ -326,7 +326,6 @@ export async function createForwardingExecApprovalFixture(
     iosPushDelivery?: PushDelivery;
   },
 ) {
-  // Prepare persistence before forwarding tests replace the host's timers.
   const scheduler = createTestGatewayScheduler("fake-timers");
   testContext.onTestFinished(() => scheduler.stop());
   const fixture = await createPreparedTestApprovalManager(testContext, { scheduler });

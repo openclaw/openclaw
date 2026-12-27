@@ -57,7 +57,6 @@ it.each(
   const closed = new Error("dispatch transport authority closed");
   const effect = vi.fn();
   const atBoundary = async (authorize?: () => void) => {
-    // Exercise the guard actually forwarded by dispatch, after transport preparation yields.
     await Promise.resolve();
     if (authority === "revoked") {
       authorized = false;

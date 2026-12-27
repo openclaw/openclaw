@@ -297,8 +297,6 @@ async function requestTargetCodexAppServerJson(params: {
     return await requestCodexAppServerJson(options);
   }
 
-  // Use the monotonic clock so NTP adjustments or sleep resumes cannot stretch
-  // or shrink the discovery budget while request timers (also monotonic) are in flight.
   const deadline = performance.now() + options.timeoutMs;
   const discoveryTimeoutMs = targetCodexMarketplaceDiscoveryTimeoutMs();
   const discoveryDeadline = Math.min(deadline, performance.now() + discoveryTimeoutMs);

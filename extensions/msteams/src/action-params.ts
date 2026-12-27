@@ -1,4 +1,3 @@
-/** Text and upload-source aliases shared by Teams message actions. */
 export function resolveActionContent(params: Record<string, unknown>): string {
   return typeof params.text === "string"
     ? params.text

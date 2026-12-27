@@ -6,6 +6,7 @@ import type {
   ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import { buildPromptBuildDropResult } from "../../../plugins/prompt-build-drop.js";
 import type {
   PluginHookAgentContext,
@@ -17,6 +18,7 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { readToolGrant } from "../../../shared/tool-grant.js";
 import { truncateUtf16Safe } from "../../../utils.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
@@ -50,6 +52,8 @@ export async function resolvePromptBuildHookResult(params: {
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
+  beforePromptHooks?: () => Promise<void>;
+  projectMemoryBudget?: ProjectMemoryBudget;
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);
   const promptBuildResult = params.hookRunner?.hasHooks("before_prompt_build")
@@ -60,6 +64,7 @@ export async function resolvePromptBuildHookResult(params: {
             messages: params.messages,
           },
           params.hookCtx,
+          params.projectMemoryBudget,
         )
         .catch((hookErr: unknown) => {
           log.warn(`before_prompt_build hook failed: ${String(hookErr)}`);
@@ -112,7 +117,6 @@ export function resolvePromptModeForSession(sessionKey?: string): "minimal" | "f
   return isSubagentSessionKey(sessionKey) || isCronSessionKey(sessionKey) ? "minimal" : "full";
 }
 
-/** User-visible runs warn when transcript repair had to merge an orphaned user turn. */
 export function shouldWarnOnOrphanedUserRepair(
   trigger: EmbeddedRunAttemptParams["trigger"],
 ): boolean {
@@ -294,14 +298,6 @@ function promptAlreadyIncludesQueuedUserMessage(prompt: string, orphanText: stri
   );
 }
 
-/**
- * Merges a trailing user message that was queued in transcript history but not
- * present in the active prompt.
- *
- * External user leaves are eligible to remain canonical (`removeLeaf: false`);
- * the session boundary owns whether the prompt replaces their transcript leaf.
- * Empty or stale internal leaves are always detached.
- */
 export function mergeOrphanedTrailingUserPrompt(params: {
   prompt: string;
   leafMessage: { content?: unknown; provenance?: unknown };
@@ -315,7 +311,6 @@ export function mergeOrphanedTrailingUserPrompt(params: {
     return { prompt: params.prompt, merged: false, removeLeaf: true };
   }
   if (promptAlreadyIncludesQueuedUserMessage(params.prompt, orphanText)) {
-    // Text is already in the active prompt; keep the leaf for later turns.
     return { prompt: params.prompt, merged: false, removeLeaf: false };
   }
 
@@ -333,12 +328,20 @@ export function mergeOrphanedTrailingUserPrompt(params: {
 
 export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
-  sessionAgentId: string;
+  sessionAgentId?: string;
+  requireWorkspaceOnly?: boolean;
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
+  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
 }): boolean {
-  return resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.sessionAgentId,
-  });
+  return (
+    params.requireWorkspaceOnly === true ||
+    readAdmittedRunOperatorAuthority(params.admittedRunContext)?.participationCeiling !==
+      undefined ||
+    resolveEffectiveToolFsWorkspaceOnly({
+      cfg: params.config,
+      agentId: params.sessionAgentId,
+    })
+  );
 }
 
 type AfterTurnRuntimeContextAttempt = Pick<
@@ -363,12 +366,17 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "config"
   | "skillsSnapshot"
   | "toolsAllow"
+  | "exactToolGrant"
+  | "disableTools"
+  | "conversationToolPolicy"
+  | "runtimePluginToolGrant"
+  | "scheduledToolPolicy"
+  | "senderIsOwner"
   | "senderId"
   | "provider"
   | "modelId"
   | "agentHarnessId"
   | "modelSelectionLocked"
-  | "thinkLevel"
   | "reasoningLevel"
   | "bashElevated"
   | "extraSystemPrompt"
@@ -378,6 +386,7 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "runtimePlan"
   | "userTurnTranscriptRecorder"
 > & {
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   sessionId?: EmbeddedRunAttemptParams["sessionId"];
 };
@@ -425,7 +434,14 @@ export function buildAfterTurnRuntimeContext(params: {
         authProfileIdSource: params.attempt.authProfileIdSource,
         modelSelectionLocked: params.attempt.modelSelectionLocked,
         config: params.attempt.config,
-        toolsAllow: params.attempt.toolsAllow,
+        // The attempt projects exact grants onto a closed list for array consumers.
+        // The compactor understands the original typed grant, including literal names.
+        toolsAllow: readToolGrant(params.attempt),
+        disableTools: params.attempt.disableTools,
+        conversationToolPolicy: params.attempt.conversationToolPolicy,
+        runtimePluginToolGrant: params.attempt.runtimePluginToolGrant,
+        scheduledToolPolicy: params.attempt.scheduledToolPolicy,
+        senderIsOwner: params.attempt.senderIsOwner,
         skillsSnapshot: params.attempt.skillsSnapshot,
         senderId: params.attempt.senderId,
         provider: params.attempt.provider,

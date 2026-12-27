@@ -18,8 +18,6 @@ import type { QaSuiteResolvedRunContext } from "./suite-types.js";
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const artifactRoot = path.join(repoRoot, ".artifacts/qa-e2e/startup-lease-fix");
 
-// This disposable CLI consumes synthetic auth stdin without storing or logging it.
-// The descendant stays in the real detached gateway group after its leader exits.
 const fixtureSource = String.raw`
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -137,8 +135,6 @@ async function reproduce(
   await fs.mkdir(tempParentDir);
   await fs.writeFile(fixturePath, fixtureSource);
 
-  // A local synthetic broker doubles as the supplied lab's readiness endpoint.
-  // Requests/headers/payloads are never recorded; the release observation is PID-only.
   const handleRequest: Parameters<typeof withServer>[0] = (request, response) => {
     request.resume();
     response.setHeader("content-type", "application/json");

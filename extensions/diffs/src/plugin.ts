@@ -58,7 +58,6 @@ const VIEWER_CONTENT_SECURITY_POLICY = [
 const IMMUTABLE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 export function registerDiffsPlugin(api: OpenClawPluginApi): void {
-  // CLI metadata has no runtime state, and this plugin exposes no CLI commands.
   if (api.registrationMode === "cli-metadata") {
     return;
   }
@@ -177,9 +176,7 @@ export function registerDiffsPlugin(api: OpenClawPluginApi): void {
       );
       const clientIp =
         proxyHintsPresent || (trustedProxies?.length ?? 0) > 0
-          ? // Reuse gateway proxy trust rules and fail closed when a trusted proxy hop
-            // does not provide usable client-origin headers.
-            resolveRequestClientIp(
+          ? resolveRequestClientIp(
               req,
               trustedProxies ? [...trustedProxies] : undefined,
               currentConfig.gateway?.allowRealIpFallback === true,
@@ -236,8 +233,6 @@ export function registerDiffsPlugin(api: OpenClawPluginApi): void {
       }
 
       try {
-        // Authorization and payload read share one SQLite row snapshot. Keeping
-        // them together prevents a replacement between token check and response.
         const viewer = await store.readAuthorizedViewer(id, token);
         if (!viewer) {
           recordRemoteFailure();
@@ -270,8 +265,6 @@ export function registerDiffsPlugin(api: OpenClawPluginApi): void {
 function respondText(res: ServerResponse, statusCode: number, body: string): void {
   res.statusCode = statusCode;
   setSharedHeaders(res, "text/plain; charset=utf-8");
-  // Node suppresses the HEAD body but never synthesizes Content-Length; set it
-  // explicitly so error responses keep GET/HEAD header parity (RFC 9110 §8.6).
   res.setHeader("content-length", String(Buffer.byteLength(body)));
   res.end(body);
 }

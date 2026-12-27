@@ -196,8 +196,6 @@ export function registerChatSteeringCommitCases(
         backingProvider.release();
         if (committed) {
           await vi.waitFor(() => expect(initialRuntimeReceipt).toBeDefined());
-          // Source finalization confirms steering metadata after the runtime commit.
-          // Keep the backing provider held until that final receipt is observable.
           await vi.waitFor(() =>
             expect(context.dedupe.get(`chat:${runId}`)).toMatchObject({
               ok: true,

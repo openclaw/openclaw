@@ -57,9 +57,6 @@ export function isUpdateConfigRuntimeAlias(
   if (!contents.includes(target) || !contents.endsWith(bindings)) {
     return false;
   }
-  // 2026.9.5 through 2026.10.3 and 2026.10.5-beta.3 shipped the older reader templates.
-  // Retain only those exact bodies for that upgrade window; the target and generated
-  // bindings vary.
   const body = contents
     .slice(0, -bindings.length)
     .replace(target, 'const target = new URL("./", import.meta.url).href;');
@@ -71,7 +68,6 @@ export function isUpdateConfigRuntimeAlias(
   ].includes(createHash("sha256").update(body).digest("hex"));
 }
 
-/** The stable config entrypoint is consumed by shipped updaters after replacing their own tree. */
 export function buildUpdateConfigRuntimeAlias(
   targetFileName: string,
   source: ts.SourceFile,

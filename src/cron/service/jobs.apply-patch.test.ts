@@ -32,6 +32,20 @@ const clearedFailureDestination = {
 const failureDefaults = { channel: "slack", to: "C123", accountId: "bot-b" };
 
 describe("applyJobPatch schedule retention", () => {
+  it.each([
+    { kind: "stream", command: ["true"], mode: "line" },
+    { kind: "event", source: "custom-events", options: {} },
+  ] satisfies CronJob["schedule"][])("resets cleanup between $kind and at", (schedule) => {
+    const job = makeJob({ schedule });
+    const at = { kind: "at", at: "2026-07-19T09:00:00.000Z" } as const;
+    applyJobPatch(job, { schedule: at });
+    expect(job.deleteAfterRun).toBe(true);
+    applyJobPatch(job, { schedule });
+    expect(job).not.toHaveProperty("deleteAfterRun");
+    applyJobPatch(job, { schedule: at, deleteAfterRun: false });
+    expect(job.deleteAfterRun).toBe(false);
+  });
+
   it.each([undefined, false] as const)(
     "converts recurring to at with cleanup policy %s",
     (policy) => {
@@ -186,6 +200,34 @@ describe("applyJobPatch delivery merge", () => {
       }
       const accountId = target === "main" ? "bot-a" : "bot-b";
       expect(resolveFailureDestination(job, { ...failureDefaults, accountId })).toBeNull();
+    },
+  );
+
+  it.each([
+    [{ to: "-1002222222222" }, undefined],
+    [{ to: "-1002222222222", threadId: 42 }, 42],
+    [{ to: "-1001111111111" }, 41],
+  ] as const)(
+    "keeps failure topics with their recipient after %j",
+    (failureDestination, threadId) => {
+      const job = makeJob({
+        delivery: {
+          mode: "none",
+          failureDestination: { channel: "telegram", to: "-1001111111111", threadId: 41 },
+        },
+      });
+
+      applyJobPatch(job, { delivery: { failureDestination } });
+
+      const stored = projectCronJobThroughStorageCodec(job);
+      expect(stored.delivery?.failureDestination?.threadId).toBe(threadId);
+      expect(resolveFailureDestination(stored)).toEqual({
+        mode: "announce",
+        channel: "telegram",
+        to: failureDestination.to,
+        accountId: undefined,
+        ...(threadId === undefined ? {} : { threadId }),
+      });
     },
   );
 

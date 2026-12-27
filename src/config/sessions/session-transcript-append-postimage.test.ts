@@ -160,7 +160,6 @@ it.each([false, true])(
       return [first.result, second.result];
     }, f.scope);
     await rememberSequences(f.scope, messages);
-    // An explicit branch change invalidates the projection until its owner rebuilds it.
     expect(messages.map(readSequence)).toEqual(replaceBranch ? [undefined, undefined] : [1, 2]);
   },
 );

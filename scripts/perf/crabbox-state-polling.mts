@@ -1,4 +1,3 @@
-// Synthetic Crabbox maintenance through the real Gateway; no provider operations.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -33,7 +32,7 @@ if (!values.out || !values.observer) {
 const output = path.resolve(values.out);
 const observer = path.resolve(values.observer);
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-mkdirSync(output); // Fresh state for every run; refuse to mix evidence.
+mkdirSync(output);
 const fixture = path.join(output, "fixture");
 const sql = path.join(output, "sql");
 const tmp = path.join(output, "tmp");

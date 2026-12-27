@@ -115,7 +115,6 @@ it("keeps background start previews per session and only for their owner", () =>
   expect(submissions.creationFor(second.sessionKey)).toBe(second);
   expect(submissions.creationFor("agent:main:dashboard:other")).toBeUndefined();
 
-  // Another owner's presentation never sees the preview.
   visible = false;
   expect(submissions.creationFor(first.sessionKey)).toBeUndefined();
   expect(submissions.readCreateFor(first.sessionKey)).toBeUndefined();
@@ -124,7 +123,6 @@ it("keeps background start previews per session and only for their owner", () =>
   const retry = vi.fn();
   secondPreview.update({ ...secondPending, failure: { error: "Refused", retry } });
   expect(submissions.readCreateFor(second.sessionKey)?.failure?.error).toBe("Refused");
-  // A replaced preview cannot be cleared or updated by its previous handle.
   const replacement = submissions.beginBackgroundCreate(secondPending);
   secondPreview.clear();
   secondPreview.update({ ...secondPending, failure: { error: "Stale", retry } });

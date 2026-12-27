@@ -1,17 +1,3 @@
-/**
- * Real maintenance scheduling and SQLite preparation on a synthetic 10k-row store.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-maintenance-kick-measure.mjs
- *   --output .local/maintenance-candidate --iterations 2000 --instrument timing
- * Add --revision <base-sha> to replace only the scheduling owner from that revision.
- * Run fresh processes in AB/BA order; allocation is a separate --instrument allocation pass.
- * Each round changes the age policy to require preparation, then acknowledges
- * one monotone activity write while that result is delivered. The real owner must
- * settle at its next age deadline. Only its private 1s retry is accelerated to 1ms;
- * wall time is harness throughput, never production latency. Work and CPU include
- * the ordinary write plus every required/redundant maintenance pass. Requests/min
- * use an explicit synthetic cadence of 12 rounds/min, not an observed Team rate.
- * This owner microbenchmark has no Gateway clients, model turns, or live state.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -84,9 +70,11 @@ replaceOnce(
   "      if (!planningConsumed) {",
   "      await globalThis.maintenanceMeasureDelivered(result);\n      if (!planningConsumed) {",
 );
+const delayDeclaration =
+  "  const delayMs = Math.max(1, Math.min(SESSION_ENTRY_MAINTENANCE_INTERVAL_MS, nextAt - Date.now()));";
 replaceOnce(
-  "  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.",
-  "  globalThis.maintenanceMeasureScheduled(nextAt);\n  // Bound relative delays: Node clamps overflowed timeouts to 1 ms.",
+  delayDeclaration,
+  `  globalThis.maintenanceMeasureScheduled(nextAt);\n${delayDeclaration}`,
 );
 registerHooks({
   load(url, context, nextLoad) {
@@ -110,6 +98,8 @@ globalThis.maintenanceMeasureDelivered = async (result) => {
 };
 globalThis.maintenanceMeasureScheduled = (at) => scheduled?.(at);
 const agent = await import("../../src/state/openclaw-agent-db.ts");
+const { readOpenClawAgentDatabaseIdentity } =
+  await import("../../src/state/openclaw-agent-db-identity.ts");
 const state = await import("../../src/state/openclaw-state-db.ts");
 const { writeSessionEntry } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-store.ts");
@@ -126,6 +116,7 @@ const scope = {
 };
 console.error("maintenance measure: opening fixture");
 const database = agent.openOpenClawAgentDatabase(scope);
+const identity = readOpenClawAgentDatabaseIdentity(database);
 const initialTime = Date.now();
 const liveRows = 100;
 const sessionKey = "agent:main:maintenance-0";
@@ -149,6 +140,12 @@ const request = {
   archiveDirectory: path.join(output, "archives"),
   maintenanceConfig: { ...policy, archiveDashboardAfterMs: null, preserveRecentMs: null },
   scope,
+  source: {
+    kind: "file",
+    physicalIdentity: identity.identity,
+    birthtime: identity.birthtime,
+    nativeLocation: identity.canonicalPath,
+  },
   storePath: scope.path,
 };
 let ordinal = 0;

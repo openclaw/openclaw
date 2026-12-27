@@ -9,7 +9,6 @@ function ModelCatalogStatus(props: {
   identity: object;
   children: () => Element;
 }) {
-  // Re-arm on admitted retries so the owner's loading status replaces a preceding error.
   const identity = createMemo(() => props.identity);
   const ready = createMemo(() => {
     props.read();
@@ -29,7 +28,6 @@ export function NewSessionModelControlView(props: {
   options: NewSessionModelRenderOptions;
   showEffort?: boolean;
 }) {
-  // Draft revisions replace options, but text is not an input to model controls.
   const control = createMemo(() => props.control);
   const agent = createMemo(() => props.options.agent);
   const agentId = createMemo(() => props.options.agentId);
@@ -42,7 +40,6 @@ export function NewSessionModelControlView(props: {
         read: () => undefined,
         equality: "revision",
         subscribe: ({ control: modelOwner, context: app }, notify) => {
-          // These owners mutate snapshots in place; identity alone cannot gate them.
           const owners = app ? [modelOwner, app.gateway, app.agents, app.config] : [modelOwner];
           const stops = owners.map((owner) => owner.subscribe(notify));
           return () => stops.forEach((stop) => stop());
@@ -52,19 +49,15 @@ export function NewSessionModelControlView(props: {
   );
   const defaults = createMemo(() =>
     projectSource(context(), {
-      // The draft reads defaults, never session rows. Capture field values so an
-      // in-place default change still publishes; nested metadata is owner-replaced.
       read: (app) => Object.entries(app?.sessions.state.result?.defaults ?? {}),
       equality: (previous, next) =>
         previous.length === next.length &&
         previous.every(
           ([key, value], index) => key === next[index]?.[0] && value === next[index]?.[1],
         ),
-      // Project only defaults changes; session-row publications must not rebuild controls.
       subscribe: (app, notify) => app?.sessions.subscribe(notify) ?? (() => {}),
     }),
   );
-  // Keep receipt identity stable across unrelated owner publications.
   const read = createMemo(
     () => {
       updates().revision();
@@ -92,8 +85,6 @@ export function NewSessionModelControlView(props: {
       return false;
     }
     const roster = context()?.agents.state;
-    // The agent can land before the first catalog read. Keep unknown labels
-    // reserved through that handoff, but never mask a retained or retired catalog.
     return (
       (roster?.agentsLoading && !roster.agentsList) ||
       (agent() &&

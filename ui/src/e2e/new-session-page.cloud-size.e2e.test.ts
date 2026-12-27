@@ -37,10 +37,10 @@ suite.define(() => {
                     machines: [
                       {
                         id: "standard",
-                        label: "Standard",
+                        label: "Standard production-validation runner",
                         os: "linux",
-                        cpu: 32,
-                        memoryGb: 64,
+                        cpu: 192,
+                        memoryGb: 1536,
                         default: choice === "configured",
                       },
                       { id: "small", label: "Small", os: "linux", cpu: 8, memoryGb: 16 },
@@ -68,6 +68,22 @@ suite.define(() => {
             content: [selected],
           });
           await expect.poll(() => selected.getAttribute("aria-pressed")).toBe("true");
+          if (choice === "configured") {
+            const panelRight = await picker
+              .getByRole("region", { name: "aws" })
+              .evaluate((panel) => panel.getBoundingClientRect().right);
+            const overflow = await selected
+              .getByText("192 vCPU · 1536 GB")
+              .evaluate(
+                (label, right) =>
+                  Math.max(
+                    label.scrollWidth - label.clientWidth,
+                    label.getBoundingClientRect().right - right,
+                  ),
+                panelRight,
+              );
+            expect(overflow).toBeLessThanOrEqual(1);
+          }
           await page.keyboard.press("Escape");
           await page.locator(".new-session-page__message").fill("Use the size shown in the picker");
           await page.getByRole("button", { name: "Start session" }).click();

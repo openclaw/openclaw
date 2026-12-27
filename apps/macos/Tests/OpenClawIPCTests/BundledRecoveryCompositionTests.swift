@@ -23,7 +23,7 @@ struct BundledRecoveryCompositionTests {
         try #require(state.resolvingSymlinksInPath() == OpenClawPaths.stateDirURL.resolvingSymlinksInPath())
         let runtime = try await BundledRuntime.seed()
         // ShellExecutor replaces the child environment; retain the app owner's profile and state.
-        let environment = try GatewayProcessManager.shared.appHostedEnvironment(runtime: runtime)
+        let environment = try GatewayProcessManager.shared.bundledGatewayEnvironment(runtime: runtime, hosting: .app)
         let version = try #require(GatewayEnvironment.appVersionString())
         let config: [String: Any] = [
             "gateway": [

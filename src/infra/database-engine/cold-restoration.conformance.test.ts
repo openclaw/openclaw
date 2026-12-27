@@ -1,5 +1,7 @@
 import { isMainThread } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -29,6 +31,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       it("restores and appends without a host compatibility connection, preserving the old rows and generation", async () => {
         expect(isMainThread).toBe(true);
+        const reply = {
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: "Original cold reply" }],
+          }),
+          responseId: "cold-response",
+        };
         const fixture = withEngineStoreAdmission(() => {
           const database = openOpenClawAgentDatabase({ agentId: "main" });
           const scope = {
@@ -46,10 +54,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
               id: "original",
               parentId: null,
               timestamp: "2020-01-01T00:00:00.000Z",
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: "Original cold reply" }],
-              },
+              message: reply,
             },
           ]);
           runOpenClawAgentWriteTransaction(({ db }) => {
@@ -99,6 +104,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
           }
         });
         try {
+          await expect(
+            appendSessionTranscriptReport(fixture.scope, { kind: "assistant", message: reply }),
+          ).resolves.toMatchObject({ ok: true });
+          expect(restorationPublications).toBe(0);
           await restoreSessionColdTranscript(fixture.scope);
         } finally {
           unsubscribe();

@@ -32,7 +32,6 @@ import { Icon } from "./solid/icon.tsx";
 import { PanelEmptyState } from "./solid/panel-empty-state.tsx";
 import { PanelIconButton } from "./solid/panel-icon-button.tsx";
 
-/** First load: the document's own geometry, so the header and section bar do not jump in. */
 function ReaderLoading(props: { target: LinkReaderTarget }) {
   return (
     <div class="lr-loading">
@@ -72,12 +71,13 @@ function ReaderLoading(props: { target: LinkReaderTarget }) {
 function PanelContent(props: {
   tab: ReaderTab;
   available: boolean;
-  refresh: () => void;
+  refresh: (retryTrigger?: HTMLButtonElement) => void;
   loadSection: (section: ReaderSection) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   scrollPort: () => HTMLElement | undefined;
 }) {
   const target = () => tabTarget(props.tab);
+  const retrying = () => props.tab.view.status === "error" && props.tab.view.retrying === true;
   return (
     <>
       {!target() ? (
@@ -97,7 +97,9 @@ function PanelContent(props: {
             class="lr-retry"
             type="button"
             disabled={!props.available}
-            onClick={() => props.refresh()}
+            aria-disabled={retrying() ? "true" : undefined}
+            aria-busy={retrying() ? "true" : undefined}
+            onClick={(event) => props.refresh(event.currentTarget)}
           >
             {t("linkReader.retry")}
           </button>
@@ -140,8 +142,6 @@ type PanelElement = SolidBridgeElement<LinkReaderPanelProps, Methods> & PanelHos
 const owners = new WeakMap<HTMLElement, LinkReaderPanelOwner>();
 
 export type LinkReaderPanelProps = LinkReaderOwnerProps & {
-  /** Native mobile shell presentation, independent of the panel's width. */
-  mobile?: boolean;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 
@@ -179,13 +179,11 @@ function PanelView(
         owner.connect();
       }
     };
-    // Direct Solid hosts settle before their parent inserts them.
     if (host.isConnected) {
       connect();
     } else {
       queueMicrotask(connect);
     }
-    // The shared overlay registry consumes Escape at the document before the reader closes.
     const stopEscape = listen(window, "keydown", (event) => {
       if (
         event.key === "Escape" &&
@@ -206,7 +204,6 @@ function PanelView(
       }
     };
   });
-  // One window listener follows this mounted owner; embedded panels never claim it.
   onSettled(() =>
     listen(window, LINK_READER_PANEL_TOGGLE_EVENT, (event) => {
       if (!host.embedded) {
@@ -226,7 +223,7 @@ function PanelView(
         id: item.id,
         label: item.label,
         url: item.url,
-        title: item.title,
+        title: item.label,
         icon: item.icon,
         className: item.className,
         domId: item.id + "-label",
@@ -395,13 +392,15 @@ function PanelView(
                     ref={[registerContent, elementRef(props.onScrollPortRef)]}
                     class="lr-content"
                     tabindex={-1}
+                    role="group"
+                    aria-label={tabLabel(item())}
                     hidden={item().id !== view().state.activeId || initial()}
                     aria-busy={item().view.status === "loading" ? "true" : "false"}
                   >
                     <PanelContent
                       tab={(projection.revision(), item())}
                       available={props.available && Boolean(props.client)}
-                      refresh={() => owner.refresh()}
+                      refresh={owner.refresh}
                       loadSection={(section) => owner.requestSection(section)}
                       onScrollPortRef={props.onScrollPortRef}
                       scrollPort={() => content.get(item().id)}

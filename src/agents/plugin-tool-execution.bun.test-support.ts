@@ -18,8 +18,6 @@ try {
     const pending = prepareSandboxFsContext(sandbox);
     configureFsSafeNative({ mode: "off" });
     const prepared = await pending;
-    // Existing ancestor resolution preserves lexical spelling if required native
-    // canonicalization is unavailable; off uses Bun's ordinary realpath fallback.
     assert.equal(
       prepared.mounts.find((mount) => mount.source === "workspace")?.canonicalHostRoot,
       mode === "require" ? alias : physical,

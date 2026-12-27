@@ -10,7 +10,6 @@ export type RunParams = Parameters<
   typeof import("./embedded-agent-runner/run.js").runEmbeddedAgent
 >[0];
 
-/** Installs the shared scripted-attempt boundary, preserving each suite's runtime choices. */
 export function installScriptedRunnerMocks(
   options: Parameters<typeof installEmbeddedRunnerFastRunE2eMocks>[0] & {
     hookRunner?: "full";

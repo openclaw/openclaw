@@ -157,8 +157,6 @@ function readCuratedMemoryCandidates(params: {
   const results: ReturnType<typeof readCuratedCandidateBatch> = [];
   let cursor: { importance: number | null; path: string; id: string } | undefined;
   const batchSize = Math.max(64, limit);
-  // Curated paths are constrained in SQL, while project eligibility is applied
-  // across keyset batches before filling the caller's window so foreign rows cannot starve it.
   while (results.length < limit) {
     const rows = readCuratedCandidateBatch({
       db,
@@ -237,9 +235,6 @@ function readCuratedCandidateBatch(params: {
   }
   const projectKeyPrefilter = params.projectKeyPrefilter;
   if (projectKeyPrefilter && (params.cursor || projectKeyPrefilter.length === 0)) {
-    // Without active keys only global rows are eligible. Nonempty key sets keep
-    // the first batch free of substring checks until it proves insufficient.
-    // Matching rows still need exact split/trimmed-key checks in JS.
     query = query.where((eb) =>
       eb.or([
         eb("metadata.project_key", "is", null),

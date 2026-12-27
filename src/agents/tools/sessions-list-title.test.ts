@@ -118,7 +118,6 @@ async function withInventory(
     const presentRow = projection.present.bind(projection);
     const presentation = vi.spyOn(projection, "present").mockImplementation((...args) => {
       const row = presentRow(...args);
-      // Inject wire edges before publication; keep actor metadata below the byte budget.
       Object.assign(row, overrides.get(row.key));
       delete row.createdActor;
       delete row.owner;

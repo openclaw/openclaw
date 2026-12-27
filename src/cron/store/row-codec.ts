@@ -10,7 +10,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
-/** Converts cron jobs between public store shape and normalized SQLite rows. */
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { normalizeSqliteNumber as normalizeNumber } from "../../infra/sqlite-number.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -59,7 +58,6 @@ function bindCronJobRow(storeKey: string, job: CronStoredJob, sortOrder: number)
     enabled: job.enabled ? 1 : 0,
     updated_at: job.updatedAtMs,
     agent_id: job.agentId ?? null,
-    // The stored kind, which differs from the runtime kind for private command schedules.
     payload_kind:
       isRecord(definition.payload) && typeof definition.payload.kind === "string"
         ? definition.payload.kind
@@ -88,8 +86,6 @@ function normalizeCronJobForSqlite(job: CronStoreFile["jobs"][number]): CronStor
     normalized.delivery = raw.delivery;
   }
   if (!hadDeleteAfterRun) {
-    // Legacy rows omitted deleteAfterRun entirely; avoid writing the default
-    // back into job_json so config round-trips stay byte-light.
     delete normalized.deleteAfterRun;
   }
   const createdAtMs =
@@ -108,7 +104,6 @@ function normalizeCronJobForSqlite(job: CronStoreFile["jobs"][number]): CronStor
   } as CronStoredJob;
 }
 
-/** Fails before replacing SQLite rows when any config job cannot round-trip. */
 export function assertCronStoreCanPersist(store: CronStoreFile): void {
   const invalidJobs = store.jobs.reduce(
     (count, job) => count + (normalizeCronJobForSqlite(job) ? 0 : 1),
@@ -130,7 +125,6 @@ export function rowToCronJob(
     !state ||
     getInvalidPersistedCronJobReason(jobJson) ||
     (schedule?.kind === "stream" && jobJson.streamSandbox !== undefined) ||
-    // Command schedules persist only as `pluginCommand`; a stored agentTurn copy is not trusted.
     (jobJson.pluginCommand !== undefined &&
       (!isRecord(jobJson.payload) || jobJson.payload.kind !== "pluginCommand"))
   ) {
@@ -144,7 +138,6 @@ export function rowToCronJob(
     typeof jobJson.createdAtMs === "number" && Number.isFinite(jobJson.createdAtMs)
       ? jobJson.createdAtMs
       : (createdAtMsFallback ?? Date.now());
-  // Doctor retains unresolved legacy markers in config JSON; runtime never consumes them.
   const {
     notify: _legacyNotify,
     toolsAllowExecTarget: _rawToolsAllowExecTarget,
@@ -175,7 +168,6 @@ export function rowToCronJob(
   } as CronStoredJob;
 }
 
-/** Projects a live job through the same normalization/codecs used by SQLite persistence. */
 export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStoredJob {
   const normalized = normalizeCronJobForSqlite(job);
   if (!normalized) {
@@ -195,7 +187,6 @@ export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStore
   return projected;
 }
 
-/** Loads cron rows in config order with deterministic fallbacks for old rows. */
 export function loadCronRows(
   db: EngineConnection,
   storeKey: string,
@@ -213,7 +204,6 @@ export function loadCronRows(
   jobIds?: ReadonlySet<string>,
   opts?: { includeGrantDefinitionProjection: true },
 ) {
-  // Preserve authorization of every stored column even when no row matches.
   let query = getCronStoreKysely(db)
     .selectFrom(getCronStoreKysely(db).selectFrom("cron_jobs").selectAll().as("cron_rows"))
     .select(opts ? CRON_JOB_GENERATION_READ_COLUMNS : CRON_JOB_READ_COLUMNS)
@@ -229,17 +219,12 @@ export function loadCronRows(
         : query.where("job_id", "in", sqliteStringSet(ids));
   }
   const rows = executeSqliteQuerySync(db, query).rows;
-  // SQLite replaces lone surrogates in bound IDs; keep exact caller identity
-  // so an invalid ID cannot select the replacement-character job.
   return jobIds ? rows.filter((row) => jobIds.has(row.job_id)) : rows;
 }
 
-/** Fingerprints raw definition rows without mutating their config order. */
 export function fingerprintCronJobRows(
   rows: readonly Pick<CronJobRow, "job_id" | "job_json" | "sort_order">[],
 ): string {
-  // This internal, transient Doctor token uses one encoding-independent ID order.
-  // Keep raw fields so every definition edit invalidates the snapshot.
   const ordered = rows
     .map(({ job_id, job_json, sort_order }) => ({
       idBytes: Buffer.from(job_id),
@@ -249,7 +234,6 @@ export function fingerprintCronJobRows(
   return sha256Hex(JSON.stringify(ordered.map(({ definition }) => definition)));
 }
 
-/** Reads only definition JSON and order while excluding runtime-owned state. */
 export function readCronJobsFingerprint(db: EngineConnection, storeKey: string): string {
   const rows = executeSqliteQuerySync(
     db,
@@ -261,7 +245,6 @@ export function readCronJobsFingerprint(db: EngineConnection, storeKey: string):
   return fingerprintCronJobRows(rows);
 }
 
-/** Binds a scheduler snapshot before its in-memory pacing and catch-up adjustments. */
 export function fingerprintCronRuntimeRows(rows: readonly CronJobReadRow[]): string {
   const ordered = rows
     .map(({ job_id, state_json, runtime_updated_at_ms, updated_at, schedule_identity }) => ({
@@ -275,7 +258,6 @@ export function fingerprintCronRuntimeRows(rows: readonly CronJobReadRow[]): str
   return sha256Hex(JSON.stringify(ordered));
 }
 
-/** Capture both row owners together; Doctor's definition-only token stays unchanged. */
 export function readCronStoreFingerprints(db: EngineConnection, storeKey: string) {
   const rows = loadCronRows(db, storeKey);
   return {
@@ -290,7 +272,6 @@ export type CronJobFamilyIdentity = {
   ownerPluginTag: string;
 };
 
-/** Removes one owned job family from obsolete store partitions. */
 export function deleteStaleCronJobFamilyRows(
   db: EngineConnection,
   activeStoreKey: string,
@@ -302,8 +283,6 @@ export function deleteStaleCronJobFamilyRows(
       .selectFrom("cron_jobs")
       .select(["store_key", "job_id", "declaration_key", "name"])
       .select((eb) => [
-        // Native UTF-8 decoding can replace malformed bytes; only ASCII names
-        // admit an exact SQL comparison before the existing JavaScript filter.
         /^\p{ASCII}*$/u.test(family.name)
           ? eb
               .case()
@@ -326,7 +305,6 @@ export function deleteStaleCronJobFamilyRows(
   return staleRows.length;
 }
 
-/** Replaces all persisted cron rows and returns the canonical jobs that were written. */
 type CronRowReplaceOptions = {
   preserveRuntimeState?: boolean;
   knownExistingRow?: CronJobGenerationReadRow | null;
@@ -371,9 +349,7 @@ export function replaceCronRows(
     if (nextJobIds.has(row.job_id)) {
       continue;
     }
-    // Reconcile removed jobs only; deleting the partition first rewrites every
-    // unrelated row and defeats SQLite's row-owned cron storage boundary.
-    revokeCronJobStandingGrants(db, row.job_id);
+    revokeCronJobStandingGrants(db, row.job_id, "cron-job-deleted");
     executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
@@ -385,7 +361,6 @@ export function replaceCronRows(
   return { existingJobIds, jobs: normalizedJobs, legacyAuthorityJobIds };
 }
 
-/** Upserts one persisted cron row without rewriting unrelated jobs in its store partition. */
 export function upsertCronJobRow(
   db: EngineConnection,
   storeKey: string,
@@ -418,7 +393,6 @@ export function upsertCronJobRow(
       : undefined;
     const proposedDefinition = stripJobRuntimeFields(projectCronJobThroughStorageCodec(normalized));
     if (currentDefinition && existingJobJson && !Object.hasOwn(existingJobJson, "createdAtMs")) {
-      // A read-time default is not an authored timestamp and cannot authorize a rewrite.
       delete currentDefinition.createdAtMs;
       delete proposedDefinition.createdAtMs;
     }
@@ -427,7 +401,6 @@ export function upsertCronJobRow(
         `Cannot persist cron job ${job.id}: ${CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE}`,
       );
     }
-    // Definition equality permits the store owner to order this row, never repair it.
     executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
@@ -476,9 +449,6 @@ export function upsertCronJobRow(
   const { grant_definition_generation: _fullGrantDefinitionGeneration, ...fullValues } = values;
   const stateDb = getCronStoreKysely(db);
   const insert = stateDb.insertInto("cron_jobs");
-  // The point reads above are not insert preconditions. Compute the retained
-  // generation floor inside the INSERT statement so a concurrent mint and
-  // delete cannot make a recreated job reuse that grant's generation.
   const insertWithValues = hasStandingGrantGenerationCompanion(db)
     ? insert.values((eb) => ({
         ...values,
@@ -594,7 +564,7 @@ export function deleteCronJobRowInDatabase(
   storeKey: string,
   jobId: string,
 ): void {
-  revokeCronJobStandingGrants(db, jobId);
+  revokeCronJobStandingGrants(db, jobId, "cron-job-deleted");
   executeSqliteQuerySync(
     db,
     getCronStoreKysely(db)
@@ -611,22 +581,39 @@ export function deleteCronJobRowInDatabase(
   );
 }
 
-function revokeCronJobStandingGrants(db: EngineConnection, jobId: string): void {
+export function revokeCronJobStandingGrants(
+  db: EngineConnection,
+  jobId: string,
+  revokedBy: "cron-job-deleted" | "openclaw-id-reset",
+): void {
   if (tableExists(db, "operator_approval_standing_grants")) {
     const revoked = executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
         .updateTable("operator_approval_standing_grants")
-        .set({ revoked_at_ms: Date.now(), revoked_by: "cron-job-deleted" })
+        .set({ revoked_at_ms: Date.now(), revoked_by: revokedBy })
         .where("cron_job_id", "=", jobId)
         .where("revoked_at_ms", "is", null)
         .returningAll(),
     );
+    if (
+      revokedBy === "openclaw-id-reset" &&
+      revoked.rows.length > 0 &&
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .selectFrom("cron_jobs")
+          .select("store_key")
+          .where("job_id", "=", jobId)
+          .limit(2),
+      ).rows.length !== 1
+    ) {
+      throw new Error("Cannot associate automation approvals with a unique store for this reset.");
+    }
     operatorStandingGrantPublication.stagePostimages(db, revoked.rows);
   }
 }
 
-/** Updates only mutable runtime columns without rewriting full job config JSON. */
 export function updateCronRuntimeRows(
   db: EngineConnection,
   storeKey: string,
@@ -637,7 +624,6 @@ export function updateCronRuntimeRows(
   }
 }
 
-/** Preserves stored definitions except an explicit runtime enable/disable transition. */
 export function updateCronRuntimeRow(
   db: EngineConnection,
   storeKey: string,
@@ -672,7 +658,6 @@ export function updateCronRuntimeRow(
   );
 }
 
-/** Reconstructs loaded cron store data and config-runtime sidecars from SQLite rows. */
 export function loadedCronStoreFromRows(
   rows: CronJobReadRow[],
   createdAtMsFallback?: number,
@@ -719,8 +704,6 @@ export function loadedCronStoreFromRows(
       continue;
     }
 
-    // Every surviving job keeps the config, runtime state, and source index
-    // from its own SQLite row even when an earlier row cannot be projected.
     jobs.push(job);
     configJobs.push(configJob);
     configJobIndexes.push(index);

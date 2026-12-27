@@ -4,8 +4,6 @@ import {
 } from "../../../packages/agent-core/src/internal-hooks.js";
 
 const coreTtsMediaByProvenance = new WeakMap<object, readonly string[]>();
-// Attempt attestation stays on the exact result and operational run instance.
-// Public fields and retained results cannot authorize a later run's delivery.
 type CoreTtsAttemptProvenance = Readonly<{
   mediaUrls: readonly string[];
   operationalRunInstance: object;
@@ -38,7 +36,6 @@ export function markCoreTtsAttemptResult<T extends object>(
   return result;
 }
 
-/** Transfer only built-in TTS provenance; callers cannot mint delivery authority. */
 export function transferCoreTtsToolResultProvenance<T extends object>(
   toolResult: unknown,
   attemptResult: T,
@@ -62,7 +59,6 @@ export function transferCoreTtsToolResultProvenance<T extends object>(
   );
 }
 
-/** Core lifecycle copies preserve attestation; plugin-created result copies stay untrusted. */
 export function copyCoreTtsAttemptResultProvenance<T extends object>(source: object, target: T): T {
   const provenance = coreTtsProvenanceByAttemptResult.get(source);
   if (provenance) {

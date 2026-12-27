@@ -1,4 +1,3 @@
-// Memory Core serializes builds and reset within the owning Gateway.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -18,7 +17,6 @@ function createMemoryReindexBusyError(lockPath: string): Error & { code: string 
   );
 }
 
-/** Old on-disk coordination files are inert; foreign writers must stop the Gateway. */
 export async function waitForMemoryReindexLock(
   dbPath: string,
   options: { waitForActive?: boolean } = {},
@@ -34,7 +32,6 @@ export async function waitForMemoryReindexLock(
       await released.promise;
     },
   });
-  // Reset refuses a busy index; admitted sync work waits for its writer to settle.
   const timeout = options.waitForActive
     ? undefined
     : AbortSignal.timeout(REINDEX_LOCK_WAIT_TIMEOUT_MS);

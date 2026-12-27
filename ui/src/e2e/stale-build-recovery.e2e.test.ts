@@ -28,8 +28,6 @@ suite.define(() => {
     let documents = 0;
     await page.exposeFunction("recordWorkerRefresh", () => refreshes++);
     await page.addInitScript(() => {
-      // The imported capability's update call proves it ran; foreground activity
-      // tracking also reads registrations and cannot stand in for that proof.
       Object.defineProperty(navigator.serviceWorker, "getRegistration", {
         value: async () => ({
           installing: null,
@@ -69,8 +67,6 @@ suite.define(() => {
       expect(documents).toBe(1);
       reachable = true;
       await gateway.setOnline(true);
-      // A retry must execute the deferred capability in the original document;
-      // merely suppressing the reload would strand the failed background work.
       await expect
         .poll(() => (documents > 1 ? "reloaded" : refreshes > 0 ? "refreshed" : "waiting"))
         .toBe("refreshed");
@@ -171,9 +167,7 @@ suite.define(() => {
       await page.getByRole("switch", { name: "Incognito", exact: true }).click();
       await composer.fill("Keep this draft until I choose to reload");
       releaseRecovery.resolve();
-      // The response now identifies a new build, but the draft owns reload admission.
       await page.waitForTimeout(100);
-      // The original failure and its retry may each start one classification.
       expect(recoveries).toBeLessThanOrEqual(2);
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
       expect(await composer.inputValue()).toBe("Keep this draft until I choose to reload");

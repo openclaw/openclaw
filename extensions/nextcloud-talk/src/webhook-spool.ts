@@ -49,7 +49,6 @@ function parseLegacyReplayKey(key: string): { messageId: string; roomId: string 
   return separator > 0 && roomId && messageId ? { messageId, roomId } : null;
 }
 
-/** Convert the shipped replay guard's live window into durable completion tombstones. */
 async function migrateNextcloudTalkLegacyReplayState(params: {
   queue: ChannelIngressQueue<NextcloudTalkIngressPayload>;
   store: NextcloudTalkLegacyReplayStore;
@@ -151,8 +150,6 @@ export function createNextcloudTalkWebhookSpool(options: {
     },
     deliver: async (_rawEvent, lifecycle, claim) => {
       const message = parseClaimedMessage(claim.payload, claim.id);
-      // The shared monitor translates these lifecycle callbacks into terminal or deferred
-      // drain outcomes, including successful no-dispatch policy gates.
       await options.deliver(message, lifecycle);
     },
     pollIntervalMs: options.pollIntervalMs ?? NEXTCLOUD_TALK_INGRESS_POLL_INTERVAL_MS,
@@ -161,7 +158,7 @@ export function createNextcloudTalkWebhookSpool(options: {
       failedMaxEntries: 10_000,
     },
     drain: {
-      startLimit: 32, // Keep the shared drain's active-delivery ceiling across repumps.
+      startLimit: 32,
       resolveNonRetryableFailure,
       adoptionStallTimeoutMs: options.adoptionStallTimeoutMs,
       onLog: (message) => options.runtime.log?.(`nextcloud-talk ${message}`),
@@ -186,8 +183,6 @@ export function createNextcloudTalkWebhookSpool(options: {
       }
       return monitor.admit(rawEvent).then((result): "accepted" | "ignored" => {
         if (result.kind === "ignored") {
-          // These events are acknowledged without a durable row. Keep that intentional
-          // non-outcome visible without inventing message content for the agent.
           options.runtime.log?.(
             `nextcloud-talk: ignored non-message webhook event (${describeIgnoredWebhookEvent(rawEvent)})`,
           );
@@ -198,7 +193,6 @@ export function createNextcloudTalkWebhookSpool(options: {
     },
     stop: async () => {
       stopping = true;
-      // Quiesce synchronously, but let callbacks accepted before stop finish durable admission.
       const pauseTask = monitor.pause();
       await startAfterMigration.catch(() => undefined);
       await monitor.stop();

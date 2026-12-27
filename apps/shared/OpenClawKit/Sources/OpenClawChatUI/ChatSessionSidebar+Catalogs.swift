@@ -289,7 +289,7 @@ struct ChatSidebarCatalogLifecycle: ViewModifier {
 
     func body(content: Content) -> some View {
         // Text search owns roster reads; it does not invalidate catalog pages.
-        content.background(CatalogSidebarVisibility(visible: self.$visible))
+        content.background(ChatWindowVisibility { self.visible = $0 })
             .onAppear { self.data.isRendered = true }
             .onDisappear { self.data.isRendered = false
                 self.data.stop()
@@ -325,14 +325,14 @@ struct ChatSidebarCatalogLifecycle: ViewModifier {
     }
 }
 
-private struct CatalogSidebarVisibility: NSViewRepresentable {
-    @Binding var visible: Bool
+struct ChatWindowVisibility: NSViewRepresentable {
+    let changed: (Bool) -> Void
     func makeNSView(context: Context) -> Probe {
         Probe()
     }
 
     func updateNSView(_ view: Probe, context: Context) {
-        view.changed = { self.visible = $0 }
+        view.changed = self.changed
         view.updateVisibility()
     }
 

@@ -11,8 +11,9 @@ type GitResult = { code: number; stdout: string };
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 let root: string;
 
-beforeAll(() => {
+beforeAll(async () => {
   root = tempDirs.make("openclaw-dev-branch-");
+  await fs.mkdir(path.join(root, ".git"));
 });
 
 function makeRunCommand(byArg: { toplevel?: GitResult; branch?: GitResult }): RunCommand {
@@ -30,13 +31,10 @@ async function resolveBranch(
   packageRoot: string | null = root,
   branch: GitResult = { code: 0, stdout: "feat/dev-branch-badge\n" },
   toplevel: GitResult = { code: 0, stdout: `${root}\n` },
+  runCommandWithTimeout = makeRunCommand({ toplevel, branch }),
 ): Promise<string | null> {
   // mock-isolation: Resolve branches from synthetic Git responses without launching Git.
-  vi.doMock("../process/exec.js", () => ({
-    runCommandWithTimeout: makeRunCommand(
-      packageRoot === null ? {} : { toplevel, ...(toplevel.code === 0 ? { branch } : {}) },
-    ),
-  }));
+  vi.doMock("../process/exec.js", () => ({ runCommandWithTimeout }));
   // mock-isolation: The package-root cases must not inspect the real checkout layout.
   vi.doMock("./openclaw-root.js", () => ({
     resolveOpenClawPackageRoot: vi.fn(async () => packageRoot),
@@ -60,14 +58,30 @@ describe("resolveDevInstallGitBranch", () => {
     expect(await resolveBranch(null)).toBeNull();
   });
 
-  it("returns null when the root is not inside a git repo", async () => {
+  it("does not spawn Git for a packaged runtime without checkout metadata", async () => {
+    const packageRoot = tempDirs.make("openclaw-packaged-runtime-");
+    const runCommand = vi.fn(makeRunCommand({ toplevel: { code: 128, stdout: "" } }));
+    expect(await resolveBranch(packageRoot, undefined, undefined, runCommand)).toBeNull();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it("returns null when Git cannot resolve the checkout with an existing marker", async () => {
     expect(await resolveBranch(root, undefined, { code: 128, stdout: "" })).toBeNull();
   });
 
   it("returns null when the package root is nested inside an unrelated repo", async () => {
     const nested = path.join(root, "node_modules", "openclaw");
-    await fs.mkdir(nested, { recursive: true });
-    expect(await resolveBranch(nested, { code: 0, stdout: "some-branch\n" })).toBeNull();
+    await fs.mkdir(path.join(nested, ".git"), { recursive: true });
+    const runCommand = vi.fn(
+      makeRunCommand({
+        toplevel: { code: 0, stdout: `${root}\n` },
+        branch: { code: 0, stdout: "some-branch\n" },
+      }),
+    );
+    expect(await resolveBranch(nested, undefined, undefined, runCommand)).toBeNull();
+    expect(runCommand.mock.calls.map(([argv]) => argv)).toEqual([
+      ["git", "-C", nested, "rev-parse", "--show-toplevel"],
+    ]);
   });
 
   it.each(["main", "master", "HEAD", ""])("hides mainline/detached state %j", async (name) => {

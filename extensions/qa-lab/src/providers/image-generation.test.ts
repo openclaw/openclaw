@@ -1,4 +1,3 @@
-// Qa Lab tests cover image generation plugin behavior.
 import { describe, expect, it } from "vitest";
 import { buildQaImageGenerationConfigPatch } from "./image-generation.js";
 
@@ -73,7 +72,7 @@ describe("QA provider image generation config", () => {
         },
       },
     });
-    expect(patch.agents.defaults.mediaModels.image.primary).toBe("openai/gpt-image-1");
+    expect(patch.agents.defaults.mediaModels.image.primary).toBe("openai/gpt-image-2");
     expect(patch).not.toHaveProperty("models");
   });
 });

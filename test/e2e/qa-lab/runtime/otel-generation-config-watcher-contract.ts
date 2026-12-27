@@ -1,4 +1,3 @@
-// Pure contracts shared by the OTEL watcher script and its fast unit coverage.
 import path from "node:path";
 import { formatErrorMessage } from "../../../../src/infra/errors.js";
 import type { CapturedSpan } from "./otel-test-support.js";

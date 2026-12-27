@@ -1,4 +1,3 @@
-// Codex tests cover image payload sanitizer plugin behavior.
 import { describe, expect, it } from "vitest";
 import { sanitizeCodexHistoryImagePayloads } from "./image-payload-sanitizer.js";
 
@@ -20,7 +19,6 @@ describe("Codex app-server image payload sanitizer", () => {
       }),
     ]);
 
-    // Re-reading an unchanged transcript must not copy its whole object graph.
     expect(sanitizeCodexHistoryImagePayloads(history, "history")).toBe(history);
   });
 

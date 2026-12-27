@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { logWarn } from "../logger.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
@@ -29,6 +30,7 @@ describe("resolveMcpTransportConfig", () => {
       command: "node",
       env: {
         SAFE_VALUE: "ok",
+        PYTHONPLATLIBDIR: "lib64",
         PORT: 3000,
         ENABLED: true,
         GITHUB_TOKEN: "token",
@@ -43,6 +45,7 @@ describe("resolveMcpTransportConfig", () => {
         command: "node",
         env: {
           SAFE_VALUE: "ok",
+          PYTHONPLATLIBDIR: "lib64",
           PORT: "3000",
           ENABLED: "true",
           GITHUB_TOKEN: "token",
@@ -86,6 +89,18 @@ describe("resolveMcpTransportConfig", () => {
     );
   });
 
+  const endpointWithUserinfo = new URL("https://example.com/fixture-route");
+  endpointWithUserinfo.username = `fixture-${randomUUID()}`;
+  endpointWithUserinfo.password = `fixture-${randomUUID()}`;
+  it.each([
+    ["https://invalid host/fixture-route?tenant=fixture-account", "valid HTTP or HTTPS URL"],
+    [endpointWithUserinfo.href, "authorization header"],
+  ])("explains why an endpoint is rejected without quoting it", (url, reason) => {
+    expect(resolveMcpTransportConfig("probe", { url })).toBeNull();
+    expect(logWarn).not.toHaveBeenCalledWith(expect.stringContaining("fixture-"));
+    expect(logWarn).toHaveBeenCalledWith(expect.stringContaining(reason));
+  });
+
   it("resolves SSE config by default", () => {
     const resolved = resolveMcpTransportConfig("probe", {
       url: "https://mcp.example.com/sse",
@@ -104,7 +119,7 @@ describe("resolveMcpTransportConfig", () => {
         Authorization: "Bearer token",
         "X-Count": "42",
       },
-      description: "https://mcp.example.com/sse",
+      description: "https://mcp.example.com",
     });
   });
 

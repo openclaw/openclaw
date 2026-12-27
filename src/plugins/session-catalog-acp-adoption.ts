@@ -12,7 +12,6 @@ import {
 } from "./session-catalog.js";
 import type { OpenClawPluginApi } from "./types.js";
 
-/** Adopt a native ACP catalog session while keeping its plugin-owned marker shape. */
 export function createAcpSessionCatalogAdoption(options: {
   api: OpenClawPluginApi;
   config: () => OpenClawConfig;

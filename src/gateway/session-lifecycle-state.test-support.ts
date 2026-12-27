@@ -9,7 +9,6 @@ type UpdateSessionEntry =
   typeof import("../config/sessions/session-accessor.sqlite-entry.js").applySessionEntryTargetOperation;
 export type LifecycleEvent = Parameters<typeof persistGatewaySessionLifecycleEvent>[0]["event"];
 
-/** Records prepared work before the persistence owner invokes its callback. */
 export function createPreparedLifecycleWriteTracker() {
   const accepted = createDeferred();
   const writes: Promise<void>[] = [];
@@ -18,7 +17,6 @@ export function createPreparedLifecycleWriteTracker() {
     track(persist: () => Promise<void>) {
       const settled = createDeferred();
       writes.push(settled.promise);
-      // Observe early rejection while retaining it for drain's error propagation.
       settled.promise.catch(() => undefined);
       accepted.resolve();
       return async () => {
@@ -42,7 +40,6 @@ export function createPreparedLifecycleWriteTracker() {
   };
 }
 
-/** Persists one lifecycle event against an in-memory row served by the test file's store mocks. */
 export async function persistLifecycleThroughMockedStore(
   mocks: { loadSessionEntry: Mock; updateSessionEntry: Mock },
   params: { sessionKey: string; entry: SessionEntry; event: LifecycleEvent; clientRunId?: string },

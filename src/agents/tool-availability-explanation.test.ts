@@ -29,7 +29,6 @@ async function explainOne(config: OpenClawConfig, toolName = "web_fetch", plugin
   return report.tools[0];
 }
 
-// Ordinary allowlist and deny paths are covered through the plugin runtime e2e suites.
 describe("explainToolAvailability", () => {
   it.each([
     [
@@ -59,6 +58,27 @@ describe("explainToolAvailability", () => {
     expect(await explainOne(cfg)).toMatchObject({ available: false, block });
   });
 
+  it("explains a denied automation by the alias in the operator's config", async () => {
+    const report = await explainOne({ tools: { deny: ["cron"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: {
+        stage: "deny",
+        source: "tools.deny",
+        detail: 'tools.deny denies "automations" through its alias "cron".',
+        fix: 'Remove the entry matching "cron" from tools.deny.',
+      },
+    });
+  });
+
+  it("reports the canonical deny when both the alias and tool name appear", async () => {
+    const report = await explainOne({ tools: { deny: ["cron", "automations"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: { stage: "deny", detail: 'tools.deny denies "automations".' },
+    });
+  });
+
   it("matches plugin-ID and group:plugins entries only for plugin-owned tools", async () => {
     const allowedByPlugin = { tools: { allow: ["read", "acme-memory"] } };
     expect(await explainOne(allowedByPlugin, "memory_save", "acme-memory")).toMatchObject({
@@ -74,7 +94,6 @@ describe("explainToolAvailability", () => {
   });
 
   it("applies manifest tool-profile grants like real tool construction", async () => {
-    // memory-core declares toolMetadata.intent.profiles: ["coding", "messaging"].
     expect(await explainOne({ tools: { profile: "coding" } }, "intent", "memory-core")).toEqual({
       name: "intent",
       available: true,

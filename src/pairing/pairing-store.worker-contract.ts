@@ -1,4 +1,4 @@
-import type { PairingRequestRecord } from "./pairing-store.types.js";
+import type { PairingRequestRecord, PairingRequestUpsertResult } from "./pairing-store.types.js";
 
 export type PairingSelector = { code: string } | { requestId: string; channel: string };
 type PairingResolution = { id: string; entry: PairingRequestRecord } | null;
@@ -19,7 +19,7 @@ export type ChannelPairingWorkerOperations = {
     output:
       | { action: "allow"; changed: boolean; allowFrom: string[] }
       | { action: "list"; requests: PairingRequestRecord[] }
-      | { action: "upsert"; code: string; created: boolean }
+      | ({ action: "upsert" } & PairingRequestUpsertResult)
       | { action: "resolve"; result: PairingResolution };
   };
 };

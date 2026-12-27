@@ -147,7 +147,9 @@ suite.define(() => {
         await outputs.getByRole("button", { name: pendingArtifact.title, exact: true }).click();
         await pendingRequest;
         await page.getByRole("button", { name: `Close tab: ${title}`, exact: true }).click();
-        expect((await abortedRequest).failure()?.errorText).toContain("ERR_ABORTED");
+        expect((await abortedRequest).failure()?.errorText).toMatch(
+          /ERR_ABORTED|Load request cancelled/,
+        );
       } finally {
         pendingImage.resolve();
       }

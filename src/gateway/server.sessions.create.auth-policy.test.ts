@@ -114,7 +114,6 @@ it("retains committed initial turns and admitted inference through fencing and g
     pluginId: "initial-turn-source-fixture",
     hookName: "before_message_write",
     source: "test",
-    // Initial input approval runs through the real writer before dispatch.
     handler: () => {},
   };
   registry.typedHooks.push(hook);

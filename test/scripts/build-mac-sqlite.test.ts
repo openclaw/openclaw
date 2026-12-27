@@ -21,7 +21,6 @@ describe.runIf(process.platform === "darwin")("bundled SQLite library", () => {
           await writeFile(at(file), data, { mode });
         };
         const archive = "apps/macos/.build/sqlite/3.53.4/sqlite-amalgamation-3530400.zip";
-        // Compile an inert library through the real builder without downloading upstream code.
         await write(
           archive,
           makeStoredZip({
@@ -43,7 +42,6 @@ describe.runIf(process.platform === "darwin")("bundled SQLite library", () => {
           }),
         );
         await copyFile("scripts/build-mac-sqlite.sh", at("scripts/build-mac-sqlite.sh"));
-        // A damaged cache must be downloaded and verified again before replacing the library.
         await write(
           "tools/curl",
           `#!/bin/bash

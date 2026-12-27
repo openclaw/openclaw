@@ -1,25 +1,19 @@
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import { encodeSqliteValue } from "../../snapshot/sqlite-cell-codec.js";
 import { DatabasePortDataError } from "./port-descriptor.js";
 import type { PortRow, PortTable } from "./port-types.js";
 
-/** Recorded with table digests; proofs from older builds omit it and use the legacy JSON digest. */
 export const PORT_ROW_DIGEST = "typed-v1";
 
-/**
- * typed-v1 writes each value as a tag byte and 8 bytes (int64, float64 or byte length), then raw
- * TEXT/BLOB bytes. Integral numbers hash as integers because drivers differ (PostgreSQL int4 and
- * boolean arrive as numbers, SQLite and int8 as bigints), the legacy JSON number domain.
- */
-export function createPortTableDigest(columns: PortTable["columns"], legacy: boolean) {
-  const hash = createHash("sha256").update(JSON.stringify(columns) + "\n");
+function createTypedWriter(hash: Hash) {
   const chunk = Buffer.allocUnsafe(64 * 1024);
   let used = 0;
-  let rows = 0;
   const flush = () => {
-    hash.update(chunk.subarray(0, used));
-    used = 0;
+    if (used > 0) {
+      hash.update(chunk.subarray(0, used));
+      used = 0;
+    }
   };
   const header = (tag: number) => {
     if (used + 9 > chunk.length) {
@@ -66,6 +60,13 @@ export function createPortTableDigest(columns: PortTable["columns"], legacy: boo
       throw new DatabasePortDataError("Port cannot hash a non-byte array value");
     }
   };
+  return { update, flush };
+}
+
+export function createPortTableDigest(columns: PortTable["columns"], legacy: boolean) {
+  const hash = createHash("sha256").update(JSON.stringify(columns) + "\n");
+  let typed: ReturnType<typeof createTypedWriter> | undefined;
+  let rows = 0;
   return {
     add(row: PortRow) {
       rows++;
@@ -73,12 +74,13 @@ export function createPortTableDigest(columns: PortTable["columns"], legacy: boo
         hash.update(JSON.stringify(columns.map((c) => encodeSqliteValue(row[c.name]))) + "\n");
         return;
       }
+      const { update } = (typed ??= createTypedWriter(hash));
       for (const column of columns) {
         update(row[column.name]!);
       }
     },
     result() {
-      flush();
+      typed?.flush();
       return { rows, sha256: hash.digest("hex") };
     },
   };

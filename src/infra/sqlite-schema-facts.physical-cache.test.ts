@@ -17,6 +17,16 @@ import { useSqliteSchemaTestFixture } from "./sqlite-schema-facts.test-support.j
 describe("connection-local SQLite physical cache facts", () => {
   const { tempDirs, openDatabase } = useSqliteSchemaTestFixture();
 
+  it("preserves the catalog for an optimize preview and publishes the table created by ANALYZE", () => {
+    const database = openDatabase();
+    const catalog = getAdmittedSqliteSchemaFacts(database);
+    database.prepare("PRAGMA main.optimize(0x10003)").all();
+    expect(getAdmittedSqliteSchemaFacts(database)?.admissionId).toBe(catalog?.admissionId);
+
+    database.exec("ANALYZE main");
+    expect(getAdmittedSqliteSchemaFacts(database)?.tables.has("sqlite_stat1")).toBe(true);
+  });
+
   it("retries first publication after capture and acknowledgement failures", () => {
     const filename = path.join(tempDirs.make("sqlite-first-publication-"), "state.sqlite");
     const database = openDatabase(undefined, false, filename);
@@ -120,8 +130,6 @@ describe("connection-local SQLite physical cache facts", () => {
     const cursor = createSqliteDatabaseAdmissionCursor();
     captureSqliteDatabaseAdmissions(cursor, { location: filename });
     writer.exec("CREATE TABLE committed_sibling(id); PRAGMA user_version=2");
-    // Invalidate both delivered cache facts: the reader must inspect its own
-    // physical catalog and republish, rather than borrow the writer's result.
     revokeSqliteDatabaseAdmissions(writer);
     const exchange = vi.fn(() => {
       throw new Error("Physical catalog must not wait for its parent");

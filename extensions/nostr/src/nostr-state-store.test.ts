@@ -87,7 +87,6 @@ afterEach(async () => {
       await ingress.stop();
     }
   } finally {
-    // Release cached handles before deleting SQLite files on Windows.
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     vi.restoreAllMocks();

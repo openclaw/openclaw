@@ -85,12 +85,15 @@ describe("createAgentSkillsReset", () => {
     const { reset, patch, onUpdated } = resetFixture("Research");
     await reset.clear("research");
 
-    expect(patch).toHaveBeenCalledWith({
-      raw: { agents: { entries: { Research: { skills: null } } } },
-      note: "Reset agent skills to inherited defaults",
-      replacePaths: ["agents.entries.Research.skills"],
-      canDispatch: expect.any(Function),
-    });
+    expect(patch).toHaveBeenCalledWith(
+      {
+        raw: { agents: { entries: { Research: { skills: null } } } },
+        note: "Reset agent skills to inherited defaults",
+        replacePaths: ["agents.entries.Research.skills"],
+        canDispatch: expect.any(Function),
+      },
+      expect.any(Function),
+    );
     expect(onUpdated).toHaveBeenCalledWith("research");
   });
 

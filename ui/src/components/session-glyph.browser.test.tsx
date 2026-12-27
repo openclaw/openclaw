@@ -137,7 +137,6 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
         expect(bounds("[data-title]").x).toBe(idleTitle.x);
         expect(bounds("a").height).toBe(idleRow.height);
         const ringElement = query(".session-glyph__ring");
-        // Exercise a nonzero rotation: the visible circle does not grow with its square box.
         for (const animation of ringElement.getAnimations()) {
           animation.pause();
           animation.currentTime = 200;
@@ -157,11 +156,11 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     },
   );
 
-  it("pauses the paired trace while queued", () => {
+  it("stills the paired trace while queued", () => {
     const { container } = mountSolid(() => (
       <SessionGlyph content={undefined} running queued ring="pair" />
     ));
     const run = container.querySelector(".session-glyph__trace-run")!;
-    expect(getComputedStyle(run).animationPlayState).toBe("paused");
+    expect(getComputedStyle(run).animationName).toBe("none");
   });
 });

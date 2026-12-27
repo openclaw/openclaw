@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { CronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { createCronStoreHarness } from "../../cron/service.test-harness.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
 import {
@@ -46,13 +47,11 @@ async function seed(scheduledToolPolicy: CronScheduledToolPolicy) {
   context.cron.readScratch.mockImplementation((...args) => cron.readScratch(...args));
   context.cron.writeScratch.mockImplementation(
     async (...args) =>
-      // The fixture mock types only the success shape; the real result is passed through as-is.
       (await cron.writeScratch(...args)) as Awaited<ReturnType<typeof context.cron.writeScratch>>,
   );
   Object.assign(context, {
     validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
   });
-  // Isolated runs use their own cron session, never the owner conversation's key.
   const runClient = (claimJobId = job.id, expiresAtMs?: number) =>
     callerClient("ops", "default", `agent:ops:cron:${job.id}`, claimJobId, expiresAtMs);
   return { cron, job, context, runClient };
@@ -71,10 +70,7 @@ it.each([
   try {
     const client = runClient();
     const read = await invokeCron("cron.scratch.get", { id: job.id }, { context, client });
-    expect(reply(read.respond)).toMatchObject({
-      ok: true,
-      payload: { currentRevision: 1, scratch: { content: "notes r1" } },
-    });
+    expectRpcSuccess(reply(read.respond), { currentRevision: 1, scratch: { content: "notes r1" } });
     const write = await invokeCron(
       "cron.scratch.set",
       { id: job.id, content: "notes r2", expectedRevision: 1 },
@@ -97,7 +93,6 @@ it("keeps other callers out of a trusted job's scratch", async () => {
         { id: job.id, content: "injected", expectedRevision: 1 },
         { context: ctx, client },
       );
-    // Another conversation of the same agent: not found for both actions.
     const stranger = callerClient("ops", "default", "agent:ops:telegram:group:OTHER");
     const strangerRead = await invokeCron(
       "cron.scratch.get",
@@ -106,11 +101,8 @@ it("keeps other callers out of a trusted job's scratch", async () => {
     );
     expect(reply(strangerRead.respond).message).toContain("Automation not found");
     expect(reply((await set(stranger)).respond).message).toContain("Automation not found");
-    // The owner conversation still may not write prompt text under operator authority.
     const owner = callerClient("ops", "default", OWNER.sessionKey);
     expect(reply((await set(owner)).respond).message).toContain("operator access");
-    // A run of another job and an expired claim are refused. A run whose authority already
-    // ended is refused at request start (authorizeGatewayRequestPreDispatch), not here.
     expect(reply((await set(other.runClient())).respond).message).toContain("Automation not found");
     expect(reply((await set(runClient(job.id, Date.now() - 1))).respond).message).toContain(
       "Automation not found",

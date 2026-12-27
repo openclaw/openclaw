@@ -5,8 +5,6 @@ import { exitCodeFromFindings, runDoctorLintChecks } from "../flows/doctor-lint-
 import { healthFindingMeetsSeverity } from "../flows/health-checks.js";
 import type { RuntimeEnv } from "../runtime.js";
 
-// These existing checks read configuration, installation files, and runtime facts only.
-// Full lint also runs writable plugin projections and whole-database inspections.
 const HOSTED_CHECK_IDS = new Set([
   "core/doctor/final-config-validation",
   "core/doctor/gateway-config",
@@ -17,7 +15,6 @@ const HOSTED_CHECK_IDS = new Set([
   "core/doctor/ui-protocol-freshness",
 ]);
 
-/** Hosted diagnosis never opens operator databases or prepares private inspection images. */
 export async function runHostedDoctorLint(runtime: RuntimeEnv): Promise<number> {
   const snapshot = await createConfigIO({
     observe: false,

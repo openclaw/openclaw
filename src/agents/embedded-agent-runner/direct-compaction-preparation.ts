@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import {
   createDiagnosticTraceContext,
   freezeDiagnosticTraceContext,
@@ -19,13 +18,8 @@ import { resolveSkillSnapshotExecutionFileHost } from "../../skills/runtime/skil
 import { resolveUserPath } from "../../utils.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import {
-  isCompactionSummaryRefusal,
-  type CompactionSummaryRefusalMode,
-} from "../compaction-summary-refusal.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { MissingProviderAuthError } from "../model-auth.js";
-import { projectModelThinkingCompat } from "../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "../provider-runtime-auth-protection.js";
@@ -39,9 +33,13 @@ import { resolveSandboxContext } from "../sandbox/context.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
-import { classifyCompactionReason, describeCompactionFailure } from "./compact-reasons.js";
+import {
+  classifyCompactionReason,
+  describeCompactionFailure,
+  resolveCompactionFailure,
+} from "./compact-reasons.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
-import { resolveEmbeddedCompactionThinkingLevel } from "./compaction-runtime-context.js";
+import { prepareEmbeddedCompactionThinking } from "./compaction-runtime-context.js";
 import {
   prepareCompactionHarnessAuth,
   resolveCompactionRuntimeSelection,
@@ -57,11 +55,8 @@ export type PreparedCompactEmbeddedAgentSessionParams = CompactEmbeddedAgentSess
   requestedRouteResolution?: "resolved";
   seedCompaction?: CompactionAppendPersistenceAsync;
   sandbox?: SandboxContext | null;
-  summaryRefusal?: CompactionSummaryRefusalMode;
 };
 
-// Persistence intentionally drops runtime catalogs. Restore them before sandbox
-// selection and delivery, while already-prepared turns keep their exact snapshot.
 export async function hydratePersistedCompactionSkillsSnapshot(
   params: CompactEmbeddedAgentSessionParams,
   sessionAgentId: string,
@@ -71,6 +66,7 @@ export async function hydratePersistedCompactionSkillsSnapshot(
     !persistedSnapshot ||
     persistedSnapshot.resolvedSkills !== undefined ||
     !(
+      typeof persistedSnapshot.prompt !== "string" ||
       persistedSnapshot.prompt.trim() ||
       persistedSnapshot.discoverySkills?.length ||
       persistedSnapshot.librarySelections?.length
@@ -114,11 +110,6 @@ export async function prepareDirectCompactionAttempt(
   const attempt = params.attempt ?? 1;
   const maxAttempts = params.maxAttempts ?? 1;
   const runId = params.runId ?? params.sessionId;
-  // Parent compaction model-call spans to the active run/harness trace when one
-  // exists, otherwise start a fresh root. Compaction emits no intermediate span
-  // of its own (unlike the run lifecycle, which backs its run trace with a
-  // run.started span), so a child trace here would orphan the model call under a
-  // phantom parent. The :compaction: runId/callId already distinguishes the span.
   const compactionModelCallTrace = freezeDiagnosticTraceContext(
     getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
   );
@@ -147,9 +138,6 @@ export async function prepareDirectCompactionAttempt(
     boundHarnessRuntime: params.agentHarnessId,
     preparedRuntimePlan: params.runtimePlan,
   });
-  // Keep the configured provider for harness policy, while auth/model loading below can
-  // route OpenAI compaction through Codex OAuth when that runtime owns the session credentials.
-  // Ensure the policy-selected harness plugin so selection can pick implicit codex.
   await ensureSelectedAgentHarnessPlugin({
     config: params.config,
     provider,
@@ -166,8 +154,13 @@ export async function prepareDirectCompactionAttempt(
     err?: unknown,
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
-    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason);
     const failure = err ? describeCompactionFailure(err) : undefined;
+    const failureReason =
+      explicitReasonClass ?? classifyCompactionReason(reason, failure?.status, err);
+    const displayReason =
+      failureReason === "transcript_mutation_conflict"
+        ? resolveCompactionFailure({ error: err }).reason
+        : reason;
     log.warn(
       `[compaction-diag] end runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
         `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +
@@ -177,14 +170,13 @@ export async function prepareDirectCompactionAttempt(
     return {
       ok: false,
       compacted: false,
-      reason,
+      reason: displayReason,
       failure: failure
         ? {
             reason: failure.reason,
             status: failure.status,
             code: failure.code,
             rawError: failure.rawError ?? failure.message,
-            ...(isCompactionSummaryRefusal(err) ? { summaryRefused: true as const } : {}),
           }
         : undefined,
     };
@@ -209,9 +201,6 @@ export async function prepareDirectCompactionAttempt(
       result: fail(reason, undefined, "compaction_model_unresolved"),
     };
   }
-  // Overrides stay unset when no bound/planned/explicit harness resolved so auth-aware
-  // selection can pick the credential-owning harness (codex for ChatGPT OAuth); native
-  // transcript compaction stays gated on the selected prepared harness.
   const harnessAuth = await prepareCompactionHarnessAuth({
     ...params,
     provider,
@@ -328,7 +317,7 @@ export async function prepareDirectCompactionAttempt(
       });
       runtimeModel = applyPreparedRuntimeAuthToModel(runtimeModel, preparedAuth);
       runtimeApiKey = preparedAuth?.apiKey ?? apiKeyInfo.apiKey;
-      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey);
+      hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey) && preparedAuth?.exchanged !== false;
       if (!runtimeApiKey) {
         throw new Error(`Provider "${runtimeModel.provider}" runtime auth returned no apiKey.`);
       }
@@ -339,23 +328,9 @@ export async function prepareDirectCompactionAttempt(
   } catch (err) {
     return { ok: false as const, result: fail(formatErrorMessage(err), err) };
   }
-  const thinkingCompat = projectModelThinkingCompat(runtimeModel.compat);
-  const thinkingCatalogEntry = {
-    provider: runtimeModel.provider,
-    id: runtimeModel.id,
-    api: runtimeModel.api,
-    reasoning: runtimeModel.reasoning,
-    ...(runtimeModel.thinkingLevelMap ? { thinkingLevelMap: runtimeModel.thinkingLevelMap } : {}),
-    params: runtimeModel.params,
-    ...(thinkingCompat ? { compat: thinkingCompat } : {}),
-  } satisfies ThinkingCatalogEntry;
-  const thinkLevel = resolveEmbeddedCompactionThinkingLevel({
+  const thinking = prepareEmbeddedCompactionThinking({
     config: params.config,
-    provider: runtimeModel.provider,
-    modelId: runtimeModel.id,
-    inheritedLevel: params.thinkLevel,
-    compactionThinkingDefault: runtimeModel.compactionThinkingDefault,
-    catalog: [thinkingCatalogEntry],
+    model: runtimeModel,
     agentId: runtimePolicyAgentId,
     sessionKey: runtimePolicySessionKey,
     agentRuntime: preparedHarnessRuntime,
@@ -425,14 +400,14 @@ export async function prepareDirectCompactionAttempt(
         contextConfigProvider,
         modelId,
         preparedHarnessRuntime,
-        thinkLevel,
-        attemptedThinking: new Set<ThinkLevel>(),
+        thinking,
         fail,
         authStorage,
         modelRegistry,
         runtimeModel,
         apiKeyInfo,
         runtimeApiKey,
+        runtimeAuthProfileStore,
         resolvedRuntimeAuthPlan,
         hasRuntimeAuthExchange,
         resolvedWorkspace,

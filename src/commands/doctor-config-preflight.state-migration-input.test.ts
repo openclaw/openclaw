@@ -54,6 +54,7 @@ vi.mock("./doctor/cron/legacy-repair.js", () => ({
 
 // mock-isolation: supply synthetic config snapshots without reading operator config.
 vi.mock("../config/io.js", () => ({
+  createConfigIO: () => ({ readConfigShrinkNotice: async () => null }),
   readConfigFileSnapshot: mocks.snapshot,
   readConfigFileSnapshotWithPluginMetadata: vi.fn(),
   recoverConfigFromJsonRootSuffix: vi.fn(),
@@ -81,7 +82,7 @@ const memoryIssue = {
 function useInvalidConfig(
   config: Record<string, unknown>,
   legacyIssue: LegacyConfigIssue,
-  overrides: Partial<Awaited<ReturnType<typeof mocks.snapshot>>> = {},
+  overrides: Partial<Awaited<ReturnType<typeof mocks.snapshot>>>,
 ) {
   mocks.snapshot.mockResolvedValue({
     ...makePreflightConfigSnapshot(config),
