@@ -1015,6 +1015,40 @@ it("fails when removing an unknown MCP server", async () => {
   );
 });
 
+it.each([true, false])(
+  "only reports a nested MCP removal if the alias disappears (fallback: %s)",
+  async (fallback) => {
+    const outer = path.join(path.dirname(configPath), "defaults.json");
+    const servers = path.join(path.dirname(configPath), "servers.json");
+    const local = { command: process.execPath, args: ["local.mjs"] };
+    const inherited = { command: "included-server" };
+    const directive = { $include: "./servers.json" };
+    await writeFixtureJson(outer, { logging: { level: "info" } });
+    await writeFixtureJson(servers, fallback ? { local: inherited } : {});
+    await writeFixtureJson(configPath, {
+      $include: "./defaults.json",
+      mcp: { servers: { ...directive, local } },
+    });
+    const bytes = () =>
+      Promise.all([configPath, outer, servers].map((file) => fs.readFile(file, "utf8")));
+    const before = await bytes();
+    expect(await readServer("local")).toEqual(local);
+    if (fallback) {
+      await expect(mcp("unset", "local")).rejects.toMatchObject({
+        code: "CONFIG_INCLUDE_OWNERSHIP",
+      });
+      expect(await bytes()).toEqual(before);
+      expect(await readServer("local")).toEqual(local);
+    } else {
+      expect(await readJson("unset", "local")).toMatchObject({ removed: true });
+      const after = await bytes();
+      expect(after.slice(1)).toEqual(before.slice(1));
+      expect(JSON.parse(after[0]!).mcp.servers).toEqual(directive);
+      expect(await readJson("list")).toEqual({});
+    }
+  },
+);
+
 it("prints one JSON object when unsetting a server with --json", async () => {
   await setServer({ command: "node", args: ["server.mjs"] });
   mockLog.mockClear();

@@ -86,6 +86,7 @@ import {
 import { logConfigWarningsOnce } from "./io.warnings.js";
 import {
   ConfigWritePostCommitError,
+  createConfigIncludeOwnershipError,
   createConfigValidationFailedError,
   type ConfigWriteRollbackStatus,
 } from "./io.write-errors.js";
@@ -351,6 +352,17 @@ export async function writeConfigFileFromContext(
     includeFileTargets,
     validationEnvBase,
   );
+  if (hasAuthoredIncludes && sourceConfigForPreflight.mcp?.servers) {
+    const requested = nextConfig.mcp?.servers ?? {};
+    for (const name of Object.keys(snapshot.sourceConfig.mcp?.servers ?? {})) {
+      if (
+        !Object.hasOwn(requested, name) &&
+        Object.hasOwn(sourceConfigForPreflight.mcp.servers, name)
+      ) {
+        throw createConfigIncludeOwnershipError({ ownedConfigPath: "mcp.servers." + name });
+      }
+    }
+  }
   const committedRevision = hashConfigRevision(json, includeFileHashes, includeFileTargets);
   const gatewayModeAfter = resolveGatewayMode(sourceConfigForPreflight);
   const suspiciousReasons = resolveConfigWriteSuspiciousReasons({

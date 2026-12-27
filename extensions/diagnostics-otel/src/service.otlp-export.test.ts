@@ -461,7 +461,7 @@ test("sends the exported subscription parent only on the opted-in stdio listen r
 }) => {
   releasePreloadedOtelGlobals();
   const { service, ctx, exported, tool } = await startSampledMcpExport();
-  let receipt: unknown;
+  let receipt: Awaited<ReturnType<typeof callStdioTraceProbe>>;
   try {
     emit({ type: "tool.execution.started", ...tool });
     receipt = await runWithDiagnosticTraceContext(tool.trace, () => callStdioTraceProbe(signal));
@@ -480,14 +480,18 @@ test("sends the exported subscription parent only on the opted-in stdio listen r
     const request = spans.find((span) => span.name === method)!;
     expect(request.parentSpanContext?.spanId).toBe(parent.spanId);
     expect(request.attributes["openclaw.outcome"]).toBe("success");
-    expect(receipt).toMatchObject({
+    expect(receipt.traced).toMatchObject({
       [key]: {
         traceparent: `00-${parent.traceId}-${request.spanContext().spanId}-01`,
         tracestate: "vendor=value",
       },
     });
-    expect(receipt).not.toHaveProperty([key, "baggage"]);
+    expect(receipt.traced).not.toHaveProperty([key, "baggage"]);
   }
+  expect(receipt.untraced).toHaveProperty("call");
+  expect.soft(receipt.untraced).not.toHaveProperty("call.traceparent");
+  expect.soft(receipt.untraced).not.toHaveProperty("call.tracestate");
+  expect(spans.filter((span) => span.name === "tools/call")).toHaveLength(1);
 });
 
 test.each(["streamable-http", "sse"] as const)(

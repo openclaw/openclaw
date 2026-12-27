@@ -13,6 +13,7 @@ import {
   options as requestOptions,
   payload,
 } from "../../../../src/agents/native-mcp-runtime.test-support.js";
+import { runWithDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-context.js";
 import { writeBundleTextFiles } from "../../../../src/plugins/bundle-mcp.test-support.js";
 import { createPluginManifestRecordFixture } from "../../../../src/plugins/plugin-metadata.test-support.js";
 import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
@@ -58,7 +59,11 @@ export async function callStdioTraceProbe(signal: AbortSignal) {
   onTestFinished(() => runtime.dispose());
   const view = await acquireNativeMcpServer(runtime, "probe", context());
   try {
-    return payload(await view.callTool({ name: "ping", arguments: {} }, requestOptions(signal)));
+    const call = async () =>
+      payload(await view.callTool({ name: "ping", arguments: {} }, requestOptions(signal)));
+    const traced = await call();
+    const untraced = await runWithDiagnosticTraceContext(undefined, call);
+    return { traced, untraced };
   } finally {
     await view.release();
   }

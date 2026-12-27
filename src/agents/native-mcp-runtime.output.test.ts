@@ -128,6 +128,10 @@ it.for(["legacy", "modern"] as const)(
     const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
     const view = await runWithDiagnosticTraceContext(trace, peer.acquire);
     await expect(peer.value(view, "oops")).rejects.toThrow(schemaError);
+    expect(end).not.toHaveBeenCalled();
+    await expect(
+      runWithDiagnosticTraceContext(trace, () => peer.value(view, "oops")),
+    ).rejects.toThrow(schemaError);
     expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
     const pending = peer.value(view, 7, { hold: true });
     void pending.catch(() => {});

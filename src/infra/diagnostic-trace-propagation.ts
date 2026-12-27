@@ -238,14 +238,8 @@ export function runWithRestoredMcpTrace<T>(
 export function captureMcpRequestTrace() {
   const trace = getActiveDiagnosticTraceContext();
   const scope = restoredMcpTrace.getStore();
-  return <T>(run: () => T): T => {
-    if (!trace && !scope) {
-      return run();
-    }
-    return restoredMcpTrace.run(scope ?? restoredMcpTrace.getStore(), () =>
-      runWithDiagnosticTraceContext(trace, run),
-    );
-  };
+  return <T>(run: () => T): T =>
+    restoredMcpTrace.run(scope, () => runWithDiagnosticTraceContext(trace, run));
 }
 
 export function getMcpTraceOwner(parent: DiagnosticTraceContext): DiagnosticTraceContext {
