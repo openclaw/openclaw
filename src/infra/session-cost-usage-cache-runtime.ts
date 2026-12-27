@@ -61,6 +61,7 @@ const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostRefreshState = {
   agentId: string;
+  agentDir?: string;
   config?: OpenClawConfig;
   databasePath: string;
   statePath: string;
@@ -83,7 +84,10 @@ type UsageCostRefreshState = {
   resume?: () => void;
 };
 
-type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" | "storePath"> & {
+type UsageCostRefreshRequest = Pick<
+  UsageCostRefreshState,
+  "agentId" | "agentDir" | "config" | "storePath"
+> & {
   databasePath?: string;
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
@@ -296,15 +300,16 @@ async function loadAggregateCostUsageSummary(
     await flushPendingUsageCostRefresh(prepared, losses.record);
     if (refreshFirst) {
       const target = {
-        config: params.config,
-        agentId: params.agentId,
+        config: prepared.config,
+        agentId: prepared.location.agentId,
+        agentDir: prepared.agentDir,
         databasePath,
         storePath,
+        env: prepared.location.env,
         sessionActor: prepared.sessionActor,
       };
       const refresh = await refreshCostUsageCacheForAgent({
         ...target,
-        agentDir: prepared.agentDir,
         onMissingTranscripts: losses.record,
         onBusyContinuation: (sessionFiles) =>
           requestCostUsageCacheRefresh({ ...target, sessionFiles }),
@@ -317,9 +322,12 @@ async function loadAggregateCostUsageSummary(
   }
   if (refreshFirst && result.invalidRows.length > 0) {
     requestCostUsageCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
+      config: prepared.config,
+      agentId: prepared.location.agentId,
+      agentDir: prepared.agentDir,
+      databasePath,
       storePath,
+      env: prepared.location.env,
       rebuildRows: result.invalidRows,
       sessionActor: prepared.sessionActor,
     });
@@ -367,6 +375,7 @@ export async function runUsageReportAfterRefresh<
       rebuildRows: result.invalidRows,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionActor: prepared.sessionActor,
     });
   };
@@ -481,6 +490,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
       rebuildRows: result.invalidRows,
       databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionActor: prepared.sessionActor,
     });
   if (
@@ -552,6 +562,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
       storePath: prepared.location.storePath,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionFiles: status.staleSessionFiles,
       rebuildRows: status.invalidRows,
     });
@@ -607,6 +618,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
       storePath: prepared.location.storePath,
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
+      agentDir: prepared.agentDir,
       sessionFiles: result.staleSessionFiles,
       rebuildRows: [],
     });
@@ -689,6 +701,7 @@ function enqueueUsageCostCacheRefresh(
 
   const state: UsageCostRefreshState = {
     agentId: params.agentId,
+    agentDir: params.agentDir,
     config: params.config,
     databasePath,
     queueKey,
@@ -719,6 +732,7 @@ function mergeUsageCostRefreshRequest(
 ): void {
   state.config = params.config ?? state.config;
   state.agentId = params.agentId;
+  state.agentDir = params.agentDir ?? state.agentDir;
   state.storePath = params.storePath;
   for (const row of params.rebuildRows ?? []) {
     state.pendingRebuildRows.set(row.key, row);
@@ -898,6 +912,7 @@ async function runQueuedUsageCostRefresh(
           const result = await refreshCostUsageCacheForAgent({
             config: state.config,
             agentId: state.agentId,
+            agentDir: state.agentDir,
             databasePath: state.databasePath,
             storePath: state.storePath,
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
