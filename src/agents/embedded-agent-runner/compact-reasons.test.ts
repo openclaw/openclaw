@@ -1,11 +1,15 @@
 import { expect, it } from "vitest";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
-import { resolveFailoverReasonFromError } from "../failover-error.js";
+import { FailoverError, resolveFailoverReasonFromError } from "../failover-error.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import {
   classifyCompactionReason,
+  describeCompactionFailure,
   isBenignCompactionSkipResult,
   isBenignCompactionSkipReason,
+  resolveCompactionFailoverError,
   resolveCompactionFailure,
+  resolveCompactionResultFailoverError,
 } from "./compact-reasons.js";
 
 it("explains transcript conflicts without discarding their typed cause", () => {
@@ -53,3 +57,39 @@ it.each([undefined, "No API provider registered for api: ollama"])(
     expect(isBenignCompactionSkipResult({ ok: true, compacted: false, reason })).toBe(false);
   },
 );
+
+it("unwraps CheckpointSummaryError requestFailures and preserves classified failover reasons", () => {
+  const model = { provider: "anthropic", id: "claude-sonnet-4-6" };
+  const wrap = (failures: ConstructorParameters<typeof CheckpointSummaryError>[1]) =>
+    new CheckpointSummaryError("Compaction could not produce a summary.", failures);
+  const rateLimited = wrap([
+    { message: "429 status code (no body)", status: 429 },
+    { message: "aborted", aborted: true },
+  ]);
+  expect(
+    resolveCompactionFailoverError(new Error("wrapped", { cause: rateLimited }), model),
+  ).toMatchObject({ reason: "rate_limit", status: 429, rawError: "429 status code (no body)" });
+  expect(
+    describeCompactionFailure(
+      wrap([{ message: "Synthetic provider failure", errorType: "overloaded_error" }]),
+    ),
+  ).toMatchObject({ reason: "overloaded", rawError: "Synthetic provider failure" });
+  expect(
+    describeCompactionFailure(wrap([{ message: "400 status code (no body)", status: 400 }])),
+  ).toMatchObject({ reason: undefined, status: 400 });
+  expect(
+    describeCompactionFailure(
+      new FailoverError("billing", { reason: "billing", provider: "openai", cause: rateLimited }),
+    ),
+  ).toMatchObject({ reason: "billing", provider: "openai" });
+  expect(
+    resolveCompactionResultFailoverError(
+      { reason: "auth", status: 401, code: "selected_auth_profile_unavailable", rawError: "auth" },
+      "auth",
+      model,
+    ),
+  ).toMatchObject({ reason: "auth", status: undefined });
+  expect(
+    resolveCompactionResultFailoverError({ reason: "model_selection_locked" }, "locked", model),
+  ).toBeUndefined();
+});

@@ -51,7 +51,11 @@ import {
   resolveAgentRunSessionTarget,
 } from "../run-session-target.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
-import { buildCompactionFailureResult, describeCompactionFailure } from "./compact-reasons.js";
+import {
+  buildCompactionFailureResult,
+  describeCompactionFailure,
+  resolveCompactionResultFailoverError,
+} from "./compact-reasons.js";
 import { runForegroundCompactionWork } from "./compact.foreground-work.js";
 import type {
   CompactEmbeddedAgentSessionParams,
@@ -617,7 +621,11 @@ export async function compactEmbeddedAgentSessionDirect(
               status: result.failure?.status,
               code: result.failure?.code,
             });
-            const failoverError = coerceToFailoverError(failureError, { provider, model });
+            const failoverError =
+              resolveCompactionResultFailoverError(result.failure, failureError.message, {
+                provider,
+                id: model,
+              }) ?? coerceToFailoverError(failureError, { provider, model });
             return failoverError ? { error: failoverError } : null;
           },
           run: async (provider, model, options) =>
@@ -632,7 +640,7 @@ export async function compactEmbeddedAgentSessionDirect(
         }),
       );
     } catch (err) {
-      const failure = describeCompactionFailure(err);
+      const failure = describeCompactionFailure(err, requestedParams.provider);
       return buildCompactionFailureResult(
         isFallbackSummaryError(err) ? err.message : formatErrorMessage(err),
         failure.reason

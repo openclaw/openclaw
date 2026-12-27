@@ -154,7 +154,7 @@ export async function prepareDirectCompactionAttempt(
     err?: unknown,
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
-    const failure = err ? describeCompactionFailure(err) : undefined;
+    const failure = err ? describeCompactionFailure(err, provider) : undefined;
     const failureReason =
       explicitReasonClass ?? classifyCompactionReason(reason, failure?.status, err);
     const displayReason =

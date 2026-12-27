@@ -1361,6 +1361,46 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     ).toBe(testCase.manual === true);
   });
 
+  it("preserves provider billing and structured SSE overload across direct compaction fallbacks", async () => {
+    const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+    sessionCompactImpl
+      .mockRejectedValueOnce(
+        new CheckpointSummaryError("Compaction could not produce a summary.", [
+          { message: "Synthetic provider failure", errorType: "overloaded_error" },
+        ]),
+      )
+      .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
+    const recovered = await compactDirect({
+      provider: "anthropic",
+      model: "claude-primary",
+      modelFallbacksOverride: ["anthropic/claude-fallback"],
+    });
+    expect(recovered, recovered.reason).toMatchObject(compacted);
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+      { model: { id: "claude-primary" } },
+      { model: { id: "claude-fallback" } },
+    ]);
+
+    createAgentSessionMock.mockClear();
+    const moonshot429 = new CheckpointSummaryError("Compaction could not produce a summary.", [
+      { message: "429 insufficient account balance", status: 429 },
+    ]);
+    sessionCompactImpl.mockRejectedValueOnce(moonshot429).mockRejectedValueOnce(moonshot429);
+    const failed = await compactDirect({
+      provider: "moonshot",
+      model: "kimi-primary",
+      modelFallbacksOverride: ["moonshot/kimi-fallback"],
+    });
+    expect(failed).toMatchObject({
+      ...notCompacted,
+      failure: { reason: "billing", status: 429 },
+    });
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+      { model: { id: "kimi-primary" } },
+      { model: { id: "kimi-fallback" } },
+    ]);
+  });
+
   registerSessionCompactionTests({
     compactEmbeddedAgentSessionDirect: (params) => compactEmbeddedAgentSessionDirect(params),
     wrappedCompactionArgs,

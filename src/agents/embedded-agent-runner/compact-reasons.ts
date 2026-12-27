@@ -2,13 +2,24 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { isSummaryProviderError } from "../../../packages/agent-core/src/harness/types.js";
 import { isSqliteTranscriptMutationConflict } from "../../config/sessions/session-mutation-conflict-error.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "../embedded-agent-helpers/assistant-message-failures.js";
-import { describeFailoverError, hasModelFallbackStop } from "../failover-error.js";
+import {
+  describeFailoverError,
+  hasModelFallbackStop,
+  isFailoverError,
+  resolveFailoverReasonFromError,
+  resolveFailoverStatus,
+} from "../failover-error.js";
+import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import { classifyFailoverSignal, extractFailoverSignalDetails } from "../failover/classify.js";
 import { FailoverError } from "../failover/error.js";
-import { extractFailoverHttpStatus } from "../failover/retry-evidence.js";
+import { extractFailoverHttpStatus, resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { FAILOVER_REASONS, type FailoverReason, type FailoverSignal } from "../failover/signal.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
 
 const COMPACTION_PROVIDER_4XX = new Set([400, 401, 403, 429]);
@@ -52,10 +63,15 @@ export function resolveCompactionFailure(params: { error: unknown; abortSignal?:
   };
 }
 
-function findSummaryProviderError(error: unknown) {
+function findCause<T extends Error>(
+  error: unknown,
+  match: (candidate: Error) => candidate is T,
+): T | undefined {
+  const seen = new Set<Error>();
   let current = error;
-  while (current instanceof Error) {
-    if (isSummaryProviderError(current)) {
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    if (match(current)) {
       return current;
     }
     current = current.cause;
@@ -63,13 +79,64 @@ function findSummaryProviderError(error: unknown) {
   return undefined;
 }
 
+function describeCheckpointFailure(
+  checkpoint: CheckpointSummaryError,
+  provider?: string,
+): ReturnType<typeof describeFailoverError> | undefined {
+  let matched: { signal: FailoverSignal; reason?: FailoverReason } | undefined;
+  for (let i = checkpoint.requestFailures.length - 1; i >= 0; i -= 1) {
+    const req = checkpoint.requestFailures[i];
+    if (!req || req.aborted) {
+      continue;
+    }
+    const message = req.message.trim() || undefined;
+    const signal: FailoverSignal = {
+      status:
+        (req.status !== undefined && req.status >= 400 ? req.status : undefined) ??
+        (message ? extractErrorHttpStatus(message)?.code : undefined),
+      code: req.errorCode ?? req.rejection?.code,
+      errorType: req.errorType ?? req.rejection?.type,
+      message,
+      provider,
+      details: extractFailoverSignalDetails(req.errorBody, req.rejection),
+    };
+    const reason = failoverReasonFromClassification(classifyFailoverSignal(signal));
+    if (reason) {
+      matched = { signal, reason };
+      break;
+    }
+    matched ??= { signal };
+  }
+  return (
+    matched && {
+      message: matched.signal.message ?? checkpoint.message,
+      rawError: matched.signal.message ?? (matched.reason ? undefined : ""),
+      reason: matched.reason,
+      status: matched.signal.status,
+      code: matched.signal.code,
+      provider,
+    }
+  );
+}
+
+function normalizeCompactionStatus(
+  status: number | undefined,
+  code: string | undefined,
+): number | undefined {
+  return code === "selected_auth_profile_unavailable" ? undefined : status;
+}
+
 export function describeCompactionFailure(
   error: unknown,
+  provider?: string,
 ): ReturnType<typeof describeFailoverError> {
-  const providerFailure = findSummaryProviderError(error);
-  const reason = classifyAssistantFailoverReason(providerFailure?.response);
+  if (isFailoverError(error)) {
+    return describeFailoverError(error);
+  }
+  const providerFailure = findCause(error, isSummaryProviderError);
+  const reason = classifyAssistantFailoverReason(providerFailure?.response, { provider });
   if (providerFailure && reason) {
-    const signal = buildAssistantFailoverSignal(providerFailure.response);
+    const signal = buildAssistantFailoverSignal(providerFailure.response, { provider });
     return {
       message: signal.message ?? providerFailure.message,
       rawError: signal.message,
@@ -80,7 +147,25 @@ export function describeCompactionFailure(
       model: providerFailure.response.model,
     };
   }
-  return describeFailoverError(error);
+  const checkpoint = findCause(
+    error,
+    (err): err is CheckpointSummaryError => err instanceof CheckpointSummaryError,
+  );
+  if (checkpoint) {
+    const described = describeCheckpointFailure(checkpoint, provider);
+    if (described) {
+      return described;
+    }
+  }
+  const described = describeFailoverError(error);
+  if (!provider || described.provider) {
+    return described;
+  }
+  return {
+    ...described,
+    reason: resolveFailoverReasonFromError(error, provider) ?? described.reason,
+    provider,
+  };
 }
 
 export function resolveCompactionFailoverError(
@@ -90,18 +175,48 @@ export function resolveCompactionFailoverError(
   if (hasModelFallbackStop(error)) {
     return undefined;
   }
-  const { reason, message, rawError, status, code } = describeCompactionFailure(error);
+  const { reason, message, rawError, status, code } = describeCompactionFailure(
+    error,
+    model.provider,
+  );
   return reason
     ? new FailoverError(message, {
         reason,
         provider: model.provider,
         model: model.id,
         rawError,
-        status,
+        status: normalizeCompactionStatus(status, code),
         code,
         cause: error,
       })
     : undefined;
+}
+
+export function resolveCompactionResultFailoverError(
+  failure: EmbeddedAgentCompactResult["failure"],
+  message: string,
+  model: { provider: string; id: string },
+): FailoverError | undefined {
+  const reason = FAILOVER_REASONS.find(
+    (candidate) =>
+      candidate === failure?.reason && candidate !== "unknown" && candidate !== "unclassified",
+  );
+  if (!reason) {
+    return undefined;
+  }
+  const rawError = failure?.rawError ?? message;
+  const retryAfterMs = reason === "rate_limit" ? resolveRetryAfterMs(rawError) : undefined;
+  return new FailoverError(message, {
+    reason,
+    provider: model.provider,
+    model: model.id,
+    rawError,
+    status:
+      normalizeCompactionStatus(failure?.status, failure?.code) ??
+      resolveFailoverStatus(reason, failure?.code),
+    code: failure?.code,
+    ...(retryAfterMs === undefined ? {} : { rateLimitResetAt: Date.now() + retryAfterMs }),
+  });
 }
 
 export function classifyCompactionReason(

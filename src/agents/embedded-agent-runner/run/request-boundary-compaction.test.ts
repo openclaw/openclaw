@@ -145,6 +145,9 @@ type Reply =
   | "slow-summary"
   | "slow-done"
   | "billing-error"
+  | "rate-limit-no-body"
+  | "server-error-no-body"
+  | "bad-request-no-body"
   | "overloaded"
   | "too-long";
 let requests: Payload[];
@@ -272,6 +275,14 @@ beforeEach(() => {
     if (next === "overloaded") {
       const error = { type: "overloaded_error", message: "Overloaded" };
       return Response.json({ type: "error", error }, { status: 529 });
+    }
+    const noBodyStatus: Partial<Record<Reply, number>> = {
+      "rate-limit-no-body": 429,
+      "server-error-no-body": 503,
+      "bad-request-no-body": 400,
+    };
+    if (noBodyStatus[next] !== undefined) {
+      return new Response(null, { status: noBodyStatus[next] });
     }
     if (next === "billing-error") {
       return new Response(
@@ -1471,6 +1482,33 @@ describe("warm text compaction at the request boundary", () => {
     );
     expect(f.sessionManager.getBranch()).toEqual(before);
   });
+
+  it.each([
+    { reply: "rate-limit-no-body" as const, expected: { reason: "rate_limit", status: 429 } },
+    { reply: "server-error-no-body" as const, expected: { reason: "server_error", status: 503 } },
+    { reply: "bad-request-no-body" as const, expected: undefined },
+  ])(
+    "classifies $reply summary failures from CheckpointSummaryError metadata",
+    async ({ reply, expected }) => {
+      const onFallbackRequested = vi.fn();
+      const f = await oversizedHistory({ onFallbackRequested });
+      const before = structuredClone(f.sessionManager.getBranch());
+      replies = [reply, reply];
+
+      const outcome = await f.prepareRequest().catch((error: unknown) => error);
+
+      if (expected) {
+        expect(outcome).toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...expected, provider: model.provider, model: model.id }),
+        );
+      } else {
+        expect(outcome).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(onFallbackRequested).not.toHaveBeenCalled();
+      }
+      expect(f.sessionManager.getBranch()).toEqual(before);
+    },
+  );
 
   it.each([
     { need: "optional", contextWindow: 32_000, guard: false },
