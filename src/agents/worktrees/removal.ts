@@ -12,7 +12,8 @@ import { inspectManagedWorktreeCheckout } from "./checkout-inspection.js";
 import { withManagedWorktreeGit } from "./checkout-policy.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { lockState } from "./git-lock.js";
-import { commandError, requireGit, runGit } from "./git.js";
+import { commandError, requireGit, runGit, worktreePathExists } from "./git.js";
+import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
@@ -40,10 +41,12 @@ import {
   assertExactStateOwner,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
+  removeOrphanedCheckout,
   requireExactManagedWorktreeHead,
   requireManagedWorktreeHead,
   retireExactWorktree,
 } from "./removal-git.js";
+import { WorktreeMetadataUnavailableError } from "./repository-errors.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { rebindLiveWorktreeRepository } from "./service-preparation.js";
@@ -263,6 +266,79 @@ async function removeSettledManagedWorktree(
     };
   }
   timing?.markRemovalStage("preparation", "repository");
+  const workerAuthority: WorktreeWorkerAuthority = {
+    leaseSet: params.workerAuthority.leaseSet,
+    predicates: [{ kind: "removal-claim", id: record.id, token: claimToken }],
+  };
+  const assertSettlement = () => {
+    params.rollbackGuard();
+    assertClaim();
+  };
+  const finalizeRows = (removedAt: number) =>
+    finalizeWorktreeRemovalRows(
+      env,
+      { worktreeId: record.id, lastActiveAt: record.lastActiveAt, removedAt, token: claimToken },
+      workerAuthority,
+    );
+  if (
+    !params.exactState &&
+    params.reason === "manual-delete" &&
+    !(await worktreePathExists(record.repoRoot))
+  ) {
+    if (!params.allowSnapshotLoss || params.requireLossless) {
+      throw new WorktreeMetadataUnavailableError(
+        `Repository root is missing; checkout preserved. Restore the repository or, only if permanently deleted, run openclaw worktrees remove --force ${record.id} to discard the checkout without a snapshot.`,
+      );
+    }
+    const config = getConfig();
+    const policy = createManagedWorktreeOwnerPolicy(config, undefined, env);
+    const assertCheckoutCurrent = () => {
+      params.signal?.throwIfAborted();
+      params.commitGuard?.();
+      assertRecordCurrent();
+      assertClaim();
+      if (
+        record.ownerKind === "session" &&
+        record.ownerId &&
+        policy.readOwnerState(record.ownerKind, record.ownerId) === "active"
+      ) {
+        throw new WorktreeRemovalLockError(
+          "busy",
+          "worktree owner is active; end the session before retrying removal",
+        );
+      }
+    };
+    const settle = async () => {
+      timing?.markRemovalStage("finalization");
+      assertSettlement();
+      const removedAt = Date.now();
+      await updateRegistryWorktree(
+        env,
+        record.id,
+        { removedAt, snapshotRef: undefined },
+        {
+          assertCurrent: assertSettlement,
+          removalToken: claimToken,
+          workerAuthority: { ...workerAuthority, assertCurrent: assertSettlement },
+        },
+      );
+      params.onRemovalRecorded?.();
+      assertSettlement();
+      await fs.rmdir(path.dirname(record.path)).catch(() => undefined);
+      await finalizeRows(removedAt);
+      return { removed: true, snapshotError: "repository root is missing" };
+    };
+    return policy.withOwnerCleanup(
+      record,
+      async (mutate) => {
+        assertCheckoutCurrent();
+        timing?.markRemovalStage("checkoutRemoval");
+        await removeOrphanedCheckout(record, env, config.worktreeRoot, assertCheckoutCurrent);
+        return runOutsideCommandProcessScope(() => mutate(settle, { settle: true }));
+      },
+      params.signal,
+    );
+  }
   record = await rebindLiveWorktreeRepository(env, record, params);
   const gitOptions = {
     signal: params.signal,
@@ -460,15 +536,8 @@ async function removeSettledManagedWorktree(
         : {
             ...gitOptions,
             signal: undefined,
-            beforeRun: () => {
-              params.rollbackGuard();
-              assertClaim();
-            },
+            beforeRun: assertSettlement,
           };
-      const workerAuthority: WorktreeWorkerAuthority = {
-        leaseSet: params.workerAuthority.leaseSet,
-        predicates: [{ kind: "removal-claim", id: record.id, token: claimToken }],
-      };
       const withOwnerMutation = params.withOwnerMutation;
       options.beforeRun();
       const removedAt = Date.now();
@@ -504,16 +573,7 @@ async function removeSettledManagedWorktree(
           options,
         );
         options.beforeRun();
-        await finalizeWorktreeRemovalRows(
-          env,
-          {
-            worktreeId: record.id,
-            lastActiveAt: record.lastActiveAt,
-            removedAt,
-            token: claimToken,
-          },
-          workerAuthority,
-        );
+        await finalizeRows(removedAt);
       } catch (error) {
         if (hasSqliteWorkerOutcomeUnknown(error)) {
           throw error;

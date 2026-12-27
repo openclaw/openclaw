@@ -3,7 +3,7 @@ import path from "node:path";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
 import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
-import { requireGit, runGit } from "../../agents/worktrees/git.js";
+import { requireGit, runGit, worktreePathExists } from "../../agents/worktrees/git.js";
 import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -614,6 +614,11 @@ export function projectionOperations(
     finishRestore: cleanupAccepted,
     assertArchiveReady: async () => {
       rejection.assertNotRejected();
+      if (!(await worktreePathExists(owner.worktree.repoRoot))) {
+        throw new Error(
+          "Sandbox workspace and checkout preserved. Restore the original repository before reconciling guest files and retrying removal. --force cannot discard a sandbox baseline.",
+        );
+      }
       const args = ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"];
       const merge = await runGit(owner.worktree.path, args, { signal, beforeRun: assertCurrent });
       if (merge.termination === "exit" && merge.code === 1) {

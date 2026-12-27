@@ -101,6 +101,35 @@ async function archivedSession(name: string) {
   return { repoRoot, env, sessionKey, storePath, cfg, record, entry, scope };
 }
 
+it("refuses force with a missing source until the live session owner is deleted", async () => {
+  const { repoRoot, env, record, scope, entry, storePath, sessionKey } =
+    await archivedSession("orphan");
+  await replaceSessionEntry(
+    { agentId: "main", ...scope },
+    { ...entry, archivedAt: undefined, updatedAt: Date.now() },
+  );
+  await fs.rm(repoRoot, { recursive: true });
+  const service = new ManagedWorktreeService({ env });
+  const force = () =>
+    service.remove({ id: record.id, reason: "manual-delete", allowSnapshotLoss: true });
+  await expect(force()).rejects.toThrow("worktree owner is active");
+  expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
+  await deleteSessionEntryLifecycle({
+    agentId: "main",
+    storePath,
+    env,
+    archiveTranscript: false,
+    target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+  });
+  const remove = removal.removeOrphanedCheckout;
+  vi.spyOn(removal, "removeOrphanedCheckout").mockImplementationOnce(async (...args) => {
+    expect(isSessionMutationActive(storePath, [sessionKey])).toBe(false);
+    await expect(acquireWorktreeRunLease(record.id, { env })).rejects.toThrow(/remov/i);
+    await remove(...args);
+  });
+  await expect(force()).resolves.toMatchObject({ removed: true });
+});
+
 it("releases session mutation admission during Git while the registry claim fences consumers", async ({
   signal,
 }) => {

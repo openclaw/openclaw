@@ -7,9 +7,12 @@ import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createHostIoPressureProbe } from "../../infra/host-io-pressure.js";
+import { WorktreePreservationError } from "./errors.js";
 import { isWorktreePermissionError, RetiredCheckoutInUseError } from "./removal-errors.js";
 import { scanRetiredCheckoutBacklog } from "./retired-worktree-backlog.js";
 import {
+  checkoutIdentity,
+  RETIRED_CHECKOUT_NESTED,
   RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
   RETIRED_CHECKOUT_IN_USE,
   RETIRED_CHECKOUT_PRESSURE,
@@ -19,6 +22,7 @@ import { inspectIdleRetiredCheckout } from "./retired-worktree-process-use.js";
 
 const run = promisify(execFile);
 const directory = process.argv[2] ?? "";
+const orphanIdentity = process.argv[4];
 try {
   if (!directory) {
     throw new Error("Retired checkout path is required");
@@ -32,7 +36,12 @@ try {
   }
 } catch (error) {
   process.stderr.write(error instanceof Error ? error.message : String(error));
-  process.exitCode = error instanceof RetiredCheckoutInUseError ? RETIRED_CHECKOUT_IN_USE : 1;
+  process.exitCode =
+    error instanceof RetiredCheckoutInUseError
+      ? RETIRED_CHECKOUT_IN_USE
+      : error instanceof WorktreePreservationError
+        ? RETIRED_CHECKOUT_NESTED
+        : 1;
 }
 
 function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
@@ -61,6 +70,16 @@ async function cleanup(): Promise<void> {
   const canonicalRemovalRoot = removalRoot?.isDirectory() ? fs.realpathSync(directory) : undefined;
 
   let pressured: boolean;
+
+  function assertOrphanCurrent() {
+    if (!orphanIdentity) {
+      return;
+    }
+    const root = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+    if (!root?.isDirectory() || checkoutIdentity(root) !== orphanIdentity) {
+      throw new Error("Managed checkout identity changed; replacement preserved.");
+    }
+  }
 
   async function removeSubvolume(subvolume: { path: string; dev: number }): Promise<boolean> {
     const current = fs.lstatSync(subvolume.path, { throwIfNoEntry: false });
@@ -144,6 +163,12 @@ async function cleanup(): Promise<void> {
             marker = path.join(target, child.name);
             continue;
           }
+          if (orphanIdentity && child.name.toLowerCase() === ".git") {
+            throw new WorktreePreservationError(
+              "nested-repository",
+              "Nested Git repository found during --force removal; checkout preserved.",
+            );
+          }
           if (!(await remove(path.join(target, child.name), deadline))) {
             return false;
           }
@@ -162,6 +187,7 @@ async function cleanup(): Promise<void> {
       if ((pressured = await hasIoPressure())) {
         return false;
       }
+      assertOrphanCurrent();
       entries = 0;
       bytes = 0;
     }
@@ -170,6 +196,11 @@ async function cleanup(): Promise<void> {
     }
     if (stat.isDirectory()) {
       if (marker) {
+        if (orphanIdentity && fs.readdirSync(target).some((name) => name !== ".git")) {
+          throw new RetiredCheckoutInUseError(
+            "Files appeared during checkout cleanup; Git marker preserved",
+          );
+        }
         fs.unlinkSync(marker);
       }
       try {
@@ -197,7 +228,22 @@ async function cleanup(): Promise<void> {
       process.exitCode = RETIRED_CHECKOUT_PRESSURE;
       return;
     }
+    assertOrphanCurrent();
     const subvolume = await inspectIdleRetiredCheckout(directory);
+    if (orphanIdentity) {
+      for await (const entry of await fs.promises.opendir(directory, { recursive: true })) {
+        if (
+          entry.name.toLowerCase() === ".git" &&
+          (path.relative(directory, entry.parentPath) || !entry.isFile())
+        ) {
+          throw new WorktreePreservationError(
+            "nested-repository",
+            "Nested Git repository found during --force removal; checkout preserved.",
+          );
+        }
+      }
+      assertOrphanCurrent();
+    }
     if (process.platform === "linux") {
       pressured = (await hasIoPressure()) || pressured;
       if (subvolume && (await removeSubvolume(subvolume))) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
@@ -46,6 +47,57 @@ async function existingCanonicalPathKey(target: string): Promise<string | undefi
       throw error;
     }
     return undefined;
+  }
+}
+
+const EXACT_RETIREMENT = /^\.openclaw-retiring-[a-f0-9-]{36}$/u;
+
+export async function inspectOrphanedCheckout(
+  record: ManagedWorktreeRecord,
+  env: NodeJS.ProcessEnv,
+  configuredRoot?: string,
+) {
+  const parent = path.dirname(record.path);
+  const root = worktreePathKey(path.dirname(parent));
+  const unavailable =
+    "Managed checkout path unavailable. Reconnect the original storage or restore its worktreeRoot before retrying; checkout and record preserved.";
+  try {
+    if (
+      (root !== (await defaultWorktreeRootKey(env)) &&
+        (!configuredRoot || root !== (await existingCanonicalPathKey(configuredRoot)))) ||
+      path.basename(parent) !== record.repoFingerprint ||
+      (await canonicalPathKey(parent)) !== worktreePathKey(parent)
+    ) {
+      throw new Error(unavailable);
+    }
+    const source = await fs.lstat(record.path, { bigint: true }).catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      return undefined;
+    });
+    const exact = record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-");
+    if (
+      (!source || exact) &&
+      ((await fs.readdir(parent)).some((name) => EXACT_RETIREMENT.test(name)) || (!source && exact))
+    ) {
+      throw new Error(
+        "Possible interrupted exact-state retirement; checkout and recovery record preserved. Restore the original repository and use worktrees restore --recover-exact-state with the original request.",
+      );
+    }
+    if (
+      source &&
+      (!source.isDirectory() ||
+        (await canonicalPathKey(record.path)) !== worktreePathKey(record.path))
+    ) {
+      throw new Error("Managed checkout path changed; checkout preserved.");
+    }
+    return source;
+  } catch (error) {
+    if (isMissingPathError(error) || isWorktreePermissionError(error)) {
+      throw new Error(unavailable, { cause: error });
+    }
+    throw error;
   }
 }
 
@@ -114,7 +166,7 @@ export function createOrphanPathProtection(
   }
 
   async function protects(target: string, customParent?: string): Promise<boolean> {
-    if (/^\.openclaw-retiring-[a-f0-9-]{36}$/u.test(path.basename(target))) {
+    if (EXACT_RETIREMENT.test(path.basename(target))) {
       return true;
     }
     const targetKey = await existingCanonicalPathKey(target);

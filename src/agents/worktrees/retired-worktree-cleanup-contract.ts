@@ -2,6 +2,11 @@ export const RETIRED_CHECKOUT_PRESSURE = 75;
 export const RETIRED_CHECKOUT_YIELD = 76;
 export const RETIRED_CHECKOUT_IN_USE = 77;
 export const RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE = 78;
+export const RETIRED_CHECKOUT_NESTED = 79;
+
+export function checkoutIdentity(stat: { dev: bigint; ino: bigint }): string {
+  return `${stat.dev}:${stat.ino}`;
+}
 
 export type RetiredCheckoutBacklog = {
   directories: number;

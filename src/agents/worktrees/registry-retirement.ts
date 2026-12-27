@@ -139,13 +139,17 @@ export async function deferFailedWorktreeRemoval(params: {
     attempts,
     retryAt: terminal ? null : params.now + Math.min(24, 2 ** Math.min(attempts, 5)) * 60 * 60_000,
   };
+  const reason =
+    params.stage === "nested-repository" && !(await worktreePathExists(observed.repoRoot))
+      ? `Checkout preserved: nested-repository. Save and move the nested repository, then, only if the source is permanently gone, run openclaw worktrees remove --force --retry-preserved ${observed.id}`
+      : params.reason;
   const recorded = await deferWorktreeCleanup(
     params.env,
     {
       observed,
       reason: terminal
-        ? `${params.reason}; automatic retries stopped after ${attempts} attempt(s)`
-        : params.reason,
+        ? `${reason}; automatic retries stopped after ${attempts} attempt(s)`
+        : reason,
       retry,
       removalToken: params.claimToken,
     },

@@ -15,6 +15,8 @@ import {
 } from "../../infra/runtime-worker-url.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import {
+  checkoutIdentity,
+  RETIRED_CHECKOUT_NESTED,
   RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
   RETIRED_CHECKOUT_IN_USE,
   RETIRED_CHECKOUT_PRESSURE,
@@ -330,6 +332,50 @@ async function readWorkerFailure(...args: string[]) {
     process.exitCode = exitCode;
   }
 }
+
+it("keeps an orphan's Git link across a partial pass and rechecks nested repositories on resume", async () => {
+  vi.resetModules();
+  const checkout = directories.make("orphan-resume-");
+  const marker = path.join(checkout, ".git");
+  const identity = checkoutIdentity(await fs.lstat(checkout, { bigint: true }));
+  await fs.writeFile(marker, "gitdir: missing\n");
+  await fs.writeFile(path.join(checkout, "one"), "1");
+  await fs.writeFile(path.join(checkout, "two"), "2");
+  const unlink = fsSync.unlinkSync;
+  let removed = false;
+  const stop = vi.spyOn(fsSync, "unlinkSync").mockImplementation((target) => {
+    if (removed) {
+      throw new Error("interrupted pass");
+    }
+    unlink(target);
+    removed = true;
+  });
+  syncBuiltinESMExports();
+  expect(await readWorkerFailure(checkout, "remove", identity)).toContain("interrupted pass");
+  stop.mockRestore();
+  syncBuiltinESMExports();
+  expect(await fs.readFile(marker, "utf8")).toBe("gitdir: missing\n");
+  const nested = path.join(checkout, "project", ".git");
+  await fs.mkdir(nested, { recursive: true });
+  const resume = () =>
+    runCommandWithTimeout(
+      [
+        process.execPath,
+        ...resolveRuntimeWorkerArgv(
+          resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+        ),
+        checkout,
+        "resume",
+        identity,
+      ],
+      { timeoutMs: 10_000 },
+    );
+  expect((await resume()).code).toBe(RETIRED_CHECKOUT_NESTED);
+  expect(await fs.readFile(marker, "utf8")).toBe("gitdir: missing\n");
+  await fs.rmdir(nested);
+  expect((await resume()).code).toBe(0);
+  await expect(fs.lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("reports the cleanup failure on stderr without a source excerpt", async () => {
   vi.resetModules();

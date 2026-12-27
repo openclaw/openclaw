@@ -9,22 +9,27 @@ import { getRegistryWorktreeProvisionedPaths } from "./registry.js";
 import { resolveRegisteredRepository } from "./repository-paths.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-export async function hasMissingManagedWorktreeGitdir(
-  record: ManagedWorktreeRecord,
-  checkoutPath = record.path,
-) {
+export async function missingWorktreeGitdir(checkoutPath: string) {
   const marker = path.join(checkoutPath, ".git");
   const stat = await lstatIfExists(marker, "ENOENT");
   if (!stat?.isFile() || stat.size > 32_768) {
-    return false;
+    return undefined;
   }
   const link = await fs.readFile(marker, "utf8");
   const target = /^gitdir: ([^\r\n\0]+)\r?\n?$/u.exec(link)?.[1];
   if (!target || target !== target.trim()) {
-    return false;
+    return undefined;
   }
   const gitdir = path.resolve(checkoutPath, target);
-  if (await worktreePathExists(gitdir)) {
+  return (await worktreePathExists(gitdir)) ? undefined : gitdir;
+}
+
+export async function hasMissingManagedWorktreeGitdir(
+  record: ManagedWorktreeRecord,
+  checkoutPath = record.path,
+) {
+  const gitdir = await missingWorktreeGitdir(checkoutPath);
+  if (!gitdir) {
     return false;
   }
   const repository = await resolveRegisteredRepository(record.repoRoot);

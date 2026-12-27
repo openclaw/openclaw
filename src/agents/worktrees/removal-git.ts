@@ -15,6 +15,8 @@ import { runCommandWithTimeout } from "../../process/exec-runner.js";
 import { runOutsideCommandProcessScope } from "../../process/exec-spawn.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import type { WorktreeGitPolicy } from "./checkout-git-config.js";
+import { missingWorktreeGitdir } from "./checkout-inspection.js";
+import { WorktreePreservationError } from "./errors.js";
 import {
   commandError,
   listGitWorktrees,
@@ -22,11 +24,13 @@ import {
   requireGitPath,
   resolveGitMetadataPath,
   runGit,
+  worktreePathExists,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
 import {
   canonicalPathKey,
   defaultWorktreeRootKey,
+  inspectOrphanedCheckout,
   retiredCheckoutName,
   worktreePathKey,
 } from "./orphan-paths.js";
@@ -36,6 +40,8 @@ import {
   WorktreeBranchMovedError,
 } from "./removal-errors.js";
 import {
+  checkoutIdentity,
+  RETIRED_CHECKOUT_NESTED,
   RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
   RETIRED_CHECKOUT_IN_USE,
   RETIRED_CHECKOUT_PRESSURE,
@@ -61,6 +67,7 @@ function runRetiredCheckoutWorker(
   directory: string,
   mode: "resume" | "backlog" | "preflight" | undefined,
   signal?: AbortSignal,
+  orphanIdentity?: string,
 ) {
   const argv = [
     process.execPath,
@@ -68,7 +75,7 @@ function runRetiredCheckoutWorker(
       resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
     ),
     directory,
-    ...(mode ? [mode] : []),
+    ...(orphanIdentity ? [mode ?? "remove", orphanIdentity] : mode ? [mode] : []),
   ];
   return runOutsideCommandProcessScope(() =>
     withChildProcessOperation("worktree.cleanup", () =>
@@ -108,10 +115,12 @@ export async function deleteRetiredCheckout(
   {
     onQueued,
     beforePass,
+    orphanIdentity,
     env = process.env,
   }: {
     onQueued?: () => void;
     beforePass?: () => void | Promise<void>;
+    orphanIdentity?: string;
     env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<void> {
@@ -132,7 +141,7 @@ export async function deleteRetiredCheckout(
       }
     }
     const defaultRoot = await defaultWorktreeRootKey(env).catch(() => undefined);
-    if (path.dirname(path.dirname(key)) === defaultRoot) {
+    if (!orphanIdentity && path.dirname(path.dirname(key)) === defaultRoot) {
       await fs.unlink(marker).catch(missingPathOrThrow);
     }
     onQueued?.();
@@ -140,7 +149,10 @@ export async function deleteRetiredCheckout(
     for (;;) {
       const pass = checkoutDeletion.then(async () => {
         await beforePass?.();
-        const deleted = await runRetiredCheckoutWorker(retired, mode);
+        const deleted = await runRetiredCheckoutWorker(retired, mode, undefined, orphanIdentity);
+        if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_NESTED) {
+          throw new WorktreePreservationError("nested-repository", deleted.stderr.trim());
+        }
         if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_IN_USE) {
           throw new RetiredCheckoutInUseError(
             deleted.stderr.trim() || "Cannot verify that the retired checkout is idle",
@@ -292,6 +304,54 @@ export async function prepareSnapshotBranchDeletion(
     throw new Error(`Cannot bind branch cleanup to ${snapshotRef}; checkout preserved.`);
   }
   return deletionOptions;
+}
+
+export async function removeOrphanedCheckout(
+  record: ManagedWorktreeRecord,
+  env: NodeJS.ProcessEnv,
+  configuredRoot: string | undefined,
+  assertCurrent: () => void,
+) {
+  const source = await inspectOrphanedCheckout(record, env, configuredRoot);
+  if (!source) {
+    assertCurrent();
+    return;
+  }
+  const orphanIdentity = checkoutIdentity(source);
+  const checkout = worktreePathKey(record.path);
+  const gitdirs = new Set([
+    worktreePathKey(path.join(record.repoRoot, ".git", "worktrees")),
+    worktreePathKey(path.join(record.repoRoot, "worktrees")),
+  ]);
+  const beforePass = async () => {
+    const current = await inspectOrphanedCheckout(record, env, configuredRoot);
+    if (!current || checkoutIdentity(current) !== orphanIdentity) {
+      throw new Error("Managed checkout identity changed; replacement preserved.");
+    }
+    const gitdir = await missingWorktreeGitdir(record.path);
+    if (
+      !gitdir ||
+      !gitdirs.has(worktreePathKey(path.dirname(gitdir))) ||
+      (await worktreePathExists(record.repoRoot))
+    ) {
+      throw new Error("Cannot verify the missing source repository; checkout preserved.");
+    }
+    assertCurrent();
+  };
+  await beforePass();
+  let visited = 0;
+  for await (const entry of await fs.opendir(record.path, { recursive: true })) {
+    if (++visited % 128 === 0) {
+      assertCurrent();
+    }
+    if (entry.name.toLowerCase() === ".git" && worktreePathKey(entry.parentPath) !== checkout) {
+      throw new WorktreePreservationError(
+        "nested-repository",
+        "Cannot remove a checkout containing a nested Git repository, even with --force; checkout preserved.",
+      );
+    }
+  }
+  await deleteRetiredCheckout(record.path, { env, beforePass, orphanIdentity });
 }
 
 export async function removeManagedCheckout(

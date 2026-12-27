@@ -330,11 +330,11 @@ Live or queued work and `pending-merge` protect a checkout.
 | Rejected sandbox checkpoint or oversize file | None. Files over 64 MiB must be moved or reduced. |
 | Unsafe path in a pending guest checkpoint    | None. Rename the entry and checkpoint again.      |
 
-To see the reasons, run `openclaw worktrees list`. Fix the cause, then run `openclaw worktrees gc --retry-deferred`, or `openclaw sandbox recover` if the error suggests it.
+Run `openclaw worktrees list` for reasons. After repair, run `openclaw worktrees gc --retry-deferred` or, if suggested, `openclaw sandbox recover`.
 
-If the checkout's parent directory or source repository goes offline, the worktree stays registered. Reconnect the original storage and retry the session.
+Reconnect offline checkout storage. Only if the source repository is permanently gone, `openclaw worktrees remove --force <id>` discards an unused checkout without a snapshot. Sandbox baselines and interrupted exact-state recovery require the original repository.
 
-If a checkout's Git metadata is gone, cleanup keeps the files and lists them in `retiredCheckoutPaths`. You cannot restore that worktree. Copy the work into another checkout.
+Files listed in `retiredCheckoutPaths` without Git metadata cannot be restored. Copy them into another checkout.
 
 ### Interrupted removal
 

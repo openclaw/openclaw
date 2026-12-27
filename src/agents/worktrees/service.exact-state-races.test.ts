@@ -14,6 +14,7 @@ import { updateRegistryWorktreeInDatabase } from "./registry-run-end.worker.js";
 import * as registry from "./registry.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
+import { resolveRepository } from "./repository-paths.js";
 import * as leases from "./run-lease.js";
 import { hasLiveWorktreeRunLease } from "./run-lease.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
@@ -50,13 +51,14 @@ describe("exact-state retirement admission and recovery", () => {
   async function refNames(ref: string) {
     return await git(repo, "for-each-ref", "--format=%(refname)", ref);
   }
-  async function fixture(provisionedPaths: string[] = []) {
+  async function fixture(provisionedPaths: string[] = [], repoFingerprint?: string) {
     await git(repo, "commit", "--allow-empty", "-m", "recorded branch tip");
     const record = await materializeManagedWorktreeFixture({
       env,
       stateDir,
       repoRoot: repo,
       name: "race",
+      repoFingerprint,
       now: 1_800_000_000_000,
       ownerKind: "session",
       ownerId: "exact-owner",
@@ -320,6 +322,36 @@ describe("exact-state retirement admission and recovery", () => {
       }
     },
   );
+
+  it("preserves interrupted exact quarantine with a missing source", async () => {
+    const { record, request } = await fixture([], (await resolveRepository(repo)).fingerprint);
+    await expect(service.remove({ ...request, allowSnapshotLoss: true })).rejects.toThrow(
+      "Exact-state retirement cannot permit snapshot loss",
+    );
+    const update = registry.updateRegistryWorktree;
+    vi.spyOn(registry, "updateRegistryWorktree").mockImplementation((...args) => {
+      if (args[1] === record.id && args[2].removedAt !== undefined) {
+        throw new Error("interrupted after move");
+      }
+      return update(...args);
+    });
+    await expect(service.remove(request)).rejects.toThrow("interrupted after move");
+    vi.restoreAllMocks();
+    const parent = path.dirname(record.path);
+    const quarantine = (await fs.readdir(parent)).find((name) =>
+      name.startsWith(".openclaw-retiring-"),
+    );
+    expect(quarantine).toBeTruthy();
+    await expect(fs.lstat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const pending = getRegistryWorktree(env, record.id)!;
+    expect(pending.snapshotRef).toMatch(/^refs\/openclaw\/snapshots\/exact-/);
+    await fs.rename(repo, repo + "-offline");
+    await expect(
+      service.remove({ id: record.id, reason: "manual-delete", allowSnapshotLoss: true }),
+    ).rejects.toThrow("--recover-exact-state");
+    expect(getRegistryWorktree(env, record.id)).toEqual(pending);
+    expect(await readme(path.join(parent, quarantine!))).toBe("working\n");
+  });
 
   it("reverifies a write admitted immediately before native quarantine", async () => {
     const f = await fixture();
