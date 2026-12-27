@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   ensureAuthProfileStoreAsync,
   externalCliDiscoveryForProviderAuth,
@@ -25,8 +26,9 @@ export async function modelsAuthListCommand(
 ) {
   const cfg = await loadModelsConfig({ commandName: "models auth list", runtime });
   const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "read" });
+  const authAliasLookup = { config: cfg, workspaceDir: resolveAgentWorkspaceDir(cfg, agentId) };
   const provider = opts.provider?.trim()
-    ? resolveProviderIdForAuth(opts.provider, { config: cfg })
+    ? resolveProviderIdForAuth(opts.provider, authAliasLookup)
     : undefined;
   const store = await ensureAuthProfileStoreAsync(
     agentDir,
@@ -72,7 +74,7 @@ export async function modelsAuthListCommand(
     summaries.push({
       id: profileId,
       provider: resolveProviderIdForAuth(profile.provider, {
-        config: cfg,
+        ...authAliasLookup,
         storedCredential: true,
       }),
       type: profile.type,
@@ -232,16 +234,20 @@ export function renderGatewayModelsAuthList(
     if (entry.apiKey?.source !== "env" || entry.apiKey.shadowedByProfiles !== true) {
       return [];
     }
-    const shadowedBy =
+    const authProvider = entry.authProvider ?? resolveProviderIdForAuth(entry.provider);
+    const shadowedBy = (
       entry.effectiveProfileOrder && entry.effectiveProfileOrder.length > 0
         ? entry.effectiveProfileOrder
-        : entry.profiles.map((profile) => profile.profileId);
+        : entry.profiles.map((profile) => profile.profileId)
+    ).filter((id) =>
+      profiles.some((profile) => profile.id === id && profile.provider === authProvider),
+    );
     if (shadowedBy.length === 0) {
       return [];
     }
     return [
       {
-        provider: entry.authProvider ?? resolveProviderIdForAuth(entry.provider),
+        provider: authProvider,
         envVar: entry.apiKey.envVar ?? null,
         shadowedBy,
       },

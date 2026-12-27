@@ -3304,7 +3304,6 @@
 ["src/commands/models/aliases.test.ts","./model-selection.runtime.js","d4e97d7b8d131cc219e2a43577f0fb212ca314a38beaa294f7a59d43d149cb3d",1]
 ["src/commands/models/auth-activate.test.ts","../../gateway/call.js","4100c6124b85fef537dc8d5d1c1feea0a7f41f500e42812c84653d8d50ac587a",1]
 ["src/commands/models/auth-activate.test.ts","./auth-refresh.js","4b181446f6e059e7959b338fcf871ddac6bcf3beadbb059276d45dda1246530e",1]
-["src/commands/models/auth-list.test.ts","../../agents/agent-scope.js","340266583023b68d74dea9607deb5dd07c9420c5feb2b659e0a8a5986f566e09",1]
 ["src/commands/models/auth-logout.test.ts","../../gateway/model-auth-refresh.js","222bfcbdc04b8e11af92cd7fae723ce7943d0def82242ac6e6ec2571e57db963",1]
 ["src/commands/models/auth-logout.test.ts","../../gateway/server-methods/models-auth-refresh.js","5a71b112ae986cace48e889477ea089ee6dd5e20012a430110a675141104ab89",1]
 ["src/commands/models/auth-logout.test.ts","../../wizard/clack-prompter.js","ffcad2e2a66b1633a65039f7eb1cb73c51578395392dfd8c762fb79eb31a7189",1]
