@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
+import { constants, createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -842,7 +842,7 @@ try {
   for (const row of rows) {
     const c = inspect(row.containerName);
     owned.add(c.Id);
-    assert.equal(c.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
+    assert.doesNotMatch(c.Config.Labels["openclaw.configHash"], /^shared-workspace-v1:/u);
     saved.push({
       ...row,
       id: c.Id,
@@ -1112,7 +1112,10 @@ for line in sys.stdin:
     const previousContainer = inspect(previous.containerName);
     const id = previousContainer.Id;
     owned.add(id);
-    assert.equal(previousContainer.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
+    assert.doesNotMatch(
+      previousContainer.Config.Labels["openclaw.configHash"],
+      /^shared-workspace-v1:/u,
+    );
     assert.equal(
       previousContainer.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
       legacyRoot,
@@ -1170,7 +1173,12 @@ for line in sys.stdin:
     const first = await measured("shared-upgrade-first", key(0), original);
     const offset = commands().filter((command) => command.trace === gatewayTrace).length;
     const warm = await measured("shared-upgrade-warm", key(0), original);
+    const sharedTurnStarted = Date.now();
+    const sharedTurnOffset = commands().filter((command) => command.trace === gatewayTrace).length;
     await verifyTurn(sharedKey, await turn(sharedKey));
+    const sharedTurnCommands = commands()
+      .filter((command) => command.trace === gatewayTrace)
+      .slice(sharedTurnOffset);
     const replacement = (await list()).find(
       (row) => row.sessionKey === "shared" && row.containerName !== previous.containerName,
     );
@@ -1178,7 +1186,23 @@ for line in sys.stdin:
     const current = inspect(replacement.containerName);
     owned.add(current.Id);
     assertRetained();
-    assert.equal(current.Config.Labels["openclaw.sharedWorkspaceCutover"], "1");
+    assert(
+      replacement.lastUsedAtMs >= sharedTurnStarted,
+      "Shared turn did not admit the replacement runtime",
+    );
+    assert(
+      sharedTurnCommands.some(
+        (command) => command.operation === "start" && command.args.includes(current.Id),
+      ),
+      "The candidate turn did not start the replacement runtime",
+    );
+    assert(
+      !sharedTurnCommands.some(
+        (command) => command.args.includes(id) || command.args.includes(previous.containerName),
+      ),
+      "Candidate shared turn accessed the retired runtime",
+    );
+    assert.match(current.Config.Labels["openclaw.configHash"], /^shared-workspace-v1:/u);
     assert.equal(
       current.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
       nextRoot,
@@ -1187,6 +1211,7 @@ for line in sys.stdin:
     await fs.copyFile(
       path.join(legacyRoot, "shared-upgrade-marker.txt"),
       path.join(nextRoot, "shared-upgrade-marker.txt"),
+      constants.COPYFILE_EXCL,
     );
     const restored = await rpc("sessions.files.get", {
       sessionKey: sharedKey,
