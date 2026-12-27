@@ -91,6 +91,11 @@ public final class OpenClawChatViewModel {
     var modelAvailabilityIsSessionScoped = false
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
+    #if os(iOS)
+    var refreshingConfirmedModel = false
+    var isAwaitingModelCatalog = false
+    var historyModelMetadataGeneration: UInt64?
+    #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
@@ -1183,6 +1188,9 @@ extension OpenClawChatViewModel {
         self.bootstrapTask?.cancel()
         self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
+        #if os(iOS)
+        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata
+        #endif
         self.isLoading = true
         self.errorText = nil
         self.invalidateSessionMetadataReadiness()
@@ -1210,6 +1218,9 @@ extension OpenClawChatViewModel {
         self.pauseOutboxBranchScope(context.session)
         if paintCachedTranscript {
             paintFromCacheIfNeeded(session: context.session, transcriptAlreadyRead: transcriptAlreadyRead)
+            #if os(iOS)
+            self.restoreSavedModelName()
+            #endif
         }
         restoreOutboxMessages(session: context.session)
         self.bootstrapTask = Task { [weak self] in
@@ -1235,6 +1246,9 @@ extension OpenClawChatViewModel {
             preBootstrapBranchState: preBootstrapBranchState)
 
         let request = context.historyRequest
+        #if os(iOS)
+        let openingRecoveryID = self.pendingTransportRecoveryID
+        #endif
         let openingPage = await self.syncActiveSessionSubscription(
             startingWith: context.session.key,
             requestingOpeningPage: request.deltaCursor == nil && request.outboxReceiptIDs.isEmpty)
@@ -1259,6 +1273,11 @@ extension OpenClawChatViewModel {
             }
             return
         }
+        #if os(iOS)
+        if self.pendingTransportRecoveryID == nil || self.pendingTransportRecoveryID == openingRecoveryID {
+            _ = self.presentationModelCatalogRead(session: context.session)
+        }
+        #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
         await pollHealthIfNeeded(
@@ -1275,7 +1294,15 @@ extension OpenClawChatViewModel {
             context.session,
             fallbackEntry: activationEntry)
         guard self.isCurrentBootstrap(context) else { return }
+        #if os(iOS)
+        if let current = self.presentationModelCatalogRequest,
+           current.session == context.session, current.requestID == self.nextModelCatalogRequestID
+        {
+            await current.task.value
+        }
+        #else
         await self.presentationModelCatalogRead(session: context.session).value
+        #endif
         guard self.isCurrentBootstrap(context) else { return }
         // An optional progress fetch may already have reported a required Gateway update.
         if self.errorText != OpenClawChatTransportUpgradeMessage.progressCardAgentScope {
@@ -1824,7 +1851,11 @@ extension OpenClawChatViewModel {
     }
 
     func syncSelectedModel() {
+        #if os(iOS)
+        let currentSession = self.activeSessionEntry()
+        #else
         let currentSession = currentSessionEntry()
+        #endif
         let target = currentModelPatchTarget()
         let explicitModelID = self.normalizedModelSelectionID(
             currentSession?.model,
