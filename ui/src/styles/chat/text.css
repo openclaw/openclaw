@@ -1319,8 +1319,7 @@
 }
 
 .code-block-wrapper.is-wrapped .code-block-viewport :where(pre code),
-.chat-group.user :where(pre code:not(.markdown-block-art)),
-.chat-notice-inline .chat-notice__body :where(pre code:not(.markdown-block-art)) {
+.chat-group.user :where(pre code:not(.markdown-block-art)) {
   width: auto;
   min-width: 0;
   overflow-wrap: anywhere;
