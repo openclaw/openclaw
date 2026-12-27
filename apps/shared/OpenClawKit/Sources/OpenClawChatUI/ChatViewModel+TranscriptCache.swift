@@ -137,7 +137,7 @@ extension OpenClawChatViewModel {
         let alreadyRemoved = self.messageIDsBeforeHeldReply
         let exact = self.transcriptMessages.reversed().prefix { $0.role.lowercased() != "user" }.contains {
             $0.role.lowercased() == "assistant" && $0.rawText == live && !alreadyRemoved.contains($0.id) &&
-                (self.streamingAssistantRunID == nil || $0.workRunID == nil ||
+                (self.streamingAssistantRunID == nil || ($0.workRunID == nil && alreadyRemoved.isEmpty) ||
                     $0.workRunID == self.streamingAssistantRunID)
         }
         if exact { return nil }

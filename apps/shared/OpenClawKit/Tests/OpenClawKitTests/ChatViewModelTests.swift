@@ -3970,6 +3970,31 @@ struct ChatViewModelTests {
         }
     }
 
+    @Test @MainActor func `an older message with the same words does not hide the rest of a held reply`() async {
+        let older = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 1,
+        ] as [String: Any])
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 2,
+            "__openclaw": ["runId": "run-a"],
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(
+                messages: [older],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "Again. Again.")),
+            historyPayload(
+                messages: [older, saved],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        await vm.handleTransportEvent(.seqGap)?.value
+
+        #expect(vm.messages.map(\.workRunID) == [nil, "run-a"])
+        #expect(vm.liveText(vm.streamingAssistantText) == "Again.")
+    }
+
     @Test(arguments: [true, false])
     @MainActor func `stop during recovery reaches the reply that replaced the one on screen`(advertised: Bool) async {
         let gapHistory = SessionSubscribeGate()
