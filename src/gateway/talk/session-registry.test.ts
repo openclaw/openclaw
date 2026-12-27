@@ -31,6 +31,39 @@ it("joins a late realtime relay on the same connection while early cleanup is pe
     try {
       expect(early).toHaveBeenCalledOnce();
       expect(late).toHaveBeenCalledOnce();
+      earlyGate.resolve();
+      const state = await Promise.race([
+        draining.then(() => "settled"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+      ]);
+      expect(state).toBe("pending");
+    } finally {
+      earlyGate.resolve();
+      lateGate.resolve();
+      await draining;
+    }
+  }));
+
+it("joins a late browser Talk owner on the same connection while early cleanup is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const earlyGate = createDeferred();
+    const lateGate = createDeferred();
+    const early = vi.fn(() => earlyGate.promise);
+    const late = vi.fn(() => lateGate.promise);
+    const close = prepareClose([{ connId: "late-browser" }], log);
+    register("late-browser", "browser-control", early);
+    close.beginProviderClose();
+    register("late-browser", "browser-control", late);
+    const draining = close.drain();
+    try {
+      expect(early).toHaveBeenCalledOnce();
+      expect(late).toHaveBeenCalledOnce();
+      earlyGate.resolve();
+      const state = await Promise.race([
+        draining.then(() => "settled"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+      ]);
+      expect(state).toBe("pending");
     } finally {
       earlyGate.resolve();
       lateGate.resolve();
