@@ -207,7 +207,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       );
       const listingResult = await this.sandbox.backend.runShellCommand({
         script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
-        args: [pinnedDirectory.mountRootPath, pinnedDirectory.relativePath],
+        args: [pinnedDirectory.mountRootPath, pinnedDirectory.relativePath, target.containerPath],
         allowFailure: true,
         signal: params.signal,
       });

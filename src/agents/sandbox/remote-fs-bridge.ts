@@ -291,6 +291,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         const entries = await this.listAdmittedDirectoryWithDescriptor(
           listingPin.mountRootPath,
           listingPin.relativeParentPath,
+          canonical.canonicalPath,
           params.signal,
         );
         const visibleEntries = omitOpenClawIdKeys(
@@ -331,11 +332,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   private async listAdmittedDirectoryWithDescriptor(
     mountRootPath: string,
     relativeParentPath: string,
+    expectedPath: string,
     signal?: AbortSignal,
   ): Promise<AdmittedDirectoryEntry[]> {
     const result = await this.runtime.runRemoteShellScript({
       script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
-      args: [mountRootPath, relativeParentPath],
+      args: [mountRootPath, relativeParentPath, expectedPath],
       signal,
       allowFailure: true,
     });

@@ -1,4 +1,5 @@
 import { parseDirectoryEntries } from "../../infra/directory-entries.js";
+import { SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES } from "./fs-bridge-mutation-helper.js";
 import type { AdmittedDirectoryEntry } from "./fs-bridge.types.js";
 
 // Guest script for bound directory enumeration. Ancestors are opened with
@@ -10,6 +11,7 @@ export const ADMITTED_DIRECTORY_PYTHON = [
   "import errno, json, os, stat, sys",
   "root = sys.argv[1]",
   "relative = sys.argv[2]",
+  "expected = os.path.realpath(sys.argv[3])",
   "o_path = getattr(os, 'O_PATH', None)",
   "dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
   "path_flags = (o_path if o_path is not None else os.O_RDONLY) | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
@@ -39,6 +41,10 @@ export const ADMITTED_DIRECTORY_PYTHON = [
   "        else:",
   "            fd = os.open(root, dir_flags)",
   "        try:",
+  "            if os.path.exists('/proc/self/fd'):",
+  "                entered = os.path.realpath('/proc/self/fd/%d' % fd)",
+  "                if entered != expected:",
+  "                    raise OSError(errno.ENOTDIR, 'directory changed')",
   "            entries = list_fd(fd)",
   "        finally:",
   "            os.close(fd)",
@@ -53,6 +59,8 @@ export const ADMITTED_DIRECTORY_PYTHON = [
   "        if stat.S_ISLNK(entry_stat.st_mode) or not stat.S_ISDIR(entry_stat.st_mode):",
   "            raise OSError(errno.ENOTDIR, 'directory changed', segment)",
   "        os.chdir(segment)",
+  "    if os.path.realpath('.') != expected:",
+  "        raise OSError(errno.ENOTDIR, 'directory changed')",
   "    fd = os.open('.', dir_flags)",
   "    try:",
   "        entries = list_fd(fd)",
@@ -74,11 +82,12 @@ export function buildAdmittedDirectoryShellScript(script: string): string {
   return [
     "set -eu",
     "python_cmd=''",
-    "for candidate in /usr/bin/python3 /usr/local/bin/python3; do",
-    '  if [ -z "$python_cmd" ] && [ -x "$candidate" ]; then python_cmd="$candidate"; fi',
-    "done",
+    ...SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES.map(
+      (candidate) =>
+        `if [ -z "$python_cmd" ] && [ -x '${candidate}' ]; then python_cmd='${candidate}'; fi`,
+    ),
     'if [ -z "$python_cmd" ]; then python_cmd=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true); fi',
     "if [ -z \"$python_cmd\" ]; then echo >&2 'sandbox directory listing requires python3 or python'; exit 127; fi",
-    `exec "$python_cmd" -c '${escapedPython}' "$1" "$2"`,
+    `exec "$python_cmd" -c '${escapedPython}' "$1" "$2" "$3"`,
   ].join("\n");
 }
