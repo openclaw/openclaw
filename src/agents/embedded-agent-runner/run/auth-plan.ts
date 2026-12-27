@@ -6,7 +6,6 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
-import { FailoverError } from "../../failover-error.js";
 import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
@@ -194,18 +193,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
   });
-  const rotation =
-    params.rateLimitRotation?.provider === params.provider &&
-    params.rateLimitRotation.modelId === params.modelId &&
-    runParams.allowAuthProfileFallback !== false
-      ? params.rateLimitRotation
-      : undefined;
-  const resumeDirect = Boolean(
-    rotation?.previousProfileId &&
-    !rotation.profileId &&
-    rotation.source?.kind === "direct" &&
-    rotation.source.authorization === "declared",
-  );
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const shared =
@@ -256,7 +243,8 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       harnessRuntime: harness.id,
       harnessAuthBootstrap: harness.authBootstrap,
       allowHarnessAuthProfileForwarding: true,
-      allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true || resumeDirect,
+      allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true,
+      rateLimitRotation: params.rateLimitRotation,
       resolveProviderPreferredProfileId: (context) =>
         resolveProviderAuthProfileId({
           provider: params.provider,
@@ -327,45 +315,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
         }),
     });
 
-  const prepareSelection = () => {
-    const prepared = createAuthPreparation();
-    if (!rotation) {
-      return { ...prepared, priorProfileAttempted: false };
-    }
-    const index = prepared.attempts.findIndex((attempt) => {
-      if (rotation.profileId) {
-        return attempt.profileId === rotation.profileId;
-      }
-      const source = attempt.plan.credentialSource;
-      return (
-        resumeDirect &&
-        attempt.kind === "direct" &&
-        rotation.source?.kind === "direct" &&
-        source?.kind === "direct" &&
-        source.authorization === "declared" &&
-        source.evidence === rotation.source.evidence
-      );
-    });
-    const selected = prepared.attempts[index];
-    const priorProfileAttempted = Boolean(
-      rotation.previousProfileId &&
-      prepared.attempts.some(
-        (attempt, i) => i < index && attempt.profileId === rotation.previousProfileId,
-      ),
-    );
-    if (!selected || (selected.requiresPriorProfileAttempt && !priorProfileAttempted)) {
-      throw new FailoverError(
-        "The account selected for rate-limit recovery is no longer available.",
-        {
-          reason: "rate_limit",
-          provider: params.provider,
-          model: params.modelId,
-        },
-      );
-    }
-    return { plan: selected.plan, attempts: prepared.attempts.slice(index), priorProfileAttempted };
-  };
-  let resolvedAuthPreparation = prepareSelection();
+  let resolvedAuthPreparation = createAuthPreparation();
   for (let preparation = 0; ; preparation += 1) {
     params.applyResolvedRuntimeModel(await materializeAuthPlan(resolvedAuthPreparation.plan));
     const selectedHarness = params.selectHarnessForPreparedAttempts(
@@ -381,7 +331,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       );
     }
     params.setAgentHarness(selectedHarness);
-    resolvedAuthPreparation = prepareSelection();
+    resolvedAuthPreparation = createAuthPreparation();
   }
 
   return {
@@ -392,8 +342,8 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     materializeAuthPlan,
     materializeAuthPlanUncached,
     preparedAuthAttempts: resolvedAuthPreparation.attempts,
-    resumedRotation: rotation !== undefined,
-    priorProfileAttempted: resolvedAuthPreparation.priorProfileAttempted,
+    resumedRotation: resolvedAuthPreparation.resumedRotation !== undefined,
+    priorProfileAttempted: resolvedAuthPreparation.resumedRotation?.priorProfileAttempted === true,
     activePreparedAuthPlan: resolvedAuthPreparation.plan,
   };
 }

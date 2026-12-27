@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
@@ -81,6 +82,7 @@ async function runWithPublicationDuringPreparation(params: {
     | "direct-limit"
     | "direct-limit-superseded"
     | "direct-limit-cooldown"
+    | "direct-limit-overlap"
     | "steered-limit"
     | "both-limited"
     | "fallback";
@@ -96,7 +98,8 @@ async function runWithPublicationDuringPreparation(params: {
     const fallback = params.publishDuringInPlaceRetry === "fallback";
     const bothLimited = params.publishDuringInPlaceRetry === "both-limited";
     const steered = params.publishDuringInPlaceRetry === "steered-limit";
-    const cooldown = params.publishDuringInPlaceRetry === "direct-limit-cooldown";
+    const overlap = params.publishDuringInPlaceRetry === "direct-limit-overlap";
+    const cooldown = overlap || params.publishDuringInPlaceRetry === "direct-limit-cooldown";
     const supersedeDirect =
       cooldown || params.publishDuringInPlaceRetry === "direct-limit-superseded";
     const direct = supersedeDirect || params.publishDuringInPlaceRetry === "direct-limit";
@@ -114,8 +117,21 @@ async function runWithPublicationDuringPreparation(params: {
       names.push("third");
     }
     const accounts = new Map<string, string>();
+    const accountScope = randomUUID();
+    const accountKey = (name: string) => `synthetic-${name}-${accountScope}`;
+    if (overlap) {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "openai:cooling": { type: "api_key", provider: "openai", key: accountKey("cooling") },
+        },
+        usageStats: {
+          "openai:cooling": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+        },
+      });
+    }
     for (const name of names) {
-      const key = `synthetic-${name}-key`;
+      const key = accountKey(name);
       accounts.set(`Bearer ${key}`, name);
       if (direct && name === "second") {
         continue;
@@ -154,7 +170,7 @@ async function runWithPublicationDuringPreparation(params: {
       contextWindow: 131_072,
     });
     if (direct) {
-      config.models!.providers!.openai!.apiKey = "synthetic-second-key";
+      config.models!.providers!.openai!.apiKey = accountKey("second");
     } else {
       delete config.models!.providers!.openai!.apiKey;
     }
@@ -237,7 +253,9 @@ async function runWithPublicationDuringPreparation(params: {
             status: 429,
             headers: {
               "content-type": "application/json",
-              ...(bothLimited || fallback || cooldown ? { "retry-after": "30" } : {}),
+              ...(bothLimited || fallback || cooldown
+                ? { "retry-after": overlap ? "300" : "30" }
+                : {}),
             },
           });
         }
@@ -315,7 +333,7 @@ async function runWithPublicationDuringPreparation(params: {
         config,
         provider: "openai",
         model,
-        authProfileId: profileId,
+        authProfileId: overlap ? "openai:cooling" : profileId,
         authProfileIdSource:
           usageLimit && params.userProfileFallback === undefined ? "auto" : "user",
         allowAuthProfileFallback: params.userProfileFallback,
@@ -475,6 +493,7 @@ it.each([
   { scenario: "direct-limit", models: [model, model, model] },
   { scenario: "direct-limit-superseded", models: [model, model, model] },
   { scenario: "direct-limit-cooldown", models: [model, model, model] },
+  { scenario: "direct-limit-overlap", models: [model, model, model] },
   { scenario: "steered-limit", models: [model, model, model] },
   { scenario: "fallback", models: [model, model, backupModel] },
   { scenario: "both-limited", models: [model, model, model, backupModel] },

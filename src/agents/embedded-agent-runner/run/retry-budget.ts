@@ -1,5 +1,5 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
-import type { AgentRuntimeCredentialSource } from "../../runtime-plan/credential-source.types.js";
+import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -45,13 +45,7 @@ export type ProviderRetryState = RunModelWorkState & {
   idleRetryCount: number;
   rateLimitSeen: boolean;
   rateLimitProfileRotations: number;
-  rateLimitRotation?: {
-    provider: string;
-    modelId: string;
-    previousProfileId?: string;
-    profileId?: string;
-    source?: AgentRuntimeCredentialSource;
-  };
+  rateLimitRotation?: PrepareAgentRuntimeAuthPlanParams["rateLimitRotation"];
   sharedTpmFallback: boolean;
   transientRetryWindowStartMs: number | null;
   transientRetryResumedAtMs: number | null;
