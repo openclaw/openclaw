@@ -787,7 +787,7 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
-  it("uses only the final proxy attempt to decide whether a typed 503 is a rejection", () => {
+  it.each([400, 422, 503])("uses the final proxy attempt behind HTTP %i", (status) => {
     const errorType = "invalid_request_error";
     const invalid = {
       status: 422,
@@ -802,9 +802,9 @@ describe("formatAssistantErrorText", () => {
     ] as const) {
       const error = { type: errorType, message: "Invalid request", attempts: [first, last] };
       const body = JSON.stringify({ error });
-      const sdk = new APIError(503, error, undefined, new Headers());
+      const sdk = new APIError(status, error, undefined, new Headers());
       for (const signal of [
-        { message: "503 " + body, status: 503, errorType },
+        { message: status + " " + body, status, errorType },
         buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(sdk))),
       ]) {
         const classification = classifyFailoverSignal(signal, { providerPlugin: null });
@@ -815,6 +815,29 @@ describe("formatAssistantErrorText", () => {
       }
     }
   });
+
+  it.each(["message", "detail", "body"])(
+    "checks a generic 503 in %s against the selected field",
+    (key) => {
+      const errorType = "invalid_request_error";
+      const text = 'Invalid request: "HTTP 429". Supported values are: low.';
+      for (const param of [undefined, "mode"]) {
+        const errorBody = JSON.stringify({ type: errorType, param, [key]: text });
+        const signal = buildAssistantFailoverSignal(
+          makeAssistantMessageFixture({
+            errorMessage: "503 " + errorBody,
+            errorBody,
+            errorType,
+            stopReason: "error",
+          }),
+        );
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: param ? "format" : "server_error" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!param);
+        expect(signal.message).toContain("HTTP 429");
+      }
+    },
+  );
 
   it("preserves specific validation evidence and independent provider verdicts on a final 503", () => {
     const signal = {

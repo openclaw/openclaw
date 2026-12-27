@@ -333,7 +333,9 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
 function rejectedInputKind(text: string) {
   const selected = parseApiErrorInfo(text, "rejection");
   const status = selected?.upstreamStatus;
-  const message = selected ? (selected.message ?? "") : text;
+  // Detail and body can hold the only diagnostic. A status-only attempt
+  // must not inherit a superseded field from the surrounding history.
+  const message = selected?.message ?? (status === undefined ? text : "");
   const specific =
     selected?.param ||
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
@@ -356,10 +358,20 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   }
   const message = input.message && clean(input.message);
   const details = input.details?.map(clean);
-  return {
-    signal: rejection ? { ...input, message, details } : input,
-    rejectedInput: rejection?.kind,
-  };
+  if (!rejection) {
+    return { signal: input, rejectedInput: undefined };
+  }
+  const signal = { ...input, message, details };
+  // A 400 or 422 wrapper can hide the selected service failure. Drop its
+  // prefix too, or the message classifier will infer the stale status again.
+  if (isNonValidationStatus(rejection.status) && !isNonValidationStatus(input.status)) {
+    const outer = message ? extractErrorHttpStatus(message) : undefined;
+    if (!isNonValidationStatus(outer?.code)) {
+      signal.status = rejection.status;
+      signal.message = outer?.rest ?? message;
+    }
+  }
+  return { signal, rejectedInput: rejection.kind };
 }
 
 export function readValidationContent(

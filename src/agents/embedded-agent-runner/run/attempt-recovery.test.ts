@@ -763,40 +763,46 @@ describe("recoverEmbeddedRunAttempt", () => {
     expectNoProfileFailure(fixture);
   });
 
+  const finalOutage = {
+    message: "Invalid request",
+    attempts: [
+      {
+        status: 422,
+        details: { param: "mode", message: `Invalid value for 'mode': "HTTP 503"` },
+      },
+      { status: 503 },
+    ],
+  };
   it.each([
-    { message: 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.' },
-    {
-      message: "Invalid request",
-      attempts: [
-        {
-          status: 422,
-          details: { param: "mode", message: `Invalid value for 'mode': "HTTP 503"` },
-        },
-        { status: 503 },
-      ],
+    [503, { message: 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.' }],
+    [503, { detail: 'Invalid request: "HTTP 429". Supported values are: low.' }],
+    [503, finalOutage],
+    [422, finalOutage],
+  ] as const)(
+    "honors a final 503 and retry floor behind HTTP %i with %j",
+    async (status, response) => {
+      const error = new APIError(
+        status,
+        { type: "invalid_request_error", ...response },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const fixture = await recoverAfterTransportDrop({
+        ...projectProviderError(error),
+        noTools: true,
+        replaySafe: true,
+        diagnostics: [],
+        content: [],
+      });
+      expect(fixture.recovery).toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "server_error",
+      });
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+      expectNoProfileFailure(fixture);
     },
-  ])("honors a final 503 and retry floor after $message", async (response) => {
-    const error = new APIError(
-      503,
-      { type: "invalid_request_error", ...response },
-      undefined,
-      new Headers({ "retry-after": "2" }),
-    );
-    const fixture = await recoverAfterTransportDrop({
-      ...projectProviderError(error),
-      noTools: true,
-      replaySafe: true,
-      diagnostics: [],
-      content: [],
-    });
-    expect(fixture.recovery).toMatchObject({
-      action: "retry",
-      lastRetryFailoverReason: "server_error",
-    });
-    expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
-    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
-    expectNoProfileFailure(fixture);
-  });
+  );
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   it.each<[number, TransportDropScenario, boolean?]>([
