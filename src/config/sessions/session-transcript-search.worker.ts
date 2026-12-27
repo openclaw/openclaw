@@ -1,6 +1,7 @@
 import { expressionBuilder, sql, type Compilable, type InferResult } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import { hasFullTextWordTokens } from "../../infra/database-engine/text-tokens.worker.js";
 import {
@@ -13,7 +14,6 @@ import {
 } from "../../infra/kysely-sync.js";
 import { beginPostgresReadOnlyTransaction } from "../../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { WorkerTaskChannel } from "../../infra/worker-task-server.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { escapeRegExp } from "../../shared/regexp.js";
@@ -26,6 +26,7 @@ import {
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
@@ -37,6 +38,7 @@ import {
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchFtsQuery,
   sessionTranscriptSearchLimit,
+  takeSessionSpreadSearchHits,
   transcriptLineAt,
   validateSessionTranscriptSearchQuery,
 } from "./session-transcript-search-policy.js";
@@ -54,7 +56,7 @@ export function searchSessionTranscriptsReadOnlySync(
   const options = preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope(params));
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
-      runSqliteReadSnapshotSync(
+      runOwnedReadSnapshotSync(
         database.db,
         () => {
           const step = readSessionTranscriptSearch(database, validated, false).next();
@@ -121,10 +123,10 @@ function* readSessionTranscriptSearch(
   const connection = database.db;
   const db = getNodeSqliteKysely<DB>(connection);
   const postgres = isPostgresSqlConnection(connection);
-  using _ =
-    filtered && postgres
-      ? { [Symbol.dispose]: beginPostgresReadOnlyTransaction(connection) }
-      : null;
+  const endSnapshot =
+    filtered && postgres ? beginPostgresReadOnlyTransaction(connection) : undefined;
+  let success = false;
+  using _ = endSnapshot && { [Symbol.dispose]: () => endSnapshot(success) };
   type PageQuery<Row> = Compilable<Row> & {
     limit(count: number): PageQuery<Row>;
     offset(count: number): PageQuery<Row>;
@@ -159,6 +161,7 @@ function* readSessionTranscriptSearch(
   const selectedWindows = db
     .selectFrom("session_windows")
     .select(["session_id", "session_key"])
+    .where((eb) => eb.not(matchesDeletedSessionStateKey(eb.ref("session_key"))))
     .where((eb) =>
       params.sessionKeys === undefined
         ? eb.or([
@@ -240,6 +243,7 @@ function* readSessionTranscriptSearch(
       )?.count ?? 0,
     );
   }
+  const recentWindow = params.recentWindow === true && params.order !== "recent";
   let substringTerms: string[] = [];
   let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
@@ -607,7 +611,6 @@ function* readSessionTranscriptSearch(
           .select("mapped.id")
           .orderBy("mapped.id", "desc")
           .limit(count);
-      const recentWindow = params.recentWindow === true && !recent;
       const scanWindowed = recentWindow && substringTerms.length > 0;
       const scannedIds = scanWindowed
         ? executeSqliteQuerySync(database.db, newestRows(SESSION_SEARCH_SCAN_WINDOW + 1)).rows.map(
@@ -624,7 +627,7 @@ function* readSessionTranscriptSearch(
         ),
       );
       const selectedHits =
-        recent || !useFts
+        recent || (!useFts && !recentWindow)
           ? windowedCandidates.orderBy(order).limit(limit + 1)
           : db
               .with(
@@ -639,17 +642,34 @@ function* readSessionTranscriptSearch(
               .selectFrom("scores")
               .crossJoin("session_transcript_fts")
               .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("scores.fts_rowid")))
-              .where("scores.rank", "in", (eb) =>
-                eb
-                  .selectFrom("scores")
-                  .select("rank")
-                  .orderBy("rank", ranking.order)
-                  .limit(limit + 1),
+              .$if(!recentWindow, (builder) =>
+                builder.where("scores.rank", "in", (eb) =>
+                  eb
+                    .selectFrom("scores")
+                    .select("rank")
+                    .orderBy("rank", ranking.order)
+                    .limit(limit + 1),
+                ),
+              )
+              .$if(recentWindow, (builder) =>
+                builder.orderBy((eb) =>
+                  eb.fn
+                    .agg<number>("row_number")
+                    .over((window) =>
+                      window
+                        .partitionBy("scores.session_key")
+                        .orderBy("scores.rank", ranking.order)
+                        .orderBy(orderedTimestamp, "desc")
+                        .orderBy("session_transcript_fts.message_id", "asc")
+                        .orderBy("scores.fts_rowid"),
+                    ),
+                ),
               )
               .select(["scores.session_key", "scores.fts_rowid", "scores.rank"])
               .orderBy("scores.rank", ranking.order)
               .orderBy(orderedTimestamp, "desc")
               .orderBy("session_transcript_fts.message_id", "asc")
+              .orderBy("scores.fts_rowid")
               .limit(limit + 1);
       const withHits = db.with(
         (cte) => cte("hits").materialized(),
@@ -707,9 +727,12 @@ function* readSessionTranscriptSearch(
       .map((clause) => clause.text)
       .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
+  success = true;
   return {
     found: true,
-    hits: hits.slice(0, limit),
+    hits: recentWindow
+      ? takeSessionSpreadSearchHits(hits, limit, (hit) => hit.sessionKey)
+      : hits.slice(0, limit),
     truncated: hits.length > limit || scanTruncated,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };

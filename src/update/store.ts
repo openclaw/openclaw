@@ -6,7 +6,7 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
-import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
+import { visitDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readJsonIfExists } from "../infra/json-files.js";
@@ -74,7 +74,7 @@ export async function allocateStaging(
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
   const found: string[] = [];
-  visitDirectoryTreeStrictSync(
+  await visitDirectoryTreeStrict(
     staging.releaseRoot,
     ({ relativePath, dirent }) => {
       if (dirent.isSymbolicLink()) {

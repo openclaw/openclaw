@@ -25,6 +25,7 @@ export function createMockDraftApi(sendMessageImpl?: () => Promise<MockSentMessa
     sendMessage: vi.fn<MockSendMessage>(async () => await resolveSend()),
     editMessageText: vi.fn().mockResolvedValue(true),
     deleteMessage: vi.fn().mockResolvedValue(true),
+    editMessageReplyMarkup: vi.fn().mockResolvedValue(true),
     raw: {
       sendRichMessage,
       editMessageText: editRichMessageText,

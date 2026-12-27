@@ -19,6 +19,8 @@ OpenClaw can notify you when something needs your attention, such as an approval
 
 The iOS and Android apps have their own push. See [iOS](/platforms/ios) and [Nodes](/nodes).
 
+In the Control UI, the **Notifications** badge counts requests that arrived since you last opened **Notifications** on any device signed in to your profile. New requests are marked with a dot in the list. Several messages waiting for review from the same person, or several unsent messages in the same chat, share one row and count once, as new when any of them is new. A grey dot on the badge means older requests are still waiting. Update notices and recurring system alerts, such as Gateway overload, always count until they clear. Requests from Incognito sessions are marked as seen only in the browser tab where you opened **Notifications**.
+
 ## Enable browser notifications
 
 The Control UI asks for permission the first time you send a chat message. To enable or repair notifications yourself:
@@ -130,7 +132,7 @@ When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-rem
 | --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
 | A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
 | A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
-| A member used a recovery kit to add a browser                                                 | **Account security**   | That member in **Access → People**           |
+| A member used a recovery kit to set up a browser                                              | **Account security**   | That member in **Access → People**           |
 | Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
 
 - Browser alerts go only to browsers that are OpenClaw ID owner devices. A browser paired directly with the Gateway shows these alerts only in the **Notifications** panel.

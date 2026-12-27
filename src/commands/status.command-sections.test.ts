@@ -77,6 +77,22 @@ it("prioritizes critical audit findings, caps warnings, and preserves remediatio
   expect(lines).toContain("Deep check: openclaw security audit --deep");
 });
 
+it("does not call additional automatic fallbacks pinned sessions", async () => {
+  const { summary } = createStatusCommandReportDataParams();
+  const recent = Array.from({ length: 4 }, (_, i) => ({
+    ...baseStatusSession,
+    key: `chat-${i}`,
+    configuredModel: "primary/a",
+    selectedModel: "secondary/b",
+    modelSelectionReason: "fallback selected" as const,
+  }));
+  const lines = await report({
+    summary: { ...summary, sessions: { ...summary.sessions, recent } },
+  });
+  expect(lines.join("\n")).toContain("+1 more session");
+  expect(lines.join("\n")).not.toContain("pinned");
+});
+
 it("distinguishes pinned sessions from automatic fallbacks in a session report", async () => {
   const params = createStatusCommandReportDataParams();
   const lines = await report({

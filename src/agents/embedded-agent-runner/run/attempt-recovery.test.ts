@@ -15,6 +15,8 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
+import { isNetworkOffline } from "../../../infra/net/network-offline.js";
+import type { Model } from "../../../llm/types.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
@@ -52,6 +54,11 @@ import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
   sleepWithAbort: vi.fn(async () => {}),
+}));
+
+// mock-isolation: the machine running the tests cannot be taken offline.
+vi.mock("../../../infra/net/network-offline.js", () => ({
+  isNetworkOffline: vi.fn(async () => false),
 }));
 
 const tempDirs = createTempDirTracker();
@@ -821,6 +828,81 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
         transcript: fixture.attempt.messagesSnapshot,
         unsettledTail: true,
+      });
+    });
+
+    it.each([
+      ["a finished command", {}, false],
+      ["a command that still runs", { asyncStarted: true }, true],
+      ["a command in a run without a model chain", { isFinalFallbackAttempt: undefined }, true],
+      [
+        "an HTTP 408 answer",
+        { isFinalFallbackAttempt: undefined, errorMessage: "408 Request Timeout" },
+        false,
+      ],
+    ])("decides whether to wait for the network after %s", async (_, scenario, waits) => {
+      vi.mocked(isNetworkOffline).mockResolvedValueOnce(true);
+      const effectiveModel = { baseUrl: "https://models.example.test/v1" } as Model;
+      const { recovery, onAgentEvent } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel,
+        ...scenario,
+      });
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(recovery.action).toBe("retry");
+      const statuses = onAgentEvent.mock.calls.map(([event]) => event.data.reason);
+      expect(statuses).toEqual([waits ? "offline" : "timeout"]);
+    });
+
+    it.each([
+      ["after a command", {}],
+      ["before any work", { noTools: true, replaySafe: true }],
+    ])("does not check the network after a certificate error %s", async (_, scenario) => {
+      vi.mocked(isNetworkOffline).mockClear().mockResolvedValueOnce(true);
+      const { onAgentEvent } = await recoverAfterTransportDrop({
+        fallbackConfigured: true,
+        isFinalFallbackAttempt: false,
+        effectiveModel: { baseUrl: "https://models.example.test/v1" } as Model,
+        errorCode: "CERT_HAS_EXPIRED",
+        ...scenario,
+      });
+      const checks = vi.mocked(isNetworkOffline).mock.calls.length;
+      vi.mocked(isNetworkOffline).mockReset().mockResolvedValue(false);
+      expect(checks).toBe(0);
+      expect(onAgentEvent.mock.calls.map(([event]) => event.data.reason)).not.toContain("offline");
+    });
+
+    it("leaves an offline turn to the first model when the fallback's window is too small", async () => {
+      const run = {
+        errorMessage:
+          "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 8098",
+        diagnostics: [],
+        compactionEnabled: true,
+        assertRecoveryActive: () => {},
+      } satisfies TransportDropScenario;
+      const online = await recoverAfterTransportDrop(run);
+      expect(online.recovery.action).toBe("complete");
+      Object.assign(getAgentRunContext(runId) ?? {}, {
+        transcriptContinuation: { unsettledTail: true },
+      });
+      const modelWorkState = { hasModelWork: true, offline: Promise.resolve(true) };
+      await expect(recoverAfterTransportDrop({ ...run, modelWorkState })).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "context_overflow",
+      });
+    });
+
+    it.each([true, false])("lets the last model hand back if offline: %s", async (offline) => {
+      const { recovery } = await recoverAfterTransportDrop({
+        ...overCap,
+        errorMessage: "402 insufficient credits",
+        isFinalFallbackAttempt: true,
+        modelWorkState: { hasModelWork: true, offline: Promise.resolve(offline) },
+      });
+      expect(recovery).toEqual({
+        action: "proceed",
+        ...(offline ? { settledToolContinuation: "model_fallback" } : {}),
       });
     });
 

@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -38,7 +38,7 @@ vi.mock("./shell-snapshot.js", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 const python3 = resolveExecutablePath("python3", { useCache: false });
 const nodeOnPath = resolveExecutablePath("node", { useCache: false });
 const nodeBinary = nodeOnPath ? fs.realpathSync(nodeOnPath) : "";
@@ -68,12 +68,16 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     vi.mocked(callGatewayTool).mockReset();
   });
   afterEach(async () => {
-    await supervisor?.shutdown();
-    supervisor = undefined;
-    resetProcessRegistryForTests();
-    closeOpenClawStateDatabaseForTest();
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
+    try {
+      await supervisor?.shutdown();
+      supervisor = undefined;
+      resetProcessRegistryForTests();
+      await closeStateDatabaseForTest();
+      tempDirs.cleanup();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
   });
   function tool(
     autoReviewer: ExecAutoReviewer,

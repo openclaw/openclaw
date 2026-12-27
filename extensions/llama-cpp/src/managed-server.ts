@@ -160,6 +160,14 @@ function parseHuggingFaceSource(source: string) {
   };
 }
 
+export function isPinnedHuggingFaceFile(source: string): boolean {
+  if (!LLAMA_CPP_HF_PREFIX.test(source)) {
+    return false;
+  }
+  const { file, revision } = parseHuggingFaceSource(source);
+  return Boolean(file) && /^[a-f\d]{40}$/iu.test(revision);
+}
+
 async function resolveHuggingFaceArtifact(
   source: string,
   signal?: AbortSignal,
@@ -322,12 +330,15 @@ async function resolveModelArtifact(source: string, signal?: AbortSignal): Promi
   throw new Error(`Unsupported remote model URI: ${source}`);
 }
 
+const modelArtifactKey = (source: string, cacheDir: string) =>
+  `${path.resolve(cacheDir)}\0${source}`;
+
 async function resolveCachedModelArtifact(
   source: string,
   cacheDir: string,
   signal?: AbortSignal,
 ): Promise<ModelArtifact> {
-  const key = `${path.resolve(cacheDir)}\0${source}`;
+  const key = modelArtifactKey(source, cacheDir);
   const artifact = resolvedModelArtifacts.get(key) ?? (await resolveModelArtifact(source, signal));
   resolvedModelArtifacts.set(key, artifact);
   return artifact;
@@ -365,10 +376,25 @@ export async function resolveLlamaCppModelDownloadSize(
   }
 }
 
+async function hasVerifiedModel(
+  file: string,
+  artifact: ModelArtifact,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const stat = await fsp.stat(file).catch(() => undefined);
+  return Boolean(
+    stat?.isFile() &&
+    artifact.expectedSha256 &&
+    (artifact.expectedSize === undefined || stat.size === artifact.expectedSize) &&
+    (await sha256File(file, signal)) === artifact.expectedSha256,
+  );
+}
+
 export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
   download: boolean;
+  refreshChanged?: boolean;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
@@ -381,26 +407,35 @@ export async function ensureLlamaCppModel(params: {
     await assertGguf(localPath);
     return localPath;
   }
-  const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-  const destination = path.join(params.cacheDir, artifact.fileName);
+  const key = modelArtifactKey(localSource, params.cacheDir);
+  const remembered = resolvedModelArtifacts.has(key);
+  const resolved = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  const destination = path.join(params.cacheDir, resolved.fileName);
   params.signal?.throwIfAborted();
   let load = modelPromises.get(destination);
   if (!load) {
     const controller = new AbortController();
     const { signal } = controller;
     const shared = (async () => {
+      let artifact = resolved;
+      let verified = await hasVerifiedModel(destination, artifact, signal);
+      if (!verified && remembered && params.refreshChanged && artifact.expectedSha256) {
+        const current = await resolveModelArtifact(localSource, signal).catch(() => {
+          signal.throwIfAborted();
+          return undefined;
+        });
+        if (current?.fileName === artifact.fileName) {
+          artifact = current;
+          verified = await hasVerifiedModel(destination, artifact, signal);
+        }
+      }
       const exists = await fsp
         .stat(destination)
         .then((stat) => stat.isFile())
         .catch(() => false);
-      if (
-        exists &&
-        artifact.expectedSha256 &&
-        (artifact.expectedSize === undefined ||
-          (await fsp.stat(destination)).size === artifact.expectedSize) &&
-        (await sha256File(destination, signal)) === artifact.expectedSha256
-      ) {
+      if (verified) {
         await assertGguf(destination);
+        resolvedModelArtifacts.set(key, artifact);
         return destination;
       }
       if (exists && !artifact.expectedSha256) {
@@ -426,6 +461,7 @@ export async function ensureLlamaCppModel(params: {
         onProgress: params.onProgress,
       });
       await assertGguf(destination);
+      resolvedModelArtifacts.set(key, artifact);
       return destination;
     })();
     load = { promise: shared, controller, callers: 0 };

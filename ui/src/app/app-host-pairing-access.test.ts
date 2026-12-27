@@ -22,6 +22,7 @@ import {
   createGatewayHarness,
   createSessionsHarness,
 } from "../test-helpers/app-sidebar.ts";
+import { emptySidebarAttentionStore } from "../test-helpers/application-context-fixtures.ts";
 import {
   createApplicationContextProvider,
   createNavigationPreferencesFixture,
@@ -138,6 +139,7 @@ function createPairingShell(params: {
       setScope: vi.fn(),
       subscribe: () => () => undefined,
     },
+    sidebarAttention: emptySidebarAttentionStore,
   } as unknown as ApplicationContext;
   const shell = createShellOwner();
   shell.runtime = {

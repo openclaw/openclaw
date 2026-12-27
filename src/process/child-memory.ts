@@ -132,7 +132,7 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
 }
 
 function createCensus(forceExact = false): Census {
-  const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
+  const readStatus = async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
     if (!status.includes(rssField)) {
       return undefined;
@@ -142,46 +142,50 @@ function createCensus(forceExact = false): Census {
       swapBytes: readStatusNumber(status, swapField) * 1024,
       exact: false,
     };
-  });
-  const readRollup = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
-    try {
-      const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
-      if (rollup.includes(pssField)) {
-        return {
-          memoryBytes: readStatusNumber(rollup, pssField) * 1024,
-          swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
-          exact: true,
-        };
-      }
-    } catch {}
-    return undefined;
-  });
-  const exactMemory = shareReads(async (pid: number): Promise<SampledMemory> => {
-    const rollup = await readRollup(pid);
-    if (rollup) {
-      return rollup;
+  };
+  const readRollup = async (pid: number): Promise<SampledMemory | undefined> => {
+    const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
+    if (rollup.includes(pssField)) {
+      return {
+        memoryBytes: readStatusNumber(rollup, pssField) * 1024,
+        swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
+        exact: true,
+      };
     }
-    const status = await readStatus(pid);
-    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
-  });
+    return undefined;
+  };
   const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
     const budget = owner.budget;
+    let status: SampledMemory | undefined;
     if (!forceExact && budget && !nearBudget(owner.total, budget)) {
       try {
-        const status = await readStatus(pid);
-        if (status && !nearBudget(status, budget)) {
-          return status;
-        }
-        return await exactMemory(pid);
+        status = await readStatus(pid);
       } catch (statusError) {
-        const rollup = await readRollup(pid);
+        const rollup = await readRollup(pid).catch(() => undefined);
         if (rollup) {
           return rollup;
         }
         throw statusError;
       }
+      if (status && !nearBudget(status, budget)) {
+        return status;
+      }
     }
-    return await exactMemory(pid);
+    try {
+      const rollup = await readRollup(pid);
+      if (rollup) {
+        return rollup;
+      }
+    } catch (error) {
+      if (status && hasErrnoCode(error, "ENOENT")) {
+        return status;
+      }
+      if (hasErrnoCode(error, "ESRCH")) {
+        status = undefined;
+      }
+    }
+    status ??= await readStatus(pid);
+    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
   });
   return { memory, children: shareReads(readChildren) };
 }
@@ -267,13 +271,14 @@ async function readTreeMemory(
       break;
     }
     try {
-      pids.set(pid, await census.memory(pid));
+      const children = await census.children(pid);
       if (stopped()) {
         break;
       }
-      for (const child of await census.children(pid)) {
+      for (const child of children) {
         seen.add(child);
       }
+      pids.set(pid, await census.memory(pid));
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
         throw error;

@@ -231,6 +231,25 @@ describe("agent database lease acquisition owner", () => {
     }
   });
 
+  it("skips WAL checkpointing on worker close when skipCheckpoint is requested", async () => {
+    const owner = createOwner();
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
+    const walClose = vi.spyOn(database.walMaintenance, "close");
+    try {
+      expect(
+        await settleOpenClawAgentDatabaseWorkerClose(database.path, { skipCheckpoint: true }),
+      ).toEqual({
+        errors: [],
+        settled: true,
+      });
+      expect(walClose).not.toHaveBeenCalled();
+      expect(database.db.isOpen).toBe(false);
+      expect(owner.leases()).toEqual([]);
+    } finally {
+      walClose.mockRestore();
+    }
+  });
+
   it.each(["database handle close", "lease release"] as const)(
     "identifies a pending %s before worker cleanup can settle",
     async (stage) => {

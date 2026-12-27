@@ -883,7 +883,7 @@ export function scheduleGatewayRestart(opts?: {
   if (pendingGatewayRestart.timer || pendingRestartPreparing) {
     const remainingMs = pendingRestartPreparing ? 0 : Math.max(0, pendingRestartDueAt - nowMs);
     const preservePendingHooks =
-      opts?.preservePendingEmitHooksOnDeferralBypass === true &&
+      (opts?.preservePendingEmitHooksOnDeferralBypass === true || isUpdateRestart(reason)) &&
       opts?.emitHooks === undefined &&
       requestOwner.sessionKey !== undefined;
     if (pendingRestartPreparing && skipDeferral && pendingGatewayRestart.deferralPolls.size > 0) {

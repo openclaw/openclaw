@@ -174,17 +174,20 @@ describe("anthropic provider replay hooks", () => {
     expect(classify({ code: "RATE_LIMIT_ERROR" })).toBe("rate_limit");
     expect(classify({ code: "API_ERROR" })).toBe("server_error");
     expect(classify({ errorType: "UNKNOWN_ERROR", code: "INSUFFICIENT_QUOTA" })).toBeUndefined();
-    expect(
-      classify({
-        status: 429,
-        errorType: "rate_limit_error",
-        errorMessage:
-          '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
-      }),
-    ).toBe("billing");
+    for (const errorMessage of [
+      '429 {"error":{"type":"rate_limit_error","details":{"disabled_reason":"org_level_disabled","error_code":"credits_required","exhausted_included_allowance":false}}}',
+      '429 {"error":{"type":"rate_limit_error","message":"You have reached your API usage limits: ...","details":{"error_code":"enforced_spend_limit_reached"}}}',
+    ]) {
+      expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
+        "billing",
+      );
+    }
     for (const errorMessage of [
       "The response did not include credits_required",
       '{"error":{"details":{"error_code":"credits_required_extra"}}}',
+      "The response did not include enforced_spend_limit_reached",
+      '{"error":{"details":{"error_code":"enforced_spend_limit_reached_extra"}}}',
+      '{"error":{"details":{"error_code":"schema_compilation_rate_limit_exceeded"}}}',
     ]) {
       expect(classify({ status: 429, errorType: "rate_limit_error", errorMessage })).toBe(
         "rate_limit",

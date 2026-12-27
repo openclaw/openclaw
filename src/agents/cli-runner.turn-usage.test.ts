@@ -350,6 +350,7 @@ it.each([
   ["complete", 36, 36],
   ["missing child", 36, undefined],
   ["unpriced child", 36, 36],
+  ["skill config root", 36, 36],
   ["partial parent", 36, undefined],
   ["aggregate without context", 36, 36],
   ["missing parent", 24, undefined],
@@ -360,7 +361,13 @@ it.each([
     const { context } = await createTurn();
     const project = { workspaceDir: context.workspaceDir, configDir: context.workspaceDir };
     context.executionTarget = { kind: "plugin", execute: vi.fn() };
-    context.preparedBackend.env = { CLAUDE_CONFIG_DIR: project.configDir };
+    const skillRoot = scenario === "skill config root";
+    if (skillRoot) {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+      context.preparedBackend.skillEnv = { CLAUDE_CONFIG_DIR: project.configDir };
+    } else {
+      context.preparedBackend.env = { CLAUDE_CONFIG_DIR: project.configDir };
+    }
     const zero = scenario === "measured zero";
     const dir = path.join(resolveClaudeCliProjectDirForWorkspace(project), "native", "subagents");
     mkdirSync(dir, { recursive: true });

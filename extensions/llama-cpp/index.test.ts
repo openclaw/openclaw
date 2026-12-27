@@ -24,9 +24,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   queryVersion: vi.fn(),
-  sha256: vi.fn(async () => "a".repeat(64)),
   discoverServer: vi.fn(),
   ensureModel: vi.fn(),
+  hashFile: vi.fn(),
   ensureRuntime: vi.fn(),
   ensureChat: vi.fn(),
   prepareServer: vi.fn(),
@@ -45,7 +45,7 @@ vi.mock("./src/llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/llama-server-install.js")>()),
   ensureLlamaServerInstalled: mocks.ensureRuntime,
   runServerCommand: mocks.queryVersion,
-  sha256File: mocks.sha256,
+  sha256File: mocks.hashFile,
 }));
 vi.mock("openclaw/plugin-sdk/embedding-providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/embedding-providers")>()),
@@ -75,7 +75,7 @@ import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
-  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256 as DEFAULT_SHA256,
   LLAMA_CPP_EMBEDDING_PROJECTOR,
   LEGACY_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
@@ -98,13 +98,14 @@ let fixture: ReturnType<typeof createFixture>;
 
 beforeEach(() => {
   fixture = createFixture();
-  mocks.sha256.mockReset();
+  mocks.hashFile.mockReset();
   mocks.detectHardware.mockReset();
   mocks.discoverServer.mockReset();
   mocks.queryVersion.mockResolvedValue(
     `version: 0.1.0-dev (build ${assets.LLAMA_SERVER_BUILD}, commit ${assets.LLAMA_SERVER_COMMIT.slice(0, 9)})`,
   );
   mocks.ensureModel.mockResolvedValue("/models/model.gguf");
+  mocks.hashFile.mockResolvedValue("a".repeat(64));
   mocks.ensureRuntime.mockResolvedValue({ command: "/runtime/llama-server" });
   mocks.ensureChat.mockResolvedValue(undefined);
   mocks.prepareServer.mockResolvedValue({});
@@ -365,7 +366,7 @@ describe("llama.cpp provider plugin", () => {
       { model: DEFAULT_MODEL },
       { ...selection, allowPartial: true },
     );
-    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
     const plain = await createEmbedding({
       ...fixture.options,
       ...selection,
@@ -375,7 +376,7 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.ensureModel).toHaveBeenCalledTimes(1);
     expect(plain.runtime?.inlineMedia).toBeUndefined();
     expect(mocks.queryVersion).not.toHaveBeenCalled();
-    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
     mocks.ensureModel.mockResolvedValueOnce("/text.gguf").mockResolvedValueOnce("/media.gguf");
     const result = await createEmbedding({
       ...fixture.options,
@@ -423,7 +424,7 @@ describe("llama.cpp provider plugin", () => {
         { ...selection, local: { modelPath: "custom.gguf" } },
       ),
     ).toEqual([]);
-    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
     const result = await createEmbedding({ ...fixture.options, local, mediaModalities: ["image"] });
     expect(result.provider?.model).toBe(DEFAULT_MODEL);
     expectCall(mocks.ensureModel, { source: local.modelPath, cacheDir });
@@ -440,7 +441,7 @@ describe("llama.cpp provider plugin", () => {
       service.command = path.resolve("retained", "llama-server");
       service.cwd = path.dirname(service.command);
       service.env = { LLAMA_TEST: "launch" };
-      mocks.sha256.mockResolvedValue(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+      mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
       mocks.queryVersion.mockResolvedValueOnce(version);
       await expect(
         createEmbedding({ ...fixture.options, mediaModalities: ["audio"] }),
@@ -480,7 +481,7 @@ describe("llama.cpp provider plugin", () => {
     using lookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
     lookup.mockReturnValue(asset);
     mocks.ensureRuntime.mockResolvedValueOnce({ command: service.command });
-    mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+    mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
     const { signal } = new AbortController();
     const result = await createEmbedding({
       ...fixture.options,
@@ -518,7 +519,7 @@ describe("llama.cpp provider plugin", () => {
     fixture.providerConfig.params = { modelCacheDir };
     const local = { modelPath: path.join(modelCacheDir, CACHE_FILE) };
     const digest = "a".repeat(64);
-    mocks.sha256.mockResolvedValue(digest);
+    mocks.hashFile.mockResolvedValue(digest);
     await expect(
       createEmbedding({ ...fixture.options, local, mediaModalities: ["image"] }),
     ).rejects.toMatchObject({
@@ -541,7 +542,7 @@ describe("llama.cpp provider plugin", () => {
       await expect(createEmbedding(options)).rejects.toThrow("NO_PROXY");
       expect(mocks.ensureModel).not.toHaveBeenCalled();
       vi.stubEnv("no_proxy", "127.0.0.1");
-      mocks.sha256.mockResolvedValueOnce(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256);
+      mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
       await createEmbedding(options);
       const media = mocks.genericCreate.mock.lastCall?.[0].openAICompatibleMedia;
       expect(() => media.assertDirectLoopback(endpoint)).not.toThrow();
@@ -655,6 +656,18 @@ describe("llama.cpp provider plugin", () => {
         message: expect.stringContaining("reduce or remove memory.search.outputDimensionality"),
       });
     }
+  });
+
+  it.each([
+    ["a mutable file", "hf:owner/repo/model.gguf", true],
+    ["a branch", "hf:owner/repo/model.gguf#v2", true],
+    ["a repository that picks its own file", `hf:owner/repo/#${"c".repeat(40)}`, true],
+    ["a file at a pinned commit", `hf:owner/repo/model.gguf#${"c".repeat(40)}`, false],
+    ["the built-in model", DEFAULT_MODEL, false],
+  ])("ties the index to the weights of %s", async (_name, modelPath, tied) => {
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const result = await createEmbedding({ ...fixture.options, local: { modelPath } });
+    expect(result.provider?.weightsSha256).toBe(tied ? DEFAULT_SHA256 : undefined);
   });
 
   it("reapplies embedding A to B to A and injects preset reconciliation", async () => {
