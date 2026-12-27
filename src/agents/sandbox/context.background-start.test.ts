@@ -3,7 +3,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
+import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
@@ -175,20 +175,30 @@ it("reports a failed start to every operation that needed the container", async 
   sandbox[Symbol.dispose]?.();
 });
 
-it.each(["./fourth.png", "/uploads/fourth.png"])(
-  "stops a turn that names %s when the container cannot start",
-  async (name) => {
-    const { sandbox, bridge, workspaceDir } = await open();
-    const images = detectAndLoadPromptImages({
-      prompt: `describe ${name}`,
-      model: { input: ["text", "image"] },
-      workspaceDir,
-      sandbox: { root: sandbox.workspaceDir, bridge },
-    });
-    start.reject(new Error("no space left on device"));
-    await expect(images).rejects.toThrow("no space left on device");
-  },
-);
+it.each([
+  { name: "./fourth.png", reason: "no space left on device" },
+  { name: "/uploads/fourth.png", reason: "no space left on device" },
+  { name: "./fourth.png", reason: "stopped" },
+])("ends a turn that names $name while the container starts: $reason", async ({ name, reason }) => {
+  const { sandbox, workspaceDir } = await open();
+  const controller = new AbortController();
+  const images = prepareEmbeddedAttemptPromptExecution({
+    attempt: { model: { input: ["text", "image"] }, workspaceDir },
+    mediaOwnerAgentId: "main",
+    effectiveFsWorkspaceOnly: false,
+    effectiveWorkspace: workspaceDir,
+    prompt: `describe ${name}`,
+    sandbox,
+    skipPromptSubmission: false,
+    signal: controller.signal,
+  });
+  if (reason === "stopped") {
+    controller.abort(new Error(reason));
+  } else {
+    start.reject(new Error(reason));
+  }
+  await expect(images).rejects.toThrow(reason);
+});
 
 it("lets a cancelled command stop waiting while the container still starts", async () => {
   const { backend } = await open();
