@@ -169,14 +169,17 @@ extension OpenClawChatViewModel {
             if let error = history.error, !history.cancelled {
                 await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
             }
+            let missingUpdates = Task {
+                guard case .failure? = await subscription?.result, history.applied,
+                      let error = self.liveUpdatesError else { return }
+                await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
+            }
             await self.finishTransportRecovery(
                 recoveryID,
                 session: context.session,
                 history: history,
                 healthConfirmed: healthConfirmed && history.applied)
-            guard case .failure? = await subscription?.result, history.applied,
-                  let error = self.liveUpdatesError else { return }
-            await self.reportFailedRecovery(error, recoveryCount: recoveryCount, session: context.session)
+            await missingUpdates.value
         }
     }
 

@@ -4186,6 +4186,32 @@ struct ChatViewModelTests {
         #expect(vm.errorText == nil)
     }
 
+    @Test @MainActor func `another try does not wait for slow questions`() async {
+        let refusing = Mutex(false)
+        let questions = SessionSubscribeGate()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } },
+            listQuestionsHook: {
+                if refusing.withLock({ $0 }) { await questions.wait() }
+                return []
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Saved reply", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await questions.waitUntilBlocked()
+        for _ in 0..<200 where vm.chatLoadFailure == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+        await questions.release()
+        await recovery?.value
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+    }
+
     @Test @MainActor func `an empty chat without live updates offers another try`() async {
         let refusing = Mutex(false)
         let (transport, vm) = await makeViewModel(

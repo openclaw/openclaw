@@ -760,8 +760,8 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func `a refused side chat does not keep chats left behind subscribed`() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `a refused side chat does not keep chats left behind subscribed`(whileOpening: Bool) async throws {
         let refused = "agent:reviewer:refused"
         let first = "agent:reviewer:first"
         let second = "agent:reviewer:second"
@@ -769,14 +769,34 @@ struct IOSGatewayChatTransportTests {
         let shared = IOSChatMessageSubscriptions()
         let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
         let sideChat = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
-        try await self.withSessionTransport(gateway: gateway, refuses: {
+        let (reply, refuse) = AsyncStream.makeStream(of: Void.self)
+        try await self.withSessionTransport(gateway: gateway, beforeReply: {
+            if $0.params["initialHistory"] != nil { for await _ in reply {} }
+        }, refuses: {
             $0.method == "sessions.messages.subscribe" && $0.params["key"]?.value as? String == refused
         }, { _, recorder in
-            await #expect(throws: GatewayResponseError.self) { try await sideChat.setActiveSessionKey(refused) }
             try await visible.setActiveSessionKey(first)
+            let opening = Task {
+                if whileOpening {
+                    _ = try await sideChat.subscribeWithOpeningPage(sessionKey: refused)
+                } else {
+                    try await sideChat.setActiveSessionKey(refused)
+                }
+            }
+            while await !recorder.all().contains(where: { $0.params["key"]?.value as? String == refused }) {
+                await Task.yield()
+            }
             try await visible.setActiveSessionKey(second)
-            let left = await recorder.all().filter { $0.method == "sessions.messages.unsubscribe" }
-            #expect(left.map { $0.params["key"]?.value as? String } == [first])
+            refuse.finish()
+            await #expect(throws: GatewayResponseError.self) { try await opening.value }
+            let released = {
+                await recorder.all().filter { $0.method == "sessions.messages.unsubscribe" }
+                    .compactMap { $0.params["key"]?.value as? String }
+            }
+            while await !released().contains(first) {
+                await Task.yield()
+            }
+            #expect(await !released().contains(second))
         })
     }
 

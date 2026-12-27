@@ -111,19 +111,20 @@ actor IOSChatMessageSubscriptions {
                 do {
                     try await self.subscribe(scope, params: params, gateway: gateway, route: route)
                 } catch {
-                    guard scope != target else { throw error }
                     self.refused.insert(scope)
+                    if scope == target { throw error }
                 }
             }
             return openingRead
         }
         // Keep the next switch behind cleanup, but let this chat use its opening page immediately.
         let release = Task {
-            _ = try await attach.value
+            _ = await attach.result
             try await self.retireUnused(gateway: gateway)
         }
         self.tail = release
         if openingPage == nil {
+            _ = try await attach.value
             do {
                 try await release.value
             } catch {
@@ -191,11 +192,15 @@ actor IOSChatMessageSubscriptions {
                 continuation.yield()
                 continuation.finish()
             }
-            guard self.openingReads.removeValue(forKey: id) != nil else { return }
-            if (try? result.get()) != nil {
+            guard let read = self.openingReads.removeValue(forKey: id) else { return }
+            switch result {
+            case .success:
                 self.subscribed.insert(target)
-            } else {
+            case let .failure(error):
                 self.unconfirmed.insert(target)
+                if read.owner == nil || !Self.retriesWithoutOpeningPage(read, after: error) {
+                    self.refused.insert(target)
+                }
             }
             let previous = self.tail
             self.tail = Task {
@@ -228,11 +233,9 @@ actor IOSChatMessageSubscriptions {
         do {
             data = try await read.response.value
         } catch {
-            let refusal = error as? GatewayResponseError
-            let refused = refusal?.code == "INVALID_REQUEST" &&
-                refusal?.message == "invalid sessions.messages.subscribe params: " +
-                "at root: unexpected property 'initialHistory'"
-            guard refused || read.includesApprovals, await gateway.currentRoute() == read.route else { throw error }
+            guard Self.retriesWithoutOpeningPage(read, after: error),
+                  await gateway.currentRoute() == read.route else { throw error }
+            let refused = Self.rejectsOpeningPage(error)
             if refused { self.rejectsOpeningPage = true }
             return try await self.attach(
                 owner: owner,
@@ -251,6 +254,17 @@ actor IOSChatMessageSubscriptions {
             else { return nil }
             return snapshot
         }
+    }
+
+    private static func rejectsOpeningPage(_ error: any Error) -> Bool {
+        guard let refusal = error as? GatewayResponseError else { return false }
+        return refusal.code == "INVALID_REQUEST" &&
+            refusal.message == "invalid sessions.messages.subscribe params: " +
+            "at root: unexpected property 'initialHistory'"
+    }
+
+    private static func retriesWithoutOpeningPage(_ read: OpeningRead, after error: any Error) -> Bool {
+        read.includesApprovals || self.rejectsOpeningPage(error)
     }
 
     private func retireUnused(gateway: GatewayNodeSession) async throws {
