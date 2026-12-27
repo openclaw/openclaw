@@ -62,14 +62,17 @@ extension OpenClawChatViewModel {
     private func unsavedStreamingText(for runID: String) -> String {
         guard self.pendingRuns == [runID], self.streamingAssistantRunID == runID,
               let text = self.streamingAssistantText else { return "" }
-        let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isSaved = self.messages.contains { message in
-            guard message.role.lowercased() == "assistant",
-                  !self.streamingPriorMessageIDs.contains(message.id) else { return false }
+        var unsaved = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for message in self.messages
+            where message.role.lowercased() == "assistant" && !self.streamingPriorMessageIDs.contains(message.id)
+        {
             let saved = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !saved.isEmpty && (saved.hasPrefix(live) || live.hasPrefix(saved))
+            if saved.hasPrefix(unsaved) { return "" }
+            if unsaved.hasPrefix(saved) {
+                unsaved = unsaved.dropFirst(saved.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
-        return isSaved ? "" : text
+        return unsaved
     }
 
     struct RunsHeldAcrossGap {

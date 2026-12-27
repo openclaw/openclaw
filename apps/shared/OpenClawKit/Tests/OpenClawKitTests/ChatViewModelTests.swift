@@ -3934,7 +3934,9 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "still writing")
     }
 
-    @Test(arguments: [("Another missed row", "before the gap"), ("before the gap and after it", nil)])
+    @Test(arguments: [
+        ("Another missed row", "before the gap"), ("before", "the gap"), ("before the gap and after it", nil),
+    ])
     @MainActor func `a snapshot without text keeps the reply until history saves it`(
         missedRow: String, expected: String?) async
     {
