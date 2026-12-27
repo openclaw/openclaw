@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createReadabilityWebContentExtractor } from "./web-content-extractor.js";
+import { extractReadabilityContent } from "./web-content-extractor.runtime.js";
 
 const SAMPLE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Example Article</title></head><body><nav><ul><li><a href="/home">Home</a></li><li><a href="/about">About</a></li></ul></nav><main><article>
 <h1>Example Article</h1><p>Main content starts here with enough words to satisfy readability.</p><p>Second paragraph for a bit more signal.</p><p><a href="../next">Continue reading</a> <a href="#top">Top</a></p></article></main><footer>Footer text</footer></body></html>`;
@@ -58,6 +59,23 @@ const ARTICLE_WITH_PROMO_HTML =
   `<p>${PROSE[0]}</p><p>${PROSE[1]}</p>` +
   PROMO_HTML +
   `<p>${PROSE[2]}</p><p>${PROSE[3]}</p></article></main></body></html>`;
+
+// A plain article of about 600 characters beside a grid of long linked headings.
+const ARTICLE_BESIDE_GRID_HTML =
+  "<!doctype html><html><head><title>Ridge survey</title></head><body>" +
+  `<main><article><p>${PROSE[0]}</p><p>${PROSE[1]}</p><p>${PROSE[2]}</p></article></main><div>` +
+  Array.from(
+    { length: 10 },
+    (_, i) =>
+      `<div><h4><a href="/stories/${i}">A much longer linked headline for story number ${i} elsewhere on the site</a></h4><p>More</p></div>`,
+  ).join("") +
+  "</div></body></html>";
+// The first attempt strips the "supplemental" block and comes out too short, so the schedule is
+// only read by the second attempt, from a restored page.
+const SUPPLEMENTAL_LISTING_HTML =
+  "<!doctype html><html><head><title>Now showing</title></head><body><main><h1>Now showing</h1><p>Our weekly programme.</p>" +
+  `<div class="supplemental"><p>${PROSE[0]}</p><p>${PROSE[1]}</p><p>${PROSE[2]}</p>` +
+  `<div class="listing">${filmRows()}</div></div></main></body></html>`;
 
 async function extractArticle(html: string, extractMode: "text" | "markdown" = "text") {
   const result = await createReadabilityWebContentExtractor().extract({
@@ -201,6 +219,58 @@ describe("web readability extractor", () => {
       expect(extracted.text).not.toContain("/weekend");
     }
   });
+
+  it("keeps an article that sits beside a grid of linked headings", async () => {
+    const extracted = await extractArticle(ARTICLE_BESIDE_GRID_HTML);
+    for (const paragraph of PROSE.slice(0, 3)) {
+      expect(extracted.text).toContain(paragraph);
+    }
+  });
+
+  it("keeps the linked titles of a listing read on a second attempt", async () => {
+    const extracted = await extractArticle(SUPPLEMENTAL_LISTING_HTML, "markdown");
+    for (const film of FILMS) {
+      expect(extracted.text).toContain(film);
+    }
+    expect(extracted.text.split(SHOWTIMES)).toHaveLength(FILMS.length + 1);
+  });
+
+  it("reads a shared wrapper a few times, however many rows it holds", async () => {
+    const rows = Array.from(
+      { length: 1000 },
+      (_, i) =>
+        `<div class="film"><h4><a href="/films/${i}">Film ${i}</a></h4><p>${SHOWTIMES}</p></div>`,
+    ).join("");
+    const { parseHTML } = await import("linkedom/worker");
+    let parentNode = Object.getPrototypeOf(parseHTML("<p></p>").document.createElement("div"));
+    while (!Object.hasOwn(parentNode, "querySelectorAll")) {
+      parentNode = Object.getPrototypeOf(parentNode);
+    }
+    const querySelectorAll = parentNode.querySelectorAll;
+    let linkQueries = 0;
+    const spy = vi.spyOn(parentNode as Element, "querySelectorAll").mockImplementation(function (
+      this: Element,
+      selector: string,
+    ) {
+      if (selector === "a" && this.getAttribute("class") === "listing") {
+        linkQueries += 1;
+      }
+      return querySelectorAll.call(this, selector);
+    });
+    try {
+      // Run in this thread rather than the worker, so the spy sees the reads.
+      const result = await extractReadabilityContent({
+        html: LISTING_PREFIX + rows + LISTING_SUFFIX,
+        url: "https://example.com/article",
+        extractMode: "text",
+      });
+      expect(result?.text).toContain("Film 999");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(linkQueries).toBeGreaterThan(0);
+    expect(linkQueries).toBeLessThan(10);
+  }, 120_000);
 
   it("does not count void tags toward the nesting limit", async () => {
     const html = SAMPLE_HTML.replace("<article>", `<article>${"<BR>".repeat(3100)}`);

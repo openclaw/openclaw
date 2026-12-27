@@ -117,6 +117,8 @@ const LISTING_MIN_ENTRIES = 3;
 const LISTING_MAX_ENTRY_DEPTH = 4;
 const LISTING_MIN_PLAIN_TEXT_CHARS = 3;
 
+// Private Readability methods: the cleanup of the content it chose, and the link measure used there.
+const CLEANUP_METHOD = "_prepArticle";
 const LINK_DENSITY_METHOD = "_getLinkDensity";
 
 function normalizedTextLength(node: Node): number {
@@ -146,10 +148,13 @@ function hasPlainText(element: Element): boolean {
 const HASH_LINK_PATTERN = /^#.+/;
 const HASH_LINK_WEIGHT = 0.3;
 
-// The rows of a listing: 3+ same-shape siblings that each carry plain text and a fully linked heading.
-function findListingRows(document: Document): Set<Element> {
+// The rows of a listing: 3+ same-shape siblings that each carry plain text and a fully linked
+// heading. Returns the rows with everything inside them.
+function findListingRows(content: Element): Set<Element> {
   const entriesByContainer = new Map<Element, Map<string, Set<Element>>>();
-  for (const heading of document.querySelectorAll(HEADING_SELECTOR)) {
+  // Rows share their wrappers, so each element's text is judged only once.
+  const plainTextByElement = new Map<Element, boolean>();
+  for (const heading of content.querySelectorAll(HEADING_SELECTOR)) {
     if (!isFullyLinkedHeading(heading)) {
       continue;
     }
@@ -160,7 +165,9 @@ function findListingRows(document: Document): Set<Element> {
       if (!container || tag === "body" || tag === "html") {
         break;
       }
-      if (hasPlainText(entry)) {
+      const plainText = plainTextByElement.get(entry) ?? hasPlainText(entry);
+      plainTextByElement.set(entry, plainText);
+      if (plainText) {
         const shape = `${entry.tagName}.${entry.getAttribute("class") ?? ""}`;
         const byShape = entriesByContainer.get(container) ?? new Map<string, Set<Element>>();
         const entries = byShape.get(shape) ?? new Set<Element>();
@@ -176,7 +183,9 @@ function findListingRows(document: Document): Set<Element> {
     for (const entries of byShape.values()) {
       if (entries.size >= LISTING_MIN_ENTRIES) {
         for (const entry of entries) {
-          rows.add(entry);
+          for (const node of [entry, ...entry.querySelectorAll("*")]) {
+            rows.add(node);
+          }
         }
       }
     }
@@ -184,46 +193,37 @@ function findListingRows(document: Document): Set<Element> {
   return rows;
 }
 
-function isInsideRow(element: Element, rows: Set<Element>): boolean {
-  for (let node: Element | null = element; node; node = node.parentElement) {
-    if (rows.has(node)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// The rows' own links stop counting toward link density wherever readability measures them: a row
-// and everything in it read as unlinked, and an element around rows is judged on its other links
-// only, so a linked promo card beside the rows, even under the same parent, is still cleaned up.
-function ignoreListingRowLinks(reader: object, rows: Set<Element>): void {
+// Readability drops link-heavy blocks while it cleans the content it chose. Only during that step,
+// the rows' own links stop counting toward link density, so choosing the content stays the library's
+// own. A promo card beside the rows is still judged on its links, even under the same parent. Rows
+// are read from the content being cleaned, because a retry parses the page into new nodes.
+function keepListingTitles(reader: object): void {
+  const cleanUp = Reflect.get(reader, CLEANUP_METHOD);
   const getLinkDensity = Reflect.get(reader, LINK_DENSITY_METHOD);
-  if (typeof getLinkDensity !== "function") {
+  if (typeof cleanUp !== "function" || typeof getLinkDensity !== "function") {
     return;
   }
-  const rowLinks = new Set<Element>();
-  for (const row of rows) {
-    for (const anchor of row.querySelectorAll("a")) {
-      rowLinks.add(anchor);
-    }
-  }
-  Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number => {
-    if (isInsideRow(element, rows)) {
-      return 0;
-    }
-    const density = getLinkDensity.call(reader, element) as number;
-    let rowLinkLength = 0;
-    for (const anchor of element.querySelectorAll("a")) {
-      if (rowLinks.has(anchor)) {
-        const href = anchor.getAttribute("href");
-        const weight = href && HASH_LINK_PATTERN.test(href) ? HASH_LINK_WEIGHT : 1;
-        rowLinkLength += normalizedTextLength(anchor) * weight;
+  Reflect.set(reader, CLEANUP_METHOD, (content: Element): void => {
+    const rows = findListingRows(content);
+    Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number => {
+      if (rows.has(element)) {
+        return 0;
       }
-    }
-    const textLength = normalizedTextLength(element);
-    return rowLinkLength > 0 && textLength > 0
-      ? Math.max(0, density - rowLinkLength / textLength)
-      : density;
+      const density = getLinkDensity.call(reader, element) as number;
+      let rowLinkLength = 0;
+      for (const anchor of element.querySelectorAll("a")) {
+        if (rows.has(anchor)) {
+          const href = anchor.getAttribute("href");
+          const weight = href && HASH_LINK_PATTERN.test(href) ? HASH_LINK_WEIGHT : 1;
+          rowLinkLength += normalizedTextLength(anchor) * weight;
+        }
+      }
+      return rowLinkLength > 0
+        ? Math.max(0, density - rowLinkLength / normalizedTextLength(element))
+        : density;
+    });
+    cleanUp.call(reader, content);
+    Reflect.set(reader, LINK_DENSITY_METHOD, getLinkDensity);
   });
 }
 
@@ -242,10 +242,7 @@ export async function extractReadabilityContent(
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
     const reader = new Readability(document);
-    const listingRows = findListingRows(document);
-    if (listingRows.size > 0) {
-      ignoreListingRowLinks(reader, listingRows);
-    }
+    keepListingTitles(reader);
     const parsed = reader.parse();
     if (!parsed) {
       return null;
