@@ -690,10 +690,8 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
     humanReadyRemoval &&
     (marker.state === "needs-changes" || marker.ownership === "unassigned") &&
     marker.head === snapshot.pr.head.sha &&
-    !marker.priorHead &&
-    !marker.previousHeadAt &&
-    !marker.handback &&
-    !marker.reviews.some((review) => review.ready) &&
+    (!marker.previousHeadAt || marker.previousHeadAt < applied) &&
+    !assignedInInterval(snapshot, marker, status, applied, removed) &&
     snapshot.timeline.some(
       (entry) =>
         entry.event === "labeled" &&

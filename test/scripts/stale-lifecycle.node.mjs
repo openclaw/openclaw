@@ -698,6 +698,8 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).reason, "warning-grace");
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    unrelated.body = reviewHistory(WARNING, "passed.") + unrelated.body;
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     unrelated.body = unrelated.body.replace("lease_comment_id=88", "lease_comment_id=89");
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     cleared.created_at = null;
