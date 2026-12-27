@@ -9,7 +9,6 @@ import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config
 import { isPathInside } from "../security/scan-paths.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import {
-  applyConfigEnvVars,
   cloneEnvWithPlatformSemantics,
   createConfigRuntimeEnvBase,
   withConfigReadEnvChanges,
@@ -43,7 +42,12 @@ import {
   type ConfigWriteResult,
 } from "./io.js";
 import { hasWebhookMigrationProgress } from "./io.meta.js";
-import { containsConfigIncludeDirective, hashConfigRaw } from "./io.read-helpers.js";
+import {
+  coerceConfig,
+  containsConfigIncludeDirective,
+  hashConfigRaw,
+  resolveConfigForRead,
+} from "./io.read-helpers.js";
 import {
   assertManagedRuntimeEnvPublicationCurrent,
   resolveManagedRuntimeEnvBaseline,
@@ -74,6 +78,7 @@ import {
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import { resolveConfigPath } from "./paths.js";
+import { setConfigResolutionFacts } from "./resolution-facts.js";
 import {
   finalizeRuntimeSnapshotWrite,
   hasManagedRuntimeConfigWriteOwner,
@@ -511,10 +516,12 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
               })
             : cloneEnvWithPlatformSemantics(writeEnv);
-          applyConfigEnvVars(nextConfig, runtimeCandidateEnv);
-          const runtimeConfigToWrite = resolveConfigEnvVars(nextConfig, runtimeCandidateEnv, {
-            onMissing: () => {},
-          }) as OpenClawConfig;
+          const { resolvedConfigRaw, resolutionFacts } = resolveConfigForRead(
+            nextConfig,
+            runtimeCandidateEnv,
+          );
+          const runtimeConfigToWrite = coerceConfig(resolvedConfigRaw);
+          setConfigResolutionFacts(runtimeConfigToWrite, resolutionFacts);
           const validated = validateConfigObjectWithPlugins(runtimeConfigToWrite, {
             ...(params.writeOptions?.skipPluginValidation
               ? { pluginValidation: "skip" as const }

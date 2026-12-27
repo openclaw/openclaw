@@ -251,11 +251,17 @@ describe.each(["config.patch", "config.set", "config.apply"])(
       const prepare = vi.fn(async (sourceConfig: OpenClawConfig) =>
         prepareSecretsRuntimeSnapshotMock({ config: sourceConfig }),
       );
+      let preparing = false;
       const unregister = registerManagedRuntimeConfigWriteOwner(
         snapshot.path,
         async (candidate, options) => {
           if (options?.prepareSecrets) {
-            await options.prepareSecrets(candidate, () => prepare(candidate));
+            preparing = true;
+            try {
+              await options.prepareSecrets(candidate, () => prepare(candidate));
+            } finally {
+              preparing = false;
+            }
           }
           return { runtimeConfig: candidate, compareConfig: candidate };
         },
@@ -279,14 +285,20 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         publish(resolvedConfig.gateway?.nodes?.ssh?.Lab?.host);
       });
       try {
+        const probe = vi.fn();
+        verify.mockImplementation(async () => {
+          probe(preparing, prepare.mock.calls.length);
+          return { success: true, exitCode: 0, stdout: "", stderr: "" };
+        });
         await runWrite(method, submitted("saved.example", "replacement"));
+        expect(probe).toHaveBeenCalledExactlyOnceWith(false, 1);
         expect(verify.mock.calls[0]?.[0].machine.settings).toMatchObject({
           host: "saved.example",
           password: "replacement",
         });
         expect(publish).toHaveBeenCalledWith("saved.example");
-        expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledOnce();
-        expect(prepare).toHaveBeenCalledOnce();
+        expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledTimes(2);
+        expect(prepare).toHaveBeenCalledTimes(2);
         verify.mockClear();
         publish.mockClear();
         const moved = {
@@ -296,7 +308,19 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         await runWrite(method, method === "config.patch" ? { env: moved.env } : moved);
         expect(verify).not.toHaveBeenCalled();
         expect(publish).not.toHaveBeenCalled();
-        expect(prepare).toHaveBeenCalledOnce();
+        expect(prepare).toHaveBeenCalledTimes(2);
+        verify.mockImplementationOnce(async () => {
+          prepareSecretsRuntimeSnapshotMock.mockResolvedValueOnce({
+            config: submitted("drift.example", "replacement"),
+          });
+          return { success: true, exitCode: 0, stdout: "", stderr: "" };
+        });
+        const { respond } = await runWrite(method, submitted("saved.example", "replacement"));
+        expectRpcError(respond, {
+          message: expect.stringContaining("changed during verification"),
+        });
+        expect(verify).toHaveBeenCalledOnce();
+        expect(publish).not.toHaveBeenCalled();
       } finally {
         precommit.mockReset();
         unregister();
@@ -333,6 +357,28 @@ describe.each(["config.patch", "config.set", "config.apply"])(
       await save({ VAULT_NAMESPACE: "second" });
       expect(verify.mock.calls[0]?.[0].machine.settings.password).toBe("replacement");
       expect(writeConfigFileMock).not.toHaveBeenCalled();
+      verify.mockClear();
+      prepareSecretsRuntimeSnapshotMock.mockResolvedValueOnce({
+        config: config({ ...machine, password: "last-known-good" }),
+        execProviderEnvKeys: new Map([["vault", ["VAULT_NAMESPACE"]]]),
+        degradedOwners: [
+          {
+            ownerKind: "capability",
+            ownerId: "ssh-machine:Lab",
+            state: "unavailable",
+            degradationState: "stale",
+            paths: ["gateway.nodes.ssh.Lab.password"],
+            refKeys: ["exec:vault:lab"],
+            reason: "secret provider failed",
+          },
+        ],
+      });
+      const { respond } = await save({ VAULT_NAMESPACE: "unavailable" });
+      expect(verify).not.toHaveBeenCalled();
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
+      expectRpcError(respond, {
+        message: expect.stringContaining("gateway.nodes.ssh.Lab.password"),
+      });
     });
 
     it("verifies only a changed credential provider used by the machine", async () => {

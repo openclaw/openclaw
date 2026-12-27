@@ -40,6 +40,7 @@ import {
   resolveIncludeTarget,
 } from "./mutate.test-support.js";
 import { resolveConfigPath } from "./paths.js";
+import { hasUnresolvedConfigPath } from "./resolution-facts.js";
 import {
   registerManagedRuntimeConfigWriteOwner,
   resetConfigRuntimeState,
@@ -1086,6 +1087,37 @@ describe("config mutate helpers", () => {
 
     expect(events).toEqual(["runtime", "caller:true"]);
     await expect(fs.readFile(pluginsPath, "utf-8")).resolves.toBe(initialPluginsRaw);
+  });
+
+  it("preserves missing SSH credential facts for managed include preflight", async () => {
+    const machine = { host: "lab.example", user: "dev", port: 22 };
+    const { snapshot, configPath, file, configIO, writeOptions } = await configFixture(
+      "ssh-include",
+      {
+        "openclaw.json": { gateway: { nodes: { ssh: { $include: "./machines.json" } } } },
+        "machines.json": { Lab: machine },
+      },
+    );
+    const release = registerManagedRuntimeConfigWriteOwner(configPath, async (source) => {
+      expect(hasUnresolvedConfigPath(source, "gateway.nodes.ssh.Lab.password")).toBe(true);
+      throw new Error("missing password");
+    });
+    try {
+      const nextConfig = structuredClone(snapshot.sourceConfig);
+      setConfigValueAtPath(
+        nextConfig,
+        ["gateway", "nodes", "ssh", "Lab", "password"],
+        "${_MISSING_LAB_PASSWORD}",
+      );
+      await expect(replacePrepared(snapshot, writeOptions, nextConfig, configIO)).rejects.toThrow(
+        "missing password",
+      );
+      expect(JSON.parse(await fs.readFile(file("machines.json"), "utf8"))).toEqual({
+        Lab: machine,
+      });
+    } finally {
+      release();
+    }
   });
 
   it("uses the published restart env source for isolated managed include writes", async () => {

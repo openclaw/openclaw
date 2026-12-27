@@ -15,6 +15,10 @@ import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { createConfigSource, configSourceSnapshotsMatch } from "../config/source.js";
+import {
+  findSshMachineWithMovedCredential,
+  movedSshCredentialMessage,
+} from "../config/ssh-machine-credentials.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
@@ -267,6 +271,17 @@ export function startGatewayConfigReloader(
       assertInvokerOwned?: () => void;
     },
   ) => {
+    if (candidate?.origin !== "write" && currentSourceConfig.gateway?.nodes?.ssh) {
+      const moved = findSshMachineWithMovedCredential({
+        snapshot: { config: currentSourceConfig, sourceConfig: currentSourceConfig },
+        submitted: sourceSnapshot.authoredConfig ?? sourceSnapshot.sourceConfig,
+        effective: sourceSnapshot.sourceConfig,
+        external: true,
+      });
+      if (moved !== undefined) {
+        throw new Error(movedSshCredentialMessage(moved));
+      }
+    }
     const { hash: persistedHash } = sourceSnapshot;
     const { afterWrite, runtimeRefresh, application } = candidate ?? {};
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {

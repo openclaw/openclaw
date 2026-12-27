@@ -11,6 +11,7 @@ import {
   validateConfigSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readAgentRosterProperty } from "../../agents/agent-scope-config.js";
+import type { ExecMachine } from "../../agents/ssh-machine-credentials.js";
 import {
   createConfigIO,
   parseConfigJson5,
@@ -35,6 +36,7 @@ import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import {
   findSshMachineWithMovedCredential,
+  movedSshCredentialMessage,
   sameSshDestination,
 } from "../../config/ssh-machine-credentials.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -50,7 +52,10 @@ import {
   createSshCredentialChangeCheck,
   hasSameCredentialInputs,
 } from "../../secrets/runtime-source-contract.js";
-import { isRuntimeSshMachineSecretOwner } from "../../secrets/runtime-ssh-machine-secret-owner.js";
+import {
+  isRuntimeSshMachineSecretOwner,
+  runtimeSshMachineSecretOwnerId,
+} from "../../secrets/runtime-ssh-machine-secret-owner.js";
 import { prepareSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
@@ -406,7 +411,8 @@ type ConfigWriteRequest = Parameters<typeof commitGatewayConfigWrite>[0] & {
   writer: ConfigWriter;
 };
 
-async function verifySshMachines(params: ConfigWriteRequest & { secrets: PreparedConfigSecrets }) {
+async function collectSshChecks(params: ConfigWriteRequest & { secrets: PreparedConfigSecrets }) {
+  const checks: ExecMachine[] = [];
   const { config, authoredConfig } = params.snapshot;
   const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
     ? createSshCredentialChangeCheck(
@@ -428,16 +434,36 @@ async function verifySshMachines(params: ConfigWriteRequest & { secrets: Prepare
     ) {
       continue;
     }
-    const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
-    const { SshMachineCredentialError, sshMachineFromConfig } =
-      await import("../../agents/ssh-machine-credentials.js");
-    params.writer.assertCurrent();
+    const unavailable = params.secrets.degradedOwners?.find(
+      (owner) =>
+        isRuntimeSshMachineSecretOwner(owner) &&
+        owner.ownerId === runtimeSshMachineSecretOwnerId(name),
+    );
+    if (unavailable) {
+      throw new InvalidConfigCandidate(
+        `SSH machine "${name}" could not verify a fresh credential for ${unavailable.paths.join(", ")}. Check the provider and try again.`,
+      );
+    }
+    const { sshMachineFromConfig } = await import("../../agents/ssh-machine-credentials.js");
+    checks.push(sshMachineFromConfig(params.secrets.config, name, effective));
+  }
+  return checks;
+}
+
+async function verifySshMachines(checks: ExecMachine[], writer: ConfigWriter) {
+  if (!checks.length) {
+    return;
+  }
+  const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+  const { SshMachineCredentialError } = await import("../../agents/ssh-machine-credentials.js");
+  for (const machine of checks) {
+    writer.assertCurrent();
     const checked = await runSshMachineCommand({
-      machine: sshMachineFromConfig(params.secrets.config, name, effective),
+      machine,
       argv: ["/bin/sh", "-c", ":"],
       timeoutMs: 10_000,
-      signal: params.writer.signal,
-      assertCurrent: params.writer.assertCurrent,
+      signal: writer.signal,
+      assertCurrent: writer.assertCurrent,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
     if (checked instanceof SshMachineCredentialError) {
       throw new InvalidConfigCandidate(checked.message);
@@ -470,6 +496,8 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
       hasManagedRuntimeConfigWriteOwner(snapshot.path);
     let degradation: ReturnType<typeof preparedSecretDegradationPayload> | undefined;
     let disconnect = false;
+    let pendingChecks: ExecMachine[] | undefined;
+    const needsVerification = new Error("SSH verification pending");
     const prepareSecrets = async <T extends PreparedConfigSecrets>(
       candidate: OpenClawConfig,
       prepare: () => Promise<T>,
@@ -482,9 +510,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         partial: params.partial,
       });
       if (name !== undefined) {
-        throw new InvalidConfigCandidate(
-          `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`,
-        );
+        throw new InvalidConfigCandidate(movedSshCredentialMessage(name));
       }
       let secrets: T;
       try {
@@ -505,7 +531,17 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         );
       }
       writer.assertCurrent();
-      await verifySshMachines({ ...params, secrets });
+      const checks = await collectSshChecks({ ...params, secrets });
+      if (!managed) {
+        await verifySshMachines(checks, writer);
+      } else if (pendingChecks) {
+        if (!isDeepStrictEqual(pendingChecks, checks)) {
+          throw new ConfigMutationConflictError("SSH settings changed during verification");
+        }
+      } else if (checks.length) {
+        pendingChecks = checks;
+        throw needsVerification;
+      }
       degradation = preparedSecretDegradationPayload(secrets);
       if (params.checkSharedAuth) {
         disconnect =
@@ -542,27 +578,36 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         projected?.resolutionEnv,
       );
     }
-    const result = await commitGatewayConfigWrite({
-      ...params,
-      disconnectSharedAuthClients: () => disconnect,
-      writeOptions: {
-        ...writeOptions,
-        runtimeRefresh: {
-          ...writeOptions.runtimeRefresh,
-          assertPreflightCurrent: writer.assertCurrent,
-          ...(managed ? { prepareSecrets } : {}),
+    const commit = () =>
+      commitGatewayConfigWrite({
+        ...params,
+        disconnectSharedAuthClients: () => disconnect,
+        writeOptions: {
+          ...writeOptions,
+          runtimeRefresh: {
+            ...writeOptions.runtimeRefresh,
+            assertPreflightCurrent: writer.assertCurrent,
+            ...(managed ? { prepareSecrets } : {}),
+          },
+          preCommitRuntimePreflight: async (candidate) => {
+            if (managed && !degradation) {
+              await prepareStandalone(candidate);
+            }
+            return writeOptions.preCommitRuntimePreflight?.(candidate);
+          },
+          assertBeforePublish: () => {
+            writeOptions.assertBeforePublish?.();
+            writer.assertCurrent();
+          },
         },
-        preCommitRuntimePreflight: async (candidate) => {
-          if (managed && !degradation) {
-            await prepareStandalone(candidate);
-          }
-          return writeOptions.preCommitRuntimePreflight?.(candidate);
-        },
-        assertBeforePublish: () => {
-          writeOptions.assertBeforePublish?.();
-          writer.assertCurrent();
-        },
-      },
+      });
+    const result = await commit().catch(async (error: unknown) => {
+      if (error !== needsVerification || !pendingChecks) {
+        throw error;
+      }
+      await verifySshMachines(pendingChecks, writer);
+      writer.assertCurrent();
+      return commit();
     });
     if (configWriteRecovery.get(gateway) === recoveryAtStart) {
       configWriteRecovery.delete(gateway);

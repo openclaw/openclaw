@@ -2209,6 +2209,38 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it.each(["password", "identityData"] as const)(
+    "rejects an external SSH move retaining %s and accepts a replacement",
+    async (field) => {
+      const config = (host: string, value: string): OpenClawConfig => ({
+        gateway: {
+          reload: { mode: "hot" },
+          nodes: { ssh: { Lab: { host, port: 22, user: "dev", [field]: value } } },
+        },
+      });
+      const initialConfig = config("lab.example", "original-placeholder");
+      let disk = snapshotOf(config("other.example", "original-placeholder"), "moved");
+      const harness = createReloaderHarness(async () => disk, { initialConfig });
+      try {
+        await harness.reloader.ready;
+        await flushWatcherChange(harness);
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
+        expect(harness.log.error).toHaveBeenCalledWith(
+          expect.stringContaining('SSH machine "Lab"'),
+        );
+        disk = snapshotOf(config("other.example", "replacement-placeholder"), "replaced");
+        await flushWatcherChange(harness);
+        expect(harness.onHotReload).toHaveBeenCalledOnce();
+        expect(harness.onHotReload.mock.calls[0]?.[1].gateway?.nodes?.ssh?.Lab?.host).toBe(
+          "other.example",
+        );
+      } finally {
+        await harness.reloader.stop();
+      }
+    },
+  );
+
   it("keeps accepted external config reloads applied when last-known-good promotion fails", async () => {
     const acceptedSnapshot = snapshotOf(
       {

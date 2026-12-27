@@ -1,6 +1,8 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { containsEnvVarReference } from "./env-substitution.js";
 import { REDACTED_SENTINEL } from "./redact-sentinel.js";
+import { getResolvedConfigEnvSecretRef, getAuthoredConfigSecretRef } from "./resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.openclaw.js";
 import { coerceSecretRef, type SecretInput } from "./types.secrets.js";
 
@@ -44,6 +46,7 @@ export function findSshMachineWithMovedCredential(params: {
   effective: OpenClawConfig;
   snapshot: Pick<ConfigFileSnapshot, "config" | "authoredConfig" | "sourceConfig">;
   partial?: boolean;
+  external?: boolean;
 }): string | undefined {
   const gateway = asNullableRecord(asNullableRecord(params.submitted)?.gateway);
   const machines = asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
@@ -60,14 +63,28 @@ export function findSshMachineWithMovedCredential(params: {
       continue;
     }
     for (const field of SSH_MACHINE_CREDENTIALS) {
+      const path = `${appendConfigPathSegment("gateway.nodes.ssh", name)}.${field}`;
       const credential = authored?.[name]?.[field] ?? saved[field];
+      if (credential === undefined) {
+        continue;
+      }
+      const priorRef = params.external
+        ? (getResolvedConfigEnvSecretRef(sourceConfig, path) ??
+          getAuthoredConfigSecretRef(sourceConfig, path))
+        : null;
       if (
-        credential !== undefined &&
-        retainsCredential(credential, next?.[field], params.partial === true)
+        (params.external &&
+          typeof saved[field] === "string" &&
+          saved[field] === destination[field]) ||
+        retainsCredential(priorRef ?? credential, next?.[field], params.partial === true)
       ) {
         return name;
       }
     }
   }
   return undefined;
+}
+
+export function movedSshCredentialMessage(name: string) {
+  return `To change the address, port, or username of SSH machine "${name}", replace or remove each saved password, private key and passphrase. To reuse a reference, save a new machine.`;
 }
