@@ -95,6 +95,23 @@ type OutboundDeliveryBatchReadInput = {
 };
 type OutboundDeliveryReadInput = { id?: string; mode: "pending" | "unfinished" };
 
+export type OutboundRetryRead = {
+  single?: {
+    db: OpenClawStateDatabase["db"];
+    row: Parameters<typeof inflateDeliveryQueueRow>[0] & { queue_name: string };
+    delivery: OutboundDeliveryStorageEntry;
+  };
+};
+
+function sameSelectedRow<T extends Record<string, unknown>>(previous: T, current: T): boolean {
+  for (const column in current) {
+    if (current[column] !== previous[column]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function matchesSessionGeneration(
   database: Pick<OpenClawStateDatabase, "db">,
   sessionGeneration: OutboundDeliverySessionGeneration,
@@ -126,11 +143,13 @@ export function readOutboundDeliveriesInDatabase(
 export function readOutboundDeliveriesInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   input: OutboundDeliveryReadInput,
+  retryRead?: OutboundRetryRead,
 ): OutboundDeliveryStorageEntry[];
 
 export function readOutboundDeliveriesInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   input: OutboundDeliveryIdsReadInput | OutboundDeliveryBatchReadInput | OutboundDeliveryReadInput,
+  retryRead?: OutboundRetryRead,
 ): OutboundDeliveryId[] | OutboundDeliveryStorageEntry[] {
   const base = deliveryQueueEntriesQuery(database, OUTBOUND_EXECUTABLE_QUEUE_NAMES, input.mode);
   const id = "id" in input ? input.id : undefined;
@@ -172,8 +191,22 @@ export function readOutboundDeliveriesInDatabase(
   } else if (id !== undefined) {
     query = query.where("id", "=", id);
   }
+  const rows = executeSqliteQuerySync(database.db, query).rows;
+  const single =
+    retryRead && input.mode === "unfinished" && rows.length === 1 && !database.db.isTransaction
+      ? rows[0]
+      : undefined;
+  const previous = retryRead?.single;
+  if (
+    single &&
+    id !== undefined &&
+    previous?.db === database.db &&
+    sameSelectedRow(previous.row, single)
+  ) {
+    return [previous.delivery];
+  }
   const seen = new Set<string>();
-  const entries = executeSqliteQuerySync(database.db, query).rows.flatMap((row) => {
+  const entries = rows.flatMap((row) => {
     const entry = inflateDeliveryQueueRow(row);
     if (!entry) {
       return [];
@@ -206,6 +239,21 @@ export function readOutboundDeliveriesInDatabase(
       emptyOutboundDeliveryQueueAdmission,
       entries.length === 0 ? true : undefined,
     );
+  }
+  const delivery = entries[0];
+  if (
+    retryRead &&
+    idle &&
+    single &&
+    single.entry_json.length +
+      single.id.length +
+      (single.last_error?.length ?? 0) +
+      (single.recovery_state?.length ?? 0) <=
+      8 * 1024 &&
+    delivery &&
+    delivery.entry.retryCount > 0
+  ) {
+    retryRead.single = { db: database.db, row: single, delivery };
   }
   return entries;
 }

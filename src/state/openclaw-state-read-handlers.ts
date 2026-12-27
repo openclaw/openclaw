@@ -1,6 +1,7 @@
 import type { ExecutionIdentityInspectionOutcome } from "../audit/execution-identity-inspection.types.js";
 import { isChannelIngressReadCommand } from "../channels/message/ingress-queue-read-contract.js";
 import { isWorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
+import type { OutboundRetryRead } from "../infra/outbound/delivery-queue-storage.kernel.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
 import { isPluginStateReadCommand } from "../plugin-state/plugin-state-worker-contract.js";
@@ -18,6 +19,7 @@ export async function prepareOpenClawStateRead(
         typeof import("../acp/runtime/session-meta-read.worker.js").prepareAcpSessionMetadataRead
       >
     | undefined,
+  retryRead?: OutboundRetryRead,
 ) {
   if (command.type === "templates.inventory") {
     const { readTemplateStateCommandInDatabase } =
@@ -67,7 +69,7 @@ export async function prepareOpenClawStateRead(
       }
       return {
         type: command.type,
-        entries: readOutboundDeliveriesInDatabase({ db }, command),
+        entries: readOutboundDeliveriesInDatabase({ db }, command, retryRead),
       };
     };
   }
