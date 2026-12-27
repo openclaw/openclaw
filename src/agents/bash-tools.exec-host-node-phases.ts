@@ -50,6 +50,7 @@ import {
   extractShellCommandFromArgv,
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
+import { resolveNodeIdFromCandidates } from "../shared/node-match.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
@@ -148,26 +149,30 @@ export async function resolveNodeExecutionTarget(
       `exec host=node requires a paired node (none available). ${params.missingSshAccess ?? "This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available."}`,
     );
   }
-  let resolvedBoundNodeId: string | undefined;
-  if (params.boundNode) {
-    try {
-      resolvedBoundNodeId = resolveNodeIdFromList(nodes, params.boundNode);
-    } catch (err) {
-      if (!params.boundSshDenied) {
-        throw err;
+  const matchesDeniedSshNode = (query: string) =>
+    params.deniedSshNodes?.some((denied) => {
+      try {
+        return resolveNodeIdFromCandidates([...nodes, denied], query) === denied.nodeId;
+      } catch {
+        return false;
       }
-    }
-    if (!resolvedBoundNodeId) {
-      throw new Error(
-        withSshAccess(
-          "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
-        ),
-      );
-    }
+    }) === true;
+  if (params.boundNode && matchesDeniedSshNode(params.boundNode)) {
+    throw new Error(
+      withSshAccess(
+        "The default node set for exec is an SSH machine this agent is not allowed to use. Ask an operator to allow it or change the default.",
+      ),
+    );
   }
+  const resolvedBoundNodeId = params.boundNode
+    ? resolveNodeIdFromList(nodes, params.boundNode)
+    : undefined;
   let resolvedRequestedNodeId: string | undefined;
   if (params.requestedNode) {
     try {
+      if (matchesDeniedSshNode(params.requestedNode)) {
+        throw new Error("unknown node");
+      }
       resolvedRequestedNodeId = resolveNodeIdFromList(nodes, params.requestedNode);
     } catch (err) {
       throw new Error(

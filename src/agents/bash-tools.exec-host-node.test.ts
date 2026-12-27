@@ -985,7 +985,9 @@ describe("executeNodeHostCommand", () => {
     decision.resolve("allow-once");
     await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
     expect(run).not.toHaveBeenCalled();
-    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    expect(followupMock.mock.calls[0]?.[1]).toBe(
+      "Exec denied (node=ssh:Lab id=approval-1, ssh-access-changed): bun ./script.ts",
+    );
   });
 
   const globalConfig = (allowMachines?: string[]) => ({
@@ -1010,7 +1012,9 @@ describe("executeNodeHostCommand", () => {
     decision.resolve("allow-once");
     await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
     expect(run).not.toHaveBeenCalled();
-    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    expect(followupMock.mock.calls[0]?.[1]).toBe(
+      "Exec denied (node=ssh:Lab id=approval-1, ssh-access-changed): bun ./script.ts",
+    );
   });
 
   it("rechecks SSH access before a command that needs no approval", async () => {

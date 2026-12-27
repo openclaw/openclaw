@@ -8,7 +8,7 @@ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
   pty?: boolean;
   sshNodes?: GatewayNodesConfig["ssh"];
   missingSshAccess?: string;
-  boundSshDenied?: boolean;
+  deniedSshNodes?: { nodeId: string; displayName: string }[];
   requestedNode?: string;
   boundNode?: string;
   foregroundWarnings?: string[];

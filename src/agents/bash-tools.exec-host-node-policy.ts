@@ -40,6 +40,7 @@ export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
         ]
           .filter(Boolean)
           .join(". "),
+        { deniedReason: "ssh-access-changed" },
       );
     }
   }

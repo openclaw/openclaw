@@ -111,6 +111,10 @@ describe("formatExecDeniedUserMessage", () => {
       "Exec denied (gateway id=req-1, approval-request-failed): uname -a",
       "Command did not run: approval request failed.",
     ],
+    [
+      "Exec denied (node=ssh:Lab id=req-1, ssh-access-changed): uname -a",
+      "Command did not run: the SSH machine or this agent's access to it changed before the command started. An operator can check the machine and allowMachines settings.",
+    ],
     ["Exec denied (gateway id=req-1, spawn-failed): uname -a", "Command did not run."],
   ] as const)("maps denied metadata to safe copy", (input, expected) => {
     expect(formatExecDeniedUserMessage(input)).toBe(expected);

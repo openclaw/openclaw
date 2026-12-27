@@ -494,6 +494,7 @@ it.each([
       nodes: [
         paired("paired-1", "Twin"),
         paired("paired-2", "Twin"),
+        paired("Office-desk", "Desk"),
         ...["lab", "Office"].map((name) => ({
           nodeId: `ssh:${name}`,
           displayName: name,
@@ -516,6 +517,34 @@ it.each([
     expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
   },
 );
+
+it("does not send a command for a denied SSH machine to a similarly named device", async () => {
+  const host = { host: "private.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    host: "node",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, Office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc.mockResolvedValueOnce({
+    nodes: [
+      {
+        nodeId: "Office-desk",
+        displayName: "Desk",
+        connected: true,
+        commands: ["system.run"],
+      },
+      { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+    ],
+  });
+  await expect(
+    tool.execute("requested", { node: "Office", command: request.command }),
+  ).rejects.toThrow("requested node not found: Office (unknown node)");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+});
 
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });

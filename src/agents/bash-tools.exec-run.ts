@@ -93,7 +93,7 @@ import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
 import {
   describeMissingSshAccess,
-  isDeniedSshMachine,
+  listDeniedSshNodes,
   resolveAgentSshNodes,
 } from "./tools/ssh-nodes.js";
 
@@ -551,11 +551,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
-              boundSshDenied: isDeniedSshMachine(
-                defaults?.config?.gateway?.nodes?.ssh,
-                sshNodes,
-                defaults?.node,
-              ),
+              deniedSshNodes: listDeniedSshNodes(defaults?.config?.gateway?.nodes?.ssh, sshNodes),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
               processContinuationAvailable: false,
               notifyOnExit,
