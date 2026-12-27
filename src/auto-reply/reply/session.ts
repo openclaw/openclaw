@@ -77,8 +77,10 @@ import {
   MODEL_SELECTION_LOCKED_RESET_MESSAGE,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -499,19 +501,14 @@ async function initSessionStateAttemptLocked(
       canReuseExistingEntry) ||
       (entryFreshness?.fresh ?? false)) &&
       !terminalMainTranscriptNewerThanRegistry);
-  const activeReplyOperation = getSessionControllerOperation(
-    sessionKey,
+  const deferImplicitRollover = shouldDeferImplicitReset(
     captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+    !resetTriggered && !freshEntry && canReuseExistingEntry && entryFreshness?.fresh === false
+      ? entry?.sessionId
+      : undefined,
   );
-  const deferImplicitRolloverForActiveRun =
-    !resetTriggered &&
-    !freshEntry &&
-    canReuseExistingEntry &&
-    entryFreshness?.fresh === false &&
-    activeReplyOperation?.phase !== "queued" &&
-    activeReplyOperation?.sessionId === entry?.sessionId;
-  const effectiveFreshEntry = deferImplicitRolloverForActiveRun || freshEntry;
-  const retainPendingResetMarker = deferImplicitRolloverForActiveRun && entry?.updatedAt === 0;
+  const effectiveFreshEntry = deferImplicitRollover || freshEntry;
+  const retainPendingResetMarker = deferImplicitRollover && entry?.updatedAt === 0;
   const previousSessionEntry =
     (resetTriggered || !effectiveFreshEntry) && entry ? { ...entry } : undefined;
   const previousSessionEndReason = resetTriggered
