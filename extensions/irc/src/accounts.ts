@@ -1,6 +1,10 @@
 import { resolveAccountWithDefaultFallback } from "openclaw/plugin-sdk/account-core";
 import { createAccountListHelpers } from "openclaw/plugin-sdk/account-helpers";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  normalizeOptionalAccountId,
+} from "openclaw/plugin-sdk/account-id";
 import { parseOptionalDelimitedEntries } from "openclaw/plugin-sdk/channel-core";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
 import { isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
@@ -215,6 +219,13 @@ export function resolveIrcAccount(params: {
       config,
     } satisfies ResolvedIrcAccount;
   };
+
+  if (!params.accountId?.trim()) {
+    const preferred = normalizeOptionalAccountId(params.cfg.channels?.irc?.defaultAccount);
+    if (preferred && listIrcAccountIds(params.cfg).includes(preferred)) {
+      return resolve(preferred);
+    }
+  }
 
   return resolveAccountWithDefaultFallback({
     accountId: params.accountId,
