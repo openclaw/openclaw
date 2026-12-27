@@ -87,6 +87,8 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.EdgeButton
@@ -1172,6 +1174,8 @@ private fun MicrophoneGlyph(
   }
 }
 
+private enum class NotificationRequest { ReplyAlerts, BackgroundLive }
+
 @Composable
 private fun ControlsPage(
   snapshot: WearConversationSnapshot,
@@ -1192,6 +1196,30 @@ private fun ControlsPage(
   onGatewayEnabledChange: (Boolean) -> Unit,
 ) {
   val gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED
+  var notificationRequest by remember { mutableStateOf<NotificationRequest?>(null) }
+
+  notificationRequest?.let { request ->
+    val dismiss = { notificationRequest = null }
+    AlertDialog(
+      visible = true,
+      onDismissRequest = dismiss,
+      title = { Text(stringResource(R.string.watch_notifications)) },
+      text = {
+        Text(
+          stringResource(R.string.watch_notification_access, stringResource(R.string.notification_channel_name)),
+          maxLines = Int.MAX_VALUE,
+        )
+      },
+      confirmButton = {
+        AlertDialogDefaults.ConfirmButton(onClick = {
+          dismiss()
+          if (request == NotificationRequest.BackgroundLive) onBackgroundTalkChange(true)
+          onRequestNotifications()
+        })
+      },
+      dismissButton = { AlertDialogDefaults.DismissButton(onClick = dismiss) },
+    )
+  }
 
   WearPage(pageLabel = stringResource(R.string.controls)) {
     item {
@@ -1225,10 +1253,12 @@ private fun ControlsPage(
     item {
       SelectionButton(
         title = stringResource(R.string.reply_alerts),
-        detail = stringResource(if (notificationsGranted) R.string.on else R.string.enable_alerts),
-        selected = notificationsGranted,
-        enabled = !notificationsGranted && !actionBusy,
-        onClick = onRequestNotifications,
+        detail = stringResource(if (notificationsGranted) R.string.open_settings else R.string.enable_alerts),
+        selected = false,
+        enabled = !actionBusy,
+        onClick = {
+          if (notificationsGranted) onOpenNotificationSettings() else notificationRequest = NotificationRequest.ReplyAlerts
+        },
       )
     }
     if (!notificationsGranted) {
@@ -1263,7 +1293,13 @@ private fun ControlsPage(
           ),
         selected = backgroundTalk && !backgroundTalkBlocked,
         enabled = if (realtimeActive) backgroundTalk else !actionBusy,
-        onClick = { onBackgroundTalkChange(!backgroundTalk) },
+        onClick = {
+          if (!backgroundTalk && !notificationsGranted) {
+            notificationRequest = NotificationRequest.BackgroundLive
+          } else {
+            onBackgroundTalkChange(!backgroundTalk)
+          }
+        },
       )
     }
     if (backgroundTalk && backgroundTalkBlocked && notificationsGranted) {

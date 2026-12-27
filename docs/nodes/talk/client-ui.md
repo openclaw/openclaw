@@ -62,9 +62,13 @@ foreground and ends when you leave the app. To turn it back on, end the call fir
 To end the call from the watch face, tap OpenClaw’s ongoing activity to return
 to the app. Tap **Live** again, or tap the active microphone in **Thread**.
 
-Background Live requires an ongoing microphone notification. If your watch shows
-**End Live** in the notification, you can also end the call there. Dismissing the
-notification ends a background call.
+Background Live requires an ongoing microphone notification. Allowing watch
+notifications also allows chat reply previews. For the microphone indicator only,
+open **Controls → Reply alerts** and turn off **OpenClaw replies** in the watch’s
+notification settings. Leave **Background Live** on.
+
+If your watch shows **End Live** in the notification, you can also end the call
+there. Dismissing the notification ends a background call.
 
 ## Android UI
 

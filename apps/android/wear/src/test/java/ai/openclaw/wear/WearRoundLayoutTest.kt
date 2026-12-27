@@ -28,6 +28,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -67,6 +68,8 @@ class WearRoundLayoutTest {
   private var refreshes = 0
   private var backgroundTalk by mutableStateOf(false)
   private var backgroundTalkBlocked = false
+  private var notificationsGranted = true
+  private var notificationRequests = 0
   private var notificationSettingsOpened = 0
   private var reduceMotion = false
   private var themeMode = WearThemeMode.Dark
@@ -158,6 +161,37 @@ class WearRoundLayoutTest {
     assertTrue("The whole explanation must fit", !layouts.single().hasVisualOverflow)
   }
 
+  @Test fun backgroundLiveExplainsReplyPreviewsBeforeAskingForNotifications() = checkNotificationDisclosure("Background Live", expectLive = true)
+
+  @Test fun replyAlertsExplainPreviewsWithoutEnablingBackgroundLive() = checkNotificationDisclosure("Reply alerts", expectLive = false)
+
+  private fun checkNotificationDisclosure(
+    control: String,
+    expectLive: Boolean,
+  ) {
+    snapshot = WearScreenshotFixture.snapshot
+    loading = false
+    notificationsGranted = false
+    show(WearHomePage.Controls)
+    val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+    list.performScrollToNode(hasText(control))
+    val button = compose.onNode(hasText(control))
+    button.performClick()
+    assertEquals("No system prompt before disclosure", 0, notificationRequests)
+    assertEquals("No opt-in before confirmation", false, backgroundTalk)
+    compose.onNodeWithText("Live mic indicator and chat previews", substring = true).assertIsDisplayed()
+    compose.onNodeWithText("turn off “OpenClaw replies” in notification settings", substring = true).assertExists()
+    compose.onNodeWithContentDescription("Dismiss").performClick()
+    compose.onNodeWithText("Watch notifications").assertDoesNotExist()
+    assertEquals(0, notificationRequests)
+    assertEquals(false, backgroundTalk)
+    button.performClick()
+    compose.onNodeWithContentDescription("Confirm").performClick()
+    compose.onNodeWithText("Watch notifications").assertDoesNotExist()
+    assertEquals(1, notificationRequests)
+    assertEquals(expectLive, backgroundTalk)
+  }
+
   @Test fun backgroundLiveNamesMissingNotificationsAndOffersSettings() {
     snapshot = WearScreenshotFixture.snapshot
     loading = false
@@ -181,6 +215,11 @@ class WearRoundLayoutTest {
     compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Background Live"))
     compose.onNodeWithText("Needs notifications", useUnmergedTree = true).assertDoesNotExist()
     compose.onNodeWithText("Open notification settings").assertDoesNotExist()
+    compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Reply alerts"))
+    compose.onNode(hasText("Reply alerts") and hasText("Open Settings")).performClick()
+    assertEquals(1, notificationSettingsOpened)
+    assertEquals(0, notificationRequests)
+    assertTrue(backgroundTalk)
   }
 
   @Test fun backgroundLiveCanOnlyBeTurnedOffDuringACall() {
@@ -426,7 +465,7 @@ class WearRoundLayoutTest {
               backgroundTalk = backgroundTalk,
               backgroundTalkBlocked = backgroundTalkBlocked,
               onBackgroundTalkChange = { backgroundTalk = it },
-              notificationsGranted = true,
+              notificationsGranted = notificationsGranted,
               initialPage = page,
               voiceSwipeHintEnabled = false,
               onTalk = {},
@@ -440,7 +479,7 @@ class WearRoundLayoutTest {
               onGatewayEnabledChange = {},
               onThemeModeChange = {},
               onAutoSpeakChange = {},
-              onRequestNotifications = {},
+              onRequestNotifications = { notificationRequests++ },
               onOpenNotificationSettings = { notificationSettingsOpened++ },
               onSpeakLatest = {},
               onStopSpeaking = {},

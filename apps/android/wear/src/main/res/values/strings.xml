@@ -69,6 +69,8 @@
     <string name="background_live_notification_text" tools:ignore="MissingTranslation">Your watch microphone stays in use.</string>
     <string name="end_live" tools:ignore="MissingTranslation">End Live</string>
     <string name="reply_alerts">Reply alerts</string>
+    <string name="watch_notifications" tools:ignore="MissingTranslation">Watch notifications</string>
+    <string name="watch_notification_access" tools:ignore="MissingTranslation">The Live mic indicator and chat previews share this permission. For Live only, turn off “%1$s” in notification settings.</string>
   <string name="enable_alerts">Enable alerts</string>
   <string name="abort_run">Abort run</string>
     <string name="open_notification_settings">Open notification settings</string>

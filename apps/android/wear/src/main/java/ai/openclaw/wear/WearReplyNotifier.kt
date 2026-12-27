@@ -223,12 +223,7 @@ internal class WearReplyNotifier(
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-  @SuppressLint("MissingPermission")
-  private inline fun notify(
-    notificationTag: String,
-    build: () -> android.app.Notification,
-  ) {
-    if (!notificationsAllowed()) return
+  fun ensureChannel() {
     val manager = context.getSystemService(NotificationManager::class.java)
     if (manager.getNotificationChannel(CHANNEL_ID) == null) {
       manager.createNotificationChannel(
@@ -239,6 +234,15 @@ internal class WearReplyNotifier(
         ),
       )
     }
+  }
+
+  @SuppressLint("MissingPermission")
+  private inline fun notify(
+    notificationTag: String,
+    build: () -> android.app.Notification,
+  ) {
+    if (!notificationsAllowed()) return
+    ensureChannel()
     val notification = build()
     if (!notificationsAllowed()) return
     try {

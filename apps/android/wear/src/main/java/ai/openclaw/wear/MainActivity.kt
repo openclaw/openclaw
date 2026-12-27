@@ -579,19 +579,17 @@ internal fun OpenClawWearApp(
         onBackgroundTalkChange = { enabled ->
           backgroundTalk = enabled
           settingsStore.writeBackgroundTalk(enabled)
-          if (enabled && !notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-          } else {
-            viewModel.refreshBackgroundTalk()
-          }
+          viewModel.refreshBackgroundTalk()
         },
         onRequestNotifications = {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            WearReplyNotifier(view.context).ensureChannel()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
           }
         },
         onOpenNotificationSettings = {
           if (activity != null) {
+            WearReplyNotifier(activity).ensureChannel()
             val notificationSettings =
               Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
