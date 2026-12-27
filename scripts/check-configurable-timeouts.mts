@@ -73,7 +73,7 @@ function isObjectFreeze(callee: ts.Expression) {
   );
 }
 
-function inspectsData(callee: ts.Expression): boolean {
+function inspectsData(callee: ts.Expression, inspectingResult: boolean): boolean {
   const node = unwrapExpression(callee);
   if (!ts.isPropertyAccessExpression(node)) {
     return false;
@@ -83,6 +83,9 @@ function inspectsData(callee: ts.Expression): boolean {
   if (ts.isIdentifier(owner)) {
     switch (owner.text) {
       case "Object":
+        if (method === "entries" || method === "values") {
+          return inspectingResult;
+        }
         return /^(?:keys|hasOwn|getOwnPropertyNames|getOwnPropertySymbols|is|isFrozen|isSealed|isExtensible)$/u.test(
           method,
         );
@@ -186,20 +189,20 @@ function fixedTimeouts(source: ts.SourceFile) {
       }
     }
   }
-  function collectRequestObjects(node: ts.Node): void {
+  function collectRequestObjects(node: ts.Node, inspectingResult = false): void {
+    const inspection = ts.isCallExpression(node) && inspectsData(node.expression, inspectingResult);
     if (
       (ts.isCallExpression(node) && !isObjectFreeze(node.expression)) ||
       ts.isNewExpression(node)
     ) {
-      const properties =
-        ts.isCallExpression(node) && inspectsData(node.expression)
-          ? otherProperties
-          : requestProperties;
+      const properties = inspection ? otherProperties : requestProperties;
       for (const argument of node.arguments ?? []) {
         collectOptions(argument, new Set(), new Set(), properties);
       }
     }
-    node.forEachChild(collectRequestObjects);
+    node.forEachChild((child) =>
+      collectRequestObjects(child, inspection || ts.isExpressionStatement(node)),
+    );
   }
   collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {

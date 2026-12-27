@@ -61,6 +61,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     [
       "const defaults = { timeoutMs: 1000 };",
       "Object.keys(defaults);",
+      "console.table(Object.entries(defaults));",
+      "console.log(Object.values(defaults));",
       'Reflect.has(defaults, "timeoutMs");',
       'Object.prototype.hasOwnProperty.call(defaults, "timeoutMs");',
       "request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
@@ -85,6 +87,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/sdk.ts",
     'execa("git", ["status"], { timeout: 5000 }); new OpenAI({ timeout: 30_000 });',
   );
+  write("src/entries.ts", "request(Object.fromEntries(Object.entries({ timeoutMs: 2400 })));");
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -141,6 +144,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/conditional.ts:1 fixed timeoutMs: 1500",
     "src/constructor.ts:1 fixed timeoutMs: 1900",
     "src/consumed.ts:1 fixed timeoutMs: 1800",
+    "src/entries.ts:1 fixed timeoutMs: 2400",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
