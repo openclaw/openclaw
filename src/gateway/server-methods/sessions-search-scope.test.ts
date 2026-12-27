@@ -991,6 +991,53 @@ test("scoped search drops the cold count when its only contributing chat is arch
   });
 });
 
+test("scoped search admits an older match when an archived chat occupied the ranking window", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("window-search@example.test").id;
+    const best = await seed("main", "best", owner, "needle needle needle needle needle needle");
+    const busy = await seed("main", "busy", owner);
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionKey: busy, sessionId: "main-busy" },
+      {
+        cwd: "/fixture",
+        updateMode: "none",
+        messages: Array.from({ length: 1998 }, (_, index) => ({
+          eventId: `busy-${index}`,
+          message: {
+            role: "user" as const,
+            content: "routine team note about the status of the needle project",
+          },
+          now: 1000 + index,
+        })),
+      },
+    );
+    const first = await seed("main", "first", owner, "needle needle");
+    const second = await seed("main", "second", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      expect(page.hits.map((hit) => hit.sessionKey)).toEqual([first]);
+      expect(page.metadataSessionKeys).toContain(second);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: busy },
+        { archivedAt: Date.now() },
+      );
+      return page;
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      limit: 1,
+      scope: {},
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([best]);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+});
+
 test("scoped search drops truncation when the omitted match is archived", async () => {
   await withSearchState(async () => {
     const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
