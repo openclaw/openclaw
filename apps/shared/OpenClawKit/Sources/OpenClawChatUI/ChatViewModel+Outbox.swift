@@ -1849,7 +1849,9 @@ extension OpenClawChatViewModel {
         _ command: OpenClawChatOutboxCommand,
         session: SessionSnapshot) -> Bool
     {
-        guard command.sessionKey == session.key else { return false }
+        guard command.sessionKey == session.key || self.matchesCurrentSessionKey(
+            incoming: command.sessionKey, agentId: command.agentID, current: session.key)
+        else { return false }
         // Failed rows never auto-send. Keep them reachable on their original
         // presentation alias after an owner change for explicit retry/delete.
         if command.status == .failed { return true }

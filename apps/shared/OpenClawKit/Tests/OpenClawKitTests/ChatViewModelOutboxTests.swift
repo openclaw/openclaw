@@ -1491,6 +1491,13 @@ struct ChatViewModelOutboxTests {
         #expect(await userTexts(vm2) == ["hello offline"])
         #expect(await vm2.localSendRevision == 0)
 
+        // The sidebar opens the main chat by its full key.
+        let fullKey = await makeOutboxViewModel(transport: transport, outbox: store, sessionKey: "agent:main:main")
+        await MainActor.run { fullKey.load() }
+        await fullKey.bootstrapTask?.value
+        try await waitForOutboxState { fullKey.hasRestoredOutboxMessages }
+        #expect(await userTexts(fullKey) == ["hello offline"])
+
         // A cold launch can restore before the gateway provides its default
         // agent. The captured owner still keeps the bubble visible; replay
         // remains blocked on the route lease's owner/contract verification.
