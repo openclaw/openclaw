@@ -160,11 +160,11 @@ describe("config write metadata stamping", () => {
       fs.mkdirSync(agentDir, { recursive: true });
       new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite")).close();
       const env = { OPENCLAW_STATE_DIR: stateDir };
-      const marker = (options: { databaseAccess?: "none" }) =>
+      const stampedMarker = (options: { databaseAccess?: "none" }) =>
         stampConfigWriteMetadata({}, undefined, {}, env, options).meta?.migrations
           ?.explicitMemoryProvider;
-      expect(marker({})).toBe(true);
-      expect(marker({ databaseAccess: "none" })).toBeUndefined();
+      expect(stampedMarker({})).toBe(true);
+      expect(stampedMarker({ databaseAccess: "none" })).toBeUndefined();
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true });
     }
