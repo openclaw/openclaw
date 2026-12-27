@@ -15,7 +15,7 @@ import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-supp
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { agentFileValues, setAgentFileValues } from "./agent-file-state.test-helpers.ts";
-import { createAgentFilePanel } from "./files.ts";
+import { createAgentFilePanel, isAgentFileDirty } from "./files.ts";
 
 vi.mock(import("../../lib/toast.ts"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -103,6 +103,36 @@ const setCall = (
 ];
 
 describe("agent file requests", () => {
+  it.each([
+    ["CRLF", "alpha\r\nbeta\r\ngamma", "xalpha\r\nbeta\r\ngamma"],
+    ["LF", "alpha\nbeta\ngamma", "xalpha\nbeta\ngamma"],
+    ["CRLF then LF", "alpha\r\nbeta\ngamma", "xalpha\r\nbeta\r\ngamma"],
+    ["LF then CRLF", "alpha\nbeta\r\ngamma", "xalpha\nbeta\ngamma"],
+  ])("preserves textarea line endings for %s", async (_style, raw, expected) => {
+    const name = "AGENTS.md";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult(raw, loadedHash))
+      .mockResolvedValueOnce({ ok: true, ...fileResult(expected, writtenHash) });
+    const { actions, editor } = createFixture(request);
+    await actions.onSelectFile(name);
+    const textarea = document.createElement("textarea");
+    textarea.value = editor()?.draft ?? "";
+    const change = (value: string) => {
+      textarea.value = value;
+      actions.onFileDraftChange(name, textarea.value);
+    };
+    expect(textarea.value).toBe("alpha\nbeta\ngamma");
+    change(`x${textarea.value}`);
+    expect(isAgentFileDirty(editor())).toBe(true);
+    change(textarea.value.slice(1));
+    expect(isAgentFileDirty(editor())).toBe(false);
+    expect(editor()?.draft).toBe(raw);
+    change(`x${textarea.value}`);
+    expect(await actions.onFileSave(name)).toBe(true);
+    expect(request.mock.calls.slice(1)).toEqual([setCall(expected)]);
+  });
+
   it.each([false, true])("refreshes inactive files (dirty: %s)", async (dirty) => {
     const name = "SOUL.md";
     const request = vi.fn().mockResolvedValue(fileResult("old"));

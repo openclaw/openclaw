@@ -18,23 +18,32 @@ import {
 } from "./agents-page.test-support.ts";
 import { Agents } from "./view.tsx";
 
-async function mountFileEditor(initialContent: string, transition?: string) {
+it.each([
+  "file tabs",
+  "empty draft",
+  "external update",
+  "missing file",
+  "matching external update",
+  "pending save",
+  "pending reconnect",
+  "connection replacement",
+  "reconnect",
+])("retains an unsaved file edit across %s", async (transition) => {
   const roster = { ...agentsList, agents: [{ id: "main" }, { id: "research" }] };
-  const mainFile = {
-    missing: transition === "missing file",
-    content: initialContent,
-    hash: "a".repeat(64),
-  };
+  let mainMissing = transition === "missing file";
   const fileList = (agentId: string) => ({
     agentId,
     workspace: `/tmp/${agentId}`,
     files: ["AGENTS.md", "SOUL.md"].map((name) => ({
       name,
       path: `/tmp/${agentId}/${name}`,
-      missing: agentId === "main" && name === "AGENTS.md" && mainFile.missing,
+      missing: agentId === "main" && name === "AGENTS.md" && mainMissing,
       expectedAbsent: true,
     })),
   });
+  let mainContent = mainMissing ? "" : "main AGENTS.md saved";
+  let mainHash = "a".repeat(64);
+  const draft = transition === "empty draft" ? "" : "unsaved local instructions";
   const pendingSave = createDeferred();
   const request = vi.fn(
     async (
@@ -54,14 +63,14 @@ async function mountFileEditor(initialContent: string, transition?: string) {
         return fileList(params.agentId);
       }
       if (method === "agents.files.set") {
-        if (params.expectedMissing ? !mainFile.missing : params.expectedHash !== mainFile.hash) {
+        if (params.expectedMissing ? !mainMissing : params.expectedHash !== mainHash) {
           throw gatewayRequestError("INVALID_REQUEST", "File changed on disk", {
             details: { type: "agent_file_conflict" },
           });
         }
-        mainFile.content = params.content ?? "";
+        mainContent = params.content ?? "";
         if (transition === "pending save" || transition === "pending reconnect") {
-          mainFile.hash = "c".repeat(64);
+          mainHash = "c".repeat(64);
           await pendingSave.promise;
         }
       } else if (method !== "agents.files.get") {
@@ -73,12 +82,12 @@ async function mountFileEditor(initialContent: string, transition?: string) {
         file: {
           name: params.name,
           path: `/tmp/${params.agentId}/${params.name}`,
-          missing: params.agentId === "main" && params.name === "AGENTS.md" && mainFile.missing,
+          missing: params.agentId === "main" && params.name === "AGENTS.md" && mainMissing,
           content:
             params.agentId === "main" && params.name === "AGENTS.md"
-              ? mainFile.content
+              ? mainContent
               : `${params.agentId} ${params.name} saved`,
-          hash: params.agentId === "main" && mainFile.missing ? undefined : mainFile.hash,
+          hash: params.agentId === "main" && mainMissing ? undefined : mainHash,
         },
       };
     },
@@ -115,54 +124,6 @@ async function mountFileEditor(initialContent: string, transition?: string) {
     expect(input).not.toBeNull();
     return input!;
   };
-  const save = () => {
-    const button = container.querySelector<HTMLButtonElement>(".agent-file-actions .primary");
-    expect(button).not.toBeNull();
-    return button!;
-  };
-  return {
-    connected,
-    container,
-    currentGateway,
-    mainFile,
-    mounted,
-    page,
-    pendingSave,
-    request,
-    save,
-    selection,
-    textarea,
-  };
-}
-
-it.each([
-  "file tabs",
-  "empty draft",
-  "external update",
-  "missing file",
-  "matching external update",
-  "pending save",
-  "pending reconnect",
-  "connection replacement",
-  "reconnect",
-])("retains an unsaved file edit across %s", async (transition) => {
-  const {
-    connected,
-    container,
-    currentGateway,
-    mainFile,
-    mounted,
-    page,
-    pendingSave,
-    request,
-    save,
-    selection,
-    textarea,
-  } = await mountFileEditor(
-    transition === "missing file" ? "" : "main AGENTS.md saved",
-    transition,
-  );
-  const draft = transition === "empty draft" ? "" : "unsaved local instructions";
   const settle = async () => {
     await vi.waitFor(() => {
       expect(
@@ -190,9 +151,14 @@ it.each([
     expect(target).not.toBeNull();
     target!.click();
   };
+  const save = () => {
+    const button = container.querySelector<HTMLButtonElement>(".agent-file-actions .primary");
+    expect(button).not.toBeNull();
+    return button!;
+  };
   try {
     await settle();
-    expect(textarea().value).toBe(mainFile.content);
+    expect(textarea().value).toBe(mainContent);
     const editor = textarea();
     expect(editor.disabled).toBe(false);
     editor.value = draft;
@@ -254,11 +220,11 @@ it.each([
         transition === "missing file" ||
         transition === "matching external update"
       ) {
-        mainFile.content = transition === "matching external update" ? draft : "changed on disk";
-        mainFile.hash = "b".repeat(64);
-        mainFile.missing = false;
+        mainContent = transition === "matching external update" ? draft : "changed on disk";
+        mainHash = "b".repeat(64);
+        mainMissing = false;
       } else if (transition === "connection replacement") {
-        mainFile.content = "replacement Gateway instructions";
+        mainContent = "replacement Gateway instructions";
         const replacement = { request } as unknown as GatewayBrowserClient;
         emitGatewaySnapshot(currentGateway, { ...connected, client: replacement });
         await settle();
@@ -270,9 +236,7 @@ it.each([
       emitGatewaySnapshot(currentGateway, connected);
       await settle();
     }
-    expect(textarea().value).toBe(
-      transition === "connection replacement" ? mainFile.content : draft,
-    );
+    expect(textarea().value).toBe(transition === "connection replacement" ? mainContent : draft);
     if (transition !== "pending save") {
       expect(request.mock.calls.some(([method]) => method === "agents.files.set")).toBe(false);
     } else {
@@ -322,51 +286,5 @@ it.each([
     pendingSave.resolve();
     page.dispose();
     mounted.unmount();
-  }
-});
-
-it.each([
-  {
-    action: "save",
-    style: "CRLF",
-    raw: "alpha\r\nbeta\r\ngamma",
-    expected: "xalpha\r\nbeta\r\ngamma",
-  },
-  { action: "save", style: "LF", raw: "alpha\nbeta\ngamma", expected: "xalpha\nbeta\ngamma" },
-  { action: "revert", style: "CRLF", raw: "alpha\r\nbeta\r\ngamma" },
-  { action: "revert", style: "LF", raw: "alpha\nbeta\ngamma" },
-  { action: "revert", style: "mixed", raw: "alpha\r\nbeta\ngamma" },
-])("$action a $style agent file through its textarea", async ({ action, raw, expected }) => {
-  const { page, request, save, textarea } = await mountFileEditor(raw);
-  const input = await vi.waitFor(() => {
-    const editor = textarea();
-    expect(editor.disabled).toBe(false);
-    expect(editor.value).toBe("alpha\nbeta\ngamma");
-    return editor;
-  });
-  expect(save().disabled).toBe(true);
-  const original = input.value;
-  input.value = `x${original}`;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  await vi.waitFor(() => expect(save().disabled).toBe(false));
-
-  if (action === "revert") {
-    input.value = original;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await vi.waitFor(() => expect(save().disabled).toBe(true));
-    expect(page.data().agentFileEditors["AGENTS.md"]?.draft).toBe(raw);
-    expect(request.mock.calls.some(([method]) => method === "agents.files.set")).toBe(false);
-  } else {
-    save().click();
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith("agents.files.set", {
-        agentId: "main",
-        name: "AGENTS.md",
-        content: expected,
-        expectedHash: "a".repeat(64),
-        expectedWorkspace: "/tmp/main",
-      }),
-    );
-    await vi.waitFor(() => expect(save().disabled).toBe(true));
   }
 });
