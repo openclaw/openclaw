@@ -164,7 +164,7 @@ describe("sandbox fs bridge anchored ops", () => {
         : run(args, options),
     );
     await expect(bridge.readDirectory!({ filePath: "openclaw-id" })).resolves.toEqual([
-      { name: "status.json", isDirectory: false, isFile: true },
+      { name: "status.json", isDirectory: false },
     ]);
     await expect(
       bridge.readDirectory!({ filePath: "openclaw-id", requireComplete: true }),

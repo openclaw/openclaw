@@ -181,7 +181,9 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    const entries = parseDirectoryEntries(result.stdout.toString("utf8"));
+    const entries = parseDirectoryEntries(result.stdout.toString("utf8"), {
+      includeFileKind: params.requireComplete === true,
+    });
     const visibleEntries = omitOpenClawIdKeys(canonicalHostPath, entries);
     if (params.requireComplete === true && visibleEntries.length !== entries.length) {
       throw new Error(

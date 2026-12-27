@@ -226,6 +226,19 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           `Sandbox path escapes allowed mounts; cannot list directories: ${target.containerPath}`,
         );
       }
+      if (
+        normalizeContainerPath(target.containerPath) !==
+        normalizeContainerPath(target.mountRootPath)
+      ) {
+        const { policyPath } = await this.resolveCanonicalCopyParent(
+          target,
+          "list directories",
+          params.signal,
+        );
+        if (policyPath !== normalizeContainerPath(params.expectedPolicyPath)) {
+          return [];
+        }
+      }
       pinned = await this.resolvePinnedTarget(target, "list directories", params.signal, {
         directory: true,
         pinnedPath: canonical.canonicalPath,
@@ -242,7 +255,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    const entries = parseDirectoryEntries(result.stdout.toString("utf8"));
+    const entries = parseDirectoryEntries(result.stdout.toString("utf8"), {
+      includeFileKind: params.requireComplete === true,
+    });
     const visibleEntries = omitOpenClawIdKeys(
       path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
       entries,

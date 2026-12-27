@@ -355,7 +355,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(mkdirp).not.toHaveBeenCalled();
   });
 
-  it("preserves final directory symlink behavior for admitted recursive copy listings", async () => {
+  it("creates the destination for an admitted recursive copy with an empty listing", async () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);
     const readDirectory = vi.fn(async () => []);
@@ -363,8 +363,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       copyFile,
       mkdirp,
       readDirectory,
-      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) =>
-        filePath === "/workspace/public/dir-link" ? "/workspace/public/real" : filePath,
+      resolveCopySourcePolicyPath: async ({ filePath }: { filePath: string }) => filePath,
       resolvePinnedMutationTarget: async ({ filePath }) => ({
         policyPath: filePath,
         pinnedPath: filePath,
@@ -373,7 +372,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
     await expect(
       rpc(socket, "fs/copy", {
-        sourcePath: uri("public/dir-link"),
+        sourcePath: uri("public/dir"),
         destinationPath: uri("public/backup"),
         recursive: true,
         sandbox: makeWorkspacePolicy({
@@ -383,7 +382,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readDirectory).not.toHaveBeenCalled();
+    expect(readDirectory).toHaveBeenCalledWith({
+      filePath: "/workspace/public/dir",
+      expectedPolicyPath: "/workspace/public/dir",
+      requireComplete: true,
+    });
     expect(mkdirp).toHaveBeenCalledWith({
       filePath: "/workspace/public/backup",
       pinnedPath: "/workspace/public/backup",
