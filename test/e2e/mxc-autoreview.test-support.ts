@@ -25,6 +25,12 @@ export async function setupMxcWorkspace(resources: AsyncDisposableStack, stateRo
     throw new Error("The MXC fixture requires an active Gateway state owner.");
   }
   resources.defer(owner.release);
+  const workspace = path.join(stateRoot, "agent");
+  await fs.mkdir(workspace);
+  return workspace;
+}
+
+export function registerGitProbeBackend(resources: AsyncDisposableStack) {
   mxc.register(
     createTestPluginApi({
       id: "mxc",
@@ -32,9 +38,6 @@ export async function setupMxcWorkspace(resources: AsyncDisposableStack, stateRo
         resources.defer(() => lifecycle.cleanup?.({ reason: "disable" })),
     }),
   );
-  const workspace = path.join(stateRoot, "agent");
-  await fs.mkdir(workspace);
-  return workspace;
 }
 
 export function sandboxConfig(stateRoot: string) {

@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
@@ -10,7 +13,10 @@ import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-
 import { createConfig } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../src/plugins/installed-plugin-index-records.js";
+import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import {
   buildFakeProvider,
@@ -39,12 +45,11 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       );
     }
     await using resources = new AsyncDisposableStack();
-    const workspace = await setupMxcWorkspace(resources, state.root);
+    const workspace = path.join(state.root, "agent");
     const external = await fs.realpath(externalSkill);
     const installed = path.join(state.root, "skills", "autoreview");
     await fs.mkdir(path.dirname(installed));
     await fs.cp(external, installed, { recursive: true, errorOnExist: true, force: false });
-    await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
 
     let phase: "allowed" | "denied" | "revoked" | "interrupted" = "allowed";
     let abortOnRequest: (() => void) | undefined;
@@ -132,7 +137,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     resources.defer(() => closeHttpServer(server));
     const provider = buildFakeProvider(api, origin);
     const model = provider.config.models[0]!.id;
-    const config = createConfig(sandboxConfig(state.root), {
+    const initialConfig = createConfig(sandboxConfig(state.root), {
       agents: {
         defaults: {
           workspace,
@@ -155,7 +160,33 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     });
     const configFile = path.join(state.root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
-    await fs.writeFile(configFile, JSON.stringify(config));
+    await fs.writeFile(configFile, JSON.stringify(initialConfig));
+    // Install the same built package into the operator state before the Gateway owns it.
+    // Its registration in this process alone cannot supply the independent reviewer CLI.
+    const cli = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
+    const plugin = await fs.realpath(
+      fileURLToPath(new URL("../../dist/extensions/mxc", import.meta.url)),
+    );
+    await promisify(execFile)(
+      process.execPath,
+      [cli, "plugins", "install", "--link", "--force", plugin],
+      {
+        timeout: 90_000,
+        maxBuffer: 128_000,
+      },
+    );
+    expect(
+      (await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir: state.root }))?.mxc,
+    ).toMatchObject({ source: "path", sourcePath: plugin, installPath: plugin });
+    expect(await setupMxcWorkspace(resources, state.root)).toBe(workspace);
+    const snapshotConfig = await readConfigFileSnapshot();
+    expect(snapshotConfig.valid).toBe(true);
+    const config = snapshotConfig.runtimeConfig;
+    expect(config.plugins?.load?.paths).toContain(plugin);
+    resources.defer(
+      await ensurePluginRegistryLoaded({ scope: "local-agent", config, workspaceDir: workspace }),
+    );
+    await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
     const sessionKey = "agent:main:mxc-autoreview";
     const snapshot = await buildSkillSnapshot(workspace, { config, skillFilter: ["autoreview"] });
     const sandbox = await resolveSandboxContext({

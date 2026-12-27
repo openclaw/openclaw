@@ -10,6 +10,7 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import {
   base,
+  registerGitProbeBackend,
   sandboxConfig,
   seedGitWorkspace,
   setupMxcWorkspace,
@@ -23,6 +24,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
     expect(process.platform).toBe("win32");
     await using resources = new AsyncDisposableStack();
     const workspace = await setupMxcWorkspace(resources, state.root);
+    registerGitProbeBackend(resources);
     const config = createConfig(sandboxConfig(state.root), { skills: { load: { watch: false } } });
     const sandbox = await resolveSandboxContext({
       config,
