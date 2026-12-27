@@ -330,6 +330,15 @@ async function createMediaGenerationTaskRun(
         }
       }
     }
+    const imageRequester =
+      params.toolName === "image_generate" &&
+      input?.kind === "external_user" &&
+      caller?.sessionKey === canonicalKey &&
+      caller.agentId === agentId &&
+      caller.requesterOrigin?.sessionKey === canonicalKey &&
+      resolveGatewayToolCallerSteerEligible(caller)
+        ? caller.requesterOrigin
+        : inheritedSteering;
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -352,15 +361,10 @@ async function createMediaGenerationTaskRun(
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
       steeringOrigin:
-        params.toolName === "image_generate" &&
-        input?.kind === "external_user" &&
-        caller?.sessionKey === canonicalKey &&
-        caller.agentId === agentId &&
-        caller.requesterOrigin?.sessionKey === canonicalKey &&
-        resolveGatewayToolCallerSteerEligible(caller) &&
-        hasSingleImageRequester(caller.requesterOrigin, getCurrentSessionControllerOwner())
-          ? caller.requesterOrigin
-          : inheritedSteering,
+        imageRequester &&
+        hasSingleImageRequester(imageRequester, getCurrentSessionControllerOwner())
+          ? imageRequester
+          : undefined,
       requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,

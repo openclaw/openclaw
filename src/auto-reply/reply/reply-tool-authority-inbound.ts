@@ -187,7 +187,11 @@ export function captureReplyToolAuthorityContinuation({
     ((continuation.imageRequesterOnly &&
       (!completionRequester || provenance?.sourceTool !== "image_generate")) ||
       (provenance?.sourceTool === "image_generate" &&
-        !matchesImageSender(wakeRequesterOrigin, continuation.caller.senderId)))
+        !matchesImageSender(wakeRequesterOrigin, {
+          messageProvider: ingressChannel,
+          accountId: continuation.caller.agentAccountId,
+          senderId: continuation.caller.senderId,
+        })))
   ) {
     throw new MessageInjectionPolicyMismatchError("requester-mismatch");
   }

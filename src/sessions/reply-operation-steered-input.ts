@@ -1,8 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  readUnsentRecording,
-  readUserTurnRequesterOrigin,
-} from "./user-turn-transcript-admission.js";
+import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 type SteeredInputState = {
@@ -78,7 +75,7 @@ export function recordAcceptedSteeredInput(
 export function* acceptedSteerOrigins(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
   for (const recorder of accepted ?? []) {
-    yield readUserTurnRequesterOrigin(recorder);
+    yield recorder.getPersistedMessage?.()?.["__openclaw"]?.requesterOrigin;
   }
 }
 

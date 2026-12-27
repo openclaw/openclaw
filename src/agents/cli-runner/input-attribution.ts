@@ -18,7 +18,7 @@ export function recordCliSubmittedInput(
     opener && input && resolveRequesterPrincipalKey({ requesterOrigin: incoming }) === opener;
   if (
     !sameRequester ||
-    !matchesImageSender(origin, incoming?.senderId) ||
+    !matchesImageSender(origin, incoming) ||
     (input.inputProvenance && input.inputProvenance.kind !== "external_user")
   ) {
     mixedImageRequesters.add(run);

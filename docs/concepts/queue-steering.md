@@ -107,6 +107,11 @@ person's work separate.
 | Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
 | A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
+During image delivery, only the verified requester can steer, even when
+collaborative steering is on. If several people contributed to the turn and
+OpenClaw cannot tell who requested the image, no one can steer its delivery.
+By default, corrections wait for the next turn.
+
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.
 

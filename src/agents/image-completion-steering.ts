@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { acceptedSteerOrigins } from "../sessions/reply-operation-steered-input.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -45,12 +46,15 @@ export function imageCompletionSteeringOrigin(run: {
 
 export function matchesImageSender(
   origin: RequesterOrigin | undefined,
-  senderId: string | null | undefined,
+  incoming: Pick<RequesterOrigin, "messageProvider" | "accountId" | "senderId"> | undefined,
 ): boolean {
   return (
     origin?.operatorProfileId !== GATEWAY_OWNER_PROFILE_ID ||
-    origin.messageProvider === INTERNAL_MESSAGE_CHANNEL ||
-    Boolean(origin.senderId?.trim() && origin.senderId === senderId)
+    (Boolean(origin.messageProvider) &&
+      origin.messageProvider === incoming?.messageProvider &&
+      (origin.messageProvider === INTERNAL_MESSAGE_CHANNEL ||
+        (normalizeAccountId(origin.accountId) === normalizeAccountId(incoming?.accountId) &&
+          Boolean(origin.senderId?.trim() && origin.senderId === incoming?.senderId))))
   );
 }
 
@@ -60,7 +64,7 @@ export function hasSingleImageRequester(origin: RequesterOrigin, operation: obje
     if (
       !principal ||
       principal !== resolveRequesterPrincipalKey({ requesterOrigin: origin }) ||
-      !matchesImageSender(origin, incoming?.senderId)
+      !matchesImageSender(origin, incoming)
     ) {
       return false;
     }
