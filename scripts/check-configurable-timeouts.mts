@@ -367,8 +367,16 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
     " ".repeat(continuation.length),
   );
   const instructions = /^.+$/gmu;
+  const shell = /^(?:\/[^\s]+\/)?(?:ba|da|k|z)?sh$/u;
+  let shellForm = true;
   for (let match; (match = instructions.exec(logicalLines));) {
     const [line] = match;
+    if (/^\s*FROM\s/iu.test(line)) {
+      shellForm = true;
+    } else if (/^\s*SHELL\s/iu.test(line)) {
+      const executable = /^\s*SHELL\s+\[\s*"([^"\\]+)"\s*,/iu.exec(line)?.[1];
+      shellForm = executable !== undefined && shell.test(executable);
+    }
     if (/^[ \t]*#[ \t]*escape[ \t]*=[ \t]*`/iu.test(line)) {
       break;
     }
@@ -376,7 +384,6 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
       const words = /(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/gu;
       const [instruction, ...operands] = Array.from(line.matchAll(words), ([word]) => word);
       const command = operands.filter((word) => !word.startsWith("--") && !word.startsWith("<<"));
-      const shell = /^(?:\/[^\s]+\/)?(?:ba|da|k|z)?sh$/u;
       const script =
         instruction?.toUpperCase() === "RUN" &&
         operands.filter((word) => word.startsWith("<<")).length === 1 &&
@@ -396,8 +403,10 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
         }
         if (script) {
           const body = text.slice(bodyStart, terminator.index);
-          const interpreter = /^#![^\r\n]*/u.exec(body)?.[0];
-          if (!interpreter || /(?:^|[\s/])(?:ba|da|k|z)?sh(?:\s|$)/u.test(interpreter)) {
+          const first = marker[1] ? body.replace(/^\t+/u, "") : body;
+          const shebang = /^#![ \t]*(?:\/usr\/bin\/env[ \t]+)?([^\s]+)/u.exec(first)?.[1];
+          const executable = command.length ? shellForm : shebang ? shell.test(shebang) : shellForm;
+          if (executable) {
             for (const offset of scan(body)) {
               offsets.add(bodyStart + offset);
             }
@@ -421,6 +430,9 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
         value: word[1]!,
         start: word.index + 1,
       }));
+    }
+    if (!argv && !shellForm) {
+      continue;
     }
     for (const offset of scan(body, argv)) {
       offsets.add(start + offset);
