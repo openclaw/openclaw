@@ -245,15 +245,8 @@ private actor ChatSendHydrationGateway {
             var history: [String: Any] = cursor == "rewritten"
                 ? ["kind": "reset"] : ["kind": "delta", "messages": [], "deltaCursor": "tip"]
             if cursor == "crowded" {
-                history["inFlightRun"] = ["runId": "run-a", "text": ""]
-                history["messages"] = [[
-                    "sessionKey": "agent:main:main", "messageId": "missed",
-                    "message": ["role": "assistant", "content": [
-                        ["type": "text", "text": String(repeating: "a", count: 200 * 1024)],
-                    ]],
-                ]]
-            } else if cursor == "replying" {
-                history["inFlightRun"] = ["runId": "run-a", "text": "Still writing"]
+                let budget = (params["initialHistory"] as? [String: Any])?["maxBytes"] as? Int ?? 512 * 1024
+                history["inFlightRun"] = ["runId": "run-a", "text": budget < 512 * 1024 ? "" : "Still writing"]
             }
             payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
         } else if let openingHistory, params["initialHistory"] != nil {
@@ -428,15 +421,16 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testReturningToAChatReadsTheCursorAnswerFromTheSubscription() async throws {
-        for (cursor, kind) in [
-            ("current", "delta"), ("replying", "delta"), ("rewritten", "reset"), ("crowded", nil),
-        ] as [(String, String?)] {
+        for (cursor, kind, reply) in [
+            ("current", "delta", nil), ("rewritten", "reset", nil), ("crowded", "delta", "Still writing"),
+        ] as [(String, String, String?)] {
             let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .bundled)
             let gateway = try await self.connectOpeningChat(fixture, approvals: false)
             let transport = IOSGatewayChatTransport(gateway: gateway)
             let read = try await transport.subscribeWithOpeningPage(sessionKey: "agent:main:main", cursor: cursor)
             let page = try await XCTUnwrap(read)()
             XCTAssertEqual(page?.kind, kind)
+            XCTAssertEqual(page?.inFlightRun?.text, reply)
             let historyReads = await fixture.historyReads
             XCTAssertEqual(historyReads, 0)
             await gateway.disconnect()

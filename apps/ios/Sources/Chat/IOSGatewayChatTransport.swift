@@ -684,7 +684,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             agentID: nil,
             cursor: cursor,
             inputRunIDs: inputRunIDs,
-            maxBytes: cursor == nil && !inputRunIDs.isEmpty ? nil : Self.historyPageMaxBytes,
+            maxBytes: cursor == nil && inputRunIDs.isEmpty ? Self.historyPageMaxBytes : nil,
             timeoutMs: Self.transcriptTimeoutMs,
             route: route)
         if let route, await self.gateway.currentRoute() != route { throw CancellationError() }

@@ -1926,7 +1926,10 @@ final class NodeAppModel {
                 sleep.cancel()
             }
             let nodeRoute = await self.nodeGateway.currentRoute()
-            guard await self.operatorGateway.recoverAfterSuspension(replacing: currentRoute) else { return }
+            guard isCurrent(),
+                  await self.operatorGateway.recoverAfterSuspension(replacing: currentRoute),
+                  !self.isBackgrounded || self.isEnteringForeground
+            else { return }
             await self.nodeGateway.recoverAfterSuspension(replacing: nodeRoute)
         }
     }

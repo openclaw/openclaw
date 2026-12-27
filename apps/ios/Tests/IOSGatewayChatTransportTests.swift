@@ -1817,7 +1817,7 @@ extension IOSGatewayChatTransportTests {
             } else {
                 #expect(params["cursor"] == nil)
             }
-            #expect(params["maxBytes"] as? Int == (receiptRead ? nil : 256 * 1024))
+            #expect(params["maxBytes"] as? Int == (receiptRead || cursor != nil ? nil : 256 * 1024))
             #expect(params["limit"] == nil)
             if retried {
                 var expected = params

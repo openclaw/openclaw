@@ -53,11 +53,11 @@ actor IOSChatMessageSubscriptions {
                 if approvals { params["includeApprovals"] = AnyCodable(true) }
                 var bundled = openingPage != nil && scope == target && !self.rejectsOpeningPage
                 if bundled {
-                    var initialHistory: [String: AnyCodable] = [
-                        "maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes),
-                    ]
-                    if let cursor = openingPage?.cursor { initialHistory["cursor"] = AnyCodable(cursor) }
-                    params["initialHistory"] = AnyCodable(initialHistory)
+                    params["initialHistory"] = if let cursor = openingPage?.cursor {
+                        AnyCodable(["cursor": AnyCodable(cursor)])
+                    } else {
+                        AnyCodable(["maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes)])
+                    }
                 }
                 let data: Data
                 while true {
@@ -133,10 +133,7 @@ actor IOSChatMessageSubscriptions {
               let history = response.initialHistory, history.ok, let page = history.payload else { return nil }
         if page.kind == "reset" { return cursor == nil ? nil : page }
         guard page.messages != nil else { return nil }
-        if page.kind == "delta" {
-            let crowded = page.inFlightRun != nil && data.count > IOSGatewayChatTransport.historyPageMaxBytes / 2
-            return cursor == nil || crowded ? nil : page
-        }
+        if page.kind == "delta" { return cursor == nil ? nil : page }
         guard page.sessionKey == response.key else { return nil }
         if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page
