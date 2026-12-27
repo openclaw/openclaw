@@ -44,8 +44,8 @@ describe("resolveCronCreateScheduleFromArgs positional schedule disambiguation",
     ).toEqual({ kind: "at", at: "2027-01-01T00:00:00.000Z" });
   });
 
-  it("reports an invalid --tz before validating the expression", () => {
-    expect(() => resolveCronCreateScheduleFromArgs({ cron: "0 9 * * *", tz: "Not/AZone" })).toThrow(
+  it.each(["Not/AZone", " "])("rejects invalid --tz %j for a cron expression", (tz) => {
+    expect(() => resolveCronCreateScheduleFromArgs({ cron: "0 9 * * *", tz })).toThrow(
       /Invalid --tz/,
     );
   });

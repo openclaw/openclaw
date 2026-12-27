@@ -65,7 +65,7 @@ export function parseCronStaggerMs(params: {
   return parsed;
 }
 
-const INVALID_CRON_TIMEZONE_MESSAGE =
+export const INVALID_CRON_TIMEZONE_MESSAGE =
   "Invalid --tz. Use an IANA timezone such as America/New_York.";
 
 export function parseCronTimezoneOption(value: unknown): string | undefined {
