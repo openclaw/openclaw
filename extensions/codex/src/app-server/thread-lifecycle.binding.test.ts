@@ -2918,6 +2918,43 @@ describe("Codex app-server thread lifecycle bindings", () => {
     },
   );
 
+  it("lets a helper result repair a chat thread that can no longer resume", async () => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createParams(sessionFile, workspaceDir);
+    let failResume = false;
+    const { client, endTurn } = await createSequentialLifecycleHarness(() => {
+      if (failResume) {
+        throw new CodexAppServerRpcError(
+          { code: -32603, message: "Synthetic resume failure" },
+          "thread/resume",
+        );
+      }
+      return threadStartResult("thread-1");
+    });
+    const dynamicTools = [createNamedDynamicTool("read")];
+    await startOrResumeThread({ client, params, dynamicTools });
+    await endTurn("thread-1");
+    failResume = true;
+    const result = await startOrResumeThread({
+      client,
+      params: {
+        ...params,
+        trustedInternalHandoff: {
+          kind: "subagent-completion",
+          sourceSessionKey: "agent:main:subagent:helper",
+          targetSessionKey: "agent:main:session-1",
+          targetSessionId: params.sessionId,
+          provider: params.provider,
+          model: params.modelId,
+        },
+      },
+      dynamicTools,
+    });
+
+    expect(result.threadId).not.toBe("thread-1");
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe(result.threadId);
+  });
+
   it("starts a fresh Codex thread when dynamic tools switch from deferred to direct", async () => {
     let starts = 0;
     const request = createLifecycleRequest(async (method: string) => {

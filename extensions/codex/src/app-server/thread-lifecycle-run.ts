@@ -68,6 +68,20 @@ import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
 
+const HELPER_RESULT_TOOL_SURFACE_REPLACEMENTS = new Set([
+  "changing dynamic tool catalog",
+  "changing dynamic tool loading",
+  "changing plugin app config",
+  "changing MCP config",
+  "changing user MCP config",
+  "changing web search config",
+  "changing configured MCP ownership",
+  "rotating a host-policy-restricted thread binding",
+  "rotating a native-tool-disabled thread binding",
+  "transitioning an unattested restricted binding",
+  "rotating changed restricted thread configuration",
+]);
+
 export async function startOrResumeThread(
   input: CodexStartOrResumeThreadParams,
 ): Promise<CodexAppServerThreadLifecycleBinding> {
@@ -281,7 +295,10 @@ export async function startOrResumeThread(
       assertReplacementAllowed(operation);
       assert();
       binding = undefined;
-      if (params.params.trustedInternalHandoff?.kind === "subagent-completion") {
+      if (
+        params.params.trustedInternalHandoff?.kind === "subagent-completion" &&
+        HELPER_RESULT_TOOL_SURFACE_REPLACEMENTS.has(operation)
+      ) {
         preserveExistingBinding = true;
         return;
       }
@@ -456,7 +473,9 @@ export async function startOrResumeThread(
         "codex app-server configured MCP ownership changed; starting a new thread",
         { threadId: predecessorBinding.threadId },
       );
-      preserveExistingBinding = replacementPredecessor === undefined;
+      if (replacementPredecessor) {
+        preserveExistingBinding = false;
+      }
     }
     if (binding?.restrictedThreadConfigFingerprint && params.nativeCodeModeEnabled !== false) {
       stageBindingReplacement("rotating a native-tool-disabled thread binding");
