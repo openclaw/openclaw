@@ -84,9 +84,8 @@ actor IOSChatMessageSubscriptions {
             for scope in missing.sorted(by: { first, _ in first == target })
                 where scope == target || !self.openingReads.values.contains(where: { $0.target == scope })
             {
-                let request = OpenClawChatGatewayRequests.subscribeSessionMessages(
-                    sessionKey: scope.sessionKey, agentID: scope.agentID)
-                var params = request.params
+                var params = OpenClawChatGatewayRequests.subscribeSessionMessages(
+                    sessionKey: scope.sessionKey, agentID: scope.agentID).params
                 if allowsApprovals, await Self.mayReceiveApprovals(gateway: gateway, route: route) {
                     params["includeApprovals"] = AnyCodable(true)
                 }
@@ -102,24 +101,10 @@ actor IOSChatMessageSubscriptions {
                         owner: owner, target: scope, params: params, gateway: gateway, route: route)
                     continue
                 }
-                let data: Data
                 do {
-                    data = try await gateway.request(
-                        method: request.method,
-                        params: params,
-                        timeoutMs: request.timeoutMs,
-                        ifCurrentRoute: route)
+                    try await self.subscribe(scope, params: params, gateway: gateway, route: route)
                 } catch {
-                    guard params.removeValue(forKey: "includeApprovals") != nil else { throw error }
-                    data = try await gateway.request(
-                        method: request.method,
-                        params: params,
-                        timeoutMs: request.timeoutMs,
-                        ifCurrentRoute: route)
-                }
-                self.subscribed.insert(scope)
-                if params["includeApprovals"] != nil {
-                    await Self.replayOwnTurnApprovals(data, gateway: gateway, route: route)
+                    guard scope != target else { throw error }
                 }
             }
             return openingRead
@@ -144,6 +129,36 @@ actor IOSChatMessageSubscriptions {
             }.value
         }
         return nil
+    }
+
+    private func subscribe(
+        _ scope: OpenClawChatSessionTarget,
+        params: [String: AnyCodable],
+        gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute) async throws
+    {
+        let request = OpenClawChatGatewayRequests.subscribeSessionMessages(
+            sessionKey: scope.sessionKey, agentID: scope.agentID)
+        var params = params
+        let data: Data
+        do {
+            data = try await gateway.request(
+                method: request.method,
+                params: params,
+                timeoutMs: request.timeoutMs,
+                ifCurrentRoute: route)
+        } catch {
+            guard params.removeValue(forKey: "includeApprovals") != nil else { throw error }
+            data = try await gateway.request(
+                method: request.method,
+                params: params,
+                timeoutMs: request.timeoutMs,
+                ifCurrentRoute: route)
+        }
+        self.subscribed.insert(scope)
+        if params["includeApprovals"] != nil {
+            await Self.replayOwnTurnApprovals(data, gateway: gateway, route: route)
+        }
     }
 
     private func startOpeningRead(

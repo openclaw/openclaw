@@ -714,19 +714,28 @@ struct IOSGatewayChatTransportTests {
         })
     }
 
-    @Test(arguments: ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
-    func `another chat's refusal is retried without failing the chat on screen`(method: String) async throws {
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: ["sessions.messages.subscribe", "sessions.messages.unsubscribe"],
+        [false, true])
+    func `another chat's refusal is retried without failing the chat on screen`(
+        method: String, opening: Bool) async throws
+    {
         let previous = "agent:reviewer:previous"
         let next = "agent:reviewer:next"
-        let refusing = Mutex(true)
+        let refusals = Mutex((active: true, count: 0))
         let gateway = GatewayNodeSession()
         let shared = IOSChatMessageSubscriptions()
         let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
-        let refused: @Sendable (RecordedRequest) -> Bool = {
+        let aboutPrevious: @Sendable (RecordedRequest) -> Bool = {
             $0.method == method && $0.params["key"]?.value as? String == previous
         }
         try await self.withSessionTransport(gateway: gateway, refuses: { request in
-            refused(request) && refusing.withLock { $0 }
+            guard aboutPrevious(request) else { return false }
+            return refusals.withLock { state in
+                if state.active { state.count += 1 }
+                return state.active
+            }
         }, { _, recorder in
             if method == "sessions.messages.subscribe" {
                 let other = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
@@ -734,13 +743,20 @@ struct IOSGatewayChatTransportTests {
             } else {
                 try await visible.setActiveSessionKey(previous)
             }
-            try await visible.setActiveSessionKey(next)
+            if opening {
+                _ = try await visible.subscribeWithOpeningPage(sessionKey: next)
+            } else {
+                try await visible.setActiveSessionKey(next)
+            }
             #expect(await visible.subscriptionCanReturnHistory(sessionKey: next) == false)
 
-            let attempts = await recorder.all().filter(refused).count
-            refusing.withLock { $0 = false }
+            while refusals.withLock({ $0.count }) == 0 {
+                await Task.yield()
+            }
+            let attempts = await recorder.all().filter(aboutPrevious).count
+            refusals.withLock { $0.active = false }
             try await visible.setActiveSessionKey(next)
-            #expect(await recorder.all().filter(refused).count == attempts + 1)
+            #expect(await recorder.all().filter(aboutPrevious).count == attempts + 1)
         })
     }
 
