@@ -293,7 +293,7 @@ struct ChatViewModelTranscriptCacheTests {
         await transport.waitForHistoryRequests(atLeast: 2)
         #expect(vm.messages.map(\.id) == (destination == "agent:main:main" ? rows : []))
         #expect(vm.sessionGeneration > generation)
-        #expect(!vm.hasAppliedLiveHistory && !vm.healthOK)
+        #expect(!vm.hasAppliedLiveHistory && vm.healthOK)
         #expect(vm.historyDeltaCursor == nil)
         #expect(vm.pendingRunCount == 0)
         if destination == "agent:main:main" { #expect(vm.input == "Unsent text") }

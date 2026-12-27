@@ -1212,7 +1212,7 @@ extension OpenClawChatViewModel {
         self.resetSessionReactions()
         self.invalidateProgressCardTarget()
         self.invalidateOutboxBranchReconciliation()
-        self.healthOK = false
+        if requestedSessionKey == nil { self.healthOK = false }
         clearPendingRuns()
         self.clearStreamingActivity()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
@@ -1281,14 +1281,7 @@ extension OpenClawChatViewModel {
             openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
         guard history.applied else {
-            guard let error = history.error else { return }
-            let connected = await self.transport.hasLiveConnection()
-            guard self.isCurrentBootstrap(context) else { return }
-            if connected == false {
-                self.errorText = "not connected"
-            } else if !history.cancelled {
-                self.reportChatLoadFailure(error)
-            }
+            await self.settleFailedBootstrap(history, context: context)
             return
         }
         #if os(iOS)
@@ -1298,10 +1291,7 @@ extension OpenClawChatViewModel {
         #endif
         _ = await branchRefresh
         guard self.isCurrentBootstrap(context) else { return }
-        await pollHealthIfNeeded(
-            force: true,
-            sessionSnapshot: context.session,
-            refreshSessionsOnReconnect: false)
+        await self.settleBootstrapHealth(session: context.session)
         guard self.isCurrentBootstrap(context) else { return }
         // A sidebar-selected row can sit outside the bootstrap's 50-row refresh.
         // Retain its unread metadata until activation acknowledgement finishes.
@@ -1330,6 +1320,34 @@ extension OpenClawChatViewModel {
               await self.transport.hasLiveConnection() != false, self.isCurrentBootstrap(context),
               self.chatLoadFailure != nil, let error = self.liveUpdatesError else { return }
         self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
+    }
+
+    private func settleFailedBootstrap(_ history: RunHistoryRefreshResult, context: BootstrapContext) async {
+        guard let error = history.error else { return }
+        let connected = await self.transport.hasLiveConnection()
+        guard self.isCurrentBootstrap(context) else { return }
+        if connected == nil, self.healthOK {
+            await self.pollHealthIfNeeded(
+                force: true,
+                sessionSnapshot: context.session,
+                refreshSessionsOnReconnect: false)
+            guard self.isCurrentBootstrap(context) else { return }
+        }
+        if connected == false {
+            self.applyTransportHealth(false)
+            self.errorText = "not connected"
+        } else if !history.cancelled {
+            self.reportChatLoadFailure(error)
+        }
+    }
+
+    private func settleBootstrapHealth(session: SessionSnapshot) async {
+        guard self.healthOK else {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: session, refreshSessionsOnReconnect: false)
+            return
+        }
+        self.syncSessionReactions(refreshMetadata: false)
+        if !self.composerCapabilitiesLoading { self.reloadUnsettledComposerCapabilities() }
     }
 
     func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil) async {

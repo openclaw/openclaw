@@ -14,6 +14,8 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
     private var failsHistory = false
     private var reportsActiveRun: Bool?
     private var hasProgressCard = true
+    private var liveConnection: Bool?
+    private var isHealthy = true
     private var progressCardRevision = 0
     private var heldHistory: [CheckedContinuation<Void, Never>] = []
     private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
@@ -58,6 +60,17 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 
     func reportActiveRun(_ isActive: Bool) {
         self.lock.withLock { self.reportsActiveRun = isActive }
+    }
+
+    func setConnection(live: Bool?, healthy: Bool) {
+        self.lock.withLock {
+            self.liveConnection = live
+            self.isHealthy = healthy
+        }
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        self.lock.withLock { self.liveConnection }
     }
 
     func setHasProgressCard(_ hasCard: Bool) {
@@ -155,7 +168,7 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         self.record("health")
-        return true
+        return self.lock.withLock { self.isHealthy }
     }
 
     func sendMessage(
@@ -277,6 +290,40 @@ struct ChatViewModelReconnectBurstTests {
         transport.setHasProgressCard(true)
         #expect(await vm.refreshHistoryAfterRun().applied)
         await waitForObservedState { vm.progressCard != nil }
+    }
+
+    @Test @MainActor func `switching chats keeps a healthy connection without checking it again`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.healthOK)
+        transport.reset(holdingHistory: false)
+
+        vm.switchSession(to: "other")
+        #expect(vm.healthOK)
+        await vm.bootstrapTask?.value
+        #expect(vm.sessionKey == "other")
+        #expect(vm.healthOK)
+        #expect(!transport.requests.contains("health"))
+    }
+
+    @Test(arguments: [(true, true), (false, true), (nil, true), (nil, false)] as [(Bool?, Bool)]) @MainActor
+    func `a switch whose history fails stays healthy only while connected`(live: Bool?, healthy: Bool) async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.healthOK)
+        transport.reset(holdingHistory: false, failingHistory: true)
+        transport.setConnection(live: live, healthy: healthy)
+
+        vm.switchSession(to: "other")
+        await vm.bootstrapTask?.value
+        #expect(vm.healthOK == (live ?? healthy))
+        #expect(transport.requests.contains("health") == (live == nil))
     }
 
     @Test @MainActor func `flapping reconnects recover history before one catalog refresh`() async {
