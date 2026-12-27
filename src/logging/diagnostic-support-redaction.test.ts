@@ -373,14 +373,38 @@ describe("diagnostic support redaction", () => {
         irc: {
           accounts: {
             "<identifier#1>": hidden,
-            "<identifier#2>": hidden,
-            "<identifier#3>": "<redacted>",
+            "<identifier#2>": "<redacted>",
+            "<identifier#3>": hidden,
           },
         },
         signal: { aliases: { "<identifier#4>": "<redacted>", "<identifier#5>": "<redacted>" } },
       },
     });
   });
+
+  it.each(["defaults", "accounts", "aliases", "providers", "channels", "groups", "users", "to"])(
+    "treats %s as an ordinary channel or account name",
+    (name) => {
+      const settings = {
+        enabled: true,
+        username: "alice",
+        groups: { lobby: { requireMention: true } },
+      };
+      const sanitized = sanitizeSupportConfigValue(
+        { channels: { [name]: { ...settings, accounts: { [name]: settings } } } },
+        { env: {}, stateDir: tempDir },
+      );
+      const hidden = {
+        enabled: true,
+        username: "<redacted>",
+        groups: { "<identifier#2>": { requireMention: true } },
+      };
+
+      expect(sanitized).toEqual({
+        channels: { [name]: { ...hidden, accounts: { "<identifier#1>": hidden } } },
+      });
+    },
+  );
 
   it("covers every free-form name in the bundled channel schemas", () => {
     const readable = new Set([
