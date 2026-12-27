@@ -103,14 +103,13 @@ export function subscribeWarmBootConnection(
     retainedScope =
       snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
     const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
-    const legacyProfile = pendingBoot?.recoveryScope ? undefined : pendingBoot?.profileId;
-    const profileId = snapshot.selfUser?.id;
-    if (!scopeMismatch && legacyProfile && profileId === undefined) {
+    const legacy = pendingBoot?.recoveryScope ? null : pendingBoot;
+    if (!scopeMismatch && legacy && snapshot.selfUser === undefined) {
       return;
     }
     const owner = pendingBoot && admittedOwner;
     pendingBoot = null;
-    if (scopeMismatch || (legacyProfile && legacyProfile !== profileId)) {
+    if (scopeMismatch || (legacy && legacy.profileId !== (snapshot.selfUser?.id ?? null))) {
       admittedOwner = undefined;
       onRejected();
       const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);

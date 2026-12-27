@@ -51,7 +51,7 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   return record;
 }
-function captureRecoveryAccount(read: () => { scope?: string; profile?: string }) {
+function captureRecoveryAccount(read: () => { scope?: string; profile?: string | null }) {
   const client = createTestGatewayClient(async (method) => {
     if (method === "agents.list") {
       return makeBootRoster();
@@ -66,7 +66,7 @@ function captureRecoveryAccount(read: () => { scope?: string; profile?: string }
     return {
       client,
       hello: { type: "hello-ok", protocol: 1, auth: { method: "token", recoveryScope: scope } },
-      selfUser: profile === undefined ? undefined : { id: profile },
+      selfUser: profile === undefined || profile === null ? profile : { id: profile },
     };
   });
   return { client, publish, retireClient: vi.spyOn(client, "retireOfflineRecoveryScope") };
@@ -431,19 +431,24 @@ describe("warm boot profile validation", () => {
     expect(retireClient).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "keeps the replacement cache when a legacy profile is rejected (delayed: %s)",
-    (delayed) => {
+  it.each([
+    [false, "current-profile"],
+    [true, "current-profile"],
+    [true, null],
+  ] as const)(
+    "keeps the replacement cache when a legacy profile is rejected (delayed: %s, profile: %s)",
+    (delayed, resolved) => {
       window.history.replaceState({}, "", "/chat");
       const { scope } = seedBootRecord({ profileId: "legacy-profile" });
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-      let profile = delayed ? undefined : "current-profile";
+      let profile: string | null | undefined = delayed ? undefined : resolved;
       const { publish } = captureRecoveryAccount(() => ({ scope: "current-account", profile }));
       const runtime = bootstrapApplication();
       expect(runtime.warmBoot).toBe(true);
       publish("connected");
       if (delayed) {
-        profile = "current-profile";
+        expect(runtime.warmBoot).toBe(true);
+        profile = resolved;
         publish("connected");
       }
       expect(runtime.warmBoot).toBe(false);
