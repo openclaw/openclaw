@@ -8,7 +8,7 @@ import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("rejects new fixed runtime deadlines but permits defaults, delays and existing debt", () => {
+function timeoutFixture() {
   const root = tempDirs.make("openclaw-timeout-check-");
   const { write } = fixtureFiles(root);
   const git = (...args: string[]) =>
@@ -18,6 +18,68 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       stdio: "ignore",
     });
   git("init");
+  return { root, write, git };
+}
+
+it("follows effective deadlines through native branches and shell arguments", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const rust = "let mut opts = RequestOptions { timeout: 39 }; ";
+  const cases = [
+    [
+      "rs",
+      "optional",
+      rust + "if let Some(timeout) = configured { opts.timeout = timeout; } client.send(opts);",
+      true,
+    ],
+    [
+      "rs",
+      "nested",
+      rust + "if ready { if connected { opts.timeout = configured; } client.send(opts); }",
+      true,
+    ],
+    ["rs", "loop", rust + "while ready { opts.timeout = configured; } client.send(opts);", true],
+    ["rs", "always", rust + "{ opts.timeout = configured; } client.send(opts);", false],
+    ["rs", "inside", rust + "if ready { opts.timeout = configured; client.send(opts); }", false],
+    [
+      "rs",
+      "other",
+      rust + "if ready { opts.timeout = configured; } else { client.send(opts); }",
+      true,
+    ],
+    [
+      "rs",
+      "match",
+      rust + "match choice { Some(t) => { opts.timeout = t; }, None => client.send(opts) }",
+      true,
+    ],
+    ["sh", "usage", "printf '%s\\n' 'Usage: download --timeout=30'", false],
+    ["sh", "printed", 'echo "curl --max-time 10"', false],
+    ["sh", "comment", "true # example --timeout=34", false],
+    ["sh", "argument", 'wget "--read-timeout=33" example.test', true],
+    ["sh", "substitution", 'echo "$(curl --max-time=13 example.test)"', true],
+    ["sh", "separator", 'echo "usage"; curl --max-time=12 example.test', true],
+    ["sh", "variable", 'help="--timeout=22"', false],
+  ] as const;
+  const rows = cases.map(([language, name, source, blocks]) => {
+    const file = language === "rs" ? `crates/example/src/${name}.rs` : `scripts/${name}.sh`;
+    write(file, source);
+    return { file, blocks };
+  });
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  for (const { file, blocks } of rows) {
+    const hits = (messages: string[]) =>
+      messages.filter((message) => message.startsWith(file + ":"));
+    expect.soft(hits(findings), file).toHaveLength(blocks ? 1 : 0);
+    expect.soft(hits(warnings), file).toHaveLength(blocks ? 0 : 1);
+  }
+});
+
+it("rejects new fixed runtime deadlines but permits defaults, delays and existing debt", async () => {
+  const { root, write, git } = timeoutFixture();
   const old = "request({ timeoutMs: 20 });\n";
   write("src/client.ts", old);
   write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; Object.keys(defaults);");
@@ -50,13 +112,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     'setTimeout(() => refresh("abort"), 9000); // AbortSignal.timeout(30)',
   );
   write("ui/src/request.ts", "request({ requestTimeoutMs: configured, timeout: 0 });");
-  expect(findNewFixedTimeouts(root, ["--staged"])).toEqual([
+  expect(await findNewFixedTimeouts(root, ["--staged"])).toEqual([
     "extensions/example/index.ts:3 fixed AbortSignal.timeout: 5 * 1000",
     "packages/example/src/request.ts:1 fixed setTimeout: 9000",
     "src/client.ts:2 fixed timeoutMs: 20",
     "ui/src/request.ts:1 fixed requestTimeoutMs: 3000",
   ]);
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
     "src/configurable.ts",
     [
@@ -72,9 +134,9 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     ].join("\n"),
   );
   const advice: string[] = [];
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message))).toEqual(
-    [],
-  );
+  expect(
+    await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message)),
+  ).toEqual([]);
   expect(advice).toEqual(["src/configurable.ts:1 fixed timeoutMs: 1000"]);
   write(
     "src/browser.ts",
@@ -340,7 +402,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
   const warnings: string[] = [];
-  const findings = findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (warning) =>
     warnings.push(warning),
   );
   expect

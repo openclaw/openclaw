@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { createFileSystem } from "typescript/fs";
@@ -19,11 +20,22 @@ function rustCallArguments(text: string) {
   const mutable = new WeakSet<Set<number>>();
   const tokens = Array.from(
     text.matchAll(
-      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:fn|let|for|if|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
+      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:fn|let|for|if|else|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
     ),
   ).filter(([token]) => !token.startsWith("//") && !token.startsWith("/*"));
   const at = (i: number) => tokens[i]?.[0] ?? "";
   type Locals = Map<string, Set<number>>;
+  function branch(locals: Locals) {
+    const visible = new Map(locals);
+    for (const [name, fields] of locals) {
+      if (mutable.has(fields)) {
+        const copy = new Set(fields);
+        mutable.add(copy);
+        visible.set(name, copy);
+      }
+    }
+    return visible;
+  }
   type Group = {
     kind: "call" | "argument-block" | "other";
     locals: Locals;
@@ -45,8 +57,8 @@ function rustCallArguments(text: string) {
     const next = at(i + 1);
     if (token === "if" && group.arms && group.pattern) {
       group.pattern = false;
-    } else if (/^(?:fn|if|while|for|match)$/u.test(token)) {
-      group.header = new Map(token === "fn" ? undefined : (group.header ?? group.locals));
+    } else if (/^(?:fn|if|else|while|for|match)$/u.test(token)) {
+      group.header = token === "fn" ? new Map() : branch(group.header ?? group.locals);
       group.matchBody = token === "match";
     }
     const locals = group.header ?? group.locals;
@@ -80,7 +92,7 @@ function rustCallArguments(text: string) {
       }
       groups.push({
         kind: argument && token === "{" ? "argument-block" : "other",
-        locals: group.pattern ? locals : new Map(locals),
+        locals: group.matchBody ? branch(locals) : group.pattern ? locals : new Map(locals),
         pattern: group.matchBody || group.pattern,
         arms: group.matchBody ? locals : undefined,
         fields,
@@ -99,7 +111,7 @@ function rustCallArguments(text: string) {
         }
         if (parent.arms && !parent.pattern && token === "}" && next !== ",") {
           parent.pattern = true;
-          parent.locals = new Map(parent.arms);
+          parent.locals = branch(parent.arms);
         }
       }
     } else {
@@ -108,7 +120,7 @@ function rustCallArguments(text: string) {
       }
       if (group.arms && token === ",") {
         group.pattern = true;
-        group.locals = new Map(group.arms);
+        group.locals = branch(group.arms);
       }
       if (token === ";") {
         group.header = undefined;
@@ -178,7 +190,40 @@ function nativeCallArguments(text: string) {
   return offsets;
 }
 
-function nativeTimeouts(file: string, text: string) {
+async function shellScanner(resources: DisposableStack) {
+  const { Language, Parser } = await import("web-tree-sitter");
+  await Parser.init();
+  const grammar = createRequire(import.meta.url).resolve("tree-sitter-bash/tree-sitter-bash.wasm");
+  const parser = new Parser().setLanguage(await Language.load(grammar));
+  resources.defer(() => parser.delete());
+  return (text: string) => {
+    const tree = parser.parse(text);
+    if (!tree) {
+      throw new Error("Could not parse shell script for timeout checks");
+    }
+    const argumentsAt = new Set<number>();
+    try {
+      for (const command of tree.rootNode.descendantsOfType("command")) {
+        const name = command.childForFieldName("name");
+        if (!name || /^(?:echo|printf)$/u.test(name.text)) {
+          continue;
+        }
+        if (name.text === "timeout") {
+          argumentsAt.add(name.startIndex);
+        }
+        for (const argument of command.childrenForFieldName("argument")) {
+          const quoted = argument.type === "string" || argument.type === "raw_string";
+          argumentsAt.add(argument.startIndex + (quoted ? 1 : 0));
+        }
+      }
+      return argumentsAt;
+    } finally {
+      tree.delete();
+    }
+  };
+}
+
+function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>) {
   const hits: TimeoutHit[] = [];
   const args = file.endsWith(".rs")
     ? rustCallArguments(text)
@@ -198,10 +243,11 @@ function nativeTimeouts(file: string, text: string) {
       if (!(Number.parseFloat((hit[1] ?? hit[2]!).replaceAll("_", "")) > 0)) {
         continue;
       }
-      const advisory =
-        /^\w+\s*[:=]/u.test(hit[0]) &&
-        !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index)) &&
-        !args?.has(lineStart + hit.index);
+      const advisory = shellArguments
+        ? !shellArguments.has(lineStart + hit.index)
+        : /^\w+\s*[:=]/u.test(hit[0]) &&
+          !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index)) &&
+          !args?.has(lineStart + hit.index);
       hits.push({ key: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
     }
   }
@@ -761,7 +807,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
   return hits;
 }
 
-export function findNewFixedTimeouts(
+export async function findNewFixedTimeouts(
   root: string,
   argv: string[],
   onAdvisory?: (message: string) => void,
@@ -823,6 +869,7 @@ export function findNewFixedTimeouts(
   const findings: string[] = [];
   using resources = new DisposableStack();
   let compiler: API | undefined;
+  let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
@@ -833,9 +880,10 @@ export function findNewFixedTimeouts(
       continue;
     }
     const prior = previous && before.get(previous);
+    const shell = file.endsWith(".sh") ? (bash ??= await shellScanner(resources)) : undefined;
     const scan = (source: string): TimeoutHit[] => {
       if (!jsSource.test(file)) {
-        return nativeTimeouts(file, source);
+        return nativeTimeouts(file, source, shell?.(source));
       }
       compiler ??= resources.use(
         new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
@@ -887,7 +935,7 @@ export function findNewFixedTimeouts(
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  const findings = findNewFixedTimeouts(process.cwd(), process.argv.slice(2), (message) =>
+  const findings = await findNewFixedTimeouts(process.cwd(), process.argv.slice(2), (message) =>
     console.warn("Check whether this value reaches a deadline: " + message),
   );
   if (findings.length) {
