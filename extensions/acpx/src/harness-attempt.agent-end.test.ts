@@ -4016,6 +4016,82 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(assistantTexts).toEqual([reply]);
   });
 
+  it.each([
+    ...["", "antml:", "mm:"].flatMap((prefix) =>
+      ["think", "thinking", "thought", "reasoning"].map((name) => prefix + name),
+    ),
+    "internal",
+    "antthinking",
+    'reasoning kind="brief"',
+  ])("hides a warning while a <%s> wake-up streams", async (tag) => {
+    const name = tag.split(" ")[0];
+    const wake = `\n<${tag}>Looking</${name}><final>NO_REPLY</final>`;
+    for (let at = 1; at < wake.length; at += 1) {
+      const { terminal, partials } = await runMessage(
+        [`Checking.\n⚠ ${generationExhausted}`, wake.slice(0, at), wake.slice(at)],
+        "m1",
+      );
+      expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
+      expect(partials).not.toMatch(/⚠|<|NO_|Looking/);
+    }
+  });
+
+  it.each([
+    { name: "an answer", chunks: ["\nThe tests pass."], reply: "The tests pass." },
+    {
+      name: "a tagged answer",
+      before: "\n<think>Look",
+      chunks: ["ing</think>The tests pass."],
+      reply: "<think>Looking</think>The tests pass.",
+    },
+    { name: "a silent wake-up", chunks: ["\nNO_", "REPLY"], reply: undefined },
+    { name: "nothing", chunks: [], reply: undefined },
+  ])(
+    "settles a warning before a tool call when $name follows in the same message",
+    async ({ before = "", chunks, reply }) => {
+      for (const notice of [generationExhausted, wrappedInvalidArgument]) {
+        streamMock.consume.mockImplementation(
+          async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+            const say = (text: string) =>
+              params.onOutputEvent?.({
+                type: "text_delta",
+                stream: "output",
+                text,
+                messageId: "m1",
+              });
+            await params.onPromptStarted?.({ authoritative: true });
+            await say(`Checking.\n⚠ ${notice}${before}`);
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              title: "Read notes.md",
+              text: "Read notes.md",
+              status: "completed",
+            });
+            for (const text of chunks) {
+              await say(text);
+            }
+            return { sawOutput: true, terminalStatus: "completed" };
+          },
+        );
+        const runtime = makeRuntime();
+        vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+        const onPartialReply = vi.fn();
+        const { terminal, assistantTexts } = await runAttempt(
+          makeInput({ onPartialReply }),
+          runtime,
+          ["fixture"],
+          "antigravity",
+        );
+        expect(terminal).toMatchObject({ kind: reply ? "ok" : "failed" });
+        if (reply) {
+          expect(assistantTexts.map((text) => text.trim())).toEqual([reply]);
+        }
+        expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠");
+      }
+    },
+  );
+
   it("keeps a literal NO_REPLY in front of reasoning", async () => {
     for (const chunks of [
       ["NO_REPLY<think>Checking.</think>"],
