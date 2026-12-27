@@ -65,6 +65,18 @@ export async function readPluginSkillBundle(params: {
     directories: [],
     inventoryComplete: true,
   };
+  if (entryPath !== "SKILL.md") {
+    if (selectedPath !== entryPath) {
+      throw new Error("Plugin skill file not found.");
+    }
+    const read = await owner.read(`${params.rootPath}/${entryPath}`, {
+      symlinks: "reject",
+      hardlinks: params.rejectHardlinks ? "reject" : "allow",
+      maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+    });
+    result.files.push(pluginSkillFileFromBytes(entryPath, read.buffer));
+    return result;
+  }
   let entries = 0;
   let bytes = 0;
   async function visit(directory: string, depth: number): Promise<void> {

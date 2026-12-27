@@ -89,9 +89,10 @@ a whole with a warning.
 
 #### Skill content
 
-Claude agents and output styles also load from flat Markdown files such as
-`agents/reviewer.md` and `output-styles/brief.md`. Their manifest-declared paths
-are additive. Existing `<name>/SKILL.md` layouts continue to work.
+Claude agents also load from flat Markdown files such as `agents/reviewer.md`.
+Manifest-declared agent paths are additive. Existing `<name>/SKILL.md` layouts
+continue to work and can include supporting files; flat agents load only their
+Markdown instruction file.
 
 Markdown files in a bundle's command directory appear as slash commands. For
 example, an enabled Cursor bundle's `commands/triage.md` adds `/triage`

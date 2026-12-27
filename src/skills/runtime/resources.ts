@@ -20,6 +20,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { acquireFileLock } from "../../infra/file-lock.js";
+import { root } from "../../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -92,7 +93,6 @@ export async function resolveExplicitSkillResource(
     rootRealPath,
     fileName,
     fallbackName: legacy ? undefined : path.basename(fileName, path.extname(fileName)),
-    fallbackDescription: legacy ? undefined : path.basename(fileName, path.extname(fileName)),
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
@@ -120,7 +120,33 @@ export async function readSkillResourceFiles(
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[] | null> {
+  const fileName = path.basename(skill.filePath);
+  const fileOnly =
+    (skill.source === "openclaw-extra" && fileName !== "SKILL.md") ||
+    !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName);
   try {
+    if (fileOnly) {
+      if (!shouldSyncSkillPath(skill.filePath)) {
+        return [];
+      }
+      const owner = await root(skill.baseDir).catch((error: unknown) => {
+        throw new SkillTreeDirectoryError(skill.baseDir, skill.baseDir, error);
+      });
+      const read = await owner.read(fileName, {
+        symlinks: "reject",
+        hardlinks: allowsShippedSkillHardlinks(skill, owner.rootReal) ? "allow" : "reject",
+        maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+      });
+      options.assertFileAccess?.(skill.filePath, read.realPath);
+      return [
+        {
+          path: fileName,
+          content: read.buffer.toString("base64"),
+          encoding: "base64",
+          executable: (read.stat.mode & 0o111) !== 0,
+        },
+      ];
+    }
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
       allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),

@@ -199,13 +199,11 @@ describe("resolvePluginSkillRoots", () => {
     register();
     hoisted.loadPluginRegistrySnapshot.mockReturnValue({ plugins: [] });
   });
-  it("loads flat Claude agents and output styles alongside SKILL.md layouts", async () => {
+  it("loads flat Claude agents alongside SKILL.md layouts", async () => {
     const files = {
       "agents/reviewer.md": "name: code-reviewer\ndescription: Review code",
       "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
       "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
-      "output-styles/brief.md": "",
-      "styles/detailed.md": "name: detailed\ndescription: Detailed responses",
       "extra/special.md": "name: special\ndescription: Special review",
       "skills/native/SKILL.md": "name: native\ndescription: Native skill",
       "commands/wrapped/SKILL.md": "name: wrapped-command\ndescription: Wrapped command",
@@ -217,13 +215,18 @@ describe("resolvePluginSkillRoots", () => {
       await fs.mkdir(path.dirname(path.join(f.p, file)), { recursive: true });
       await fs.writeFile(
         path.join(f.p, file),
-        (frontmatter ? "---\n" + frontmatter + "\n---\n" : "") + "Instructions for " + file + ".\n",
+        "---\n" + frontmatter + "\n---\nInstructions for " + file + ".\n",
       );
     }
     await fs.mkdir(path.join(f.p, ".claude-plugin"));
+    await Promise.all(
+      Array.from({ length: 512 }, (_, index) =>
+        fs.writeFile(path.join(f.p, "agents", ".unrelated-" + index), ""),
+      ),
+    );
     await fs.writeFile(
       path.join(f.p, ".claude-plugin/plugin.json"),
-      JSON.stringify({ name: "helper", agents: "extra/special.md", outputStyles: "styles" }),
+      JSON.stringify({ name: "helper", agents: "extra/special.md" }),
     );
     const bundle = loadBundleManifest({ rootDir: f.p, bundleFormat: "claude" });
     if (!bundle.ok) {
@@ -236,9 +239,7 @@ describe("resolvePluginSkillRoots", () => {
     });
     register(plugin);
     const expected = [
-      "brief",
       "code-reviewer",
-      "detailed",
       "native",
       "special",
       "test-reviewer",
@@ -257,11 +258,11 @@ describe("resolvePluginSkillRoots", () => {
     ).toEqual(expected);
     for (const [name, file] of [
       ["code-reviewer", "agents/reviewer.md"],
-      ["brief", "output-styles/brief.md"],
       ["native", "skills/native/SKILL.md"],
     ] as const) {
       const preview = await readPluginSkill(plugin, name);
       expect(preview.entryPath).toBe(path.basename(file));
+      expect(preview.files.map((entry) => entry.path)).toEqual([path.basename(file)]);
       expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
         status: "ready",
         content: await fs.readFile(path.join(f.p, file), "utf8"),
