@@ -1102,6 +1102,7 @@ describe("Barnacle maintainer handoffs", () => {
         (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
       h.state.comments[0] = comment(1, noticeBody(h.state.pr), "2026-10-10T00:00:00Z");
       assert.equal((await scan(NOW)).reason, "maintainer-handoff");
+      assert.equal((await scan(NOW)).since, Date.parse(firstProof));
       assert.equal((await scan(Date.parse("2026-10-17T00:00:00Z"))).reason, "maintainer-handoff");
       h.state.reviews = [];
       h.state.pr.labels = ["stale"];
@@ -1142,6 +1143,21 @@ describe("Barnacle maintainer handoffs", () => {
         : original(params);
     const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
     assert.deepEqual(await scan(), []);
+    h.state.reviews[0].author = h.state.reviews[1].author;
+    assert.deepEqual(await scan(), []);
+    const approval = {
+      ...h.state.reviews[1],
+      id: 7,
+      node_id: "review-7",
+      state: "APPROVED",
+      submittedAt: "2026-10-13T00:00:00Z",
+    };
+    h.state.reviews.push(approval);
+    assert.deepEqual(await scan(), []);
+    approval.submittedAt = "2026-10-11T00:00:00Z";
+    assert.equal((await scan())[0]?.since, "2026-09-01T00:00:00.000Z");
+    h.state.reviews.pop();
+    h.state.reviews[0].author = { id: 6, login: "later", __typename: "User" };
     writers.delete("reviewer");
     assert.equal((await scan())[0]?.since, "2026-09-01T00:00:00.000Z");
   });

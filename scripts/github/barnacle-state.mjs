@@ -168,32 +168,37 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
   ) {
     return [];
   }
-  const decisions = new Map();
-  for (const review of reviews) {
-    const { state, author, commit_id } = review;
-    if (
-      commit_id !== pr.head.sha ||
-      author?.__typename !== "User" ||
-      !Number.isSafeInteger(author.id) ||
-      author.id <= 0 ||
-      !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)
-    ) {
-      continue;
-    }
-    const at = time(review.submittedAt);
-    const previous = decisions.get(author.id);
-    if (!previous || at > previous.at || (at === previous.at && state !== "CHANGES_REQUESTED")) {
-      decisions.set(author.id, { at, state, login: author.login });
-    }
-  }
+  const decisions = reviews.filter(
+    ({ state, author, commit_id, submittedAt }) =>
+      commit_id === pr.head.sha &&
+      author?.__typename === "User" &&
+      Number.isSafeInteger(author.id) &&
+      author.id > 0 &&
+      time(submittedAt) &&
+      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state),
+  );
   const requested = [];
-  for (const [id, { at, state, login }] of decisions) {
-    if (state !== "CHANGES_REQUESTED" || !login || !at) {
+  for (const [id, history] of Map.groupBy(decisions, (review) => review.author.id)) {
+    const ordered = history.toSorted(
+      (a, b) =>
+        time(a.submittedAt) - time(b.submittedAt) ||
+        Number(b.state === "CHANGES_REQUESTED") - Number(a.state === "CHANGES_REQUESTED"),
+    );
+    const login = ordered.at(-1).author.login;
+    if (!login || !ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
       continue;
     }
     const permission = await repositoryPermission(io, login);
-    if (permission?.writer && permission.id === id) {
-      requested.push(at);
+    if (!permission?.writer || permission.id !== id) {
+      continue;
+    }
+    for (const [index, review] of ordered.entries()) {
+      if (review.state === "CHANGES_REQUESTED") {
+        requested.push({
+          at: time(review.submittedAt),
+          until: time(ordered[index + 1]?.submittedAt),
+        });
+      }
     }
   }
   return requested;
@@ -901,7 +906,10 @@ export async function snapshotOf(
     reviewComments,
     reviews,
     changeRequests,
-    changeRequestedAt: Math.max(0, ...changeRequests),
+    changeRequestedAt: Math.max(
+      0,
+      ...changeRequests.filter((request) => !request.until).map((request) => request.at),
+    ),
     timeline,
     runs,
     workflowRuns,

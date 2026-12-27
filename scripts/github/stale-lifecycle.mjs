@@ -433,7 +433,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   if (!outgoing && matchesHandoff(marker, status) && marker.assignmentStart) {
     const start = Math.max(since, marker.assignmentStart);
     const returned = Math.max(
-      snapshot.changeRequestedAt ?? 0,
+      snapshot.changeRequestedAt > Math.min(marker.at, end) ? snapshot.changeRequestedAt : 0,
       labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
       marker.handback === status ? marker.prior : 0,
     );
@@ -804,7 +804,9 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   }
   const changeRequestedAt = Math.max(
     0,
-    ...(snapshot.changeRequests ?? []).filter((at) => at <= approvalStart),
+    ...(snapshot.changeRequests ?? [])
+      .filter(({ at, until }) => at <= approvalStart && (!until || until > approvalStart))
+      .map((request) => request.at),
   );
   const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= approvalStart);
   const labels = rewindRouting(
