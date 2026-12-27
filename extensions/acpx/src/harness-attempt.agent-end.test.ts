@@ -3621,7 +3621,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   async function streamNotice(
     text: string | string[],
     splitBefore?: string,
-    distinctMessages = false,
+    messageIds?: (string | undefined)[],
   ) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
@@ -3636,7 +3636,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             type: "text_delta",
             stream: "output",
             text: chunk,
-            ...(distinctMessages ? { messageId: String(index) } : {}),
+            ...(messageIds?.[index] ? { messageId: messageIds[index] } : {}),
           });
         }
         return { sawOutput: true, terminalStatus: "completed" };
@@ -3692,9 +3692,22 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       executor + "transport error (InvalidArgument, HTTP 400): One example is:",
       " INVALID_ARGUMENT (code 400): Check the request.",
     ];
-    const { result } = await streamNotice(messages, undefined, true);
+    const { result } = await streamNotice(messages, undefined, ["0", "1"]);
     expect(result.terminal.kind).toBe("ok");
     expect(result.assistantTexts).toEqual([messages.join("\n\n")]);
+  });
+
+  it("retains the first message ID across anonymous whitespace", async () => {
+    const first = executor + "transport error (InvalidArgument, HTTP 400): One example is:";
+    const second = "INVALID_ARGUMENT (code 400): Check the request.";
+    const { result } = await streamNotice([first, " ", second], undefined, ["0", undefined, "1"]);
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([first + "\n\n" + second]);
+  });
+
+  it("classifies a fresh coded warning after a usage update without a newline", async () => {
+    const { result } = await streamNotice([generation, "⚠ PERMISSION_DENIED (code 403): Denied."]);
+    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
   });
 
   it("keeps a final coded notice independent of a preceding executor line", async () => {

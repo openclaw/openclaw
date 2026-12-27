@@ -615,12 +615,13 @@ export async function runAcpHarnessAttempt(params: {
     const control = `${SILENT_REPLY_TOKEN}\n`;
     return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
-  let heldNotice: RegExpExecArray | null = null;
+  let heldNotice: { match: RegExpExecArray; messageId?: string } | null = null;
   const trailingNotice = (joined: string) => {
-    if (!heldNotice) {
-      return AGY_NOTICE.exec(joined);
+    const direct = AGY_NOTICE.exec(joined);
+    if (!heldNotice || (direct && segmentText.trim())) {
+      return direct;
     }
-    const continued = AGY_NOTICE.exec(heldNotice[0] + segmentText);
+    const continued = AGY_NOTICE.exec(heldNotice.match[0] + segmentText);
     const body = continued?.[1] ?? "";
     if (
       continued?.index !== 0 ||
@@ -628,9 +629,9 @@ export async function runAcpHarnessAttempt(params: {
         !body.startsWith("agent executor error:") &&
         !"agent executor error:".startsWith(body))
     ) {
-      return AGY_NOTICE.exec(joined);
+      return direct;
     }
-    continued.index = heldNotice.index;
+    continued.index = heldNotice.match.index;
     return continued;
   };
   const visibleText = () => {
@@ -659,7 +660,8 @@ export async function runAcpHarnessAttempt(params: {
       if (segmentText.trim()) {
         text = joinedText();
       }
-      heldNotice = antigravity ? trailingNotice(text) : null;
+      const match = antigravity ? trailingNotice(text) : null;
+      heldNotice = match ? { match, messageId: segmentMessageId ?? heldNotice?.messageId } : null;
     }
     segmentText = "";
     segmentMessageId = undefined;
@@ -1871,7 +1873,8 @@ export async function runAcpHarnessAttempt(params: {
               event.messageId === segmentMessageId,
             );
             if (segmentText && !sameIdentifiedSegment) {
-              if (event.messageId && segmentMessageId) {
+              const previousId = segmentMessageId ?? heldNotice?.messageId;
+              if (event.messageId && previousId && event.messageId !== previousId) {
                 finishSegment();
                 heldNotice = null;
               } else if (fallbackBoundary) {
@@ -1948,7 +1951,7 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = heldNotice;
+      const notice = heldNotice?.match;
       heldNotice = null;
       const body = notice?.[1] ?? "";
       const exhausted = notice?.[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
