@@ -88,6 +88,16 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     ["a lazy quote continuation", "> Use `one\n[docs](guide.md)`.", "Use one [docs](guide.md)."],
     [
+      "a noninitial ordinal continuing a quote without its marker",
+      "> Use `one\n2. [docs](u)`.",
+      "Use one 2. [docs](u).",
+    ],
+    [
+      "a lazy quote continuation and a sibling ordered item",
+      "1. > Use ``one\n   2) [docs](u)``.\n2. See [more](v).",
+      "Use one 2) [docs](u). See more.",
+    ],
+    [
       "quote markers at three columns and literal greater-than signs at four",
       "> Use `one\n   > [docs](u)`.\n\n> Use `one\n    > [docs](u)`.",
       "Use one [docs](u). Use one > [docs](u).",
@@ -285,6 +295,26 @@ describe("flattenMarkdownToPlainText", () => {
       "Use one A | B --- | --- [docs](u).",
     ],
     [
+      "a prose pipe before multiline code containing a table",
+      "Use A | B and `one\nC | D\n--- | ---\n[docs](u)`.",
+      "Use A | B and one C | D --- | --- [docs](u).",
+    ],
+    [
+      "a literal pipe ends a table before more prose with pipes",
+      "A | B\n--- | ---\nUse `a | b`.\nOutside | prose",
+      "A B Use a | b. Outside | prose",
+    ],
+    [
+      "surrounding pipes remain literal after an image example ends a table",
+      "A | B\n--- | ---\nShow `` | ![pic](p)``.\n| [next](v) | OK |",
+      "A B Show | ![pic](p). | next | OK |",
+    ],
+    [
+      "a mismatched delimiter does not turn prose into table cells",
+      "A | B | C\n--- | ---\nUse A | B and `one\nC | D\n--- | ---\n[docs](u)`.",
+      "A | B | C --- | --- Use A | B and one C | D --- | --- [docs](u).",
+    ],
+    [
       "a literal table between an opening line with a pipe and a standalone closing marker",
       "Use `one | two\nA | B\n--- | ---\n[docs](u)\n`",
       "Use one | two A | B --- | --- [docs](u)",
@@ -325,6 +355,11 @@ describe("flattenMarkdownToPlainText", () => {
       "A B Start ` docs ok more",
     ],
     [
+      "an unmatched prose backtick before a table with a complete code cell",
+      "Use `one\nA | B\n--- | ---\n`ok` | [docs](u)",
+      "Use `one A B ok docs",
+    ],
+    [
       "an unmatched table marker before a backtick in a later link destination",
       "A | B\n--- | ---\nStart ` | [docs](u)\n| X | Y |\nSee [other](v`x)",
       "A B Start ` docs X Y See other",
@@ -360,7 +395,7 @@ describe("flattenMarkdownToPlainText", () => {
         "Command | Meaning",
         "--- | ---",
         "| Show ` | [docs](u)` inline |",
-        "Show `` | ![pic](p)``.",
+        "| Show `` | ![pic](p)``. |",
         "| ` | [docs](u) ` |",
         "| [next](v) | OK |",
       ].join("\n"),
@@ -470,6 +505,11 @@ describe("flattenMarkdownToPlainText", () => {
 describe("stripInlineLinks", () => {
   it.each([
     [
+      "A | B\n--- | ---\nUse `a | b`.\nX | Y and `z\nC | D\n--- | ---\n![pic](p)`. ![real](r)",
+      "A | B\n--- | ---\nUse `a | b`.\nX | Y and `z\nC | D\n--- | ---\n![pic](p)`. real",
+      "A | B\n--- | ---\nUse `a | b`.\nX | Y and `z\nC | D\n--- | ---\n![pic](p)`. ",
+    ],
+    [
       "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ![real](r)",
       "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. real",
       "Use `one\r\nA | B\r\n--- | ---\r\n![pic](p)`. ",
@@ -486,8 +526,13 @@ describe("stripInlineLinks", () => {
     ],
     [
       "A | B\n--- | ---\n`![x](u) | ` | [docs](v)\nFirst ` | ![pic](p)`\nNext ` | ![pic](p) `",
-      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` | pic `",
-      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` |  `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` | ![pic](p) `",
+      "A | B\n--- | ---\n`![x](u) | ` | docs\nFirst ` | ![pic](p)`\nNext ` | ![pic](p) `",
+    ],
+    [
+      "A | B\n--- | ---\n| First ` | ![pic](p)` |\nNext ` | ![pic](p) `",
+      "A | B\n--- | ---\n| First ` | ![pic](p)` |\nNext ` | pic `",
+      "A | B\n--- | ---\n| First ` | ![pic](p)` |\nNext ` |  `",
     ],
     [
       "- First ``\n- ![plot](plot.png)\n- Last ``",
