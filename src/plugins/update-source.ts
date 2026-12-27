@@ -511,6 +511,7 @@ export async function resolveClawHubUpdateSpecs(params: {
   installSpec?: string;
   recordSpec?: string;
   fallbackSpec?: string;
+  channelSelectedTag?: "beta";
   minimumStableVersion?: string;
 }> {
   const clawhubPackage =

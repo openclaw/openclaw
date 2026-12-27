@@ -4,8 +4,9 @@ import type { OpenClawPluginApi, OpenClawPluginService } from "openclaw/plugin-s
 import type { AnyAgentTool } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { Value } from "typebox/value";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
 import { buildMemoryPromptSection } from "./src/memory-tool-contract.js";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./src/memory/lifecycle.js";
@@ -37,6 +38,8 @@ vi.mock("./src/memory/manager-runtime-loader.js", () => ({
 }));
 
 import plugin from "./index.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const hostRuntime = {
   llm: { acquireLocalService: async () => undefined },
@@ -361,20 +364,26 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it("checks saved memory sources while a reload is pending", async () => {
+  it("switches agents that search past chats using the saved config while a reload is pending", async () => {
+    const workspace = tempDirs.make("openclaw-knowledge-switch-");
+    const saved: OpenClawConfig = {
+      memory: {
+        search: { sources: ["memory", "sessions"], experimental: { sessionMemory: true } },
+      },
+    };
+    const mutateConfigFile = vi.fn(async ({ mutate }) => mutate(saved));
+    const runtime = createPluginRuntimeMock({
+      ...hostRuntime,
+      agent: { resolveAgentWorkspaceDir: () => workspace },
+      config: { mutateConfigFile },
+    });
     const registerGatewayMethod = vi.fn();
-    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod });
+    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod, runtime });
     const start = registerGatewayMethod.mock.calls.find(
       ([name]) => name === "memory.knowledgeImport.start",
     )?.[1];
     readForWrite.mockResolvedValueOnce({
-      snapshot: {
-        valid: true,
-        hash: "saved",
-        runtimeConfig: {
-          memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
-        },
-      },
+      snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
     });
     const respond = vi.fn();
     await start({
@@ -385,7 +394,9 @@ describe("memory-core plugin runtime registration", () => {
       params: { baseHash: "saved" },
       respond,
     });
-    expect(respond).toHaveBeenCalledWith(true, { blocked: "sessions" });
+    expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+    expect(saved.plugins?.slots?.memory).toBe("knowledge");
+    expect(saved.memory?.search?.sources).toEqual(["memory", "sessions"]);
   });
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {

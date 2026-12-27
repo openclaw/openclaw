@@ -21,6 +21,8 @@ import {
 import { findSessionForkTurn } from "../session-fork-requester.js";
 import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { prepareAgentCompactionWork } from "./compaction/preparation.js";
+import { createCompactionRequestBudget } from "./compaction/request-budget.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
@@ -952,6 +954,69 @@ it("gives a fork the same messages as a turn before and after compaction", async
 
     expect(await readFork(beforeCompaction)).toEqual(uncompacted);
     expect(await readFork(early)).toEqual(uncompacted.slice(0, 2));
+  });
+});
+
+it("plans the same summary from a compacted read as from the full history", async () => {
+  await withHistory("compacted-summary-plan", async ({ scope, source, verifyRead }) => {
+    const turn = async (name: string) => {
+      const { entryId } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeUserMessage(`${name} question `.repeat(200), 1),
+      );
+      await source.appendMessageAsync(
+        makeAgentAssistantMessage({ content: [toolCall(name)], stopReason: "toolUse" }),
+      );
+      await source.appendMessageAsync(toolResult(`${name} output `.repeat(200), name));
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: `${name} answer` }] }),
+      );
+      assert(entryId && anchor);
+      return { entryId, anchor };
+    };
+    await turn("first");
+    await source.appendCompactionAsync("First summary", (await turn("second")).entryId, 100);
+    await turn("third");
+    await source.appendCompactionAsync("Second summary", (await turn("fourth")).entryId, 100);
+    await source.appendCustomEntryAsync("openclaw.system-prompt", { prefix: "synthetic" });
+    await turn("fifth");
+    const { anchor } = await turn("sixth");
+
+    const facts = (manager: SessionManager) => {
+      const plan = prepareAgentCompactionWork(manager.getBranch(), {
+        itemId: "planned-summary",
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 500 },
+        mode: "auto",
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: 20_000,
+          reserveTokens: 1_000,
+          systemPrompt: "",
+          tools: [],
+        }),
+      });
+      assert(plan.status === "prepared");
+      const { preparation, requestTokenLimit, contextMessages } = plan;
+      return {
+        messages: manager.buildSessionContext().messages,
+        guard: [2_000, 1_000_000].map((maxBytes) =>
+          manager.getHistoryGuardPressure({ maxBytes, maxEvents: 10_000 }),
+        ),
+        prompt: manager.getBranch().findLast((entry) => entry.type === "custom"),
+        plan: { preparation, requestTokenLimit, contextMessages },
+      };
+    };
+    await verifyRead(async () => {
+      for (const through of [undefined, anchor]) {
+        const full = await SessionManager.openModelContextAsync(scope, { through });
+        const compacted = await SessionManager.openModelContextAsync(scope, {
+          through,
+          forkRead: "history",
+        });
+        expect(compacted.getEntries().length).toBeLessThan(full.getEntries().length);
+        const expected = facts(full);
+        expect(expected.guard.map((guard) => guard.shouldCompact)).toEqual([true, false]);
+        expect(facts(compacted)).toEqual(expected);
+      }
+    });
   });
 });
 

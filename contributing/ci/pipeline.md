@@ -125,6 +125,15 @@ the job's uploaded artifacts.
 
 A reducer-only rerun can reuse the successful combined screenshot capture from an earlier attempt of the same run. The reducer still requires matching source and workflow SHAs, run ID, pinned tooling, artifact digests, and successful captures. All three families must come from one capture attempt. The final manifest preserves that producer attempt and records the reducer attempt separately; future-attempt artifacts remain invalid.
 
+Android CI uses the runner's Temurin 17 and 21 installations when available.
+Signed APK and store builds retain Temurin 21.0.12.1+1 for Gradle. A missing JDK
+comes from a fixed GitHub release archive verified against a repository-pinned
+SHA-256 digest and the Adoptium signing key. Check digest updates against
+the [Foojay package records](https://api.foojay.io/disco/v3.0/) and GitHub
+release asset metadata. The signing key comes from the
+[pinned setup-java source](https://github.com/actions/setup-java/blob/b843ebf9b913146b38da2eaa7aeddf76074ae1ad/src/distributions/temurin/adoptium-key.ts).
+Gradle uses the selected installations with automatic provisioning disabled.
+
 Android screenshot capture runs phone and Wear serially on `ubuntu-24.04`, using
 the shared Android toolchain action's API 36 phone and API 34 Wear images and KVM
 setup. It calls `pnpm android:screenshots`, the script also invoked by the Android

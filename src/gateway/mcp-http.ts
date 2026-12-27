@@ -373,6 +373,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
+                  skillEnv: boundClientGrant?.skillEnv,
                   observeMemoryImport: boundClientGrant?.observeMemoryImport,
                   getCurrentUserMessages: boundClientGrant?.getCurrentUserMessages,
                   cfg: toolCfg,
@@ -635,10 +636,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     handleRequest,
                   ),
                 );
+              const handleInGroupThread = () =>
+                boundClientGrant?.withGroupThreadTurn?.(handleAsCaller) ?? handleAsCaller();
               const handleInRequestScope = () =>
                 runRequestScope
-                  ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
-                  : handleAsCaller();
+                  ? runInMcpGrantRequestScope(runRequestScope, handleInGroupThread)
+                  : handleInGroupThread();
               response = await (boundClientGrant?.withExecRequestTurn
                 ? boundClientGrant.withExecRequestTurn(handleInRequestScope)
                 : handleInRequestScope());

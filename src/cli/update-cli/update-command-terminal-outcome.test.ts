@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../../scripts/lib/package-dist-inventory.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -38,6 +38,7 @@ import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { VERSION } from "../../version.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { readUpdateConfigSnapshot } from "./update-command-config-snapshot.js";
@@ -85,7 +86,7 @@ vi.mock("./shared.js", async (original) => ({
   tryWriteCompletionCache: async () => undefined,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = createTempDirTracker();
 let base: string;
 let temporary: string;
 let jsonOutput: unknown[];
@@ -114,13 +115,14 @@ beforeEach(async () => {
     errorOutput.push(String(value));
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   __setFsSafeTestHooksForTest(undefined);
-  closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  await closeStateDatabaseForTest();
+  dirs.cleanup();
 });
 
 async function scenario(

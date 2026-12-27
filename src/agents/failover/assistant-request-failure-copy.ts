@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -10,6 +11,8 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  type ApiRejection,
+  captureApiRejection,
   extractErrorHttpStatus,
   formatGatewayCredentialError,
   formatTransportErrorCopy,
@@ -27,8 +30,23 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
 } from "../../shared/provider-run-failure-presentation.js";
+import {
+  formatRunFailurePresentationText,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+  RUNNER_OFFLINE_PRESENTATION,
+} from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
+import {
+  classifySummaryExplanation,
+  isThinkingParentField,
+  MAX_PROVIDER_ERROR_DEPTH,
+  isValidationEnvelope,
+  selectProviderRejection,
+  type SelectedProviderRejection,
+  readValidationContent,
+} from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import { isFailoverError } from "./error.js";
@@ -47,7 +65,7 @@ export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
 export { API_KEY_EXPIRED_ERROR_CODE, ERROR_DETAILS_HINT, PROVIDER_SCHEMA_REJECTION_USER_TEXT };
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
-  /^['"]?max_(?:tokens|output_tokens|completion_tokens|new_tokens)['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
+  /^['"]?(max_(?:tokens|output_tokens|completion_tokens|new_tokens))['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
   /^A maximum of (\d{1,6}) blocks with cache_control may be provided\. Found (\d{1,6})\.$/i;
 
@@ -87,8 +105,7 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
-  "runner-offline":
-    "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+  "runner-offline": formatRunFailurePresentationText(RUNNER_OFFLINE_PRESENTATION),
 };
 
 export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE = "This chat changed. Check recent messages.";
@@ -276,17 +293,25 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
+function readProviderErrorMessage(
+  raw: string,
+  purpose: "validation" | "detail" = "validation",
+): string {
   const trimmed = raw.trim();
   const normalized =
     extractErrorHttpStatus(trimmed)?.rest ??
-    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
+    (purpose === "validation" ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
-  for (let depth = 0; depth < 4; depth++) {
-    candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
-      /^(?:bad request|unprocessable (?:entity|content))\s*:?\s*(?=[{[<])/iu,
-      "",
-    );
+  for (let depth = 0; depth <= MAX_PROVIDER_ERROR_DEPTH; depth++) {
+    // A nested rejection can carry both a proxy and a provider status. Compare
+    // the same public prose as the selector, even inside another envelope.
+    const content =
+      extractErrorHttpStatus(candidate, purpose === "validation" ? "rejection" : "display")?.rest ??
+      candidate;
+    candidate = readValidationContent(content, purpose);
+    if (depth === MAX_PROVIDER_ERROR_DEPTH) {
+      break;
+    }
     const parsedMessage = parseApiErrorInfo(candidate)?.message?.trim();
     if (!parsedMessage || parsedMessage === candidate) {
       break;
@@ -406,7 +431,7 @@ export function appendProviderErrorDetail(
         ? undefined
         : shared
           ? parseApiErrorInfo(raw)?.message
-          : readProviderErrorMessage(raw, false);
+          : readProviderErrorMessage(raw, "detail");
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
@@ -486,96 +511,205 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
-  const candidate = readProviderErrorMessage(raw);
-  if (isSessionTranscriptValidationErrorMessage(candidate)) {
+// A saved preview may end inside a trace after a complete error. Only
+// its matching field can veto a headline remedy. Never quote a fragment
+// or use it for retry selection.
+function readClippedHeadlineField(body: string, headline: string) {
+  const prefix = /^\{\s*"error"\s*:\s*/u.exec(body);
+  if (!prefix || !body.endsWith("... [truncated]")) {
+    return undefined;
+  }
+  const value = extractBalancedJsonPrefix(body.slice(prefix[0].length));
+  const error = value?.startIndex === 0 && safeParseJsonRecord(value.json);
+  return error && error.message === headline
+    ? normalizeLowercaseStringOrEmpty(error.param)
+    : undefined;
+}
+
+// These diagnoses are fully specified by the headline. A clipped diagnostic
+// cannot establish the final cache or reasoning failure behind a proxy.
+function renderHeadlineRecovery(candidate: string, field?: string): string | undefined {
+  // Transcript repair concerns local history. A rejected provider field
+  // cannot establish a fault in the local store.
+  if (!field && isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
   const embeddingModel = candidate.match(/^"([\w./:-]{1,200})" does not support chat$/u)?.[1];
-  if (embeddingModel) {
+  if (embeddingModel && (!field || field === "model")) {
     const model = escapeMarkdownText(redactSensitiveText(embeddingModel, { mode: "tools" }));
     return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
-  if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
+  const limit = candidate.length <= 300 && candidate.match(PROVIDER_OUTPUT_TOKEN_LIMIT_RE)?.[1];
+  if (limit && (!field || field === limit.toLowerCase())) {
+    return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  }
+  return undefined;
+}
+
+function renderFormatErrorCopy(
+  raw: string,
+  options?: FailureCopyOptions,
+  rejectedParam?: string,
+): string {
+  const candidate = readProviderErrorMessage(raw);
+  // Match the rejected parameter even when the prose names another one.
+  // A nested reasoning.max_tokens budget is distinct from the reply cap.
+  const field = rejectedParam?.toLowerCase();
+  const recovery = renderHeadlineRecovery(candidate, field);
+  if (recovery) {
+    return recovery;
+  }
+  // Cache controls can belong to individual content blocks.
+  if (
+    (!field || /(?:^|\.)cache_control$/u.test(field)) &&
+    PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)
+  ) {
     return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
-  if (isUnsupportedReasoningEffortParameterError(candidate)) {
-    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
+  if (!candidate || isValidationEnvelope(candidate) || options?.includeRawFormatDetails === false) {
+    return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
-  if (candidate.length > 300 || !PROVIDER_OUTPUT_TOKEN_LIMIT_RE.test(candidate)) {
-    if (!candidate || /^[{<]/u.test(candidate)) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    if (candidate.startsWith("[")) {
-      try {
-        JSON.parse(candidate);
-        return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-      } catch {
-        if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
-          return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-        }
+  return renderRejectionDetail(candidate);
+}
+
+function renderRejectionDetail(candidate: string) {
+  const detail = sanitizeProviderErrorMessage(candidate);
+  return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+}
+
+type AssistantFormatFailure = {
+  errorMessage?: unknown;
+  errorBody?: unknown;
+  errorType?: unknown;
+  errorCode?: unknown;
+};
+
+type FormatFailureOptions = FailureCopyOptions & {
+  failure?: ApiRejection;
+  liveAssistant?: boolean;
+};
+
+function renderThinkingFailureCopy(
+  failure: SelectedProviderRejection,
+  options?: FormatFailureOptions,
+) {
+  const rejection = failure.thinking;
+  const field = failure.param;
+  if (rejection?.kind === "summary") {
+    const detail = failure.explanation;
+    if (
+      options?.includeRawFormatDetails !== false &&
+      detail &&
+      !isValidationEnvelope(detail) &&
+      detail === readProviderErrorMessage(failure.message)
+    ) {
+      const kind = classifySummaryExplanation(detail);
+      if (kind) {
+        return renderRejectionDetail(
+          kind === "named" ? detail : `Invalid reasoning summary setting. ${detail}`,
+        );
       }
     }
-    if (options?.includeRawFormatDetails === false) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    const detail = sanitizeProviderErrorMessage(candidate);
-    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
+    return "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.";
   }
-  return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  // Saved and thrown errors can carry just the headline of a summary failure.
+  // Only the live assistant historically offered a hint from wording alone.
+  if (
+    rejection?.kind === "effort" &&
+    rejection.requiresReasoning &&
+    (options?.liveAssistant || (field && !isThinkingParentField(field)))
+  ) {
+    return (
+      "Reasoning is required for this model endpoint. " +
+      "Use /think minimal (or any non-off level) and try again."
+    );
+  }
+  if (
+    rejection?.kind === "unsupported-effort" &&
+    isUnsupportedReasoningEffortParameterError(rejection.raw)
+  ) {
+    return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
+  }
+  return undefined;
 }
 
 export function renderAssistantFormatFailureCopy(
-  message: {
-    errorMessage?: unknown;
-    errorBody?: unknown;
-    errorType?: unknown;
-    errorCode?: unknown;
-  },
+  message: AssistantFormatFailure,
   reason?: FailoverReason | null,
-  options?: FailureCopyOptions,
+  options?: FormatFailureOptions,
 ): string | undefined {
-  if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+  const recovery = renderAssistantRequestFailureCopy({
+    code: typeof message.errorCode === "string" ? message.errorCode : undefined,
+  });
+  if (recovery || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+    return recovery ?? ITEM_CONFLICT_USER_TEXT;
+  }
+  if (reason && reason !== "format") {
+    return undefined;
+  }
+  const body = typeof message.errorBody === "string" ? message.errorBody.trim() : "";
+  const raw =
+    (typeof message.errorMessage === "string" && message.errorMessage.trim()) ||
+    (parseApiErrorInfo(body, "rejection") && body);
+  if (!raw) {
+    return undefined;
+  }
+  const captured = options?.failure ?? captureApiRejection(raw, message);
+  const failure = selectProviderRejection(captured, body);
+  if (failure.kind === "item-conflict") {
     return ITEM_CONFLICT_USER_TEXT;
   }
-  for (const [isBody, raw] of [
-    [true, message.errorBody],
-    [false, message.errorMessage],
-  ] as const) {
-    if (typeof raw !== "string") {
-      continue;
-    }
-    const info = parseApiErrorInfo(raw);
-    if (
-      info?.code === "item_conflict" ||
-      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
-        info?.message ?? raw.trim(),
-      )
-    ) {
-      return ITEM_CONFLICT_USER_TEXT;
-    }
-    if (isBody && !info?.message) {
-      continue;
-    }
-    const status = extractErrorHttpStatus(raw)?.code;
-    if (
-      reason !== "format" &&
-      !(
-        typeof message.errorType === "string" &&
-        message.errorType.toLowerCase().includes("invalid_request")
-      ) &&
-      !info?.type?.toLowerCase().includes("invalid_request") &&
-      status !== 400 &&
-      status !== 422
-    ) {
-      continue;
-    }
-    const copy = renderFormatErrorCopy(raw, options);
-    if (copy !== PROVIDER_SCHEMA_REJECTION_USER_TEXT) {
-      return copy;
-    }
+  if (failure.kind === "upstream") {
+    const { status } = failure;
+    return renderAssistantRequestFailureCopy({
+      status,
+      reason: failoverReasonFromClassification(classifyFailoverSignalCore({ status })),
+    });
   }
-  return undefined;
+  if (failure.kind === "incomplete") {
+    if (failure.canUseHeadline) {
+      const headline = failure.headline ?? raw;
+      const headlineCopy = renderHeadlineRecovery(
+        headline,
+        readClippedHeadlineField(body, headline),
+      );
+      if (headlineCopy) {
+        return headlineCopy;
+      }
+    }
+    return failure.headline && options?.includeRawFormatDetails !== false
+      ? renderRejectionDetail(failure.headline)
+      : renderAssistantRequestFailureCopy({ status: failure.status });
+  }
+  const thinking = renderThinkingFailureCopy(failure, options);
+  if (thinking) {
+    return thinking;
+  }
+  const status = extractErrorHttpStatus(raw)?.code ?? captured.status;
+  if (
+    reason !== "format" &&
+    !(
+      typeof message.errorType === "string" &&
+      message.errorType.toLowerCase().includes("invalid_request")
+    ) &&
+    !failure.type?.toLowerCase().includes("invalid_request") &&
+    status !== 400 &&
+    status !== 422
+  ) {
+    return undefined;
+  }
+  const detail = failure.explanation;
+  const visible =
+    detail === undefined ||
+    detail === raw ||
+    detail === readProviderErrorMessage(failure.message) ||
+    (body && detail === readProviderErrorMessage(body));
+  const copy = renderFormatErrorCopy(
+    detail ?? raw,
+    visible ? options : { includeRawFormatDetails: false },
+    failure.param,
+  );
+  return copy === PROVIDER_SCHEMA_REJECTION_USER_TEXT ? undefined : copy;
 }
 
 export function renderModelLoadFailureCopy(
@@ -671,6 +805,7 @@ export function renderRecordedAssistantFailureCopy(
     MODEL_REQUEST_POLICY_DENIED_TEXT,
     API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
+    HISTORY_SUMMARY_FAILED_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
@@ -702,14 +837,16 @@ export function renderRecordedAssistantFailureCopy(
   ) {
     return CONTEXT_OVERFLOW_ERROR_MESSAGE;
   }
-  const formatCopy =
-    !classification?.reason || classification.reason === "format"
-      ? renderAssistantFormatFailureCopy(message, classification?.reason, options)
-      : undefined;
-  if (formatCopy) {
-    return formatCopy;
-  }
   const observed = message.observedFailure;
+  if (!classification?.reason || classification.reason === "format") {
+    if (observed?.code === "item_conflict") {
+      return ITEM_CONFLICT_USER_TEXT;
+    }
+    const formatCopy = renderAssistantFormatFailureCopy(message, classification?.reason, options);
+    if (formatCopy) {
+      return formatCopy;
+    }
+  }
   const observedCopy = observed
     ? renderAssistantRequestFailureCopy({
         storageFailure,

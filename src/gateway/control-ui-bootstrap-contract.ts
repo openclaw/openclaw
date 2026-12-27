@@ -1,4 +1,5 @@
 import type { CanvasDocumentViewResult } from "../../packages/gateway-protocol/src/schema/canvas.js";
+import type { ConnectParams } from "../../packages/gateway-protocol/src/schema/frames.js";
 import type { PluginControlUiModule } from "../../packages/gateway-protocol/src/schema/plugins.js";
 
 export const CONTROL_UI_BOOTSTRAP_CONFIG_PATH = "/control-ui-config.json";
@@ -17,6 +18,19 @@ export const CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT = "owner";
 export type ControlUiBootstrapProfileHint = typeof CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT;
 
 export const CONTROL_UI_ROLE_REFRESH_CAP = "operator-role-refresh";
+export const CONTROL_UI_HANDSHAKE_TIMEOUT_MS = 65_000;
+export const SESSION_REPLY_PARTS = "session-reply-parts-v1";
+export const SESSION_REPLY_PART_BYTES = 8 * 1024;
+export const MAX_SESSION_REPLY_BYTES = 256 * 1024;
+
+export function acceptsSessionReplyParts(connect: ConnectParams) {
+  return (
+    connect.client.id === "openclaw-control-ui" &&
+    connect.client.mode === "webchat" &&
+    (connect.role ?? "operator") === "operator" &&
+    connect.caps?.includes(SESSION_REPLY_PARTS)
+  );
+}
 
 export const CONTROL_UI_OPERATOR_SCOPES = [
   "operator.admin",

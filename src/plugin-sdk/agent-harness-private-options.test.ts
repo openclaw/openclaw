@@ -53,6 +53,7 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
   expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
   type ToolFacts =
+    | "onReadAudio"
     | "recordedInputProvenance"
     | "requesterThinkingExplicit"
     | "toolPolicyScope"

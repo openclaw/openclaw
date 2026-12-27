@@ -121,9 +121,12 @@ A channel config change restarts the whole channel by default. Set
 - resolving an account reads shared fields and that account, never another account
 - the Gateway can stop and start one account without affecting the others
 
-It applies only to changes under `channels.<channel>.accounts.<non-default-id>.*`. Changes to
-shared fields or `accounts.default`, and removed accounts, still restart the whole channel. Do
-not set it when behavior depends on how many accounts exist.
+It applies to changes under `channels.<channel>.accounts.<non-default-id>`, including removal.
+The Gateway matches authored keys to plugin-listed account IDs in the previous and candidate
+configs, stops a removed account without starting a replacement, and does not wait for unrelated
+Gateway work on removal-only reloads. Changes to shared fields, `accounts.default`, ambiguous
+identities, or unresolvable surviving accounts still restart the whole channel. Do not set it
+when behavior depends on how many accounts exist.
 
 When an account stops:
 

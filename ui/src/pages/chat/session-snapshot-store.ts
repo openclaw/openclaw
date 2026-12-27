@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "@openclaw/retry";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import {
   MAX_CHAT_THUMBNAILS,
@@ -91,15 +92,9 @@ export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | 
   if (entry.prepared?.snapshot !== undefined) {
     return entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    entry.ready,
-    new Promise<void>((resolve) => {
-      timeout = setTimeout(resolve, 100);
-    }),
-  ])
-    .finally(() => clearTimeout(timeout))
-    .then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined));
+  return raceWithTimeout(entry.ready ?? Promise.resolve(), 100, () => undefined).then(() =>
+    entry.prepared?.snapshot ? entry.detailsReady : undefined,
+  );
 }
 
 async function readSnapshotRecord(
@@ -557,6 +552,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   forgetScope(prefix: string): void {
     for (const key of new Set([
+      ...(this.warmed ? [this.warmed.sessionKey] : []),
       ...this.readScopes.keys(),
       ...this.pending.keys(),
       ...this.hydratedSnapshots.keys(),

@@ -32,6 +32,7 @@ import {
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
 import {
@@ -515,6 +516,7 @@ describe("searchSessionTranscripts", () => {
     try {
       for (const options of [
         { limit: 3 },
+        { limit: 3, recentWindow: true },
         { limit: 25 },
         { limit: 25, order: "recent" },
         { limit: 3, sessionId: "permitted", role: "assistant" },
@@ -828,6 +830,38 @@ describe("searchSessionTranscripts", () => {
     );
   });
 
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await replaceTranscriptEvents(transcriptScope("quiet", "agent:main:quiet"), [
+      messageEvent("quiet-hit", null, {
+        role: "user",
+        content: [
+          { type: "text", text: "please review ticket 741826 before the 明天开会 sync later" },
+        ],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("busy", "agent:main:busy"),
+      Array.from({ length: 30 }, (_, index) =>
+        messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("741826");
+    const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
+
+    for (const query of ["741826", "开会"]) {
+      const result = search(query, { match: "prefix", limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.filter((hit) => hit.sessionKey === "agent:main:quiet")).toHaveLength(1);
+      expect(result.hits.map((hit) => hit.score)).toEqual(
+        result.hits.map((hit) => hit.score).toSorted((a, b) => b - a),
+      );
+    }
+  });
+
   it("reaches an older substring match through an indexed word in the same conversation", async () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
@@ -924,6 +958,10 @@ describe("searchSessionTranscripts", () => {
         content: [{ type: "text", text: "abandoned branch" }],
       }),
     ] as unknown as TranscriptEvent[]);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: "main", env: env() },
+    );
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",

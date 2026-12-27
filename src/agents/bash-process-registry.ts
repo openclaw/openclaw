@@ -69,6 +69,8 @@ export interface ProcessSession {
   id: string;
   command: string;
   title?: string;
+  mcpTask?: true;
+  mcpTaskImages?: string;
   scopeKey?: string;
   sessionKey?: string;
   sandboxContainerName?: string;
@@ -79,7 +81,7 @@ export interface ProcessSession {
     observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
     setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
-    cancel: (assertCurrent?: () => void) => void;
+    cancel: (assertCurrent?: () => void) => Promise<void>;
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
@@ -102,6 +104,7 @@ export interface ProcessSession {
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
@@ -211,6 +214,10 @@ export function setExitWakeRecorder(recorder: ExitWakeRecorder | undefined) {
 
 function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): boolean {
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
+}
+
+export function recordsExitWakes(): boolean {
+  return exitWakeRecorder !== undefined;
 }
 
 type ExecChat = { agentId: string; sessionKey: string };
@@ -792,7 +799,7 @@ export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
 ): void {
-  if (matchesProcessOwner(session, reader)) {
+  if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
     removeNotifyOnExit(session);
   }
@@ -848,6 +855,12 @@ export function listExecSessionsForCancellation(): ProcessSession[] {
   ];
 }
 
+export function listActiveExecOutputPaths(): string[] {
+  return Array.from(activeExecSessions.values()).flatMap(
+    ({ session }) => session.outputFile?.path ?? [],
+  );
+}
+
 export async function waitForExecSession(session: ProcessSession): Promise<void> {
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
@@ -898,6 +911,22 @@ function pruneFinishedSessions(): void {
   scheduleSweeper();
 }
 
+function owesExitNotice(session: ProcessSession): boolean {
+  return (
+    session.backgrounded &&
+    !session.independentService &&
+    !session.cancellationRequested &&
+    !session.requestCancelled &&
+    !session.terminalPollObserved &&
+    !session.cleanupUncertain &&
+    !session.finalizationFailed &&
+    (session.exited
+      ? session.notifyOnExitRemoval !== undefined ||
+        (session.finalizing === true && hasExitWake(session))
+      : hasExitWake(session))
+  );
+}
+
 export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
   if (!owner.identity.runId || owner.signal.aborted) {
     return false;
@@ -908,23 +937,21 @@ export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
       owners?.length === 1 &&
       owners[0] === owner &&
       matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
-      session.backgrounded &&
-      !session.independentService &&
       !session.durable &&
       session.resumesYieldedRun === undefined &&
       !session.requiredSubagentHandoff &&
-      !session.cancellationRequested &&
-      !session.requestCancelled &&
-      !session.terminalPollObserved &&
-      !session.cleanupUncertain &&
-      !session.finalizationFailed &&
       !owner.signal.aborted &&
-      ((!session.exited && hasExitWake(session)) ||
-        (session.exited &&
-          (session.notifyOnExitRemoval !== undefined ||
-            (session.finalizing === true && hasExitWake(session)))))
+      owesExitNotice(session)
     );
   });
+}
+
+export function hasPendingExecResultFromRun(runId: string): boolean {
+  return [...runningSessions.values(), ...finishedSessions.values()].some(
+    (session) =>
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }) &&
+      owesExitNotice(session),
+  );
 }
 
 export function listRunningSessions() {

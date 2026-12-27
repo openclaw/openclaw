@@ -20,6 +20,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import { installHistoryPaginationProbe } from "./chat-history-pagination-probe.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -307,7 +308,10 @@ suite.define(() => {
           });
         };
         page.on("websocket", (socket) => {
+          const observedFrames = new ControlUiWebSocketFrames();
+          socket.on("close", () => observedFrames.dispose());
           socket.on("framesent", ({ payload }) => {
+            observedFrames.sent(payload);
             if (!measuring) {
               return;
             }
@@ -352,10 +356,14 @@ suite.define(() => {
             pending.set(frame.id, metric);
           });
           socket.on("framereceived", ({ payload }) => {
+            const observed = observedFrames.received(payload);
+            if (!observed?.complete) {
+              return;
+            }
             if (!measuring) {
               return;
             }
-            const frame: unknown = JSON.parse(payload.toString());
+            const frame: unknown = JSON.parse(observed.text);
             if (!isRecord(frame) || typeof frame.id !== "string") {
               return;
             }
@@ -365,7 +373,7 @@ suite.define(() => {
             }
             pending.delete(frame.id);
             metric.receivedMs = Date.now() - startedAt;
-            metric.responseBytes = Buffer.byteLength(payload);
+            metric.responseBytes = observed.byteLength;
             const body = isRecord(frame.payload) ? frame.payload : {};
             const initialHistory = isRecord(body.initialHistory) ? body.initialHistory : undefined;
             const history = metric.initialHistory
@@ -428,6 +436,7 @@ suite.define(() => {
         };
         await waitForTail();
         await composer.waitFor();
+        await waitForStartupCommit(selectedKey, selectedPane);
         const opening = selectStartupHistory(rpc, selectedKey);
         expect(opening).toHaveLength(1);
         expect(opening[0]).toMatchObject({
@@ -618,8 +627,8 @@ suite.define(() => {
         const gatewayScope = gatewayCredentialScope(currentOwner.gatewayUrl);
         const originScope = gatewayOriginScope(currentOwner.gatewayUrl);
         const bootRecord: unknown = JSON.parse(
-          warmState.storage.local.find(
-            ([key]) => key === `openclaw.control.bootRecord.v1:${gatewayScope}`,
+          warmState.storage.local.find(([key]) =>
+            key.startsWith(`openclaw.control.bootRecord.v1:${gatewayScope}`),
           )?.[1] ?? "null",
         );
         const savedSettings: unknown = JSON.parse(

@@ -656,9 +656,20 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
       const preload = path.join(root, "automatic-host.mjs");
       write(
         preload,
-        "import os from 'node:os';import {syncBuiltinESMExports} from 'node:module';os.availableParallelism=()=>8;os.totalmem=()=>24*1024**3;syncBuiltinESMExports();",
+        `import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import { mockNativeModuleExports } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "test/helpers/native-module-mock.ts")).href)};
+os.availableParallelism = () => 8;
+os.totalmem = () => 24 * 1024 ** 3;
+syncBuiltinESMExports();
+const memoryUrl = ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/process-memory.mts")).href)};
+const memory = await import(memoryUrl);
+mockNativeModuleExports(memoryUrl, {
+  ...memory,
+  readProcessMemoryCapacity: () => ({ capacityBytes: 24 * 1024 ** 3 }),
+});`,
       );
-      command.unshift("--import", preload);
+      command.unshift("--experimental-test-module-mocks", "--import", preload);
     }
     const childEnv = testRunnerFixtureEnv(
       {

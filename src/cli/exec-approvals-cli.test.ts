@@ -121,6 +121,17 @@ describe("exec approvals CLI", () => {
     },
   );
 
+  it.each(["", "   "])("rejects --node=%j before replacing approvals", async (node) => {
+    const file = policyFile({ version: 1, agents: {} });
+    const update = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+    await expect(
+      runApprovalsCommand(["approvals", "set", "--node", node, "--file", file]),
+    ).rejects.toThrow("__exit__:1");
+    expect(update).not.toHaveBeenCalled();
+    expect(callGatewayFromCli).not.toHaveBeenCalled();
+    expect(runtimeErrors).toEqual(["--node must not be blank"]);
+  });
+
   it("renders an unstored fresh-install policy as defaults instead of absent", async () => {
     localSnapshot.exists = false;
 

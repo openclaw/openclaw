@@ -463,6 +463,19 @@ it.each(
   expect(await fs.readFile(configPath, "utf8")).toBe(before);
 });
 
+it.each(["--env", "--header"])("shows the expected format for a malformed %s", async (flag) => {
+  await expectFailure(
+    `${flag} entries must use NAME=VALUE.`,
+    "add",
+    "docs",
+    ...(flag === "--env" ? ["--command", "node"] : ["--url", "https://mcp.example.com/mcp"]),
+    "--no-probe",
+    flag,
+    "FOO",
+  );
+  await expect(fs.readFile(configPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("rejects hexadecimal MCP timeout options before writing configuration", async () => {
   await expect(
     mcp("add", "docs", "--url", "https://mcp.example.com/mcp", "--timeout", "0x10", "--no-probe"),
@@ -869,6 +882,43 @@ it("fails when removing an unknown MCP server", async () => {
     "unset",
     "missing",
   );
+});
+
+it("prints one JSON object when unsetting a server with --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] });
+  mockLog.mockClear();
+  await mcp("unset", "docs", "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+    removed: true,
+  });
+  expect(await readJson("list")).not.toHaveProperty("docs");
+});
+
+it("reports the trimmed stored name when unsetting a padded name with --json", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] }, "docs");
+  mockLog.mockClear();
+  await mcp("unset", "  docs  ", "--json");
+  expect(JSON.parse(lastLogLine())).toEqual({
+    ok: true,
+    name: "docs",
+    path: configPath,
+    removed: true,
+  });
+  expect(await readJson("list")).not.toHaveProperty("docs");
+});
+
+it("routes unset --json failures to the JSON envelope", async () => {
+  const failure = await readJsonFailure("unset", "missing");
+  expect(failure).toMatchObject({
+    ok: false,
+    error: {
+      type: "cli_error",
+      message: `No MCP server named "missing" in ${configPath}. Run openclaw mcp list to see configured servers.`,
+    },
+  });
 });
 
 it("starts the channel bridge with parsed serve options", async () => {
