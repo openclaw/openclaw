@@ -10,7 +10,7 @@ read_when:
 
 Message presentation is OpenClaw's shared contract for rich outbound chat UI. Agents, CLI commands, approval flows, and plugins describe the message once, and each channel plugin renders the best native shape it can.
 
-Do not add provider-native fields to the shared message tool by default. A native extension requires explicit maintainer approval, a channel-owned schema, documented cross-channel behavior, and capabilities that `presentation` cannot express. Discord `components` is the approved built-in exception for modal forms, media galleries, file blocks, sections with accessories, and styled containers.
+Do not add provider-native fields to the shared message tool by default. A native extension requires maintainer approval, a channel-owned schema, and capabilities that `presentation` cannot express. Discord `components` is the approved exception for modal forms, media galleries, file blocks, sections with accessories, and styled containers.
 
 ## Contract
 
@@ -138,7 +138,7 @@ type ReplyPayloadDelivery = {
 
 A tap sends a command or value as the tapper's own input. The `message` action therefore refuses a control whose text carries an `/exec` directive that sets `security=full` or `ask=off`. Directives that tighten exec settings still send.
 
-**Agent-owned callbacks.** When an agent or operator authors a callback through a `message` action, core marks the value. A plugin interactive handler registered for the namespace gets the tap first, without the mark. Otherwise the agent receives `callback_data: <value>`, without expiry. Channels decode it with `agentControlText(data)` from `openclaw/plugin-sdk/interactive-runtime`, which returns `undefined` for other values. The mark uses 2 bytes of the channel's value limit. Official plugins on the 2026.11.12 stable line import the same helpers from the JavaScript-only `openclaw/plugin-sdk/agent-control-runtime`, which stays available.
+**Agent-owned callbacks.** When an agent or operator authors a callback through a `message` action, core marks the value. A plugin interactive handler registered for the namespace gets the tap first, without the mark. Otherwise the agent receives `callback_data: <value>`, without expiry. Channels decode it with `agentControlText(data)` from `openclaw/plugin-sdk/interactive-runtime`, which returns `undefined` for other values. The mark uses 2 bytes of the channel's value limit. The JavaScript-only `openclaw/plugin-sdk/agent-control-runtime` exports the same helpers for plugins built on the 2026.11.12 stable line.
 
 **Questions by channel.** Other question shapes show label text, and users can answer in plain text. Always state the free-text route in visible text.
 
@@ -409,7 +409,7 @@ To supply your own plain-text version, set `presentationTextMode: "fallback"` on
 | Hosted-widget-only `web-app`                                         | Label only                                                                  |
 | Select options                                                       | Same rules: commands include the command text, other values stay label-only |
 
-Adapters that add manual-command guidance must check the same blocks the fallback renderer uses, so the guidance appears only when a command is shown.
+Manual-command guidance should appear only when the fallback text shows a command.
 
 ## Provider mapping
 
@@ -458,7 +458,7 @@ These builders produce `/approve` commands. Code that owns a durable approval ki
 
 ## Delivery pin
 
-Pinning is delivery behavior. Use `delivery.pin`, not provider-native fields such as `channelData.telegram.pin`.
+Use `delivery.pin`, not provider-native fields such as `channelData.telegram.pin`.
 
 - `pin: true` pins the first successfully delivered message or chunk.
 - `pin.notify` and `pin.required` default to `false`.
@@ -466,7 +466,7 @@ Pinning is delivery behavior. Use `delivery.pin`, not provider-native fields suc
 
 Manual `pin`, `unpin`, and `pins` message actions work on existing messages where the provider supports them.
 
-In `pinDeliveredMessage`, call the optional `assertDirectAdapterHandoff` synchronously immediately before each provider request, including after queues and retries, because the delivery owner can close while you wait. Once a pin request is submitted, let it finish; do not discard an accepted pin or resend the message. Do not serialize the callback into a payload.
+In `pinDeliveredMessage`, call the optional `assertDirectAdapterHandoff` synchronously immediately before each provider request, including after queues and retries. Once a pin request is submitted, let it finish; do not discard an accepted pin or resend the message.
 
 ## Plugin author checklist
 

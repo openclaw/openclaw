@@ -91,8 +91,6 @@ export async function main(
       ];
       if (reportsMainRatchets(args)) {
         reportRatchetWarnings("scripts/check-database-worker-ratchet.mts", failures);
-        outcome = "warning";
-        return 0;
       }
       reportRatchetFailures(
         failures,

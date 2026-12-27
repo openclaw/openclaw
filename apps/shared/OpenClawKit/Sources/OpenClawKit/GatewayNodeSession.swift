@@ -236,10 +236,24 @@ public actor GatewayNodeSession {
     }
 
     public func disconnect() async {
-        let detached = self.detachChannel(resetConnectionHistory: true)
+        await self.disconnect(resetConnectionHistory: true)
+    }
+
+    public func pause() async {
+        await self.disconnect(resetConnectionHistory: false)
+    }
+
+    private func disconnect(resetConnectionHistory: Bool) async {
+        let detached = self.detachChannel(resetConnectionHistory: resetConnectionHistory)
         if detached.channel != nil || !self.isExecutingLifecycleCallback() {
             await detached.teardown?.value
         }
+    }
+
+    @discardableResult
+    public func recoverAfterSuspension(replacing route: GatewayNodeSessionRoute? = nil) async -> Bool {
+        if let route, !self.isCurrentRoute(route) { return false }
+        return await self.channel?.recoverAfterSuspension(replacing: route?.socketGeneration) ?? true
     }
 
     private func detachChannel(
@@ -497,10 +511,6 @@ public actor GatewayNodeSession {
             return "[\(host)]:\(port)"
         }
         return "\(host):\(port)"
-    }
-
-    public func resolveGatewayHTTPURL(_ raw: String) -> URL? {
-        GatewayPluginSurfaceURL.resolveHTTPURL(raw: raw, against: self.activeURL)
     }
 
     public func resolveGatewayHTTPURL(

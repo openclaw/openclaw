@@ -37,6 +37,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -51,6 +52,7 @@ import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import { abortDormantSubagentSession } from "./chat-abort-runtime.js";
+import type { ChatAbortPhase } from "./chat-abort-runtime.types.js";
 import { broadcastChatTerminal } from "./chat-broadcast.js";
 import { stopEmbeddedSessionRun } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
@@ -86,8 +88,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         | "embeddedStop"
         | "dormant"
         | "lifecycle"
+        | ChatAbortPhase
         | "settlePersistence"
-        | "retireMcp"
         | "stoppedYields"
         | "response"
       >(context.logGateway, "slow session abort", "sessions.abort", "preflight");
@@ -193,11 +195,13 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ? []
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
+    const pointRead =
+      configuredTarget && isBrowserSessionStop("sessions.abort", p, client) ? true : undefined;
     const loadedSession =
       configuredTarget || existingTargets.length > 0
         ? await withGatewaySessionEntry(
             key,
-            { agentId: targetAgentId },
+            { agentId: targetAgentId, pointRead },
             (selected) => selected,
             cfg,
           )
@@ -374,7 +378,14 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         ? listRpcSourceEntriesForTarget(abortTarget).filter(([, ref]) => matchesGateway(ref.input))
         : [],
     );
-    const preAbortDedupe = new Map(context.dedupe);
+    const dedupeKeyForRun = (runId: string) =>
+      `${preAbortRuns.get(runId)?.adapter.kind === "agent" ? "agent" : "chat"}:${runId}`;
+    const preAbortDedupe = new Map(
+      [...preAbortRuns.keys()].map((runId) => {
+        const dedupeKey = dedupeKeyForRun(runId);
+        return [dedupeKey, context.dedupe.get(dedupeKey)] as const;
+      }),
+    );
     const preAbortSessions = new Map(
       [...preAbortRuns].map(([runId, entry]) => [
         runId,
@@ -435,10 +446,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         (p.clearQueued === true || canonicalKey === "global")
       ) {
         assertAbortCurrent();
-        timing?.mark("retireMcp");
-        await retireSessionMcpRuntime({
+        void retireSessionMcpRuntime({
           sessionId: persistedSessionId,
           reason: "session-stop",
+          onError: (error) =>
+            context.logGateway.warn(`session stop MCP cleanup failed: ${String(error)}`),
         });
       }
       if (loadedSession && stoppedYields.size) {
@@ -491,6 +503,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          onSessionQueueClearApplied: options.onSessionQueueClearApplied,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
         },
@@ -541,8 +554,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
               const endedAt = Date.now();
               const abortedRun = preAbortRuns.get(firstAbortedRunId);
               const runKind = abortedRun?.adapter.kind;
-              const dedupePrefix = runKind === "agent" ? "agent" : "chat";
-              const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
+              const dedupeKey = dedupeKeyForRun(firstAbortedRunId);
               if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
                 return;
               }
@@ -580,8 +592,10 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
+        pointRead,
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
+        markPhase: (phase) => timing?.mark(phase),
         onDescendantsCancelled: (result) => {
           for (const fact of result.cancelledRequesters) {
             if (fact.agentId === targetAgentId && fact.sessionKey === canonicalKey) {

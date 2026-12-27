@@ -15,6 +15,7 @@ export {
   type QaEvidenceSummaryV3Entry,
   validateQaEvidenceSummaryJson,
 } from "./src/evidence-summary.js";
+export * as qaGatewayPorts from "./src/gateway-port-reservation.js";
 export { splitQaModelRef } from "./src/model-selection.js";
 export { buildQaGatewayConfig } from "./src/qa-gateway-config.js";
 export {

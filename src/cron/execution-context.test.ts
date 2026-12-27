@@ -384,13 +384,10 @@ describe("buildScheduledExecutionContext parent lifecycle", () => {
     },
   );
 
-  it("pauses when the parent's bound worktree is gone", () => {
-    const parentRow = { ...live, worktree: { path: "/work/tree", exists: false } };
-    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toEqual({
-      status: "pause",
-      reason: "worktree-missing",
-      parentSessionKey: PARENT_KEY,
-      worktreePath: "/work/tree",
+  it("stays ready so the run can restore a removed worktree", () => {
+    const parentRow = { ...live, cwd: "/work/tree", worktree: { path: "/work/tree" } };
+    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toMatchObject({
+      status: "ready",
     });
   });
 

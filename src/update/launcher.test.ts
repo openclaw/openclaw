@@ -73,6 +73,7 @@ async function fixture(
       let child;
       const fork = childProcess.fork;
       childProcess.fork = (...args) => {
+        if (args[2]?.windowsHide) console.log("NO NEW CONSOLE");
         child = fork(...args);
         child.on("message", message => {
           if (message.type === "openclaw.trial") {
@@ -130,10 +131,14 @@ function start(
   env?: NodeJS.ProcessEnv,
   executable = process.execPath,
 ) {
-  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
-    stdio: "pipe",
-    env: { ...process.env, ...env, NODE_OPTIONS: "" },
-  });
+  const child = spawn(
+    executable,
+    [...(clock ? ["--import", pathToFileURL(clock).href] : []), launcher, ...args],
+    {
+      stdio: "pipe",
+      env: { ...process.env, ...env, NODE_OPTIONS: "" },
+    },
+  );
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -449,6 +454,7 @@ describe("resident update launcher", () => {
       await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
       expect(run.stdout().match(/START/g)).toHaveLength(++starts);
     }
+    expect(run.stdout().match(/NO NEW CONSOLE/g) ?? []).toHaveLength(starts);
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
@@ -489,6 +495,36 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(23);
     expect(run.stdout()).toContain("STOP");
   });
+
+  it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
+    const { launcher } = await fixture("");
+    const run = start(launcher);
+    await output(run.child, "READY", run.stdout);
+    run.child.kill("SIGQUIT");
+    expect(await run.exited).toEqual([23, null]);
+    expect(run.stdout()).toContain("STOP");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "reloads a rewritten launcher in the same process and keeps the trial's downtime",
@@ -742,6 +778,29 @@ describe("resident update launcher", () => {
       });
     },
   );
+
+  it("ignores commented selectors in another profile's dotenv", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+    await writeTrial(trial, prefix);
+    const rescue = path.join(state, "rescue");
+    await fs.mkdir(rescue);
+    await fs.writeFile(
+      path.join(rescue, ".env"),
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\nNODE_ENV=production# OPENCLAW_HOME=/primary\n",
+    );
+    const run = start(launcher, undefined, undefined, {
+      HOME: state,
+      OPENCLAW_HOME: "",
+      OPENCLAW_PROFILE: "",
+      OPENCLAW_STATE_DIR: rescue,
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    run.child.kill();
+    await run.exited;
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
 
   it("only lets the owning profile commit a pending trial with $include", async () => {
     const { state, prefix, launcher } = await fixture("ready();");

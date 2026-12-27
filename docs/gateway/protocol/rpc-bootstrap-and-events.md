@@ -76,10 +76,18 @@ normal full row array.
 `session.message` bodies, or `false` to stop. Set the initial preference with
 `includeSessionMessageBodies: true` in `connect`.
 
-Clients that advertise `roster-message-bodies-optional` receive `session.message`
-without `message` unless they have an exact subscription for that session or requested
-bodies. Other clients always receive complete messages. In the Control UI, a plugin with
-an `onEvent("session.message", ...)` listener receives complete bodies automatically.
+A roster `session.message` carries `message` only when the client has an exact
+`sessions.messages.subscribe` subscription for that session or requested bodies:
+
+- Messages with role `custom` (plugin and extension records) omit `message` for every
+  other client.
+- Clients that advertise `roster-message-bodies-optional` also receive other roles
+  without `message`. Other clients receive complete bodies for all other roles.
+
+To render a session's custom rows live, subscribe to it with
+`sessions.messages.subscribe`. In the Control UI, a plugin with an
+`onEvent("session.message", ...)` listener requests bodies, so it receives complete
+messages of every role automatically.
 
 ## Session message subscriptions and narration
 

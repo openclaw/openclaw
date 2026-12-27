@@ -83,7 +83,7 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
       </button>
     ) : undefined;
   const groupedRows = (
-    <For each={groups()} keyed={(group) => group.key}>
+    <For each={groups()} keyed={(group) => group.primary.id}>
       {(group) => (
         <Show
           when={group().primary.id.startsWith("ssh:")}
@@ -91,6 +91,7 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
         >
           <SshNodeEntry
             name={group().primary.name}
+            basePath={props.basePath}
             onEdit={props.onEditSsh}
             config={props.sshConfig}
             saved={props.canAdmin ? props.savedConfig : null}
@@ -220,7 +221,7 @@ function backgroundStopRecovery(clientId: string | undefined) {
       return {
         instructions: t("devices.inventory.backgroundStopUpdateCli"),
         docsUrl:
-          "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+          "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
       };
     case GATEWAY_CLIENT_IDS.MACOS_APP:
       return {

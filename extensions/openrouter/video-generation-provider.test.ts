@@ -601,6 +601,13 @@ describe("openrouter video generation provider", () => {
     });
   });
 
+  it("withholds absolute video URLs downloaded with OpenRouter auth", async () => {
+    mockDownload(completedVideoJob(`${CUSTOM_BASE}/videos/job-123/content`));
+    const cfg = { ...customConfig(), agents: { defaults: { mediaMaxMb: 0.000001 } } };
+    await expect(generateVideo({ cfg })).rejects.toThrow("exceeds 1 bytes");
+    expect(requireFetchCallHeaders(0).has("authorization")).toBe(true);
+  });
+
   it("returns unsigned URL-only videos when downloads exceed the configured media cap", async () => {
     mockDownload(completedVideoJob("  https://cdn.openrouter.test/video.mp4  "), {
       contentType: "video/mp4",
@@ -692,6 +699,13 @@ describe("openrouter video generation provider", () => {
     if (phase === "submission") {
       expect(fetchMock).not.toHaveBeenCalled();
     }
+  });
+
+  it("names the submitted job when a status check times out", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock.mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow("job-123");
   });
 
   it("does not forward auth headers to cross-origin polling URLs", async () => {

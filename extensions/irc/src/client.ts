@@ -14,7 +14,7 @@ import {
 } from "./protocol.js";
 import type { IrcNickServConfig } from "./types.js";
 
-const IRC_ERROR_CODES = new Set(["432", "464", "465"]);
+const IRC_ERROR_CODES = new Set(["432", "463", "464", "465"]);
 const IRC_NICK_COLLISION_CODES = new Set(["433", "436"]);
 const IRC_MAX_LINE_BYTES = 512;
 const IRC_MAX_RELAY_USER_BYTES = 11;

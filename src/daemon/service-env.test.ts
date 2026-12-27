@@ -226,6 +226,13 @@ describe("service environment", () => {
       undefined,
     ]);
   });
+  it.each([
+    ["node-home", path.resolve("node-home")],
+    ["undefined", undefined],
+  ])("saves OPENCLAW_HOME=%s for the node service", (value, expected) => {
+    const environment = buildNodeServiceEnvironment({ env: { HOME: home, OPENCLAW_HOME: value } });
+    expect(environment.OPENCLAW_HOME).toBe(expected);
+  });
 });
 
 it.each([

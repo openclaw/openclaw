@@ -33,7 +33,7 @@ function gatewayExecAlias(execTool: AnyAgentTool, ask?: "always"): AnyAgentTool 
     kind: "exec",
     name: "gateway_exec",
     description: "Gateway exec alias",
-    followupText: "Use gateway_process for follow-up.",
+    processToolName: "gateway_process",
     ...(ask ? { ask } : {}),
   });
 }

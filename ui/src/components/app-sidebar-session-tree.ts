@@ -85,7 +85,21 @@ export function isIndependentSessionRoot(
   );
 }
 
-export function projectSessionTree(params: {
+function sameInputs(a: readonly unknown[], b: readonly unknown[]) {
+  return a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+}
+
+/** What a reused rows structure changed since the last read; undefined after a full pass. */
+export type SidebarRowsChange = {
+  /** New rows by key, swapped in place. */
+  replaced: ReadonlyMap<string, GatewaySessionRow>;
+  /** Keys of removed childless roots. */
+  removed: ReadonlySet<string>;
+  /** Whether a root moved or was removed, so root order changed. */
+  reordered: boolean;
+};
+
+type SessionTreeParams = {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
   previewRoot?: (row: GatewaySessionRow) => boolean;
@@ -98,9 +112,40 @@ export function projectSessionTree(params: {
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
   resolveAttention: (row: Pick<GatewaySessionRow, "key" | "agentId">) => SidebarSessionAttention;
   toSidebarSession: (row: GatewaySessionRow, isChild?: boolean) => SidebarRecentSession;
-}): SidebarRecentSession[] {
+};
+
+/**
+ * One tree pass: every node it built by key, the key of the node that built each one (null
+ * for a root), the source row of every node, and the rows built more than once.
+ */
+type SessionTreePass = {
+  nodes: Map<string, SidebarRecentSession>;
+  parents: Map<string, string | null>;
+  sources: WeakMap<SidebarRecentSession, GatewaySessionRow>;
+  repeated: Set<string>;
+  nested: Set<string>;
+  /** Keys of the projected roots, the tree's top level. */
+  rootKeys: Set<string>;
+};
+
+/**
+ * Tree nodes keyed by their own projected row. That row is memoized on every input of its
+ * own presentation, so on a full pass a node is reused when it and every input of its
+ * subtree summary are unchanged.
+ */
+type SessionNodeCache = WeakMap<
+  SidebarRecentSession,
+  { inputs: readonly unknown[]; node: SidebarRecentSession }
+>;
+
+function createSessionTreeBuilder(
+  params: SessionTreeParams,
+  pass: SessionTreePass,
+  nodes?: SessionNodeCache,
+  /** A node to keep instead of building its row, for rows unchanged since the last pass. */
+  kept?: (key: string) => SidebarRecentSession | undefined,
+) {
   const {
-    roots,
     grouping = "category",
     mainSessionKeys = new Set<string>(),
     rowsByKey,
@@ -110,14 +155,16 @@ export function projectSessionTree(params: {
     toSidebarSession,
   } = params;
   let childKeysByParent = params.childKeysByParent;
-
-  const nestedKeys = new Set<string>();
-  const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
   const build = (
     row: GatewaySessionRow,
     isChild: boolean,
     ancestors: Set<string>,
+    parentKey: string | null,
   ): SidebarRecentSession => {
+    if (pass.parents.has(row.key) && pass.parents.get(row.key) !== parentKey) {
+      pass.repeated.add(row.key);
+    }
+    pass.parents.set(row.key, parentKey);
     const childSessionKeys =
       row.archived === true
         ? []
@@ -136,13 +183,16 @@ export function projectSessionTree(params: {
     const childLoadParentKeys = new Set<string>([row.key]);
     const descendants = childSessionKeys.flatMap((key) => {
       const child = rowsByKey.get(key);
-      const projectedChild = child && !ancestors.has(key) ? build(child, true, ancestors) : null;
+      const projectedChild =
+        child && !ancestors.has(key)
+          ? (kept?.(key) ?? build(child, true, ancestors, row.key))
+          : null;
       navigationChildKeys.push(
         ...(isSubagentSessionKey(key) ? (projectedChild?.childSessionKeys ?? []) : [key]),
       );
       if (isSubagentSessionKey(key)) {
-        for (const parentKey of projectedChild?.childLoadParentKeys ?? []) {
-          childLoadParentKeys.add(parentKey);
+        for (const loadParentKey of projectedChild?.childLoadParentKeys ?? []) {
+          childLoadParentKeys.add(loadParentKey);
         }
       }
       return projectedChild ? [projectedChild] : [];
@@ -151,9 +201,11 @@ export function projectSessionTree(params: {
       isSubagentSessionKey(child.key) ? child.children : [child],
     );
     const children = compareSessions
-      ? foldedChildren.toSorted((a, b) => compareSessions(sourceRows.get(a)!, sourceRows.get(b)!))
+      ? foldedChildren.toSorted((a, b) =>
+          compareSessions(pass.sources.get(a)!, pass.sources.get(b)!),
+        )
       : foldedChildren;
-    children.forEach((child) => nestedKeys.add(child.key));
+    children.forEach((child) => pass.nested.add(child.key));
     if (ownsAncestor) {
       ancestors.delete(row.key);
     }
@@ -166,6 +218,25 @@ export function projectSessionTree(params: {
         agentId: parseAgentSessionKey(key)?.agentId ?? projected.agentId,
       }),
     }));
+    const loadingChildren = [...childLoadParentKeys].some((key) => loadingChildKeys.has(key));
+    const inputs = nodes
+      ? [
+          row,
+          loadingChildren,
+          childSessionKeys.length,
+          ...childSessionKeys,
+          descendants.length,
+          ...descendants,
+          ...children,
+          ...unloadedAttention.map((entry) => entry.attention),
+        ]
+      : [];
+    const reused = nodes?.get(projected);
+    if (reused && sameInputs(reused.inputs, inputs)) {
+      pass.sources.set(reused.node, row);
+      pass.nodes.set(row.key, reused.node);
+      return reused.node;
+    }
     const summary = summarizeChildren(
       descendants,
       unloadedAttention.map((entry) => entry.attention),
@@ -198,40 +269,151 @@ export function projectSessionTree(params: {
       childSessionKeys: navigationChildKeys,
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
-      loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
+      loadingChildren,
       hasRunningDescendant: descendants.some(
         (child) =>
           child.hasRunningDescendant ||
           (child.status !== "queued" && childShowsParentWorking(child)),
       ),
-      containsActiveDescendant: children.some(
-        (child) => child.active || child.visuallyActive || child.containsActiveDescendant,
-      ),
       workspaceConflictCount: workspaceConflictCount || undefined,
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };
-    sourceRows.set(session, row);
+    pass.sources.set(session, row);
+    pass.nodes.set(row.key, session);
+    nodes?.set(projected, { inputs, node: session });
     return session;
   };
+  return build;
+}
 
+function emptyPass(): SessionTreePass {
+  return {
+    nodes: new Map(),
+    parents: new Map(),
+    sources: new WeakMap(),
+    repeated: new Set(),
+    nested: new Set(),
+    rootKeys: new Set(),
+  };
+}
+
+/** The roots a tree pass builds, in order: neither subagents nor rows nested under a root. */
+function projectedRootRows(params: SessionTreeParams) {
+  const { roots, grouping = "category", mainSessionKeys = new Set<string>() } = params;
   const rootKeys = new Set(roots.filter((row) => row.archived !== true).map((row) => row.key));
-  const projectedRoots = roots
-    .filter((row) => {
-      if (isSubagentSessionKey(row.key)) {
-        return false;
-      }
-      if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
-        return true;
-      }
-      if (params.pendingLineage?.has(row.key)) {
-        return false;
-      }
-      const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
-      if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
-        return false;
-      }
+  return roots.filter((row) => {
+    if (isSubagentSessionKey(row.key)) {
+      return false;
+    }
+    if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
       return true;
-    })
-    .map((row) => build(row, false, new Set()));
-  return projectedRoots.filter((row) => !nestedKeys.has(row.key));
+    }
+    if (params.pendingLineage?.has(row.key)) {
+      return false;
+    }
+    const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
+    return !(parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey));
+  });
+}
+
+function projectFullTree(
+  params: SessionTreeParams,
+  pass: SessionTreePass,
+  nodes?: SessionNodeCache,
+) {
+  const build = createSessionTreeBuilder(params, pass, nodes);
+  const roots = projectedRootRows(params)
+    .map((row) => build(row, false, new Set(), null))
+    .filter((row) => !pass.nested.has(row.key));
+  roots.forEach((row) => pass.rootKeys.add(row.key));
+  return roots;
+}
+
+export function projectSessionTree(params: SessionTreeParams): SidebarRecentSession[] {
+  return projectFullTree(params, emptyPass());
+}
+
+/**
+ * The sidebar session tree of one rows owner. A full pass runs when a global input changes
+ * (`inputs`) or the structure rebuilt; otherwise only the replaced rows and their ancestors
+ * are built again, every other node is kept, and removed roots leave. Lifetime: one per
+ * sidebar element, holding the last pass.
+ */
+export class SidebarSessionTree {
+  #inputs: readonly unknown[] = [];
+  #pass: SessionTreePass | undefined;
+  #roots: SidebarRecentSession[] = [];
+  #nodes: SessionNodeCache = new WeakMap();
+
+  /** Whether the last pass placed `key` in the tree. Subagent rows fold into their parent. */
+  has(key: string) {
+    return !isSubagentSessionKey(key) && Boolean(this.#pass?.nodes.has(key));
+  }
+
+  project(
+    params: SessionTreeParams,
+    inputs: readonly unknown[],
+    change: SidebarRowsChange | undefined,
+  ): SidebarRecentSession[] {
+    const last = this.#pass;
+    if (!last || !change || !sameInputs(inputs, this.#inputs)) {
+      const pass = emptyPass();
+      this.#roots = projectFullTree(params, pass, this.#nodes);
+      this.#pass = pass;
+      this.#inputs = inputs;
+      return this.#roots;
+    }
+    const dirty = new Set<string>();
+    for (const key of change.replaced.keys()) {
+      for (
+        let current: string | null | undefined = last.nodes.has(key) ? key : undefined;
+        current != null && !dirty.has(current);
+        current = last.parents.get(current)
+      ) {
+        dirty.add(current);
+      }
+    }
+    for (const key of change.removed) {
+      if (last.nodes.has(key) && last.parents.get(key) !== null) {
+        dirty.add(key);
+      }
+    }
+    if ([...dirty].some((key) => last.repeated.has(key) || change.removed.has(key))) {
+      this.#inputs = [];
+      return this.project(params, inputs, undefined);
+    }
+    for (const key of change.removed) {
+      last.nodes.delete(key);
+      last.parents.delete(key);
+      last.rootKeys.delete(key);
+    }
+    if (dirty.size === 0 && !change.reordered) {
+      return this.#roots;
+    }
+    // A repeated row was built in more than one place; its kept node may be from the other one.
+    const build = createSessionTreeBuilder(params, last, this.#nodes, (key) =>
+      dirty.has(key) || last.repeated.has(key) ? undefined : last.nodes.get(key),
+    );
+    const rebuilt = new Map<string, SidebarRecentSession>();
+    // An unlisted lineage root is placed as a root without being a listed row; built on a miss.
+    let unlisted: Map<string, GatewaySessionRow> | undefined;
+    for (const key of dirty) {
+      if (last.parents.get(key) !== null) {
+        continue;
+      }
+      const row =
+        params.rowsByKey.get(key) ??
+        (unlisted ??= new Map(params.roots.map((root) => [root.key, root]))).get(key);
+      if (row) {
+        rebuilt.set(key, build(row, false, new Set(), null));
+      }
+    }
+    // Root order follows the structure's roots; membership is the last full pass's.
+    this.#roots = change.reordered
+      ? params.roots.flatMap((row) =>
+          last.rootKeys.has(row.key) ? [rebuilt.get(row.key) ?? last.nodes.get(row.key)!] : [],
+        )
+      : this.#roots.map((node) => rebuilt.get(node.key) ?? node);
+    return this.#roots;
+  }
 }

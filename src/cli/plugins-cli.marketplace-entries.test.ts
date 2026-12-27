@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { registerPluginsCli } from "./plugins-cli.js";
 import {
@@ -402,12 +403,8 @@ describe("plugins marketplace list", () => {
     }));
     await list(source, { json: false });
     const human = runtime.log.mock.calls.map(([line]) => String(line)).join("\n");
-    expect(human).not.toContain("\u001b");
-    expect(human).not.toContain("\u0007");
-    expect(human).toContain("Marketplace");
-    expect(human).toContain("red-plugin");
-    expect(human).toContain("v1.2.3");
-    expect(human).toContain("drops \\r\\nbell and  clear");
+    expectText(human, [], ["\u001b", "\u0007"]);
+    expectText(human, ["Marketplace", "red-plugin", "v1.2.3", "drops \\r\\nbell and  clear"]);
   });
 
   it("hands quiet failures to the canonical JSON error renderer", async () => {

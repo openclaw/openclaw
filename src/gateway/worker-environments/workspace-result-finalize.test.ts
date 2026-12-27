@@ -158,11 +158,8 @@ it.each(["reconcile", "cancel", "resume"] as const)(
   },
 );
 
-it.each(
-  (["prior", "report"] as const).flatMap((phase) =>
-    (["current", "draining", "claim", "session"] as const).map((change) => ({ phase, change })),
-  ),
-)("revalidates $change settlement after $phase transcript hydration", async ({ phase, change }) => {
+const hydrationChanges = ["current", "draining", "claim", "session"] as const;
+it.each(hydrationChanges)("revalidates %s settlement after hydration", async (change) => {
   const placement = await activePlacement();
   const source = SessionManager.open(sessionTarget);
   source.appendMessage(
@@ -170,18 +167,15 @@ it.each(
   );
   const before = source.getPersistedEntries();
   const beforeRows = readWorkerTurnTranscriptStorageRows();
-  const claim = await claimLocalTurn(`hydrate-${phase}-${change}`);
+  const claim = await claimLocalTurn(`hydrate-${change}`);
   await placements.markWorkspaceResultPending(claim);
   const entered = createDeferred();
   const release = createDeferred();
   const open = SessionManager.openAsync.bind(SessionManager);
-  let reads = 0;
   const hydration = vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
     const manager = await open(...args);
-    if (++reads === (phase === "prior" ? 1 : 2)) {
-      entered.resolve();
-      await release.promise;
-    }
+    entered.resolve();
+    await release.promise;
     return manager;
   });
   const publish = vi.fn();
@@ -249,9 +243,7 @@ it.each(
     } else {
       expect(outcome).toMatchObject({ error: expect.any(Error) });
       expect(publish).not.toHaveBeenCalled();
-      if (phase === "prior") {
-        expect(quiesce).not.toHaveBeenCalled();
-      }
+      expect(quiesce).not.toHaveBeenCalled();
       if (change !== "session") {
         expect(SessionManager.open(sessionTarget).getPersistedEntries()).toEqual(before);
         expect(readWorkerTurnTranscriptStorageRows()).toEqual(beforeRows);

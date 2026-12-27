@@ -53,7 +53,10 @@ import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
 import { GOOGLE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
-import { GoogleLiveDuplexBridge } from "./realtime-voice-duplex.js";
+import {
+  createGoogleDuplexBrowserSession,
+  GoogleLiveDuplexBridge,
+} from "./realtime-voice-duplex.js";
 import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
@@ -1179,7 +1182,12 @@ async function createGoogleRealtimeBrowserSession(
   }
   const model = req.model ?? config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
   if (isGoogleLiveDuplexModel(model)) {
-    throw new Error("Gemini Live Duplex 1 requires the gateway relay for Talk audio.");
+    return await createGoogleDuplexBrowserSession(apiKey, {
+      instructions: req.instructions,
+      tools: req.tools,
+      voice: req.voice ?? config.voice,
+      thinkingLevel: config.thinkingLevel,
+    });
   }
   const voice =
     req.voice ??

@@ -12,8 +12,8 @@ Reach the Gateway and paired nodes from plugin code, and the events a long-lived
 
 ## Service scheduling
 
-Register a service with `apiVersion: 2` to require the host-owned
-`PluginServiceSchedulerV1` capability in its start and stop context:
+Register a service with `apiVersion: 2` to receive a required
+`PluginServiceSchedulerV1` in its start and stop context:
 
 ```typescript
 api.registerService({
@@ -47,13 +47,13 @@ Use `scheduler.scope()` for a shorter lifetime, such as a connection or watcher.
 waits for running work and nested scopes. `schedule` and `scope` throw after
 closure. Do not await a scope's `stop()` from its own callback.
 
-On shutdown, the host stops scheduling, aborts the signal, calls the service's
-stop hook, and waits for both. The plugin still owns reconnection, sockets,
-watchers, and flushing pending writes: stop transports and flush first, then await
-the child scope's `stop()` before closing resources it uses.
+On shutdown, the host stops scheduling, aborts the signal, and calls your stop
+hook. Your plugin still owns its connections and pending writes: stop transports
+and flush first, then await the child scope's `stop()` before closing resources
+it uses.
 
-Service startup, including config-only restarts, has a five-second budget. Past
-it, the host reports a health failure and stops scheduling; reload the plugin to
+Service startup has a five-second budget, also on config-only restarts. Past it,
+the host reports a health failure and stops scheduling; reload the plugin to
 retry.
 
 **Channel adapters** opt in with `apiVersion: 2`. Their `startAccount` and
@@ -64,14 +64,13 @@ scheduler. Import that context and `ChannelGatewayAdapterV2` from
 `ChannelPlugin<Account, Probe, Audit, 2>` or the fourth `createChatChannelPlugin`
 type argument for version 2.
 
-Published factories whose older signatures did not accept a scheduler can call
+Older published factories whose signatures do not accept a scheduler can call
 `resolvePluginServiceScheduler` from `openclaw/plugin-sdk/runtime` in their
-version 1 adapter. It accepts an explicit handle or uses the current service,
-account, or CLI lifetime, and rejects when none is active.
+version 1 adapter. It rejects when no service, account, or CLI command is active.
 
-CLI callbacks use the scheduler of the plugin instance that registered the
-command, without the initiating request's authority. A command that serves a
-runtime must stay pending until that runtime closes.
+CLI callbacks use the scheduler of the plugin that registered the command. A
+command that serves a runtime must stay pending until that runtime closes. The
+scheduler does not carry the permissions of the request that ran the command.
 
 ## Gateway and node namespaces
 
@@ -87,16 +86,16 @@ authenticated individual; use `attributionProfileId` for display.
 - `authority.assertCurrent(pluginId)` checks an operation tied to a grant, including right before a synchronous commit. `await authority.revalidate(pluginId)` also waits for the transport's check. A mismatched or ended grant rejects.
 
 Credential rotation and policy edits apply from the next HTTP request. Outside a
-handler the getter returns `undefined`, and retained guards expire when the
-handler settles.
+handler the getter returns `undefined`, and guards expire when the handler
+settles.
 
 ### Session control
 
 Gateway handler context does not expose `chatAbortControllers` or
 `chatQueuedTurns`; reading either fails with code `PLUGIN_CAPABILITY_REMOVED`.
 
-An authenticated plugin handler can call existing Gateway methods through
-`dispatchGatewayMethod` from `openclaw/plugin-sdk/gateway-method-runtime` when its manifest declares
+Instead, call existing Gateway methods through `dispatchGatewayMethod` from
+`openclaw/plugin-sdk/gateway-method-runtime`. The manifest must declare
 `contracts: { gatewayMethodDispatch: ["authenticated-request"] }`. The call keeps
 the current client and its scopes:
 
@@ -116,25 +115,24 @@ lacks permission, and `unconfirmed` when the outcome is unknown. Retry an
 unconfirmed send with the same idempotency key.
 
 Consumers of `context.createAgentTurnFacade` receive a start owner through
-`onStartOwner`. Its optional nullable `startDeadlineAtMs` (which replaces
-`expiresAtMs`) is the execution-start deadline; `null` means no finite deadline,
-and absent means none is known yet. An absent observation means the owner is no
-longer current. Once `executionStarted` is true, stop watching. See the
+`onStartOwner`. Its optional `startDeadlineAtMs` is the execution-start deadline;
+`null` means no deadline, and absent means none is known yet. If the whole
+observation is absent, the owner is no longer current. Once
+`executionStarted` is true, stop watching. See the
 [migration details](/plugins/sdk-migration#agent-turn-start-observation).
 
 ### Owning a child follow-up completion
 
-A trusted plugin that already durably owns its own child's follow-up notice can
-pass `{ completionOwner: "caller" }` to
-`api.runtime.gateway.request("tools.invoke", params, options)`, with
-`params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
-the canonical child `params.args.sessionKey`. Anything else throws before
-dispatch.
+A trusted plugin that delivers its own child's follow-up notice can pass
+`{ completionOwner: "caller" }` to
+`api.runtime.gateway.request("tools.invoke", params, options)`. Set
+`params.name: "sessions_send"`, the requester `params.sessionKey`, and the child
+`params.args.sessionKey`. Anything else throws before dispatch.
 
 The child session must be recorded as created by this plugin; otherwise native
-delivery is used, so check the returned delivery status. Keep the obligation
-across restarts and submit the notice through `system.enqueueSessionEvent` with a
-stable `idempotencyKey`. That receipt does not acknowledge the child's result.
+delivery is used, so check the returned delivery status. Track the notice across
+restarts and submit it through `system.enqueueSessionEvent` with a stable
+`idempotencyKey`.
 
 ### Session resource methods
 
@@ -188,39 +186,36 @@ shared-secret system authority are unaffected.
 
 `assertCurrent` must check the access source right before an action. Abort the
 returned native `AbortSignal` when the source expires or is revoked, including on
-service shutdown. An ended source stays ended even if a new grant is created; a
-renewal may extend an uninterrupted one. Initialize the source before accepting
-person access.
+service shutdown. An ended source stays ended even if a new grant is created;
+a renewal may extend an uninterrupted one.
+Initialize the source before accepting person access.
 
 When the policy cannot be evaluated, the Gateway returns `UNAVAILABLE` with
 `details.code: "OPERATOR_ACCESS_UNAVAILABLE"` (HTTP 503). It is retryable before
 dispatch; after dispatch the action may have completed and is not retried
 automatically.
 
-The authority applies to the person's WebSocket and HTTP requests and to commands
-from a linked channel sender, including linked administrators. Revoking a grant
-ends authority for commands already admitted. A transport disconnect is not a
-revocation. Do not infer a person's authority from a session's creator, display
-name, or sandbox state.
+The policy covers the person's WebSocket and HTTP requests and commands from a
+linked channel sender, including linked administrators. Revoking a grant also ends
+authority for commands already accepted. A disconnect is not a revocation. Do not
+infer a person's authority from a session's creator, display name, or sandbox
+state.
 
 ### Durable person access grants
 
-A policy that supports deferred shared publication returns a stable UUID as
-`grantId` on its authority and implements
-`resume({ config, profile, requiredByRole, grantId })`. The Gateway stores only
-the plugin ID and grant ID with the request.
+To support deferred shared publication, return a stable UUID as `grantId` on the
+authority and implement `resume({ config, profile, requiredByRole, grantId })`.
+Policies without `grantId` still control live access.
 
-`resume` must check that exact grant, even when the person's current role would
-be exempt. Return the current authority while it is active, and `undefined` only
-when it has definitely ended, is absent, or was replaced. Throw while the service
-is starting or state is unavailable, so the request stays pending. A renewal can
-keep the UUID only if it commits before the old grant expires; reinviting after
-expiry or revocation needs a new UUID. Moving one of the person's original email
-aliases to another profile ends the authority.
+`resume` must check that exact grant, even when the person's current role would be
+exempt. Return the current authority while it is active, and `undefined` only when
+it has definitely ended, is absent, or was replaced. Throw while the service is
+starting or state is unavailable, so the request stays pending.
 
-Policies without `grantId` still control live access but cannot back a
-restartable shared publication request. Shared publication supports one governing
-grant.
+A renewal can keep the UUID only if it commits before the old grant expires;
+reinviting after expiry or revocation needs a new UUID. Moving one of the person's
+original email aliases to another profile ends the authority. Shared publication
+supports one governing grant.
 
 <AccordionGroup>
   <Accordion title="api.runtime.gateway">
@@ -241,8 +236,8 @@ grant.
     scope, such as `operator.approvals` for `plugin.approval.request`; it never exceeds an
     authenticated caller's scopes. Failed methods throw a `GatewayClientRequestError` with structured
     `details`, retry metadata, and the Gateway error code. Call `isAvailable()` first from tools that
-    can also run in standalone agent processes. Pass `signal` to cancel the request and handler work;
-    committed effects are not undone.
+    can also run in standalone agent processes. Pass `signal` to cancel the request; completed effects
+    are not undone.
 
     **`openPluginPanel({ panelId, sessionKey, agentId })`** opens this plugin's
     registered native session panel in the Control UI browser that requested the
@@ -304,13 +299,12 @@ grant.
     | `titleContains` | Case-insensitive title text                                    |
 
     Use the results only inside the callback. `revision` changes when content,
-    activity, or a retry deadline changes. Human readers receive an opaque
-    `scope` for their query and access; it is not authority. Rows include
-    `isMain`. Rows whose facts failed to load carry an `unavailable` reason, and
-    `missingSessionKeys` lists missing or hidden sessions so you can drop cached
-    facts. PR facts retry from 60 seconds up to 15 minutes and keep the last
-    confirmed list with `pullRequestsStale: true`. `activityExpiresAt` and
-    `retryAt` give the next deadlines. Text is not secret-masked. Remove these
+    activity, or a retry deadline changes. Rows whose facts failed to load carry
+    an `unavailable` reason, and `missingSessionKeys` lists missing or hidden
+    sessions so you can drop cached facts. Rows include `isMain`. PR facts keep the
+    last confirmed list with `pullRequestsStale: true` while they retry.
+    `activityExpiresAt` and `retryAt` give the next deadlines. Human readers also
+    receive an opaque `scope`, which grants no access. Text is not secret-masked. Remove these
     selection-only fields before returning facts in another public response.
 
     **`resolveGitHubAccount({ login, signal? })`** resolves a public GitHub login
@@ -326,9 +320,8 @@ grant.
     IDs against the profile, with `users.list` / `operator.read` permission. The
     callback receives a synchronous `assertCurrent()`; call it with your own
     authorization check in the final commit guard and right before an external
-    mutation. Moving a selected alias away and back, merging the profile, an
-    unsettled profile change, or a selected account ID leaving the profile
-    invalidates the check. This checks identity only and grants no permission.
+    mutation. It fails if an alias or account ID moved or the profile was merged.
+    This checks identity only and grants no permission.
 
   </Accordion>
   <Accordion title="api.runtime.nodes">
@@ -394,8 +387,8 @@ grant.
     | `maxOutstandingDeliveryBytes` | `maxMessageBytes` | Total size of messages whose async listeners have not settled. At least `maxMessageBytes`, at most 100 MiB. |
 
     - Register the single message listener right after `openDuplex` resolves. Until then, OpenClaw buffers at most eight messages and 1 MiB total; exceeding either closes the invocation.
-    - A listener error, caller abort, `close()`, node disconnect, pairing change, plugin reload, or Gateway shutdown closes the channel and cancels node work. Channels do not reconnect.
-    - `channel.closed` resolves with the command result or rejects with the node, authorization, transport, or cancellation error.
+    - A listener error, abort, `close()`, node disconnect, pairing change, plugin reload, or Gateway shutdown closes the channel and cancels node work. Channels do not reconnect.
+    - `channel.closed` resolves with the command result or rejects with the error.
 
     The node plugin declares `duplex: true`, or `duplex: "optional"` when the
     command also supports unary calls. Choose binary behavior from an explicit
@@ -425,9 +418,8 @@ grant.
     });
     ```
 
-    Register `frames.onMessage(...)` before sending; `openDuplex` resolves only
-    after the node's listener exists. Terminal-style commands can still use the
-    raw `emitChunk` and `onInput` helpers. Interactive commands using
+    Register `frames.onMessage(...)` before sending. Terminal-style commands can
+    still use the raw `emitChunk` and `onInput` helpers. Interactive commands using
     `runNodePtyCommand` from `openclaw/plugin-sdk/node-host` can pass an
     `assertCurrent` callback, checked right before spawning.
 
@@ -439,9 +431,9 @@ grant.
 
     - The policy receives the node's advertised `commands` and optional `caps`. Check them, then dispatch through the supplied `invokeNode` callback.
     - Context can include `runId` and `toolCallId`. Neither grants permission. Never read the call ID from the idempotency key or tool arguments.
-    - `ctx.approvals.request(...)` returns the approval ID and decision, plus `reviewerId` when an authenticated person decided. After escaping, a `title` over 80 characters or a `description` over 512 is shortened in the middle with a `…[N chars hidden]…` marker.
+    - `ctx.approvals.request(...)` returns the approval ID and decision, plus `reviewerId` when an authenticated person decided. A `title` over 80 characters or a `description` over 512 is shortened in the middle.
     - A policy for `mcp.tools.call.v1` can provide `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning `true` lets that tool run on the same node without the Gateway handler.
-    - `allow-always` is a single decision unless the policy declares `standingApproval: { kind: "placement", scope: "<capability>" }`. That allows later launches of a high-risk command on the same managed placement, node pairing, environment owner, workspace, and capability scope, for at most 30 days and never across a Gateway restart. Use a stable scope that contains no request content. Do not opt in when the target or arguments must match exactly.
+    - `allow-always` is a single decision unless the policy declares `standingApproval: { kind: "placement", scope: "<capability>" }`. That allows later launches of a high-risk command on the same placement, node pairing, environment owner, workspace, and capability scope, for at most 30 days and never across a Gateway restart. Use a stable scope that contains no request content. Do not opt in when the target or arguments must match exactly.
 
     **Node startup.** A node command may declare `prepare(context)` for async
     native startup, awaited once before connecting to the Gateway. On an expected
@@ -477,8 +469,8 @@ hosts and older hosts omit them, so feature-detect each one.
 
 Operations that need an agent owner reject with code `AGENT_SELECTION_REQUIRED`
 when none resolves. Pass an explicit `agentId` or configure
-`agents.defaults.systemAgent.agentId`. A handle is valid for one service lifetime
-and one scheduler; call `ctx.getCron()` again after a replacement.
+`agents.defaults.systemAgent.agentId`. Call `ctx.getCron()` again after the
+service or the scheduler is replaced.
 
 **MCP-backed sources.** `ctx.mcpEvents?.prepareSource({ jobId, sourceIdentity,
 serverName })` resolves the job creator and configured MCP account. The job must
@@ -490,10 +482,10 @@ principal IDs, `revalidate()`, `assertCurrent()`, bounded profile requests,
 `unsubscribe(signal)`, and `dispose()`. Await `revalidate()` before accepting a
 callback or dispatching a queued event, then pass `assertCurrent` to ingress and
 `runEvent`. Logout, authorization loss, replacement, or a changed server URL
-retires the handle. The first subscribe fixes the webhook identity; renewals must
-use it. `unsubscribe(signal)` removes only that webhook and cannot be restored
-after a restart. Use [service scheduling](#service-scheduling) for renewal and
-backoff.
+retires the handle. Renewals must use the webhook identity of the first
+subscribe. `unsubscribe(signal)` removes only that webhook and cannot be
+undone after a restart. Use [service scheduling](#service-scheduling) for renewal
+and backoff.
 
 Requester connection resolvers receive `requireLiveAuthority: true` for these
 consumers. Return an `authority` object with `url` and `headers`: a non-secret
@@ -501,20 +493,18 @@ consumers. Return an `authority` object with `url` and `headers`: a non-secret
 ID must survive refresh and restart but change after disconnect or replacement.
 Use error code `MCP_AUTHORIZATION_RETIRED` for permanent loss and
 `MCP_AUTHORIZATION_UNAVAILABLE` for a temporary failure, which keeps pending work
-waiting. Credential-only resolvers cannot authorize durable Events.
+waiting. A resolver that returns only credentials cannot authorize these events.
 
 **Start, stop, and reload.** Release in `stop()` exactly what each start acquired;
 see [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
-`stop()` runs at most once per start, and a cleanup failure is recorded, not
-retried. If a replacement fails, the Gateway may call `start()` again on the
-previous service, so recreate released resources and reset per-start flags. Full
-plugin replacement also runs `gateway_stop` and `gateway_start`; a service-only
-config reload does not.
+If a replacement fails, the Gateway may call `start()` again on the previous
+service, so recreate released resources and reset per-start flags. Replacing the
+whole plugin also runs `gateway_stop` and `gateway_start`; a service-only config
+reload does not.
 
 Declare `reload: { configPrefixes: ["myConfig.service"] }` to restart a service
 with the new `ctx.config` after a matching change. Equal or narrower restart or
-no-op policies take precedence. Failed cleanup or startup triggers Gateway
-recovery.
+no-op policies take precedence.
 
 ```typescript
 let unsubscribeSessionsChanged: (() => void) | undefined;
@@ -565,15 +555,15 @@ api.registerService({
 `openclaw/plugin-sdk/gateway-runtime` exports
 `prepareGatewayPublicationReaderV1(request)` for a registered publication reader.
 It returns the authenticated `deviceId` and an `assertCurrent()` guard, not a
-person profile or reusable credential. Call the guard after awaited source reads
-and right before returning data.
+person profile. Call the guard after awaited source reads and right before
+returning data.
 
-The host admits the connection only with a signed paired-device handshake and an
-existing operator token whose stored and requested scopes are both exactly
-`["operator.session-share.read"]`. These connections can call only registered
-methods with that exact scope and `profileAccess: "independent"`. The scope alone
-publishes nothing: the source plugin must authorize the device against its own
-publication grant and apply its group and person selection before each disclosure.
+The connection needs a paired device and an existing operator token whose stored
+and requested scopes are both exactly `["operator.session-share.read"]`. It can
+call only registered methods with that exact scope and
+`profileAccess: "independent"`. The scope alone publishes nothing: your plugin must
+authorize the device against its own publication grant, and apply its group and
+person selection before each disclosure.
 
 ### Existing named reader identity
 

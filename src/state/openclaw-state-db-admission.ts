@@ -169,12 +169,6 @@ function rememberConnectionVersion(database: EngineConnection, value?: Connectio
   }
 }
 
-function schemaVersionKey(
-  admissionId: string,
-): SqliteDatabaseAdmissionKey<StateSchemaVersionFacts> {
-  return { name: `state.schema-version:${admissionId}`, read: versionKey.read };
-}
-
 export function getStateSchemaVersionAdmission(database: EngineConnection) {
   const schema = getStateSchemaFacts(database);
   if (!schema) {
@@ -184,21 +178,15 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
   if (retained?.schema === schema) {
     return retained.facts;
   }
-  const history = getSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId));
-  const currentSchema = history ? undefined : getSqliteDatabaseAdmission(database, schemaAdmission);
   if (
-    !history &&
     !isPostgresSqlConnection(database) &&
-    currentSchema?.admissionId !== schema.admissionId
+    getSqliteDatabaseAdmission(database, schemaAdmission)?.admissionId !== schema.admissionId
   ) {
     return undefined;
   }
-  const facts = history ?? getSqliteDatabaseAdmission(database, versionKey);
+  const facts = getSqliteDatabaseAdmission(database, versionKey);
   if (facts) {
     rememberConnectionVersion(database, { schema, facts });
-    if (!history) {
-      publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
-    }
   }
   return facts;
 }
@@ -208,7 +196,7 @@ export function rememberStateSchemaVersionAdmission(
   facts: StateSchemaVersionFacts,
 ): void {
   const schema = getStateSchemaFacts(database);
-  if (!schema) {
+  if (!schema || ("userVersion" in schema && schema.userVersion !== facts.userVersion)) {
     return;
   }
   rememberConnectionVersion(database, { schema, facts });
@@ -216,7 +204,6 @@ export function rememberStateSchemaVersionAdmission(
   if (!isPostgresSqlConnection(database) && current?.admissionId !== schema.admissionId) {
     return;
   }
-  publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
   publishSqliteDatabaseAdmission(database, versionKey, facts);
 }
 
@@ -228,7 +215,6 @@ export function publishStateSchemaVersionAdmission(
   const schema = getStateSchemaFacts(database);
   if (schema) {
     rememberConnectionVersion(database, { schema, facts });
-    publishSqliteDatabaseAdmission(database, schemaVersionKey(schema.admissionId), facts);
   } else {
     rememberConnectionVersion(database);
   }

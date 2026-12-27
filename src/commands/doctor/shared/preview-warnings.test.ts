@@ -300,11 +300,18 @@ describe("doctor preview warnings", () => {
           signal: {
             dmPolicy: "open",
           },
+          whatsapp: {
+            dmPolicy: "open",
+            allowFrom: ["+15550001111"],
+          },
         },
       },
       doctorFixCommand: "openclaw doctor --fix",
     });
 
+    expect(warnings).toContainEqual(
+      expect.stringContaining('channels.whatsapp.dmPolicy is "open"'),
+    );
     expect(
       warnings.some(
         (warning) =>

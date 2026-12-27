@@ -72,6 +72,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 export type GatewayEventListener = (evt: EventFrame) => void;
 
 type GatewayBrowserConnectOptions = {
+  foregroundReconnect?: boolean;
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -92,6 +93,10 @@ type GatewayBrowserConnectOptions = {
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
+
+export function browserGatewayClientName(options: GatewayBrowserConnectOptions): GatewayClientName {
+  return options.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI;
+}
 
 export type ConnectPlan = {
   generation: number;
@@ -202,7 +207,7 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const client: ConnectParams["client"] = {
     ...(nativeAuth?.client ?? {
-      id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      id: browserGatewayClientName(opts),
       version: opts.clientVersion ?? "control-ui",
       platform: opts.platform ?? navigator.platform ?? "web",
       deviceFamily:
@@ -302,9 +307,10 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
-          ...(webClient ? ["compact-tool-events"] : []),
+          ...(webClient ? ["compact-tool-events", "google-live-interactions-webrtc"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
+          ...(!nativeAuth ? ["chat-history-compact-delta-v1"] : []),
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
@@ -314,6 +320,9 @@ export async function buildBrowserGatewayConnectPlan({
           ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
+          ...(webClient && opts.foregroundReconnect
+            ? ["presence-on-demand", "chat-cursor-commands-on-demand", "chat-history-silent-reply"]
+            : []),
           "session-search-match-lines",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]

@@ -22,6 +22,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { resolveTerminalReplyDelivery } from "./agent-runner-core.js";
 import {
   createAgentRunEventHandler,
+  type CompactionNoticeState,
   type MessageToolDeliveryState,
 } from "./agent-runner-event-handler.js";
 import type { CompletedAgentAuthSelection } from "./agent-runner-execution.types.js";
@@ -46,7 +47,7 @@ export async function runEmbeddedFallbackCandidate(
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
     onLifecycleGeneration: (generation: string) => void;
-    notifyUserAboutCompaction: boolean;
+    compactionNotices: CompactionNoticeState;
     messageToolDeliveryState: MessageToolDeliveryState;
     onCompactionFacts: (facts: {
       accounting?: CompactionAccountingFact;
@@ -60,19 +61,20 @@ export async function runEmbeddedFallbackCandidate(
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
     SourceReplyRunParams["resolveReplyDeliveryFacts"]
-  > = async (minimumAssistantMessageIndex) => {
+  > = async (minimumAssistantMessageIndex, refusedAssistantMessageIndex) => {
     let source: ReplyDeliveryState = "pending";
     const terminal = await resolveTerminalReplyDelivery({
       blockReplyPipeline: turn.blockReplyPipeline,
       directBlockDeliveries: params.directBlockDeliveries,
       minimumAssistantMessageIndex,
-      resolveReplyDelivery: async (minimum) => {
-        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum);
+      refusedAssistantMessageIndex,
+      resolveReplyDelivery: async (minimum, refused) => {
+        const facts = await turn.opts?.resolveReplyDeliveryFacts?.(minimum, refused);
         if (facts) {
           source = facts.source;
           return facts.terminal;
         }
-        source = (await turn.opts?.resolveReplyDelivery?.(minimum)) ?? "missing";
+        source = (await turn.opts?.resolveReplyDelivery?.(minimum, refused)) ?? "missing";
         return source;
       },
     });
@@ -195,6 +197,7 @@ export async function runEmbeddedFallbackCandidate(
           senderId: turn.sessionCtx.SenderId,
           nativeChannelId: turn.sessionCtx.NativeChannelId,
         }),
+        requestedThinkLevel: params.plan.requestedThinkLevel,
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
@@ -219,13 +222,10 @@ export async function runEmbeddedFallbackCandidate(
           turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence,
         assistantErrorTranscript: params.assistantErrorTranscript,
         authProfileFailurePolicy: params.authProfileFailurePolicy,
-        ...(params.cyberAccessProgram
-          ? {
-              cyberAccessProgram: params.cyberAccessProgram,
-              ...(params.authProfileId
-                ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
-                : {}),
-            }
+        ...(params.cyberAccessProgram ? { cyberAccessProgram: params.cyberAccessProgram } : {}),
+        ...(params.authProfileId &&
+        (params.cyberAccessProgram || runBaseParams.authProfileIdSource !== "user")
+          ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
           : {}),
         onAutoCompactionSucceeded: (count) => {
           attemptCompactionCount = Math.max(attemptCompactionCount, count);
@@ -335,7 +335,7 @@ export async function runEmbeddedFallbackCandidate(
             provider: params.provider,
             model: params.model,
             effectiveSessionId: params.effectiveRun.sessionId,
-            notifyUserAboutCompaction: params.notifyUserAboutCompaction,
+            compactionNotices: params.compactionNotices,
             onCompactionCompleted: () => {
               attemptCompactionCount += 1;
               return attemptCompactionCount;
@@ -344,8 +344,8 @@ export async function runEmbeddedFallbackCandidate(
           return eventHandler(event);
         },
         onBlockReply: params.presentation.blockReplyHandler,
-        resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
-          (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
+        resolveReplyDelivery: async (minimum, refused) =>
+          (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
         resolveReplyDeliveryFacts,
         confirmSourceProgress:
           !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts

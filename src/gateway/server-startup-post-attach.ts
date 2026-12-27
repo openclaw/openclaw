@@ -333,6 +333,7 @@ export async function startGatewayPostAttachRuntime(params: {
               return await measureStartup(params.startupTrace, "sidecars.total", () =>
                 startGatewaySidecars({
                   scheduler: params.scheduler,
+                  startupStartedAt: params.startupStartedAt,
                   restartSentinelContext,
                   cfg: params.gatewayPluginConfigAtStart,
                   getModelRuntimeConfig: params.getConfig,

@@ -7,6 +7,7 @@ import {
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { SessionRowWire } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type {
@@ -59,6 +60,17 @@ function deliveredAncestors(plan: PublicationDelivery["plan"]) {
     : undefined;
 }
 
+function fullRowStart(wire: SessionRowWire) {
+  return (
+    JSON.stringify({ key: wire.key, agentId: wire.agentId, version: wire.version }).slice(0, -1) +
+    ',"full":'
+  );
+}
+
+function fullRowEnd(wire: SessionRowWire) {
+  return "retain" in wire ? ',"retain":false}' : "}";
+}
+
 function serializeDeliveredRow(
   row: SessionRow,
   rows: PublicationDelivery["plan"]["rows"],
@@ -68,9 +80,7 @@ function serializeDeliveredRow(
   const wire = rows?.wire[index];
   return (
     rows?.encoded[index] ??
-    (wire
-      ? `${JSON.stringify({ key: wire.key, agentId: wire.agentId, version: wire.version }).slice(0, -1)},"full":${serializeRow(row)}${"retain" in wire ? ',"retain":false' : ""}}`
-      : serializeRow(row))
+    (wire ? fullRowStart(wire) + serializeRow(row) + fullRowEnd(wire) : serializeRow(row))
   );
 }
 
@@ -80,6 +90,7 @@ function prepareEnvelopeSerialization(
   fields: [string, unknown][],
   hasAncestors: boolean,
   serializeRow: (row: SessionRow) => string,
+  encodeAncestor?: (row: SessionRow) => Buffer,
 ) {
   const segments: Array<{ prefix: Buffer; field: "ancestorSessions" | "ancestorSessionRefs" }> = [];
   const encode = (group: Record<string, unknown>) => {
@@ -132,29 +143,52 @@ function prepareEnvelopeSerialization(
   ): ReturnType<NonNullable<SessionEventProjection["serializePayload"]>> => {
     if (segments.length > 0) {
       let ancestors = plan.ancestor ? '"ancestorSessions":[' : "";
+      let beforeRow = "";
+      let sharedRow: Buffer | undefined;
       if (plan.ancestor) {
         const rows = plan.ancestor.ancestorSessions;
         for (let index = 0; index < rows.length; index++) {
-          ancestors +=
-            (index ? "," : "") +
-            serializeDeliveredRow(rows[index]!, plan.rows, index + 1, serializeRow);
+          if (index) {
+            ancestors += ",";
+          }
+          const wire = index === plan.ancestor.oversizedIndex && plan.rows?.wire[index + 1];
+          if (encodeAncestor && wire && "full" in wire) {
+            beforeRow = ancestors + fullRowStart(wire);
+            sharedRow = encodeAncestor(rows[index]!);
+            ancestors = fullRowEnd(wire);
+          } else {
+            ancestors += serializeDeliveredRow(rows[index]!, plan.rows, index + 1, serializeRow);
+          }
         }
         ancestors += "],";
       }
       const refs = plan.ancestor?.ancestorSessionRefs;
       const references = refs ? `"ancestorSessionRefs":${JSON.stringify(refs)},` : "";
-      if (ancestors !== lastAncestors || references !== lastReferences) {
-        let size = stableBytes;
+      if (sharedRow || ancestors !== lastAncestors || references !== lastReferences) {
+        let size = stableBytes + (sharedRow ? Buffer.byteLength(beforeRow) : 0);
         for (const { field } of segments) {
           size += Buffer.byteLength(field === "ancestorSessions" ? ancestors : references);
         }
         const bytes = Buffer.allocUnsafe(size);
         let offset = 0;
+        let split = 0;
         for (const { field, prefix: stablePrefix } of segments) {
           offset += stablePrefix.copy(bytes, offset);
+          if (sharedRow && field === "ancestorSessions") {
+            offset += bytes.write(beforeRow, offset);
+            split = offset;
+          }
           offset += bytes.write(field === "ancestorSessions" ? ancestors : references, offset);
         }
         suffix.copy(bytes, offset);
+        if (sharedRow) {
+          const parts = [bytes.subarray(0, split), sharedRow, bytes.subarray(split)];
+          if (serializeMessage) {
+            parts.push(serializeMessage());
+          }
+          parts.push(serializeSession());
+          return parts;
+        }
         lastAncestors = ancestors;
         lastReferences = references;
         envelope = bytes;
@@ -179,7 +213,7 @@ export function prepareSessionEventProjection(
     encodeMessage?: true;
     reuseEnvelope?: true;
     omitMessage?: (client: GatewayClient) => boolean;
-    skipRosterFrame?: boolean;
+    skipRosterFrame?: (client: GatewayClient) => boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -265,13 +299,16 @@ export function prepareSessionEventProjection(
         ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined;
         hiddenAncestors: Array<{ key: string; histories: Map<object, object> }>;
         ancestorInvalidations: Map<object, object> | undefined;
-        deliveries: [WeakMap<object, PublicationDelivery>, WeakMap<object, PublicationDelivery>];
+        deliveries: Array<WeakMap<object, PublicationDelivery>>;
         sessionEncodings: Map<string, Buffer>;
       }
     >();
     const audiences: Array<typeof contentAudiences | undefined> = [];
     const diff = createSessionRowDeltaDiffer();
-    const rowMemo = new WeakMap<SessionRow, { fields?: SessionRowDeltaFields; json?: string }>();
+    const rowMemo = new WeakMap<
+      SessionRow,
+      { fields?: SessionRowDeltaFields; json?: string; bytes?: Buffer }
+    >();
     const memoForRow = (row: SessionRow) => {
       let memo = rowMemo.get(row);
       if (!memo) {
@@ -281,6 +318,10 @@ export function prepareSessionEventProjection(
       return memo;
     };
     const serializeRow = (row: SessionRow) => (memoForRow(row).json ??= JSON.stringify(row));
+    const encodeAncestor =
+      serializeMessage && prepared?.omitMessage
+        ? (row: SessionRow) => (memoForRow(row).bytes ??= Buffer.from(serializeRow(row)))
+        : undefined;
     const publicationRows = {
       fields: (row: SessionRow, primary: boolean) =>
         (memoForRow(row).fields ??= prepareSessionRowDeltaFields(
@@ -296,7 +337,7 @@ export function prepareSessionEventProjection(
     const runProjector = connection.createRunProjector();
     return (client) => {
       if (
-        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        prepared?.skipRosterFrame?.(client) ||
         (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
       ) {
         return undefined;
@@ -354,7 +395,7 @@ export function prepareSessionEventProjection(
           ancestors: ancestorRows,
           hiddenAncestors,
           ancestorInvalidations: ancestorRows ? undefined : new Map(),
-          deliveries: [new WeakMap(), new WeakMap()],
+          deliveries: [],
           sessionEncodings: new Map(),
         };
         if (contentKey !== undefined) {
@@ -373,7 +414,13 @@ export function prepareSessionEventProjection(
       if (!audience.ancestors) {
         references.clearAncestors(audience.ancestorInvalidations);
       }
-      const deliveries = audience.deliveries[rowDeltas ? 1 : 0];
+      const rosterOnly = prepared?.omitMessage?.(client);
+      const omitMessage = event === "session.message" && rosterOnly;
+      const roster = rowDeltas && rosterOnly && audience.ancestors?.length;
+      const deliveries = (audience.deliveries[roster ? 2 : rowDeltas ? 1 : 0] ??= new WeakMap<
+        object,
+        PublicationDelivery
+      >());
       let delivery = deliveries.get(references.history);
       if (!delivery) {
         const { row } = audience;
@@ -384,6 +431,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           event !== "sessions.changed" || source.reason !== "activity-summary",
           publicationRows,
+          roster ? "roster" : "primary",
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
@@ -445,7 +493,6 @@ export function prepareSessionEventProjection(
       const fieldRefs =
         rowDeltas &&
         hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
-      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
       const variant = Number(fieldRefs) + (omitMessage ? 2 : 0);
       let projected = delivery.variants[variant];
       if (!projected) {
@@ -516,6 +563,7 @@ export function prepareSessionEventProjection(
                     envelopeFields,
                     Boolean(audience.ancestors?.length),
                     serializeRow,
+                    encodeAncestor,
                   ))(delivery.plan, serializeSession, message),
               }
             : { payload: template.payload }),

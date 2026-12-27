@@ -740,6 +740,52 @@ describe("apply registry lifetime", () => {
     expect(registryBuild).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["current", "cancelled", "revoked"])(
+    "uses the uploaded file on registry failure only for an active turn (%s)",
+    async (state) => {
+      const { withAudioUploadPrompt } = await import("../agents/audio-upload-fallback.js");
+      const controller = new AbortController();
+      const stop = new Error("stopped");
+      let current = true;
+      registryBuild.mockImplementation(() => {
+        if (state === "cancelled") {
+          controller.abort(stop);
+        }
+        if (state === "revoked") {
+          current = false;
+        }
+        throw new Error("registry build failed");
+      });
+      const url = "media://inbound/recording.wav";
+      const upload = {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+        audioCaption: "DISPLAY ONLY",
+      } as const;
+      const pending = withAudioUploadPrompt({ prompt: "listen", media: [upload] }, [upload], {
+        provider: activeModel.provider,
+        modelId: activeModel.model,
+        config: configWithModels(["audio"]),
+        signal: controller.signal,
+        assertCurrent() {
+          if (!current) {
+            throw stop;
+          }
+        },
+      });
+      if (state === "current") {
+        const result = await pending;
+        expect(result.prompt).toContain(url);
+        expect(result.prompt).not.toContain("DISPLAY ONLY");
+      } else {
+        await expect(pending).rejects.toBe(stop);
+      }
+      expect(registryBuild).toHaveBeenCalledOnce();
+    },
+  );
+
   it("rejects apply on registry failure without partially recording decisions", async () => {
     breakRegistry();
     catalog = [{ ...catalogModel(activeModel.provider, activeModel.model), input: ["text"] }];

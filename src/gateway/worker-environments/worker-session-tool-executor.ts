@@ -679,7 +679,9 @@ export async function createWorkerGatewayTools(
   };
   const execute = createWorkerSessionToolExecutor(params, definitions);
   const adapters = Object.values(definitions)
-    .filter((tool) => tool.name !== "portal" || gatewaySubsystems.portals)
+    .filter(
+      (tool) => tool.name !== "portal" || (gatewaySubsystems.portals && gatewaySubsystems.nodes),
+    )
     .map((tool) => {
       const bound = authorizeTool(tool, (toolCallId, raw, signal, onUpdate) => {
         const operation = prepareWorkerSessionToolRequest(

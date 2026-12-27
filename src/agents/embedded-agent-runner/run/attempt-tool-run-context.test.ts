@@ -3,6 +3,7 @@ import { createVerifiedDiscordSourceScope } from "../../../channels/inbound-even
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
+import { steerSessionControllerOperation } from "../../../sessions/session-controller.steer.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
 
 it("projects originating capabilities without copying execution or session ownership", () => {
@@ -138,4 +139,44 @@ it("projects a guarded source reader, not a requester snapshot", () => {
   expect(Object.isFrozen(retained?.())).toBe(true);
   scope.close();
   expect(retained?.()).toBeUndefined();
+});
+
+it("adopts transcribed voice steering accepted by a direct turn after tool construction", async () => {
+  const identity = { sessionId: "direct-audio", sessionKey: "agent:main:direct-audio" };
+  const operation = createReplyOperation({
+    ...identity,
+    resetTriggered: false,
+    turnKind: "direct",
+  });
+  operation.setPhase("running");
+  const injected: string[] = [];
+  operation.attachBackend({
+    kind: "embedded",
+    runId: "direct-audio-run",
+    cancel() {},
+    messageInjectionV2: {
+      version: 2,
+      isAvailable: () => true,
+      queueMessage: async (text) => {
+        injected.push(text);
+      },
+    },
+  });
+  try {
+    const context = withSessionControllerOwner(operation, () =>
+      buildEmbeddedAttemptToolRunContext(identity),
+    );
+    expect(context.hasCurrentInboundAudio()).toBe(false);
+    await expect(
+      steerSessionControllerOperation({
+        operation,
+        text: "[Audio]\nTranscript: use the other thread",
+        options: { inboundAudio: true },
+      }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    expect(injected).toEqual(["[Audio]\nTranscript: use the other thread"]);
+    expect(context.hasCurrentInboundAudio()).toBe(true);
+  } finally {
+    operation.complete();
+  }
 });

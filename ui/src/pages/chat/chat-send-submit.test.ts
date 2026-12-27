@@ -28,7 +28,9 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -558,6 +560,23 @@ describe("Home work context admission", () => {
     },
   );
 
+  it.each([undefined, "Selected line"])(
+    "keeps the open page out of a plugin reference unless its text was selected: %s",
+    async (selection) => {
+      const card = { page: "workboard", title: "Welcome email" };
+      const host = makeChatHost({
+        chatMessage: "Draft a reply",
+        chatAttachments: [createChatWorkContextAttachment(card)],
+        getWorkContext: () => ({ page: "chat", sessionKey: "agent:main:parser", selection }),
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(host);
+      expect(findChatSendPayload(host).workContext).toEqual(
+        selection ? { ...card, sessionKey: "agent:main:parser", selection } : card,
+      );
+    },
+  );
+
   it("sends an attached plugin reference once as work context, never as a file", async () => {
     const card = { page: "workboard", title: "Welcome email", detail: { cardId: "card-1" } };
     const host = makeChatHost({
@@ -587,14 +606,19 @@ describe("Home work context admission", () => {
     "/new",
     "/stop",
     "/review-this",
+    "!?? Really?",
+    "!!!",
+    "![diagram](image.png)",
     "!status",
     "stop",
     "",
   ])("captures ambient context only for ordinary input (%j)", async (mode) => {
-    const ordinary = ["queued", "included", "excluded", "stop"].includes(mode);
+    const plain = ["queued", "included", "excluded"].includes(mode);
+    const ordinary =
+      plain || ["stop", "!?? Really?", "!!!", "![diagram](image.png)"].includes(mode);
     const context = { page: "chat", title: "Original work", sessionKey: "agent:main:parser" };
     const getWorkContext = vi.fn(() => (mode === "excluded" ? undefined : context));
-    const message = ordinary && mode !== "stop" ? "Explain this task" : mode;
+    const message = plain ? "Explain this task" : mode;
     const host = makeChatHost({
       connected: mode !== "queued",
       chatMessage: message,
@@ -613,7 +637,7 @@ describe("Home work context admission", () => {
     } else if (ordinary) {
       expect(findChatSendPayload(host).message).toBe(message);
       expect(findChatSendPayload(host).workContext).toEqual(
-        mode === "included" || mode === "stop" ? context : undefined,
+        mode === "excluded" ? undefined : context,
       );
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(message);
     } else {
@@ -641,6 +665,49 @@ describe("handleSendChat immediate local commands", () => {
     }
     expect(findChatSendPayload(host).message).toBe("stop");
     expect(host.request.mock.calls.some(([method]) => method.endsWith(".abort"))).toBe(false);
+  });
+
+  const compactCommand = "/compact Focus on the API design decisions";
+
+  it("sends /compact instructions alone and keeps the staged file", async () => {
+    const attachment = createStagedAttachment("compact-attachment");
+    const host = makeChatHost({
+      chatMessage: compactCommand,
+      chatAttachments: [attachment],
+      chatReplyTarget: { messageId: "unsaved-message", text: "Earlier question" },
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host);
+    expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
+    expect(findChatSendPayload(host).message).toBe(compactCommand);
+    expect(findChatSendPayload(host).attachments).toBeUndefined();
+    expect(host.chatAttachments).toMatchObject([attachment]);
+  });
+
+  it("rechecks access and the Gateway run before delivering /compact instructions", async () => {
+    const history = idleChatHistory();
+    const host = makeChatHost({
+      chatMessage: compactCommand,
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.history": () => history, "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, undefined, { followUpMode: "steer" });
+    expect(steerableQueuedMessage(host.chatQueue, undefined)).toBeUndefined();
+
+    host.hello = sessionMutationGatewayHello(["operator.write"]);
+    host.chatRunId = null;
+    await resumeStoredChatOutboxes(host);
+    expect(host.chatQueue).toMatchObject([{ text: compactCommand, sendState: "failed" }]);
+
+    host.hello = sessionMutationGatewayHello();
+    history.sessionInfo.hasActiveRun = true;
+    await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+    expectRequestCounts(host.request, { "chat.send": 0, "sessions.compact": 0 });
+
+    history.sessionInfo.hasActiveRun = false;
+    await resumeStoredChatOutboxes(host);
+    expectRequestCounts(host.request, { "chat.send": 1, "sessions.compact": 0 });
+    expect(findChatSendPayload(host).message).toBe(compactCommand);
   });
 
   it.each(["completed", "failed"] as const)(
@@ -741,11 +808,17 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, result }) => {
       const draft = `${command} reports/conversation.html`;
       const attachment = createStagedAttachment("export-att");
+      const paste: ChatAttachment = {
+        id: "notes",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      };
       const exportCurrentChat = vi.fn(() => result);
       const afterCommit = vi.fn(() => () => undefined);
       const host = makeChatHost({
         chatMessage: draft,
-        chatAttachments: [attachment],
+        chatAttachments: [attachment, paste],
         exportCurrentChat,
         renderLifecycle: { afterCommit },
         requestHandlers: {},
@@ -757,7 +830,7 @@ describe("handleSendChat immediate local commands", () => {
         "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toEqual([]);
 
@@ -779,7 +852,7 @@ describe("handleSendChat immediate local commands", () => {
       );
       expect(afterCommit).toHaveBeenCalledTimes(result === "empty" ? 1 : 0);
       expect(host.chatMessage).toBe("");
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toStrictEqual([]);
     },
