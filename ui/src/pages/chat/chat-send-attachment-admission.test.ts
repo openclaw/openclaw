@@ -28,6 +28,7 @@ import {
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
@@ -1608,6 +1609,14 @@ it.each([
 });
 
 function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboardRecall = false) {
+  const rects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+  if (!rects) {
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value: () => [],
+    });
+    onTestFinished(() => restorePropertyDescriptor(Range.prototype, "getClientRects", rects));
+  }
   const style = document.documentElement.getAttribute("style");
   onTestFinished(() => {
     if (style === null) {
