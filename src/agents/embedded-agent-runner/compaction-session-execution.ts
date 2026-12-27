@@ -339,6 +339,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             ...hookContext(),
             phase: "before",
             metrics: beforeHookMetrics,
+            sessionFile: activeSessionFile,
           });
         }
         const { messageCountOriginal, tokenCountBefore: limitedTranscriptTokensBefore } =

@@ -3,7 +3,7 @@ import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { memoryIndexCutoff, readMemoryIndex, readMemoryIndexCutoff } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -314,4 +314,24 @@ it("uses the first retained message timestamp, never a later one", () => {
   expect(memoryIndexCutoff([{ timestamp: "1970-01-01T00:00:00.007Z" }], 100)).toBe(7);
   expect(memoryIndexCutoff([{ role: "user" }], 100)).toBe(100);
   expect(memoryIndexCutoff([{ timestamp: 500 }], 100)).toBe(100);
+});
+
+it("reads the chat start through the history reader once per session", async () => {
+  const tail = Array.from({ length: 100 }, (_, index) => ({ timestamp: 50 + index }));
+  const readPage = vi.fn(async ({ before }: { before?: number }) =>
+    before === 499
+      ? { messages: [{ timestamp: 3 }], totalMessages: 500 }
+      : { messages: [], totalMessages: 500 },
+  );
+  const history = { available: true as const, readPage };
+  expect(await readMemoryIndexCutoff(tail, history, 1_000, "session-a")).toBe(3);
+  expect(await readMemoryIndexCutoff(tail.slice(40), history, 1_000, "session-a")).toBe(3);
+  expect(
+    await readMemoryIndexCutoff(
+      [{ role: "compactionSummary", timestamp: 20 }, ...tail],
+      history,
+      1_000,
+    ),
+  ).toBe(20);
+  expect(readPage).toHaveBeenCalledTimes(2);
 });

@@ -558,6 +558,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   const hookContext = {
     ...turnContext,
+    historyTarget: input.sessionTarget,
     inputProvenance: input.inputProvenance,
     ...buildAgentHookContextChannelFields(input),
     channelContext: input.channelContext,

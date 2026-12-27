@@ -1,3 +1,4 @@
+import { readAgentHookHistoryTail } from "../../gateway/agent-hook-history-reader.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -205,6 +206,22 @@ function resolveDeveloperInstructions(
       }) ?? "");
 }
 
+async function readCompactionHookHistory(
+  params: { messages?: AgentMessage[]; ctx: AgentHarnessHookContext },
+  maxMessages?: number,
+): Promise<{ messages?: unknown[]; messageCount: number }> {
+  if (params.messages || !params.ctx.historyTarget) {
+    return { messages: params.messages, messageCount: params.messages?.length ?? -1 };
+  }
+  try {
+    const tail = await readAgentHookHistoryTail(params.ctx.historyTarget, undefined, maxMessages);
+    return { messages: tail.messages, messageCount: tail.totalMessages };
+  } catch (error) {
+    log.warn(`compaction hook history read failed: ${String(error)}`);
+    return { messageCount: -1 };
+  }
+}
+
 export async function runAgentHarnessBeforeCompactionHook(params: {
   sessionFile: string;
   messages?: AgentMessage[];
@@ -215,10 +232,11 @@ export async function runAgentHarnessBeforeCompactionHook(params: {
     return;
   }
   try {
+    const history = await readCompactionHookHistory(params);
     await hookRunner.runBeforeCompaction(
       {
-        messageCount: params.messages?.length ?? -1,
-        ...(params.messages ? { messages: params.messages } : {}),
+        messageCount: history.messageCount,
+        ...(history.messages ? { messages: history.messages } : {}),
         sessionFile: params.sessionFile,
       },
       buildAgentHookContext(params.ctx),
@@ -239,9 +257,10 @@ export async function runAgentHarnessAfterCompactionHook(params: {
     return;
   }
   try {
+    const history = await readCompactionHookHistory(params, 1);
     await hookRunner.runAfterCompaction(
       {
-        messageCount: params.messages?.length ?? -1,
+        messageCount: history.messageCount,
         compactedCount: params.compactedCount,
         sessionFile: params.sessionFile,
       },

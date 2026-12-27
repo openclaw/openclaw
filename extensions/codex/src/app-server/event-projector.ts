@@ -438,15 +438,8 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
         return;
       }
-      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
-        this.options.runAbortSignal,
-      );
-      if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
-        return;
-      }
       await runAgentHarnessBeforeCompactionHook({
         sessionFile: this.params.sessionFile,
-        messages,
         ctx: this.options.agentHookContext ?? {},
       });
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
@@ -516,15 +509,8 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive()) {
         return;
       }
-      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
-        this.options.runAbortSignal,
-      );
-      if (!this.isCompactionProjectionActive()) {
-        return;
-      }
       await runAgentHarnessAfterCompactionHook({
         sessionFile: this.params.sessionFile,
-        messages,
         compactedCount: -1,
         ctx: this.options.agentHookContext ?? {},
       });

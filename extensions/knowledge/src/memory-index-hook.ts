@@ -18,7 +18,19 @@ export type HookContext = {
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
   hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean; signal?: AbortSignal }>;
+  history?: HookHistory;
 };
+
+type HookHistory =
+  | { available: false }
+  | {
+      available: true;
+      readPage(options: {
+        before?: number;
+        maxMessages: number;
+        maxBytes: number;
+      }): Promise<{ messages: readonly unknown[]; totalMessages: number }>;
+    };
 
 export function memoryIndexCutoff(messages: readonly unknown[], now: number): number {
   const first = messages.find(
@@ -31,6 +43,46 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
         ? Date.parse(first.timestamp)
         : Number.NaN;
   return Number.isFinite(at) ? Math.min(at, now) : now;
+}
+
+const MAX_SESSION_STARTS = 512;
+const sessionStarts = new Map<string, readonly unknown[]>();
+
+export async function readMemoryIndexCutoff(
+  messages: readonly unknown[],
+  history: HookHistory | undefined,
+  now: number,
+  sessionId?: string,
+): Promise<number> {
+  const first = messages[0];
+  if (
+    !history?.available ||
+    (typeof first === "object" &&
+      first !== null &&
+      Reflect.get(first, "role") === "compactionSummary")
+  ) {
+    return memoryIndexCutoff(messages, now);
+  }
+  const cached = sessionId ? sessionStarts.get(sessionId) : undefined;
+  if (cached) {
+    return memoryIndexCutoff(cached, now);
+  }
+  const page = { maxMessages: 1, maxBytes: 8 * 1024 * 1024 };
+  const { totalMessages } = await history.readPage(page);
+  const oldest =
+    totalMessages > 0
+      ? (await history.readPage({ ...page, before: totalMessages - 1 })).messages
+      : [];
+  if (oldest.length === 0) {
+    return memoryIndexCutoff(messages, now);
+  }
+  if (sessionId) {
+    sessionStarts.set(sessionId, oldest);
+    if (sessionStarts.size > MAX_SESSION_STARTS) {
+      sessionStarts.delete(sessionStarts.keys().next().value!);
+    }
+  }
+  return memoryIndexCutoff(oldest, now);
 }
 
 class IndexNotPinnedError extends Error {}
@@ -235,7 +287,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         const text = await readMemoryIndex(
           stores,
           ctx,
-          memoryIndexCutoff(event.messages, Date.now()),
+          await readMemoryIndexCutoff(event.messages, ctx.history, Date.now(), ctx.sessionId),
         );
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {

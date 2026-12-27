@@ -15,6 +15,10 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import {
+  boundAgentHookHistoryEvent,
+  projectAgentHookHistoryContext,
+} from "./agent-hook-history.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
@@ -433,7 +437,6 @@ export function createHookRunner(
     if (hooks.length === 0) {
       return;
     }
-
     logger?.debug?.(`[hooks] running ${hookName} (${hooks.length} handlers)`);
 
     const selection = new HookDispatchSelection(hooks, () =>
@@ -444,11 +447,16 @@ export function createHookRunner(
         const current = registration;
         registration = undefined;
         const projected = projectContext?.(current, ctx);
+        const history = projectAgentHookHistoryContext(
+          hookName,
+          current,
+          projected?.context ?? ctx,
+        );
         try {
           const invoke = () =>
             (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              projected?.event ?? event,
-              projectHookTurnTaint(hookName, projected?.context ?? ctx),
+              boundAgentHookHistoryEvent(hookName, projected?.event ?? event),
+              projectHookTurnTaint(hookName, history.context),
             );
           const handlerPromise =
             hookName === "gateway_stop"
@@ -464,6 +472,7 @@ export function createHookRunner(
         } catch (err) {
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
         } finally {
+          history.dispose();
           projected?.dispose();
         }
       }
@@ -548,12 +557,14 @@ export function createHookRunner(
           assertActive();
           continue;
         }
-        dispatchEvent ??=
-          (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-          "messages" in event &&
-          Array.isArray(event.messages)
-            ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-            : event;
+        dispatchEvent ??= (() => {
+          const historyEvent = boundAgentHookHistoryEvent(hookName, event);
+          return (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+            "messages" in historyEvent &&
+            Array.isArray(historyEvent.messages)
+            ? clonePromptHookEvent(hookName, { ...historyEvent, messages: historyEvent.messages })
+            : historyEvent;
+        })();
         let memoryStartedAt: number | undefined;
         try {
           const handlerEvent = policy.eventForHandler
@@ -562,10 +573,11 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? new AbortController() : undefined;
+          const history = projectAgentHookHistoryContext(hookName, current, ctx);
           const handlerContext = (cacheOnly = false) =>
             invocation
               ? {
-                  ...ctx,
+                  ...history.context,
                   hookInvocation: Object.freeze({
                     ...(cacheOnly ? { cacheOnly } : {}),
                     signal: invocation.signal,
@@ -574,7 +586,7 @@ export function createHookRunner(
                     },
                   }),
                 }
-              : ctx;
+              : history.context;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
             const invoke = (cacheOnly = false) =>
@@ -598,6 +610,7 @@ export function createHookRunner(
                 })
               : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
+            history.dispose();
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {

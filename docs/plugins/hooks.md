@@ -152,6 +152,38 @@ the second argument carries hook-specific context. Fields such as
 `ctx.agentId`, `ctx.sessionKey`, and `ctx.runId` are optional on many hooks. A handler
 runs for every agent and session: check the context when you need only one.
 
+<a id="conversation-history" />
+
+### Conversation history
+
+Hooks that carry the conversation get its recent part, on every runtime: at most
+the last 100 messages and 5 MB. This applies to `messages` in
+`agent_turn_prepare`, `before_prompt_build`, `before_agent_finalize`, `agent_end`,
+`before_compaction`, and `before_reset`, and to `historyMessages` in `llm_input`.
+When the context starts with a compaction summary, that summary stays first. In
+`agent_end`, the whole current turn is kept, and the limit applies to the history
+before it.
+
+To read further back, use `ctx.history` in the same hooks except `before_reset`. For a
+reset, use `ctx.endedTranscript` in `session_end`. `ctx.history` needs conversation
+access, and incognito sessions don't offer it. It reads one page at a time, newest
+first, and keeps only one page in memory:
+
+```ts
+api.on("before_compaction", async (_event, ctx) => {
+  if (!ctx.history?.available) return;
+  let before: number | undefined = 0;
+  while (before !== undefined) {
+    const page = await ctx.history.readPage({ before, maxMessages: 500, maxBytes: 4_000_000 });
+    // page.messages is oldest first; page.totalMessages counts the whole history.
+    before = page.nextBefore;
+  }
+});
+```
+
+The reader works only while the handler runs. A message larger than `maxBytes` is
+skipped, and that page has `skippedOversized: true`.
+
 Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hooks do
 not receive `event.context.pluginConfig`. In hybrid reload mode, editing
 `plugins.entries.<id>.config` runs `register` again with the new settings.

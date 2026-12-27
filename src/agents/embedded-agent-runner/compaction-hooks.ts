@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { agentHookHistoryContextField } from "../../gateway/agent-hook-history-reader.js";
 import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { HookRunner } from "../../plugins/hooks.js";
@@ -173,7 +174,11 @@ type CompactionHookParams = {
   assertActive?: () => void;
   onHookMessages?: CompactEmbeddedAgentSessionParams["onCompactionHookMessages"];
 } & (
-  | { phase: "before"; metrics: ReturnType<typeof buildBeforeCompactionHookMetrics> }
+  | {
+      phase: "before";
+      metrics: ReturnType<typeof buildBeforeCompactionHookMetrics>;
+      sessionFile?: string;
+    }
   | {
       phase: "after";
       messageCountAfter: number;
@@ -246,6 +251,12 @@ export async function runCompactionHooks(params: CompactionHookParams): Promise<
         sessionKey: params.sessionKey,
         workspaceDir: params.workspaceDir,
         messageProvider: params.messageProvider,
+        ...agentHookHistoryContextField({
+          agentId: params.sessionAgentId,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          sessionFile: params.sessionFile,
+        }),
       };
       if (params.phase === "before") {
         await params.hookRunner.runBeforeCompaction?.(

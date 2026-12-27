@@ -1,4 +1,8 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  agentHookHistoryContextField,
+  type AgentHookHistoryTarget,
+} from "../../gateway/agent-hook-history-reader.js";
 import { buildAgentHookContextIdentityFields } from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import {
@@ -14,8 +18,10 @@ export type AgentHarnessHookContext = Omit<
   | "toolAuthority"
   | "hookInvocation"
   | "assertMemoryAudienceCurrent"
+  | "history"
 > & {
   config?: OpenClawConfig;
+  historyTarget?: AgentHookHistoryTarget;
 };
 
 export function buildAgentHookMemoryAudienceFields(
@@ -76,5 +82,6 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
       ...params,
       approvalReviewerDeviceId: params.requesterDeviceId,
     }),
+    ...agentHookHistoryContextField(params.historyTarget),
   };
 }

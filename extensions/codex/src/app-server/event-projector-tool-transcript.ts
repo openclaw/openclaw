@@ -53,7 +53,6 @@ import {
   type CodexThreadItem,
   type JsonObject,
 } from "./protocol.js";
-import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
 import type { CodexTrajectoryRecorder } from "./trajectory.js";
 import type { CodexTranscriptCheckpointEntry } from "./transcript-checkpoint.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
@@ -708,22 +707,6 @@ export class CodexToolTranscriptProjection {
     return missingCount === 1
       ? MISSING_TOOL_RESULT_ERROR
       : `${MISSING_TOOL_RESULT_ERROR} missingToolResultCount=${missingCount}`;
-  }
-
-  async readMirroredSessionMessages(signal?: AbortSignal): Promise<AgentMessage[]> {
-    return (
-      (await readCodexMirroredSessionHistoryMessages(
-        {
-          agentId: this.params.agentId,
-          sessionFile: this.params.sessionFile,
-          sessionId: this.params.sessionId,
-          sessionKey: this.params.sessionKey,
-          sessionTarget: this.params.sessionTarget,
-        },
-        undefined,
-        signal,
-      )) ?? []
-    );
   }
 
   recordToolCall(params: ToolTranscriptCallInput): void {

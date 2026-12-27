@@ -1,0 +1,144 @@
+import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../agents/harness/hook-history.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import type {
+  PluginHookAgentContext,
+  PluginHookAgentHistory,
+  PluginHookAgentHistoryPageOptions,
+} from "./hook-agent-context.types.js";
+
+export { MAX_AGENT_HOOK_HISTORY_MESSAGES };
+export const MAX_AGENT_HOOK_HISTORY_BYTES = 5 * 1024 * 1024;
+
+export type AgentHookHistorySource = Extract<PluginHookAgentHistory, { available: true }>;
+
+const historyFields = {
+  agent_turn_prepare: "messages",
+  before_prompt_build: "messages",
+  before_agent_finalize: "messages",
+  agent_end: "messages",
+  before_compaction: "messages",
+  before_reset: "messages",
+  llm_input: "historyMessages",
+} as const;
+
+const historySource = Symbol("openclaw.agentHookHistorySource");
+
+export function agentHookHistorySourceField(
+  source: AgentHookHistorySource | undefined,
+): Partial<Record<symbol, AgentHookHistorySource>> {
+  return source ? { [historySource]: source } : {};
+}
+
+function isHistoryHook(hookName: string): hookName is keyof typeof historyFields {
+  return Object.hasOwn(historyFields, hookName);
+}
+
+function jsonBytes(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return MAX_AGENT_HOOK_HISTORY_BYTES + 1;
+  }
+}
+
+function hasRole(message: unknown, role: string): boolean {
+  return typeof message === "object" && message !== null && Reflect.get(message, "role") === role;
+}
+
+type HistoryCut = { hookName: string; length: number; keepFirst: boolean; from: number };
+const historyCuts = new WeakMap<readonly unknown[], HistoryCut>();
+
+function cutAgentHookHistory(hookName: string, messages: readonly unknown[]): HistoryCut {
+  const cached = historyCuts.get(messages);
+  if (cached?.hookName === hookName && cached.length === messages.length) {
+    return cached;
+  }
+  const lastUser =
+    hookName === "agent_end" ? messages.findLastIndex((message) => hasRole(message, "user")) : -1;
+  const currentTurnStart = lastUser < 0 ? messages.length : lastUser;
+  const first = messages[0];
+  const keepFirst = currentTurnStart > 0 && hasRole(first, "compactionSummary");
+  const tailStart = Math.max(
+    keepFirst ? 1 : 0,
+    currentTurnStart - (MAX_AGENT_HOOK_HISTORY_MESSAGES - (keepFirst ? 1 : 0)),
+  );
+  let bytes = keepFirst ? jsonBytes(first) : 0;
+  let from = currentTurnStart;
+  while (from > tailStart) {
+    const size = jsonBytes(messages[from - 1]);
+    if (bytes + size > MAX_AGENT_HOOK_HISTORY_BYTES && from < currentTurnStart) {
+      break;
+    }
+    bytes += size;
+    from -= 1;
+  }
+  const cut = { hookName, length: messages.length, keepFirst, from };
+  historyCuts.set(messages, cut);
+  return cut;
+}
+
+export function boundAgentHookHistoryEvent<T>(hookName: string, event: T): T {
+  if (!isHistoryHook(hookName) || typeof event !== "object" || event === null) {
+    return event;
+  }
+  const field = historyFields[hookName];
+  const messages: unknown = Reflect.get(event, field);
+  if (!Array.isArray(messages)) {
+    return event;
+  }
+  const { keepFirst, from } = cutAgentHookHistory(hookName, messages);
+  if (from <= (keepFirst ? 1 : 0)) {
+    return event;
+  }
+  return { ...event, [field]: [...(keepFirst ? [messages[0]] : []), ...messages.slice(from)] };
+}
+
+function isHistorySource(value: unknown): value is AgentHookHistorySource {
+  return typeof value === "object" && value !== null && Reflect.get(value, "available") === true;
+}
+
+export function projectAgentHookHistoryContext<T extends PluginHookAgentContext>(
+  hookName: string,
+  hook: { conversationAccessAllowed?: true },
+  context: T,
+): { context: T; dispose(): void } {
+  const source: unknown = Reflect.get(context, historySource);
+  if (!isHistorySource(source)) {
+    return { context, dispose() {} };
+  }
+  const stripped = { ...context };
+  Reflect.deleteProperty(stripped, historySource);
+  if (!isHistoryHook(hookName)) {
+    return { context: stripped, dispose() {} };
+  }
+  const unavailable = (reason: "conversation-access-required" | "incognito") => ({
+    context: { ...stripped, history: Object.freeze({ available: false as const, reason }) },
+    dispose() {},
+  });
+  if (hook.conversationAccessAllowed !== true) {
+    return unavailable("conversation-access-required");
+  }
+  if (isIncognitoSessionKey(context.sessionKey)) {
+    return unavailable("incognito");
+  }
+  let active = true;
+  const history: PluginHookAgentHistory = Object.freeze({
+    available: true,
+    async readPage(options: PluginHookAgentHistoryPageOptions) {
+      if (!active) {
+        throw new Error("Hook history reader is no longer active");
+      }
+      const page = await source.readPage(options);
+      if (!active) {
+        throw new Error("Hook history reader is no longer active");
+      }
+      return page;
+    },
+  });
+  return {
+    context: { ...stripped, history },
+    dispose() {
+      active = false;
+    },
+  };
+}
