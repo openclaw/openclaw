@@ -76,7 +76,6 @@ export type ResolveSandboxContextParams = {
   requireCurrentConfig?: boolean;
   assertCurrent?: () => void;
   abortSignal?: AbortSignal;
-  /** Return before a container backend runs; operations that need it wait for the start. */
   admittedRunContext?: AdmittedRunContext;
   sessionKey?: string;
   skillsSnapshot?: SkillSnapshot;
