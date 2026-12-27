@@ -3164,13 +3164,37 @@ class GatewayBootstrapAuthTest {
   fun coldStartAutoConnectConnectsSavedActiveGatewayWhenNoExplicitIntentExists() {
     val (runtime, prefs) = createNeutralizedRuntime()
     armSavedActiveManualGateway(prefs)
+    val restored = "agent:scout:reading"
+    assertFalse(runtime.restoreChatSession("another-gateway", restored, "scout"))
+    assertTrue(runtime.restoreChatSession(gatewayEndpoint().stableId, restored, "scout"))
+    assertEquals(restored, runtime.chat.sessionKey.value)
 
     invokeAutoConnectIfNeeded(runtime)
 
     val desired = waitForDesiredConnection(runtime, "nodeSession")
     assertEquals("127.0.0.1", readField<GatewayEndpoint>(desired, "endpoint").host)
     assertEquals("shared-token", readField<String?>(desired, "token"))
+    assertEquals(restored, runtime.chat.sessionKey.value)
+    assertEquals("scout", runtime.chat.sessionOwnerAgentId.value)
   }
+
+  @Test
+  fun firstConnectionKeepsTheNewerChatChosenWhileOffline() =
+    runBlocking {
+      val (runtime, prefs) = createNeutralizedRuntime()
+      armSavedActiveManualGateway(prefs)
+      val gateway = gatewayEndpoint().stableId
+      assertTrue(runtime.restoreChatSession(gateway, "agent:scout:reading", "scout"))
+      runtime.switchChatSession("agent:main:newer", "main")
+
+      val selection = runtime.switchToGateway(gateway) as GatewayTargetSelection.Selected
+
+      assertEquals("agent:main:newer", runtime.chat.sessionKey.value)
+      assertEquals("main", runtime.chat.sessionOwnerAgentId.value)
+      assertTrue(selection.selectSession("agent:main:notification", "main") { true })
+      assertFalse(runtime.restoreChatSession(gateway, "agent:scout:reading", "scout"))
+      assertEquals("agent:main:notification", runtime.chat.sessionKey.value)
+    }
 
   @Test
   fun coldStartAutoConnectStandsDownAfterExplicitLifecycleIntent() {

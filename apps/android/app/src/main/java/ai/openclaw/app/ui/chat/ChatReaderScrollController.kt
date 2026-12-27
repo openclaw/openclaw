@@ -54,10 +54,10 @@ internal data class ChatReaderState(
 
 internal fun createChatReaderStateSaver(
   expectedSessionKey: String? = null,
-  itemVersion: (String) -> String? = { null },
-  itemCanonicalVersion: (String) -> String? = { null },
+  timeline: () -> ChatTimeline? = { null },
 ) = listSaver<ChatReaderState, Any>(
   save = { state ->
+    val item = state.readingItemKey?.let { key -> timeline()?.items?.firstOrNull { chatTimelineItemKey(it) == key } }
     listOf(
       state.ownerSessionKey != null,
       state.ownerSessionKey.orEmpty(),
@@ -72,8 +72,8 @@ internal fun createChatReaderStateSaver(
       state.latestContentVersion.orEmpty(),
       state.readingItemKey.orEmpty(),
       state.readingOffset,
-      state.readingItemKey?.let(itemVersion).orEmpty(),
-      state.readingItemKey?.let(itemCanonicalVersion).orEmpty(),
+      (state.readingItemVersion ?: item?.let(::chatTimelineItemVersion)).orEmpty(),
+      (state.readingItemCanonicalVersion ?: item?.let(::chatTimelineItemCanonicalVersion)).orEmpty(),
     )
   },
   restore = { saved ->
@@ -226,14 +226,7 @@ internal fun rememberChatReaderScrollController(
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val readerStateSaver =
-    remember(sessionKey) {
-      createChatReaderStateSaver(
-        sessionKey,
-        itemVersion = { currentTimeline.itemVersion(it) },
-        itemCanonicalVersion = { currentTimeline.itemCanonicalVersion(it) },
-      )
-    }
+  val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) { currentTimeline } }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
@@ -288,7 +281,10 @@ internal fun rememberChatReaderScrollController(
   suspend fun applyTransition(transition: ChatReaderTransition) =
     coroutineScope {
       readerState = transition.state
-      if (transition.state.followTarget != null) navigation.anchors.clearReading()
+      if (transition.state.followTarget != null) {
+        restoring = false
+        navigation.anchors.clearReading()
+      }
       val index = transition.scrollIndex ?: return@coroutineScope
       navigation
         .launch(this, automatic = true) {
@@ -315,7 +311,7 @@ internal fun rememberChatReaderScrollController(
         .launch(this, automatic = true) {
           listState.scrollToItem(index + currentItemIndexOffset, readerState.readingOffset)
         }.join()
-      restoring = false
+      if (!historyFromCache || readerState.readingItemCanonicalVersion == null) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
       applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
       restoring = false
@@ -325,6 +321,7 @@ internal fun rememberChatReaderScrollController(
   // Loading only changes empty-timeline transitions. A populated-history refresh
   // must not cancel a moving scroll after its content version has been recorded.
   LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
+    if (restoring && timeline.items.isEmpty()) return@LaunchedEffect
     val transition =
       if (readerState.initialized) {
         readerState.onTimelineChanged(timeline, historyLoading)
@@ -358,7 +355,7 @@ internal fun rememberChatReaderScrollController(
           previous.layout.viewportSize != viewport.layout.viewportSize
       if (scrolling) {
         val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.copy(readingItemKey = chatTimelineItemKey(item), readingOffset = offset)
+        if (item != null) readerState = readerState.withReadingPosition(item, offset)
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
@@ -369,7 +366,7 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget == null) {
         val item = currentTimeline.items.getOrNull(index - currentItemIndexOffset)
-        if (item != null) readerState = readerState.copy(readingItemKey = chatTimelineItemKey(item), readingOffset = offset)
+        if (item != null) readerState = readerState.withReadingPosition(item, offset)
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
@@ -524,9 +521,20 @@ internal fun ChatReaderState.onViewportChanged(
   )
 }
 
+private fun ChatReaderState.withReadingPosition(
+  item: ChatTimelineItem?,
+  offset: Int,
+): ChatReaderState =
+  copy(
+    readingItemKey = item?.let(::chatTimelineItemKey),
+    readingOffset = offset,
+    readingItemVersion = null,
+    readingItemCanonicalVersion = null,
+  )
+
 internal fun ChatReaderState.jumpToLatest(timeline: ChatTimeline): ChatReaderTransition =
   ChatReaderTransition(
-    state = copy(followTarget = ChatScrollFollowTarget.LatestContent, hasNewerContent = false, readingItemKey = null, readingOffset = 0),
+    state = withReadingPosition(null, 0).copy(followTarget = ChatScrollFollowTarget.LatestContent, hasNewerContent = false),
     scrollIndex = timeline.latestContentIndex ?: timeline.readAnchorIndex,
     animated = true,
   )

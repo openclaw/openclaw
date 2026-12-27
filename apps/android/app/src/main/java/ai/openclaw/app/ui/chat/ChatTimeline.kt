@@ -422,10 +422,6 @@ internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = (item as
 
 internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = (item as? ChatTimelineItem.Message)?.message?.takeIf { it.entryId != null }?.let(::stableMessageVersion)
 
-internal fun ChatTimeline.itemVersion(key: String): String? = items.firstOrNull { chatTimelineItemKey(it) == key }?.let(::chatTimelineItemVersion)
-
-internal fun ChatTimeline.itemCanonicalVersion(key: String): String? = items.firstOrNull { chatTimelineItemKey(it) == key }?.let(::chatTimelineItemCanonicalVersion)
-
 internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
   if (recap == null) return this
   // reverseLayout makes index 0 the newest visual edge. The recap replaces the terminal

@@ -58,15 +58,47 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun pausedViewportSurvivesOlderPageRemotePromptAndRecreation() {
-    var messages by mutableStateOf((1..30).map { row(it) })
-    lateinit var reader: ChatReaderScrollController
-    lateinit var readerScope: CoroutineScope
+  fun cachedLookalikeDoesNotReplaceTheSavedEntryWhenLiveHistoryArrives() {
+    val original = (1..30).map { row(it) }
+    val loaded =
+      (1..45).map { index ->
+        val message = if (index == 32) row(20).copy(entryId = "entry-32") else row(index)
+        message.copy(id = "loaded-$index")
+      }
+    val cached = loaded.drop(20).map { it.copy(entryId = null) }
+    var restarted = false
+    var live by mutableStateOf(false)
+    val restoration =
+      pausedReader(fromCache = { restarted && !live }) {
+        when {
+          !restarted -> original
+          live -> loaded
+          else -> cached
+        }
+      }
+
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { live = true }
+    composeRule.waitForIdle()
+
+    composeRule.runOnIdle { assertEquals(25, reader.listState.firstVisibleItemIndex) }
+    composeRule.onNodeWithText("Message 19").assertIsDisplayed()
+  }
+
+  private lateinit var reader: ChatReaderScrollController
+  private lateinit var readerScope: CoroutineScope
+
+  private fun pausedReader(
+    fromCache: () -> Boolean = { false },
+    messages: () -> List<ChatMessage>,
+  ): StateRestorationTester {
     val restoration = StateRestorationTester(composeRule)
     restoration.setContent {
       ClawDesignTheme {
-        val timeline = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
-        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false)
+        val timeline = prepareChatHistory(messages(), "session", "session").buildTimeline(0, emptyList(), null)
+        reader = rememberChatReaderScrollController("gateway|agent|session", timeline, false, historyFromCache = fromCache())
         readerScope = rememberCoroutineScope()
         CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
           LazyColumn(
@@ -99,6 +131,13 @@ class ChatHistoryReaderLayoutTest {
       reader.navigation.launch(readerScope) { reader.listState.scrollToItem(10) }
     }
     composeRule.waitForIdle()
+    return restoration
+  }
+
+  @Test
+  fun pausedViewportSurvivesOlderPageRemotePromptAndRecreation() {
+    var messages by mutableStateOf((1..30).map { row(it) })
+    val restoration = pausedReader { messages }
     val before = composeRule.onNodeWithText("Message 20").assertIsDisplayed().getUnclippedBoundsInRoot()
     composeRule.runOnIdle { messages = (0 downTo -10).reversed().map { row(it) } + messages + row(31, "user") }
     composeRule.waitForIdle()

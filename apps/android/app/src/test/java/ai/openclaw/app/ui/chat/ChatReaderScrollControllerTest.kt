@@ -250,23 +250,36 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
-  fun savedPlaceFindsItsMessageInANewProcess() {
-    val before =
-      timeline(user("user-1"), assistant("before", text = "answer").copy(entryId = "entry"), user("user-2"))
-    val saver =
-      createChatReaderStateSaver(
-        "session",
-        itemVersion = before::itemVersion,
-        itemCanonicalVersion = before::itemCanonicalVersion,
-      )
-    val reading =
+  fun olderSnapshotsStillRestoreTheReadingKeyAndOffset() {
+    val saver = createChatReaderStateSaver("session")
+    val original = listOf(true, "session", true, "", false, false, "", false, "", false, "", "message:old", 40)
+    val expected = ChatReaderState(ownerSessionKey = "session", initialized = true, readingItemKey = "message:old", readingOffset = 40)
+
+    assertEquals(expected, saver.restore(original))
+    assertEquals(expected.copy(readingItemVersion = "content"), saver.restore(original + "content"))
+  }
+
+  private fun ChatTimeline.recreateReader(state: ChatReaderState): ChatReaderState {
+    val saver = createChatReaderStateSaver("session") { this }
+    val saved = requireNotNull(with(saver) { SaverScope { true }.save(state) })
+    return requireNotNull(saver.restore(saved))
+  }
+
+  private fun ChatTimeline.restoreAt(messageId: String): ChatReaderState =
+    recreateReader(
       ChatReaderState(
         ownerSessionKey = "session",
         initialized = true,
-        readingItemKey = "message:before",
+        readingItemKey = "message:$messageId",
         readingOffset = 40,
-      )
-    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+      ),
+    )
+
+  @Test
+  fun savedPlaceFindsItsMessageInANewProcess() {
+    val before =
+      timeline(user("user-1"), assistant("before", text = "answer").copy(entryId = "entry"), user("user-2"))
+    val restored = before.restoreAt("before")
     val cached = timeline(user("user-1"), assistant("cached", text = "answer"), user("user-2"))
     val loaded =
       timeline(user("user-1"), assistant("loaded", text = "answer").copy(entryId = "entry"), user("user-2"))
@@ -285,20 +298,7 @@ class ChatReaderScrollControllerTest {
         user("user-2"),
         assistant("newer", text = "Done").copy(entryId = "entry-new"),
       )
-    val saver =
-      createChatReaderStateSaver(
-        "session",
-        itemVersion = before::itemVersion,
-        itemCanonicalVersion = before::itemCanonicalVersion,
-      )
-    val reading =
-      ChatReaderState(
-        ownerSessionKey = "session",
-        initialized = true,
-        readingItemKey = "message:older",
-        readingOffset = 40,
-      )
-    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val restored = before.restoreAt("older")
     val loaded =
       timeline(
         user("user-1"),
@@ -322,20 +322,7 @@ class ChatReaderScrollControllerTest {
         user("user-2"),
         assistant("newer", text = "Done").copy(entryId = "entry-new"),
       )
-    val saver =
-      createChatReaderStateSaver(
-        "session",
-        itemVersion = before::itemVersion,
-        itemCanonicalVersion = before::itemCanonicalVersion,
-      )
-    val reading =
-      ChatReaderState(
-        ownerSessionKey = "session",
-        initialized = true,
-        readingItemKey = "message:older",
-        readingOffset = 40,
-      )
-    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val restored = before.restoreAt("older")
     val windowWithoutOriginal = timeline(user("user-2"), assistant("loaded-new", text = "Done").copy(entryId = "entry-new"))
     val cachedWithoutOriginal = timeline(user("user-2"), assistant("cached-new", text = "Done"))
 
@@ -358,25 +345,16 @@ class ChatReaderScrollControllerTest {
         ChatMessageContent(type = "image", mimeType = "image/png", base64 = "aGVsbG8="),
       )
     val before = timeline(assistant("before", text = "answer").copy(entryId = "entry", content = liveContent))
-    val saver =
-      createChatReaderStateSaver(
-        "session",
-        itemVersion = before::itemVersion,
-        itemCanonicalVersion = before::itemCanonicalVersion,
-      )
-    val reading =
-      ChatReaderState(
-        ownerSessionKey = "session",
-        initialized = true,
-        readingItemKey = "message:before",
-        readingOffset = 40,
-      )
-    val restored = requireNotNull(saver.restore(requireNotNull(with(saver) { SaverScope { true }.save(reading) })))
+    val restored = before.restoreAt("before")
     val cached = timeline(assistant("cached", text = "answer"))
     val loaded = timeline(assistant("loaded", text = "answer").copy(entryId = "entry", content = liveContent))
 
     assertEquals(-1, cached.readingIndex(restored))
     assertEquals("message:loaded", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
+
+    val recreated = cached.recreateReader(restored)
+    assertEquals(40, recreated.readingOffset)
+    assertEquals(0, loaded.readingIndex(recreated))
   }
 
   @Test

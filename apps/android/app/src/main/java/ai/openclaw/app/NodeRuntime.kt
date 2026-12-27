@@ -839,16 +839,8 @@ class NodeRuntime internal constructor(
   private val gatewayLifecycleIntentLock = Any()
   private val gatewayLifecycleIntentSeq = AtomicLong()
 
-  private data class PendingRestoredChatSelection(
-    val gatewayStableId: String,
-    val sessionKey: String,
-    val ownerAgentId: String?,
-    val selectionSequence: Long,
-  )
-
-  private var pendingRestoredChatSelection: PendingRestoredChatSelection? = null
-
-  private var hasExplicitChatSelection = false
+  private var pendingChatRestoreGatewayId: String? = null
+  private var initialChatSelected = false
 
   // Guarded by gatewayLifecycleIntentLock; cleared by the next Gateway intent or backgrounding.
   private var foregroundDiscoveryReconnectId: String? = null
@@ -4942,19 +4934,8 @@ class NodeRuntime internal constructor(
     invalidateNodeCapabilityApprovalState()
     val connectAttemptId = beginConnectAttempt(endpoint, intent)
     connectingEndpoint = endpoint
-    val restoredSelection =
-      synchronized(gatewayDataScopeLock) {
-        pendingRestoredChatSelection
-          .also { pendingRestoredChatSelection = null }
-          ?.takeIf {
-            it.gatewayStableId == endpoint.stableId &&
-              it.selectionSequence == chatSelectionSeq.get()
-          }
-      }
-    chat.onGatewayScopeChanging()
-    restoredSelection?.let {
-      synchronized(gatewayDataScopeLock) { applyChatSessionSelection(it.sessionKey, it.ownerAgentId) }
-    }
+    if (pendingChatRestoreGatewayId != endpoint.stableId) chat.onGatewayScopeChanging()
+    pendingChatRestoreGatewayId = null
     val attempt = checkNotNull(acceptedConnectAttempt.value)
     val restoration = scope.launch(start = CoroutineStart.LAZY) { chat.restoreSelectedGatewayOfflineState() }
     attempt.chatRestoration = restoration
@@ -5913,18 +5894,9 @@ class NodeRuntime internal constructor(
   ): Boolean =
     synchronized(gatewayLifecycleIntentLock) {
       synchronized(gatewayDataScopeLock) {
-        if (activeGatewayStableId.value != gatewayStableId) return@synchronized false
-        if (hasExplicitChatSelection) return@synchronized false
+        if (initialChatSelected || activeGatewayStableId.value != gatewayStableId) return@synchronized false
         applyChatSessionSelection(sessionKey, ownerAgentId)
-        if (connectedEndpoint?.stableId != gatewayStableId && connectingEndpoint?.stableId != gatewayStableId) {
-          pendingRestoredChatSelection =
-            PendingRestoredChatSelection(
-              gatewayStableId = gatewayStableId,
-              sessionKey = sessionKey,
-              ownerAgentId = ownerAgentId,
-              selectionSequence = chatSelectionSeq.get(),
-            )
-        }
+        if (connectedEndpoint == null && connectingEndpoint == null) pendingChatRestoreGatewayId = gatewayStableId
         true
       }
     }
@@ -6806,7 +6778,7 @@ class NodeRuntime internal constructor(
   private fun retirePendingChatSelection(): Long =
     synchronized(gatewayDataScopeLock) {
       // Every explicit destination, including New, supersedes pending lookup or Continue work.
-      hasExplicitChatSelection = true
+      initialChatSelected = true
       pendingVoiceWakeChat.value = null
       val selectionSequence = chatSelectionSeq.incrementAndGet()
       if (_sessionCatalogState.value.continuingEntryId != null) {
