@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { appendFileSync, existsSync } from "node:fs";
 import { detectChangedLanes, detectChangedLanesForPaths } from "./changed-lanes.mts";
+import { decodeNodeTestGroups } from "./lib/ci-node-test-groups-codec.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { isRecord } from "./lib/record-shared.mjs";
@@ -432,7 +433,8 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
   };
 }
 
-function paths(value: unknown): string[] {
+export function decodeCiCheckPaths(input: unknown): string[] {
+  const value = typeof input === "string" ? decodeNodeTestGroups(input) : input;
   if (
     !Array.isArray(value) ||
     value.length === 0 ||
@@ -501,9 +503,9 @@ function parseInput(value: unknown): CiCheckPlanInput {
       ? { preserveFullChecks: value.preserveFullChecks }
       : {}),
     typeGraphBoundaryOwner: boundaryOwner,
-    changedPaths: paths(value.changedPaths),
+    changedPaths: decodeCiCheckPaths(value.changedPaths),
     changedCoreTestPaths:
-      value.changedCoreTestPaths === null ? null : paths(value.changedCoreTestPaths),
+      value.changedCoreTestPaths === null ? null : decodeCiCheckPaths(value.changedCoreTestPaths),
     runnerProfile: value.runnerProfile,
     checkMatrix: matrix(value.checkMatrix, (row): CheckRow => {
       if (

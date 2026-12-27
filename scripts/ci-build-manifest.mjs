@@ -1481,7 +1481,8 @@ const targetNodeTestShards = compatibilityTarget
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || runCheckPlan) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -2062,6 +2063,10 @@ if (runCheckPlan && runNodeFull && !releaseFastLane) {
   }
 }
 
+const checkPaths =
+  runCheckPlan && Buffer.byteLength(JSON.stringify(changedPaths)) > 60_000
+    ? encodeNodeTestGroups(changedPaths)
+    : changedPaths;
 const manifest = {
   release_scope: releaseScope,
   release_fast_lane: releaseFastLane,
@@ -2145,7 +2150,7 @@ const manifest = {
   run_pr_madge_import_cycles: runPrMadgeImportCycles,
   run_pr_kysely_guardrails: runPrKyselyGuardrails,
   split_pr_guards: splitPrGuards,
-  narrow_check_paths_json: runCheckPlan ? JSON.stringify(changedPaths) : "",
+  narrow_check_paths_json: runCheckPlan ? JSON.stringify(checkPaths) : "",
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
@@ -2167,7 +2172,7 @@ const manifest = {
             }
           : {}),
         typeGraphBoundaryOwner,
-        changedPaths,
+        changedPaths: checkPaths,
         changedCoreTestPaths: changedCoreTestPaths ?? null,
         runnerProfile,
         checkMatrix: createMatrix(checkTasks),

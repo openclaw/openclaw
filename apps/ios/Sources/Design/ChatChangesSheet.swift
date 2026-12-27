@@ -36,16 +36,17 @@ struct ChatChangesRead: Hashable {
         let params = SessionsDiffParams(
             sessionkey: self.target.sessionKey, agentid: self.target.agentID, scope: .uncommitted, poll: true)
         guard let bytes = try? JSONEncoder().encode(params),
-              let wireParams = try? JSONDecoder().decode([String: AnyCodable].self, from: bytes) else { return .failed }
+              let json = String(bytes: bytes, encoding: .utf8) else { return .failed }
         let deadline = NativeTimeouts.overrideMilliseconds("ios.chat.diff")
             .map { Date().addingTimeInterval(Double($0) / 1000) }
         var attempt = 0
         while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 10) {
             attempt += 1
+            let remainingMs = deadline.map { max(1, Int(ceil($0.timeIntervalSinceNow * 1000))) }
             guard let data = try? await gateway.request(
                 method: "sessions.diff",
-                params: wireParams,
-                timeoutMs: deadline.map { max(1, $0.timeIntervalSinceNow * 1000) },
+                paramsJSON: json,
+                timeoutMilliseconds: remainingMs,
                 ifCurrentRoute: route),
                 let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
             else { return .failed }

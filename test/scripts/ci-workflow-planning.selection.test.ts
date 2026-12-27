@@ -85,6 +85,25 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
 
+it("preserves large PR path lists across preflight, check planning and lint", () => {
+  const changedPaths = Array.from({ length: 400 }, (_, i) => "src/" + "x".repeat(170) + i + ".ts");
+  const { outputs, checkPlanOutputs } = runBundledManifest({
+    historicalCompatibility: false,
+    eventName: "pull_request",
+    changedPaths,
+    checkFamilyScope: true,
+    extensionLintCapability: true,
+    scopeEnv: { OPENCLAW_CI_RUN_UI_TESTS: "false", OPENCLAW_CI_RUN_WINDOWS: "false" },
+  });
+  expect(outputs.run_check_plan).toBe("true");
+  expect(checkPlanOutputs.check_matrix).toBeTruthy();
+  const plan = readJsonOutput(outputs, "check_plan_input_json");
+  const lint = readJsonOutput(outputs, "narrow_check_paths_json");
+  expect(Buffer.byteLength(JSON.stringify(plan))).toBeLessThan(60_000);
+  expect(lint).toBe(plan.changedPaths);
+  expect(decodeNodeTestGroups(lint)).toEqual(changedPaths);
+});
+
 it("keeps oversized PR test lists in the log without losing selected CI rows", () => {
   const targets = Array.from(
     { length: 6_000 },

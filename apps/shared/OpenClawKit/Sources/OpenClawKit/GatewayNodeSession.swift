@@ -701,7 +701,7 @@ public actor GatewayNodeSession {
     public func request(
         method: String,
         paramsJSON: String?,
-        timeoutMilliseconds: Int,
+        timeoutMilliseconds: Int?,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
     {
@@ -709,7 +709,7 @@ public actor GatewayNodeSession {
         return try await self.request(
             method: method,
             params: params,
-            timeoutMs: Double(timeoutMilliseconds),
+            timeoutMs: timeoutMilliseconds.map { Double($0) },
             ifCurrentRoute: expectedRoute,
             distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
     }
