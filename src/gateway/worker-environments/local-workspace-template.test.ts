@@ -1059,10 +1059,7 @@ it("asks the container engine for the image only when a template can match", asy
 
   mocks.identity.mockResolvedValueOnce(undefined);
   await warmed.prepare(signal);
-  await warmed.prepare(signal);
   expect(mocks.install).not.toHaveBeenCalled();
-
-  expect(await select()).toBeUndefined();
   await warmed.prepare(signal);
   expect(mocks.install).toHaveBeenCalledOnce();
 

@@ -278,6 +278,7 @@ async function retainReadyDependencyTemplate(
     cacheKey: string;
     backend: string;
     contentKey: (commit: string) => string;
+    templates: readonly WorktreeTemplateRecord[];
   },
   gitOptions: NonNullable<Parameters<typeof runGit>[2]>,
 ) {
@@ -298,13 +299,8 @@ async function retainReadyDependencyTemplate(
     (await worktreePathExists(path.join(preferred.path, "node_modules", ".modules.yaml")))
       ? preferred
       : undefined;
-  const generations = (await listTemplatesAsync(env, guard.commitGuard, guard.workerAuthority))
-    .filter(
-      (row) =>
-        row.status === "ready" &&
-        row.backend === backend &&
-        worktreeTemplateMutationKey(row.cacheKey) === cacheKey,
-    )
+  const generations = selection.templates
+    .filter((row) => worktreeTemplateMutationKey(row.cacheKey) === cacheKey)
     .toSorted((left, right) => right.createdAt - left.createdAt);
   const candidates = generations.filter(
     (row) => row.contentKey === contentKey(row.sourceCommit) && row.contentKey !== exactKey,
@@ -549,20 +545,17 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         identityKey,
       },
     );
+  const templates =
+    params.requestForAgent === undefined
+      ? []
+      : (await listTemplatesAsync(params.env, guard.commitGuard, guard.workerAuthority)).filter(
+          (row) => row.status === "ready" && row.backend === templateBackend,
+        );
   if (params.requestForAgent !== undefined) {
-    const templates = await listTemplatesAsync(
-      params.env,
-      guard.commitGuard,
-      guard.workerAuthority,
-    );
     // The image identity needs the container engine, which can be slow to answer.
     if (
       !templates.some(
-        (row) =>
-          row.status === "ready" &&
-          row.backend === templateBackend &&
-          row.commonDir === commonDir &&
-          row.worktreeRoot === params.templateRoot,
+        (row) => row.commonDir === commonDir && row.worktreeRoot === params.templateRoot,
       )
     ) {
       requestTemplate(params.requestForAgent);
@@ -604,7 +597,7 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   if (params.requestForAgent !== undefined) {
     const selected = await retainReadyDependencyTemplate(
       params,
-      { cacheKey, backend: templateBackend, contentKey: contentKeyFor },
+      { cacheKey, backend: templateBackend, contentKey: contentKeyFor, templates },
       gitOptions,
     );
     const record = selected?.record;

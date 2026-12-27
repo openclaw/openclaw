@@ -103,11 +103,6 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         assertCurrent: commitGuard,
       });
       if (!identity) {
-        for (const [key, request] of requested) {
-          if (request.agentId === agentId) {
-            requestedTemplates.delete(key);
-          }
-        }
         continue;
       }
       const prepare = async ({
