@@ -214,6 +214,7 @@ beforeEach(async () => {
   promptCacheKeepWarmState.providerBackoffUntil.clear();
   promptCacheKeepWarmState.earlyPausedUntil.clear();
   promptCacheKeepWarmState.held.clear();
+  promptCacheKeepWarmState.earlyNotes.clear();
   summaries = "hold";
   notes = "write";
   outputTokens = 20;
@@ -843,30 +844,55 @@ it("gives up a silent summary for its own chat only", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+const heldSummary = async (key: string) => {
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await settled();
+  await waitForSessionMaintenance(key);
+  const { sessionId } = stored(key)!;
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const target = { agentId: "main", sessionKey: key, sessionId, storePath };
+  return promptCacheKeepWarmState.held.get(`main\0${key}`, target)!;
+};
+
 it("saves notes again when the ready summary no longer matches the history", async () => {
   await start("memory");
   const key = "agent:main:notes-again";
-  const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
   summaries = "write";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  const idle = await heldSummary(key);
+  const checks = vi.spyOn(promptCacheKeepWarmState.held, "prepare");
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  await sleep(2_000);
   await settled();
-  await waitForSessionMaintenance(key);
-  const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
-    | PromptCacheIdleCompaction
-    | undefined;
-  idle!.result.firstKeptEntryId = "not-in-this-history";
+  expect(checks).not.toHaveBeenCalled();
+  idle.result.firstKeptEntryId = "not-in-this-history";
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["notes", "summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("saves notes again with a second early summary", async () => {
+  await start("memory");
+  const key = "agent:main:second-notes";
+  summaries = "write";
+  await fill(key, ABOVE_EARLY_MARK);
+  const idle = await heldSummary(key);
+  idle.result.firstKeptEntryId = "not-in-this-history";
+  requests.length = 0;
+  await send(key, "Asked after the summary became stale", ABOVE_EARLY_MARK);
+  await until(() => expect(requests).toEqual(["answer", "summary", "notes"]));
+  await heldSummary(key);
+  await send(key, "Asked with the new summary ready", ABOVE_TRIGGER);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
 it("does not retry given-up notes when the ready summary no longer matches the history", async () => {
   await start("memory");
   const key = "agent:main:notes-given-up";
-  const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
   summaries = "write";
   notes = "fail";
   await fill(key, ABOVE_EARLY_MARK);
@@ -876,14 +902,11 @@ it("does not retry given-up notes when the ready summary no longer matches the h
     await send(key, `Question after ${failures} failures`, ABOVE_EARLY_MARK);
     await until(() => expect(requests.filter((kind) => kind === "notes")).toHaveLength(failures));
   }
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  const idle = await heldSummary(key);
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
+  await sleep(2_000);
   await settled();
-  await waitForSessionMaintenance(key);
-  const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
-    | PromptCacheIdleCompaction
-    | undefined;
-  idle!.result.firstKeptEntryId = "not-in-this-history";
+  idle.result.firstKeptEntryId = "not-in-this-history";
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["summary", "answer"]);

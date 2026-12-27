@@ -177,8 +177,6 @@ export function createRequestBoundaryCompaction(params: {
   let handedOffFailure =
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
-  // A held summary's notes can predate the history an inline summary replaces.
-  let refreshNotes = false;
   const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
@@ -271,6 +269,9 @@ export function createRequestBoundaryCompaction(params: {
       idle: PromptCacheIdleCompaction | undefined,
       active: boolean,
     ) => {
+      if (idleKey) {
+        promptCacheKeepWarmState.earlyNotes.delete(idleKey);
+      }
       if (idle) {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
@@ -365,8 +366,12 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpoint: string | undefined;
-    const runBoundaryMemoryCheckpoint = async (inline: boolean) => {
-      const refresh = inline && refreshNotes;
+    // Notes saved ahead of the limit do not cover the messages sent since.
+    const runBoundaryMemoryCheckpoint = async (coversLaterMessages: boolean) => {
+      const refresh =
+        coversLaterMessages &&
+        idleKey !== undefined &&
+        promptCacheKeepWarmState.earlyNotes.has(idleKey);
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && (!memoryCheckpoint || (refresh && memoryCheckpoint === "skipped"))) {
         memoryCheckpoint = await runCompactionMemoryCheckpoint({
@@ -425,7 +430,6 @@ export function createRequestBoundaryCompaction(params: {
         ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
         : undefined;
       if (idleKey && idle) {
-        refreshNotes = idle.notesSaved === true;
         const requestView = captureSessionModelContextView(manager);
         const isAssembledHistoryCurrent = () =>
           assembledView?.isCurrent(manager, (id) => {
@@ -537,7 +541,7 @@ export function createRequestBoundaryCompaction(params: {
             getMemoryProviderRuntime() ||
             idle.result.tokensBefore < IDLE_COMPACTION_MIN_PROMPT_TOKENS
           ) {
-            await runBoundaryMemoryCheckpoint(false);
+            await runBoundaryMemoryCheckpoint(idle.notesDue === true);
           }
           heldSummaryTried = true;
           const unapplied = await compact(undefined, {

@@ -409,14 +409,24 @@ export function scheduleSessionMaintenance(
                               const memory = await loadAgentRunnerMemoryRuntime();
                               followupRun.run.timeoutMs = budget.remainingMs();
                               assertTurnCurrent();
+                              const { areEarlySummaryNotesDue, settleEarlySummaryNotes } =
+                                await import("../prompt-cache-keep-warm.js");
+                              const candidate = {
+                                agentId: sourceTarget.agentId ?? followupRun.run.agentId,
+                                sessionKey,
+                                storePath: prepared.storePath,
+                              };
                               const earlySummaryReady =
-                                request.earlySummaryReady === (entry.compactionCount ?? 0);
+                                request.earlySummaryReady === (entry.compactionCount ?? 0) &&
+                                (await areEarlySummaryNotesDue(candidate, operationSignal));
+                              assertTurnCurrent();
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
                                 compactionPending: request.compactionPending,
                                 earlySummaryReady,
+                                ...(earlySummaryReady ? { refreshNotes: true as const } : {}),
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,
@@ -431,14 +441,8 @@ export function scheduleSessionMaintenance(
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
                               if (earlySummaryReady && !notesFailed) {
-                                const { settleEarlySummaryNotes } =
-                                  await import("../prompt-cache-keep-warm.js");
                                 await settleEarlySummaryNotes(
-                                  {
-                                    agentId: sourceTarget.agentId ?? followupRun.run.agentId,
-                                    sessionKey,
-                                    storePath: prepared.storePath,
-                                  },
+                                  candidate,
                                   outcome === "completed",
                                   operationSignal,
                                 );

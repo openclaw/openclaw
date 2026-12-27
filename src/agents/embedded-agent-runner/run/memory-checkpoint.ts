@@ -9,7 +9,7 @@ export type MemoryCheckpointContext = {
   authProfileId?: string;
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
-  /** Saves notes again although this compaction already has some. */
+  /** Saves notes again when this compaction only has notes from ahead of the limit. */
   refreshNotes?: true;
   signal?: AbortSignal;
 };

@@ -1726,6 +1726,15 @@ export async function startEarlySummary(
   return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
+/** Whether the held summary still waits for the notes of the history it replaces. */
+export async function areEarlySummaryNotesDue(
+  candidate: Omit<Candidate, "dueAtMs">,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
+  return Boolean(session && state.held.get(session.key, session.target)?.notesDue);
+}
+
 /** Stores the early summary once no notes attempt remains for this compaction: saved, not needed or given up. */
 export async function settleEarlySummaryNotes(
   candidate: Omit<Candidate, "dueAtMs">,
@@ -1737,7 +1746,9 @@ export async function settleEarlySummaryNotes(
   if (idle?.notesDue) {
     delete idle.notesDue;
     if (saved) {
-      idle.notesSaved = true;
+      state.earlyNotes.set(session.key, session.entry.compactionCount ?? 0);
+    } else {
+      state.earlyNotes.delete(session.key);
     }
     await persistIdleSummary(idle);
   }

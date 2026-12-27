@@ -18,7 +18,7 @@ export type MemoryFlushRunParams = {
   compactionPending?: true;
   /** An early compaction summary is ready, so the notes of the history it replaces are due. */
   earlySummaryReady?: boolean;
-  /** Saves notes again although this compaction already has some. */
+  /** Saves notes again when this compaction only has notes from ahead of the limit. */
   refreshNotes?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   cfg: OpenClawConfig;
