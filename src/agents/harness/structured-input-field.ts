@@ -240,8 +240,12 @@ export function buildField(
       if (decoded.kind !== "present") {
         return decoded;
       }
-      const selectedDeclaredChoice = params.options?.some(
-        (choice) => choice.label.trim().toLowerCase() === values[0]?.trim().toLowerCase(),
+      const options = params.options;
+      const selectedDeclaredChoice = Boolean(
+        options &&
+        (params.multiSelect
+          ? values.every((value) => Boolean(findChoice(options, value, context.explicitDefaults)))
+          : findChoice(options, values[0], context.explicitDefaults)),
       );
       const selectedOther =
         context.otherFieldId &&

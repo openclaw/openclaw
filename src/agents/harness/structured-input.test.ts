@@ -215,6 +215,81 @@ describe("structured input compiler", () => {
     });
   });
 
+  it.each<[boolean, string[], Record<string, string>]>([
+    [false, ["us-east"], { mode: "us-east" }],
+    [false, [" US-EAST "], { mode: "us-east" }],
+    [false, ["US East"], { mode: "us-east" }],
+    [false, ["Custom"], { mode__other: "Custom" }],
+    [false, [], { mode: "us-west" }],
+    [true, ["us-east"], { mode: "us-east" }],
+    [true, ["US East"], { mode__other: "US East" }],
+    [true, ["Custom"], { mode__other: "Custom" }],
+  ])(
+    "routes declared choices and Other answers (rich: %s, input: %j)",
+    (allowRichForms, mode, expected) => {
+      const result = compile(
+        {
+          mode: string({
+            oneOf: [
+              { const: "us-east", title: "US East" },
+              { const: "us-west", title: "US West" },
+            ],
+            default: "us-west",
+          }),
+          mode__other: string({
+            _meta: { codex: { questionId: "mode", isOtherAnswer: true } },
+          }),
+        },
+        [],
+        {
+          ...baseOptions,
+          allowRichForms,
+          metadata: {
+            otherAnswerPath: ["_meta", "codex", "isOtherAnswer"],
+            otherQuestionIdPath: ["_meta", "codex", "questionId"],
+          },
+        },
+      );
+      expect(decodeForm(result, { mode })).toEqual(expected);
+    },
+  );
+
+  it.each<[string[], Record<string, string[]>]>([
+    [["us-east", "us-west"], { tags: ["us-east", "us-west"] }],
+    [["us-east", "custom"], { tags__other: ["us-east", "custom"] }],
+    [["custom", "us-east"], { tags__other: ["custom", "us-east"] }],
+  ])(
+    "routes multi-select suggestions consistently regardless of answer order (%j)",
+    (tags, expected) => {
+      const result = compile(
+        {
+          tags: {
+            type: "array",
+            items: string({
+              "x-openai-suggestions": [
+                { const: "us-east", title: "US East" },
+                { const: "us-west", title: "US West" },
+              ],
+            }),
+          },
+          tags__other: string({
+            _meta: { codex: { questionId: "tags", isOtherAnswer: true } },
+          }),
+        },
+        [],
+        {
+          ...baseOptions,
+          allowRichForms: true,
+          metadata: {
+            otherAnswerPath: ["_meta", "codex", "isOtherAnswer"],
+            otherQuestionIdPath: ["_meta", "codex", "questionId"],
+          },
+        },
+      );
+      expect(decodeForm(result, { tags })).toEqual(expected);
+    },
+  );
+
   it("gates imagePicker as an explicit extension and projects ids without image data", () => {
     const properties = {
       template: {
