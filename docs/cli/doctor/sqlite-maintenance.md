@@ -80,6 +80,9 @@ After an update that archived such a folder, those chats are missing from the ch
 list. This is expected. Doctor's report names the agent, the database, the reason,
 and the archive folder.
 
+Legacy `sessions.json` chats in that `sessions/` directory that were not imported
+yet move with the folder and are not imported.
+
 Doctor reads the whole database before moving it, and copies the files when the
 archive is on another volume. A large history therefore makes this step, and an
 update that runs it, take longer. This is expected.
