@@ -8,6 +8,8 @@ struct ChatModelPickerPhoneTests {
     private struct OpeningTransport: OpenClawChatTransport {
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
+        let listing = AsyncTestGate()
+        let publish = AsyncTestGate()
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
             .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
@@ -20,7 +22,21 @@ struct ChatModelPickerPhoneTests {
         }
 
         func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
-            [.init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil)]
+            [
+                .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
+                .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
+            ]
+        }
+
+        func listSessions(
+            limit _: Int?,
+            search _: String?,
+            archived _: Bool) async throws -> OpenClawChatSessionsListResponse
+        {
+            self.listing.open()
+            await self.publish.wait()
+            let row = OpenClawChatSessionEntry(key: "agent:main:notes", modelProvider: "fixture", model: "nova")
+            return .init(ts: nil, path: nil, count: 1, defaults: nil, sessions: [row])
         }
 
         func sendMessage(
@@ -40,15 +56,24 @@ struct ChatModelPickerPhoneTests {
 
     @Test func `chat starts the model read before health finishes`() async {
         let transport = OpeningTransport()
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:main", transport: transport)
         defer { model.detachTransport() }
-        model.load()
+        let old = OpenClawChatSessionEntry(key: "agent:main:notes", modelProvider: "fixture", model: "atlas")
+        model.sessions = [old]
+        model.hasAppliedLiveSessions = true
+        model.switchSession(to: old.key)
         await transport.checking.wait()
         let started = model.presentationModelCatalogRequest != nil || model.hasReceivedModelCatalog
         transport.release.open()
-        await model.bootstrapTask?.value
+        await transport.listing.wait()
+        await model.presentationModelCatalogRequest?.task.value
         #expect(started)
-        #expect(model.modelChoices.map(\.name) == ["Atlas"])
+        #expect(model.hasReceivedModelCatalog)
+        #expect(model.isWaitingForComposerModelName)
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
     }
 
     @Test func `omitting a provisional model name keeps cached names and settled fallbacks`() async throws {

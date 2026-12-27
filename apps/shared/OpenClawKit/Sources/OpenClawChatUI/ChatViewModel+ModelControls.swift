@@ -25,6 +25,9 @@ extension OpenClawChatViewModel {
     }
 
     func invalidateModelChoices() {
+        #if os(iOS)
+        self.refreshingConfirmedModel = false
+        #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
@@ -440,7 +443,7 @@ extension OpenClawChatViewModel {
     #if os(iOS)
     var isWaitingForComposerModelName: Bool {
         guard self.isLoading else { return false }
-        guard self.hasAppliedLiveSessions else { return true }
+        guard self.hasCurrentSessionMetadata || self.refreshingConfirmedModel else { return true }
         return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
             (self.presentationModelCatalogRequest != nil || self
                 .selectedModelChoice(for: self.currentSessionEntry()) == nil)

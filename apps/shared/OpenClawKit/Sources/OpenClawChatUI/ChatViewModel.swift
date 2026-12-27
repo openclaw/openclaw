@@ -91,6 +91,9 @@ public final class OpenClawChatViewModel {
     var modelAvailabilityIsSessionScoped = false
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
+    #if os(iOS)
+    var refreshingConfirmedModel = false
+    #endif
     var hasReceivedModelCatalog = false
     var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
@@ -1160,6 +1163,10 @@ extension OpenClawChatViewModel {
         self.bootstrapTask?.cancel()
         self.cancelTranscriptCacheRead()
         self.cancelHistoryInvalidationRefresh()
+        #if os(iOS)
+        self.refreshingConfirmedModel = self.hasCurrentSessionMetadata && self.hasReceivedModelCatalog &&
+            self.selectedModelChoice(for: self.currentSessionEntry()) != nil
+        #endif
         self.isLoading = true
         self.errorText = nil
         self.invalidateSessionMetadataReadiness()
