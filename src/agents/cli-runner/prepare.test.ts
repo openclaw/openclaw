@@ -124,6 +124,7 @@ import {
 } from "../cli-session.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
+import { FailoverError } from "../failover-error.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
@@ -144,6 +145,7 @@ import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import { admitCliHistoryAccount } from "./history-boundary.js";
@@ -3962,7 +3964,17 @@ describe("prepareCliRunContext", () => {
 
     const retry = await prepare("send-result", true);
     expect(retry.reusableCliSession.mode).toBe("reuse");
-    expect(retry.openClawHistoryPrompt).toContain("BATCH-785");
+    expect(retry.openClawHistoryPrompt).not.toContain("BATCH-785");
+    await runCliRecovery({
+      context: retry,
+      executeAttempt: async (sessionId) => {
+        if (sessionId) {
+          throw new FailoverError("Checkpoint expired", { reason: "session_expired" });
+        }
+        expect(retry.openClawHistoryPrompt).toContain("BATCH-785");
+      },
+      finishAttempt: async () => ({ meta: { durationMs: 1 } }),
+    });
   });
 
   it("redelivers conversation and tool results after a native transcript disappears", async () => {

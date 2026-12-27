@@ -258,6 +258,13 @@ export type PreparedCliRunContext = {
   >;
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   claudeForkHistory?: ClaudeCliForkHistory;
+  freshForkRetry?: {
+    prompt: string;
+    recover: (signal?: AbortSignal) => Promise<{
+      reseedMessages: import("./session-history.js").CliSessionReseedMessage[];
+      contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
+    }>;
+  };
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
   resumeContext?: string;

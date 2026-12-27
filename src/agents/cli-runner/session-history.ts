@@ -109,7 +109,7 @@ type CliSessionHistoryParams = {
 const CLI_SESSION_RESEED_CURRENCY_GUIDANCE =
   "[Recovered history may be stale; verify current and time-sensitive facts before acting.]";
 
-type CliSessionReseedMessage =
+export type CliSessionReseedMessage =
   | { role: "compactionSummary"; summary: string; timestamp?: string }
   | {
       role: "user" | "assistant" | "toolResult";
@@ -1149,19 +1149,42 @@ export async function loadCliSessionPromptContext(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
-  if (params.claudeForkHistory) {
-    await includeClaudeForkToolResults(
-      { ...params.claudeForkHistory, abortSignal: params.abortSignal },
+  const project = () =>
+    projectCliReseedMessages(
+      params,
       transcriptHistory,
+      currentTurn,
+      hasSummary ? summary : undefined,
     );
-    assertActive?.();
-  }
+  const source = params.claudeForkHistory;
+  const recoverFork = source
+    ? async (abortSignal?: AbortSignal) => {
+        await includeClaudeForkToolResults({ ...source, abortSignal }, transcriptHistory);
+        assertActive?.();
+        return project();
+      }
+    : undefined;
+  return {
+    ...(recoverFork && !params.nativeSessionId ? await recoverFork(params.abortSignal) : project()),
+    ...(params.nativeSessionId && recoverFork && { recoverFork }),
+    durableContext,
+    sessionGapContext,
+    ...resume,
+  };
+}
+
+function projectCliReseedMessages(
+  params: Parameters<typeof loadCliSessionPromptContext>[0],
+  transcriptHistory: Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" }>[],
+  currentTurn: unknown,
+  summary?: Extract<AgentMessage, { role: "compactionSummary" }>,
+) {
   const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];
   const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
   const switched =
     params.switchRoute && params.sessionKey
       ? selectNativeSwitchHistory({
-          messages: [...(hasSummary ? [summary] : []), ...history].filter(
+          messages: [...(summary ? [summary] : []), ...history].filter(
             (message) => !admittedKey || Reflect.get(message, "idempotencyKey") !== admittedKey,
           ),
           route: params.switchRoute,
@@ -1179,7 +1202,7 @@ export async function loadCliSessionPromptContext(
         message.role === "user" ||
         message.role === "assistant" ||
         message.role === "toolResult",
-    ) ?? (hasSummary ? [summary, ...history] : history);
+    ) ?? (summary ? [summary, ...history] : history);
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
     return message.role === "compactionSummary"
@@ -1203,9 +1226,6 @@ export async function loadCliSessionPromptContext(
   });
   return {
     reseedMessages,
-    durableContext,
-    sessionGapContext,
-    ...resume,
     ...(switched?.record && { contextHandoff: switched.record }),
   };
 }
