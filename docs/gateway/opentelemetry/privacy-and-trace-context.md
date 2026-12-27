@@ -1,5 +1,5 @@
 ---
-summary: "Continue an upstream W3C trace through the Gateway WebSocket, and control what content leaves the process"
+summary: "Continue a W3C trace through Gateway HTTP, WebSocket and CLI requests, and control what content leaves the process"
 title: "Privacy and trace context"
 sidebarTitle: "Privacy and trace context"
 read_when:
@@ -7,6 +7,18 @@ read_when:
   - You need to know exactly what prompt, response, or tool content is exported
   - You are approving `captureContent` against a retention policy
 ---
+
+## Continue an HTTP or CLI trace
+
+HTTP requests start local traces by default, including after an upgrade. To continue a W3C trace through a webhook, OpenAI-compatible request or WebSocket handshake, first configure your reverse proxy to strip untrusted `traceparent` values and supply only trusted ones. Then add its IP address or CIDR to `diagnostics.otel.httpTraceparentProxies`.
+
+The direct peer on an ordinary HTTP connection must match **both** that list and `gateway.trustedProxies`. Forwarded addresses do not count. Other connections and missing or malformed headers start a new trace. A handshake header never applies to later RPCs.
+
+With the default hot reload settings, changing only `httpTraceparentProxies` affects new requests. Requests already in progress keep their trace until the response ends.
+
+The Gateway reads this header before authentication. It can affect trace grouping and sampling, never access. Do not broaden [trusted proxy access](/gateway/trusted-proxy-auth) just to enable tracing. The Gateway does not import `tracestate` or `baggage`.
+
+For scripts, set `TRACEPARENT` in the environment of the `openclaw` command. The CLI sends a valid value on each Gateway RPC after connecting. It ignores malformed values. This does not trace commands that run entirely locally.
 
 ## Continue an upstream WebSocket trace
 
@@ -30,6 +42,20 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 `traceparent` does not affect authentication or permissions.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
+
+## MCP tool calls
+
+The built-in agent can send the trace and span IDs of an MCP tool call to a trusted server and its proxies. This is off by default. To opt in, enable trace export through `diagnostics-otel` and map the server name to its exact HTTP(S) origin in the Gateway config:
+
+```json5
+{ mcp: { traceparentOrigins: { docs: "https://mcp.example.test" } } }
+```
+
+Use the origin only, without a path or credentials. The name and origin must match a current `mcp.servers` entry in the Gateway config. A server record alone, a bundle manifest or a node-host setting cannot grant this permission. OpenClaw adds `traceparent` only for sampled, recording spans on Streamable HTTP and SSE resource POSTs to that origin. It checks the method and origin again on each redirect. If a connection resolver selects a different origin, the call proceeds without an automatic trace header. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
+
+The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) does not forward the CLI run’s `traceparent`. This includes Claude CLI with `tools.exec.host: "node"`, even when the Gateway connects to an opted-in MCP server.
+
+With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add an automatic MCP trace header in that mode.
 
 ## Control UI browser telemetry
 

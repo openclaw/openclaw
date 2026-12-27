@@ -57,8 +57,7 @@ export async function sendQueuedChatMessage(
   const storageMode = options?.storageMode ?? "durable";
   const connectionIsCurrent = captureChatConnectionOwner(host, false);
   let queued = readQueuedMessageById(host, id);
-  const approvedReset = queued?.localCommandName === "reset" && Boolean(options?.target);
-  if (!queued || queued.pendingRunId || (queued.localCommandName && !approvedReset)) {
+  if (!queued || queued.pendingRunId || (queued.localCommandName && !options?.target)) {
     return "failed";
   }
   const retrySessionKey = queued.sessionKey ?? queuedSessionKey;

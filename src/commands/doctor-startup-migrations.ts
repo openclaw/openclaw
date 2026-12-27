@@ -97,7 +97,7 @@ export async function planDoctorStartupMigrations(params: {
         });
         return {
           changes: [...(backup?.changes ?? []), ...result.changes],
-          warnings: result.warnings,
+          warnings: [...(backup?.warnings ?? []), ...result.warnings],
         };
       },
     },

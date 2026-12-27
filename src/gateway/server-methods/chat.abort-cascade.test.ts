@@ -896,7 +896,7 @@ describe("descendant cascade ownership", () => {
     });
   }
 
-  it.each([
+  it.for([
     "owned",
     "orphan",
     "all foreign",
@@ -909,7 +909,7 @@ describe("descendant cascade ownership", () => {
     "unrepresented worker",
     "represented worker",
     "hidden worker",
-  ])("does not kill or inhibit excluded queued descendants: %s", async (kind) => {
+  ])("does not kill or inhibit excluded queued descendants: %s", async (kind, { signal }) => {
     const worker = kind.includes("worker");
     const late = kind === "late descendant";
     const hidden = ["hidden", "hidden worker", "all foreign hidden"].includes(kind);
@@ -968,6 +968,7 @@ describe("descendant cascade ownership", () => {
     const registerChild = () =>
       registerDescendant("cascade-queued", childKey, {
         requesterSessionKey: late ? orchestratorKey : sessionKey,
+        requesterTurnRunId: late ? "orchestrator" : undefined,
         requesterDisplayKey: sessionKey,
         queued: true,
       });
@@ -980,8 +981,13 @@ describe("descendant cascade ownership", () => {
     } else {
       await registerChild();
     }
-    const start = vi.fn(async () => {});
-    queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    const dispatched = createDeferred();
+    const start = vi.fn(async () => {
+      dispatched.resolve();
+    });
+    if (!late) {
+      queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    }
     const entered = createDeferred();
     const proceed = createDeferred();
     const admission = late
@@ -1036,7 +1042,7 @@ describe("descendant cascade ownership", () => {
           expect(
             (await getSubagentRunByChildSessionKey(orchestratorKey))?.execution.endedAt,
           ).toBeUndefined();
-          await registerChild();
+          await expect(registerChild()).rejects.toThrow("its chat is being stopped");
         }
         if (canCascade) {
           expect(
@@ -1044,6 +1050,7 @@ describe("descendant cascade ownership", () => {
             "selected queued work does not dispatch during parent partial persistence",
           ).not.toHaveBeenCalled();
         } else {
+          await withinTest(dispatched.promise, signal);
           expect(
             start,
             "foreign/protected/ordinary work must not be held during partial persistence",
@@ -1068,7 +1075,9 @@ describe("descendant cascade ownership", () => {
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);
       }
       const child = await getSubagentRunByChildSessionKey(childKey);
-      if (canCascade) {
+      if (late) {
+        expect(child).toBeFalsy();
+      } else if (canCascade) {
         expect(child).toMatchObject({
           endedReason: "subagent-killed",
           execution: { status: "terminal" },
@@ -1076,6 +1085,7 @@ describe("descendant cascade ownership", () => {
         expect(start).not.toHaveBeenCalled();
       } else {
         expect(child?.execution.endedAt).toBeUndefined();
+        await withinTest(dispatched.promise, signal);
         expect(start).toHaveBeenCalledOnce();
       }
       if (mine.input.abortSignal.aborted) {

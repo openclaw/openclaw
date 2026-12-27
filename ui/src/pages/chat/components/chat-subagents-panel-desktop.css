@@ -179,7 +179,6 @@
   border-radius: 50%;
   background: var(--bg);
   box-shadow: 0 0 0 2px var(--bg);
-  animation: btn-spinner-spin 1.5s linear infinite;
 }
 
 .subagents-desktop__spinner::before {
@@ -187,7 +186,8 @@
   position: absolute;
   inset: 0;
   background: currentColor;
-  mask: var(--spinner-mask);
+  mask: var(--spinner-mask-small);
+  animation: run-breathe 4.8s ease-in-out infinite;
 }
 
 .subagents-desktop__identity {
@@ -336,14 +336,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .subagents-desktop__spinner {
+  .subagents-desktop__spinner::before {
     animation: none;
   }
-}
-
-.subagents-desktop[hidden] .subagents-desktop__spinner,
-.subagents-desktop[hidden] .subagents-desktop__working {
-  animation-play-state: paused;
 }
 
 .subagents-desktop__content:has(> openclaw-panel-empty-state) {

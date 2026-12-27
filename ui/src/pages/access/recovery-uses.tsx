@@ -14,9 +14,9 @@ export function RecoveryUses(props: {
       <section class="ocid-access__section" aria-labelledby="ocid-access-recovery-uses">
         <h3 id="ocid-access-recovery-uses">Recovery kit history</h3>
         <p class="ocid-access__hint">
-          Browsers added with a member's recovery kit. These records stay after a kit is replaced or
-          a member or browser is removed. Dismissing the alert in Notifications does not remove its
-          record.
+          Browsers set up with a member's recovery kit. These records stay after a kit is replaced
+          or a member or browser is removed. Dismissing the alert in Notifications does not remove
+          its record.
         </p>
         <ul class="ocid-access__list">
           <For each={props.uses.toSorted((a, b) => b.seq - a.seq)} keyed={(use) => use.seq}>
@@ -33,7 +33,7 @@ export function RecoveryUses(props: {
                       : " (removed)"}{" "}
                     used a recovery kit
                   </div>
-                  <p class="ocid-access__hint">Browser added: {use().deviceLabel}</p>
+                  <p class="ocid-access__hint">Browser set up: {use().deviceLabel}</p>
                   <time
                     class="ocid-access__hint"
                     datetime={new Date(use().usedAt * 1000).toISOString()}

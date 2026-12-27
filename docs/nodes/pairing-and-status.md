@@ -45,17 +45,14 @@ already approved keep working. [Gateway command policy](/nodes/command-policy) a
 [local exec approvals](/tools/exec-approvals) still apply.
 
 Device requests expire 5 minutes after the device's last retry. If a node retries with changed auth details (role, scopes, or public key), a new `requestId` replaces the old one, so run `openclaw devices list` again before approving. Command-surface requests do not expire with time; see [capability approval](/gateway/pairing#how-capability-approval-works).
-[capability approval lifecycle](/gateway/pairing#how-capability-approval-works).
 
 - `nodes status` marks a node as **paired** when its device pairing role includes `node`.
 - The Gateway marks the Mac you most recently used as `active`. See
   [Active computer presence](/nodes/presence).
 - Token rotation cannot give a paired node a role its pairing approval never granted.
 - `openclaw nodes remove --node <id|name|ip>` revokes the device's `node` role and disconnects its node sessions. A device that also has other roles stays paired for those. `operator.pairing` can remove other devices' node-only entries. A device revoking its own node role on a mixed-role device also needs `operator.admin`.
-- Scopes needed to approve a surface depend on the commands it declares:
-  - commandless request: `operator.pairing`
-  - non-exec node commands: `operator.pairing` + `operator.write`
-  - `system.run` / `system.run.prepare` / `system.which`: `operator.pairing` + `operator.admin`
+- The scopes you need to approve a node depend on the commands it declares. See
+  [Node pairing approvals](/gateway/operator-scopes#node-pairing-approvals).
 
 Headless node hosts and the macOS app report CPU count, load averages, memory, and
 home-volume disk capacity every 60 seconds. `openclaw nodes status` and

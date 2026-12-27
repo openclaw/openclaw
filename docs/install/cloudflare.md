@@ -37,7 +37,7 @@ them first, then starts the Gateway.
     Clone OpenClaw and enter the template directory:
 
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
     cd openclaw/scripts/cloudflare
     npm install
     npx wrangler login

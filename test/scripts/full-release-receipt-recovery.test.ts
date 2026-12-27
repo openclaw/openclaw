@@ -41,6 +41,15 @@ function fixture(independentQ = false) {
   return { ...test, old: { ...test.direct, client: test.client } };
 }
 
+function extendedStableFixture() {
+  return candidatePublicationFixture({
+    releaseProfile: "extended-stable",
+    candidateVersion: "2026.8.34",
+    targetContextRef: "extended-stable/2026.8.33",
+    qualificationSha: "b".repeat(40),
+  });
+}
+
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function aggregateFixture() {
@@ -75,6 +84,37 @@ afterEach(() => {
 
 describe("receipt-backed aggregate recovery", () => {
   it.each([
+    { frozen: "kova", actual: "kova" },
+    { frozen: "kova", actual: "qa-lab" },
+    { frozen: "qa-lab", actual: "qa-lab" },
+    { frozen: "qa-lab", actual: "kova" },
+  ])(
+    "checks a performance receipt with mode=$actual against a frozen $frozen workflow",
+    async ({ frozen, actual }) => {
+      const test = recoveryConsumptionFixture(extendedStableFixture(), {
+        receiptInputs: { productPerformance: { mode: actual } },
+      });
+      expect(test.recovery.children.productPerformance?.inputs.mode).toBe(actual);
+      if (frozen === "kova") {
+        const source = test.client.getWorkflowSource;
+        vi.spyOn(test.client, "getWorkflowSource").mockImplementation((sha, path) => {
+          const workflow = source(sha, path);
+          return path === ".github/workflows/openclaw-performance.yml"
+            ? workflow.replaceAll("qa-lab", "kova")
+            : workflow;
+        });
+      }
+      const operation = verifyOriginalReceiptQualification(test.recovery, { client: test.client });
+      if (actual === frozen) {
+        await expect(operation).resolves.toBeDefined();
+      } else {
+        await expect(operation).rejects.toThrow(
+          "productPerformance reuse: Full release child evidence selection identity or dispatch inputs changed",
+        );
+      }
+    },
+  );
+  it.each([
     { mode: "Gateway default", expected: "false", actual: "false" },
     { mode: "Gateway default", expected: "false", actual: "true" },
     { mode: "legacy explicit", expected: "true", actual: "true" },
@@ -82,15 +122,9 @@ describe("receipt-backed aggregate recovery", () => {
   ] as const)(
     "checks a Normal CI receipt with include_android=$actual against the frozen $mode",
     async ({ mode, expected, actual }) => {
-      const test = recoveryConsumptionFixture(
-        candidatePublicationFixture({
-          releaseProfile: "extended-stable",
-          candidateVersion: "2026.8.34",
-          targetContextRef: "extended-stable/2026.8.33",
-          qualificationSha: "b".repeat(40),
-        }),
-        { normalCiReceiptAndroid: actual },
-      );
+      const test = recoveryConsumptionFixture(extendedStableFixture(), {
+        receiptInputs: { normalCi: { include_android: actual } },
+      });
       if (mode === "legacy explicit") {
         const source = test.client.getWorkflowSource;
         vi.spyOn(test.client, "getWorkflowSource").mockImplementation((sha, path) => {

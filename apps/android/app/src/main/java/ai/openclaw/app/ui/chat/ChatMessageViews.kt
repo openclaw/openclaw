@@ -20,6 +20,8 @@ import ai.openclaw.app.ui.image.safeRemoteImageStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +68,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -634,6 +637,8 @@ internal fun ChatManagedImage(
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
+  var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
+  var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
 
   LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
     if (!resolverReady) {
@@ -650,6 +655,10 @@ internal fun ChatManagedImage(
       loaded?.let { value ->
         withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
       }
+    image?.let {
+      imageWidth = it.width
+      imageHeight = it.height
+    }
     failed = image == null
   }
 
@@ -671,7 +680,10 @@ internal fun ChatManagedImage(
     }
 
     else -> {
-      ChatImageStatus(nativeString("Loading image…"))
+      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
+      Box(size) {
+        ChatImageStatus(nativeString("Loading image…"))
+      }
     }
   }
 }
@@ -696,17 +708,8 @@ private fun ChatImagePreview(
     color = ClawTheme.colors.surfaceRaised,
     modifier =
       Modifier
-        .widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
-        .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
-        .layout { measurable, constraints ->
-          // aspectRatio can discard bounds when an extreme ratio rounds one edge
-          // to zero. Fit explicitly and keep the preview target operable.
-          val scale = minOf(constraints.maxWidth.toFloat() / image.width, constraints.maxHeight.toFloat() / image.height)
-          val width = (image.width * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
-          val height = (image.height * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
-          val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
-          layout(width, height) { placeable.placeRelative(0, 0) }
-        }.clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
+        .chatImagePreviewSize(image.width, image.height, compact)
+        .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
   ) {
     Box {
       Image(
@@ -721,6 +724,21 @@ private fun ChatImagePreview(
     ChatImageViewer(image = image, onDismiss = { previewVisible = false })
   }
 }
+
+private fun Modifier.chatImagePreviewSize(
+  imageWidth: Int,
+  imageHeight: Int,
+  compact: Boolean,
+): Modifier =
+  widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
+    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
+    .layout { measurable, constraints ->
+      val scale = minOf(constraints.maxWidth.toFloat() / imageWidth, constraints.maxHeight.toFloat() / imageHeight)
+      val width = (imageWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+      val height = (imageHeight * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+      val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
+      layout(width, height) { placeable.placeRelative(0, 0) }
+    }
 
 /** Shared code block renderer used by chat Markdown. */
 @Composable
@@ -761,7 +779,7 @@ fun ChatCodeBlock(
         )
       }
       if (ranges.size == 1) {
-        SelectionContainer {
+        SelectableCode {
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
       } else {
@@ -831,7 +849,7 @@ fun ChatCodeBlock(
             // A separator-only range before an over-budget grapheme is already
             // represented by its neighbors; an empty Text would add a blank line.
             if (visibleStart <= visibleEnd) {
-              SelectionContainer {
+              SelectableCode {
                 ChatCodeText(highlighted.subSequence(visibleStart, visibleEnd))
               }
             }
@@ -842,6 +860,14 @@ fun ChatCodeBlock(
       }
     }
   }
+}
+
+@Composable
+private fun SelectableCode(content: @Composable () -> Unit) {
+  SelectionContainer(
+    modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() } },
+    content = content,
+  )
 }
 
 @Composable

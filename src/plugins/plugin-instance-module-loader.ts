@@ -22,10 +22,11 @@ import {
 import type { InspectionNativeEsmRetention, PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { bindPluginCacheRoot, getPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
-  capturePluginGenerationArtifact,
+  capturePluginGenerationArtifactSteps,
   type PluginGenerationArtifact,
 } from "./plugin-generation-artifact.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import {
   registerPluginInstanceModuleResolver,
@@ -232,6 +233,12 @@ function retainedNativeEsmExecution(retained: RetainedNativeEsm) {
 }
 
 export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoaderParams): void {
+  drainPluginGenerationSteps(bindPluginInstanceModuleLoaderSteps(input));
+}
+
+function* bindPluginInstanceModuleLoaderSteps(
+  input: PluginInstanceModuleLoaderParams,
+): Generator<undefined, void, void> {
   const params = withBundledPluginReloadSource(input);
   const cache = getPluginCache();
   if (params.origin === "bundled" && !params.reloadBundledCode) {
@@ -300,7 +307,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     artifact =
       reusedArtifact ??
       params.preparedArtifact?.artifact ??
-      capturePluginGenerationArtifact(
+      (yield* capturePluginGenerationArtifactSteps(
         ...bundledPluginCaptureInputs(params),
         retained ? retainedNativeEsmExecution(retained) : (run) => params.instance.run(run),
         moduleSource,
@@ -308,7 +315,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
         undefined,
         params.bundledReloadSource,
         aliases.packageRoot ? { root: aliases.packageRoot } : undefined,
-      );
+      ));
     if (
       params.expectedSourceDigest !== undefined &&
       artifact.sourceDigest !== params.expectedSourceDigest
@@ -343,7 +350,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
   const bindRecoveredModuleLoader = preparePluginModuleLoaderRecovery(
     params,
     artifact,
-    bindPluginInstanceModuleLoader,
+    bindPluginInstanceModuleLoaderSteps,
   );
   const capturedEntry = retained && artifact.resolve(params.source);
   const bindModuleLoader: typeof bindRecoveredModuleLoader = (load, hasSource) =>

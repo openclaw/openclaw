@@ -69,6 +69,7 @@ export function createAttemptCarryover() {
 }
 
 export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+  toolVoiceMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
@@ -155,6 +156,7 @@ export function completeEmbeddedAttemptResult(
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
     engineCompactionRequested: prompt.engineCompactionRequested,
+    boundarySummaryFailure: prompt.boundarySummaryFailure,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,

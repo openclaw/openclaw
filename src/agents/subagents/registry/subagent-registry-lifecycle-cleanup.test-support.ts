@@ -109,6 +109,67 @@ export function registerCleanupBurstAuthorityTest({
   });
 }
 
+export function registerDroppedQueuedCleanupTest({
+  createRunEntry,
+  createLifecycleController,
+}: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
+  it("does not announce a result dropped while its cleanup waits for a slot", async () => {
+    const joinCleanup = observeRootWork();
+    const entries = Array.from({ length: 3 }, (_, index) =>
+      createRunEntry({
+        runId: `dropped-cleanup-${index}`,
+        childSessionKey: `agent:main:subagent:dropped-cleanup-${index}`,
+        endedAt: 4_000,
+        expectsCompletionMessage: true,
+        delivery: { status: "pending" },
+      }),
+    );
+    const dropped = entries[2]!;
+    const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+    const slotsTaken = createDeferredCore();
+    const gate = createDeferredCore();
+    const announce = vi.fn(
+      async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
+        if (announce.mock.calls.length === 2) {
+          slotsTaken.resolve();
+        }
+        await gate.promise;
+        return "delivered" as const;
+      },
+    );
+    const controller = createLifecycleController({
+      entry: entries[0]!,
+      runs,
+      runSubagentAnnounceFlow: announce,
+    });
+    try {
+      for (const entry of entries) {
+        expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      }
+      await slotsTaken.promise;
+      expect(
+        await controller.retireSubagentObligations(dropped, () => {}, {
+          requesterNotified: true,
+          retirePendingDelivery: true,
+        }),
+      ).toBe(true);
+      gate.resolve();
+      await joinCleanup(true);
+      expect(announce.mock.calls.map(([params]) => params.childSessionKey)).not.toContain(
+        dropped.childSessionKey,
+      );
+      expect(runs.get(dropped.runId)).toMatchObject({
+        delivery: { status: "not_required" },
+        cleanupCompletedAt: expect.any(Number),
+      });
+    } finally {
+      gate.resolve();
+      await joinCleanup();
+      controller.clearRuntimeState();
+    }
+  });
+}
+
 export function registerDetachedCleanupAuthorityTest({
   createRunEntry,
   createLifecycleController,

@@ -766,29 +766,47 @@ describe("server-channels auto restart", () => {
     }
   });
 
-  it("reports unfinished work to a strict caller joining a non-strict stop", async () => {
-    const releaseTask = createDeferred();
-    const stopAccount = vi.fn(async () => {});
-    const manager = setupChannel({ startAccount: async () => releaseTask.promise, stopAccount });
-    await manager.startChannels();
-    await flushMicrotasks();
-    const firstStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
-    const strictStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
-      manual: false,
-      strict: true,
-    });
-    const rejected = expect(strictStop).rejects.toThrow("still owns running work");
-    try {
-      await vi.advanceTimersByTimeAsync(5_000);
-      await firstStop;
-      await rejected;
-      expect(stopAccount).toHaveBeenCalledOnce();
-    } finally {
-      releaseTask.resolve();
+  it.each(["task", "preparation"] as const)(
+    "reports unfinished %s to a strict caller joining a non-strict stop",
+    async (pending) => {
+      const preparing = createDeferred();
+      const releasePreparation = createDeferred();
+      const releaseTask = createDeferred();
+      const stopAccount = vi.fn(async () => {});
+      const manager = setupChannel({
+        startAccount: async () => releaseTask.promise,
+        stopAccount,
+        isConfigured: async () => {
+          if (pending === "preparation") {
+            preparing.resolve();
+            await releasePreparation.promise;
+          }
+          return true;
+        },
+      });
+      const starting = manager.startChannels();
+      await (pending === "preparation" ? preparing.promise : starting);
       await flushMicrotasks();
-      await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
-    }
-  });
+      const firstStop = manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false });
+      const strictStop = manager
+        .stopChannel("discord", DEFAULT_ACCOUNT_ID, { manual: false, strict: true })
+        .catch((error: unknown) => error);
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        await firstStop;
+        expect(await strictStop).toEqual(
+          expect.objectContaining({ message: expect.stringContaining("still owns running work") }),
+        );
+        expect(stopAccount).toHaveBeenCalledOnce();
+      } finally {
+        releasePreparation.resolve();
+        releaseTask.resolve();
+        await starting;
+        await flushMicrotasks();
+        await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID);
+      }
+    },
+  );
 
   it("keeps a timed-out stop hook failure authoritative after late task settlement", async () => {
     const releaseTask = createDeferred();
@@ -1158,6 +1176,7 @@ describe("server-channels auto restart", () => {
       if (handoffStates.length === 1) {
         ctx.setStatus({
           accountId: ctx.accountId,
+          reconnectAttempts: 12,
           terminalDisconnect: true,
           lifecycle: "blocked",
           lastError: "relink required",
@@ -1178,6 +1197,7 @@ describe("server-channels auto restart", () => {
     expect(startAccount).toHaveBeenCalledTimes(1);
     expect(readAccount(manager)).toMatchObject({
       terminalDisconnect: true,
+      reconnectAttempts: 12,
       running: false,
       lifecycle: "blocked",
       lastError: "relink required",
@@ -1200,6 +1220,7 @@ describe("server-channels auto restart", () => {
       "starting",
     ]);
     expect(handoffStates[1]?.terminalDisconnect).toBeUndefined();
+    expect(handoffStates[1]?.reconnectAttempts).toBe(0);
     expect(handoffStates[2]?.terminalDisconnect).toBeUndefined();
     expect(handoffSignals[0]?.aborted).toBe(true);
     expect(handoffSignals[1]?.aborted).toBe(true);
@@ -1219,11 +1240,66 @@ describe("server-channels auto restart", () => {
     expect(healthOf(readAccount(manager)).reason).not.toBe("terminal-disconnect");
   });
 
+  it.each([
+    { update: "omitted", counts: [], expected: 0 },
+    { update: "snapshot", counts: [], expected: 0 },
+    { update: "explicit", counts: [1], expected: 1 },
+    { update: "reset", counts: [1, 0], expected: 0 },
+    { update: "changed snapshot", counts: [12], expected: 12 },
+  ])(
+    "keeps terminal retries separate from supervisor restarts with $update updates",
+    async ({ update, counts, expected }) => {
+      const attemptsAtStart: number[] = [];
+      const pluginAttempts: Array<number | undefined> = [];
+      let attemptsAfterEcho: number | undefined;
+      const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
+        attemptsAtStart.push(readAccount(manager)?.reconnectAttempts ?? 0);
+        pluginAttempts.push(ctx.getStatus().reconnectAttempts);
+        if (attemptsAtStart.length === 1) {
+          throw new Error("initial disconnect");
+        }
+        if (update === "omitted") {
+          ctx.setStatus({ accountId: ctx.accountId, terminalDisconnect: true });
+          return;
+        }
+        ctx.setStatus({ ...ctx.getStatus(), running: true, lifecycle: "ready" });
+        attemptsAfterEcho = readAccount(manager)?.reconnectAttempts;
+        for (const reconnectAttempts of counts) {
+          const patch =
+            update === "changed snapshot" ? ctx.getStatus() : { accountId: ctx.accountId };
+          ctx.setStatus({ ...patch, reconnectAttempts });
+        }
+        ctx.setStatus({ ...ctx.getStatus(), terminalDisconnect: true, lifecycle: "blocked" });
+        ctx.setStatus({ ...ctx.getStatus(), running: false, lifecycle: "stopped" });
+      });
+      const manager = setupChannel({ startAccount });
+
+      await manager.startChannels();
+      await vi.advanceTimersByTimeAsync(20);
+
+      expect(attemptsAtStart).toEqual([0, 1]);
+      expect(pluginAttempts).toEqual([0, 1]);
+      if (update !== "omitted") {
+        expect(attemptsAfterEcho).toBe(1);
+      }
+      expect(readAccount(manager)).toMatchObject({
+        running: false,
+        terminalDisconnect: true,
+        restartPending: false,
+        reconnectAttempts: expected,
+      });
+    },
+  );
+
   it("does not restart when a timed-out recovery stop settles as terminal before a start request", async () => {
     const releaseFirstTask = createDeferred();
     const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
       await releaseFirstTask.promise;
-      ctx.setStatus({ accountId: DEFAULT_ACCOUNT_ID, terminalDisconnect: true });
+      ctx.setStatus({
+        accountId: DEFAULT_ACCOUNT_ID,
+        reconnectAttempts: 8,
+        terminalDisconnect: true,
+      });
     });
     const manager = setupChannel({ startAccount });
 
@@ -1270,6 +1346,7 @@ describe("server-channels auto restart", () => {
             emitLateStatus = () =>
               ctx.setStatus({
                 accountId: DEFAULT_ACCOUNT_ID,
+                reconnectAttempts: 9,
                 connected: true,
                 lastError: null,
               });
