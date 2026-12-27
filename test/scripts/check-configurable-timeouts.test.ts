@@ -28,6 +28,18 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "return-notify",
+      'import net from "node:net";function open(active){const socket=net.connect(443);const stop=()=>socket.destroy();if(active){socket.setTimeout(5000,logIdle);return socket;}socket.on("timeout",stop);}',
+      false,
+    ],
+    [
+      "ts",
+      "return-enforce",
+      'import net from "node:net";function open(active){const socket=net.connect(443);const stop=()=>socket.destroy();if(active){socket.setTimeout(5000,stop);return socket;}socket.off("timeout",stop);}',
+      true,
+    ],
+    [
+      "ts",
       "module-cleanup",
       'import net from "node:net";const s=net.connect(443);const stop=()=>s.destroy();if(active){s.setTimeout(5000,stop);}s.off("timeout",stop);await read()',
       false,

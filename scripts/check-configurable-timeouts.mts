@@ -1298,6 +1298,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     const block = blockOf(node);
     const owner = functionOwner(node);
     const suspension = suspensionPoints.get(owner)?.find((position) => position >= node.end);
+    const exit = block.statements.find(
+      (statement) =>
+        statement.pos >= node.end &&
+        (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)),
+    );
     const registrations = listeners.get(receiver) ?? [];
     for (const registration of registrations) {
       const callback = registration.arguments[1];
@@ -1327,6 +1332,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
           Number(duration.text) === 0);
       if (
         functionOwner(registration) !== owner ||
+        (exit && registration.pos >= exit.end) ||
         (suspension !== undefined && registration.pos >= suspension)
       ) {
         uncertain = true;
