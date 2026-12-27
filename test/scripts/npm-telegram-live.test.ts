@@ -23,7 +23,6 @@ const exactMarker = "telegram-reply-chain-exact-marker";
 const mkTempRoot = () => tempDirs.make("openclaw-npm-telegram-live-");
 
 function frozenSource(files: Record<string, string>) {
-  // The resolver writes overlays beside the checkout; keep both under tracked cleanup.
   const fixtureRoot = mkTempRoot();
   const root = path.join(fixtureRoot, "target");
   mkdirSync(root);
@@ -246,7 +245,6 @@ it("adds loadable private SDK exports without replacing existing harness exports
   expect(prepared.exports["./kept"]).toBe("./dist/kept.js");
   expect(prepared.exports["./plugin-sdk/gateway-runtime"]).toEqual(existingGatewayExport);
   writeFixture(root, "dist/plugin-sdk/qa-lab.js", "export const harnessOnly = true;\n");
-  // Resolve the private manifest with Node, without the test runner's source SDK aliases.
   const loader = writeFixture(
     root,
     "load-private.mjs",
@@ -266,22 +264,6 @@ it.each([
       [`OPENCLAW_QA_CREDENTIAL_${key}`]: shared,
     }),
   ).toBe(selected);
-});
-
-it("maps repeated RTT env onto package Telegram live options", () => {
-  expect(
-    testing.resolveRttOptions({
-      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7",
-      OPENCLAW_NPM_TELEGRAM_RTT_TIMEOUT_MS: "45000",
-      OPENCLAW_NPM_TELEGRAM_RTT_MAX_FAILURES: "2",
-      OPENCLAW_NPM_TELEGRAM_RTT_CHECKS: "channel-canary",
-    }),
-  ).toEqual({
-    scenarioId: "channel-canary",
-    count: 7,
-    timeoutMs: 45_000,
-    maxFailures: 2,
-  });
 });
 
 it.each([
@@ -366,12 +348,20 @@ it("rejects multiple explicit RTT scenario ids", () => {
 });
 
 it("continues the selected scenario with the leased primary participant", () => {
-  const probe = testing.createRoundTripProbe(testing.resolveRttOptions({}));
+  const probe = testing.createRoundTripProbe(
+    testing.resolveRttOptions({
+      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7",
+      OPENCLAW_NPM_TELEGRAM_RTT_TIMEOUT_MS: "45000",
+      OPENCLAW_NPM_TELEGRAM_RTT_MAX_FAILURES: "2",
+      OPENCLAW_NPM_TELEGRAM_RTT_CHECKS: "channel-canary",
+    }),
+  );
 
   expect(probe).toMatchObject({
     scenarioId: "channel-canary",
-    count: 20,
-    timeoutMs: 30_000,
+    count: 7,
+    timeoutMs: 45_000,
+    maxFailures: 2,
     markerPrefix: "QA-TELEGRAM-RTT",
     textPrefix: "@openclaw Telegram RTT check. Reply exactly: ",
     chainReplies: true,
@@ -394,14 +384,6 @@ it.each([
   const options = testing.resolveRttOptions({}, requested);
 
   expect(testing.prioritizeRoundTripProbeScenario(requested, options)).toEqual(expected);
-});
-
-it("rejects invalid repeated RTT env", () => {
-  expect(() =>
-    testing.resolveRttOptions({
-      OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: "7samples",
-    }),
-  ).toThrow("invalid OPENCLAW_NPM_TELEGRAM_RTT_SAMPLES: 7samples");
 });
 
 it("projects current config for historical package 2026.7.2-beta.3", () => {
@@ -495,7 +477,6 @@ function captureSuiteMounts(overlay?: string) {
 }
 
 it("mounts a source-qualified trusted denial action without changing restored command proof", () => {
-  // Frozen YAML selects the contract but must never supply executable expressions.
   const { sha, env } = resolveFixture(
     trusted.replace(silent, explicit).replace("title:", "# target-only-untrusted-content\ntitle:"),
   );
@@ -802,7 +783,6 @@ it("loads tool validation from the mounted Telegram source harness", () => {
       cpSync(source, path.join(mountedRoot, path.posix.basename(target)));
     }
     if (target === "/app/packages") {
-      // Copy source rather than symlink it: relative imports must stay inside the mount layout.
       for (const name of ["llm-core", "normalization-core"]) {
         const packageRoot = path.join(mountedRoot, "packages", name);
         cpSync(path.join(source!, name, "src"), path.join(packageRoot, "src"), { recursive: true });

@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 import SwiftUI
 
 enum ChatInlineChipKind: Hashable, Sendable {
@@ -29,6 +30,11 @@ enum ChatInlineChipAttribute: AttributedStringKey {
     static let name = "OpenClawChatInlineChip"
 }
 
+enum ChatInlineSessionAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "OpenClawChatInlineSession"
+}
+
 /// A file reference `ChatMarkdownInlineChips.decorate` found. The source text stays until the
 /// renderer resolves it into a chip, because file links and labels depend on the whole message.
 struct ChatInlineFileReference: Hashable, Sendable {
@@ -51,7 +57,47 @@ enum ChatInlineCodeInsetAttribute: AttributedStringKey {
     static let name = "OpenClawChatInlineCodeInset"
 }
 
+#if os(iOS)
+/// Color sample drawn ahead of a hex value in inline code; the text itself is left as written.
+struct ChatInlineCodeSwatch: Hashable, Sendable {
+    /// Sample side as a share of the prose size, scaled with Dynamic Type like the code inset.
+    static let scale: CGFloat = 0.65
+    let color: Color
+    let size: CGFloat
+
+    var cornerRadius: CGFloat {
+        self.size * 0.27
+    }
+
+    /// Room the sample takes ahead of the value: the sample and the gap after it.
+    var advance: CGFloat {
+        self.size * 1.45
+    }
+}
+
+enum ChatInlineCodeSwatchAttribute: AttributedStringKey {
+    typealias Value = ChatInlineCodeSwatch
+    static let name = "OpenClawChatInlineCodeSwatch"
+
+    /// Six-digit hex only, the same rule as the Control UI; anything else stays plain code.
+    static func color(for code: AttributedSubstring) -> Color? {
+        let text = String(code.characters)
+        guard text.utf8.count == 7, text.first == "#" else { return nil }
+        let digits = text.dropFirst()
+        guard digits.allSatisfy(\.isHexDigit), let rgb = UInt32(digits, radix: 16) else { return nil }
+        return Color(
+            .sRGB,
+            red: Double(rgb >> 16) / 255,
+            green: Double((rgb >> 8) & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255)
+    }
+}
+#endif
+
 extension EnvironmentValues {
+    #if os(iOS)
+    @Entry public var openClawChatSessionLinkAvailable: (@MainActor (URL) -> Bool?)?
+    #endif
     /// Message bodies turn file references into chips (web enables `fileLinks` only there).
     @Entry var openClawChatMarkdownFileLinks: Bool = false
     /// Shortest unique file labels for the whole message, published by its outermost renderer.
@@ -369,6 +415,62 @@ enum ChatMarkdownInlineChips {
     private nonisolated(unsafe) static let linkDetector = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    static func faviconHosts(in excerpt: String) -> Set<String> {
+        var hosts = Set<String>()
+        func collect(_ node: any Markup) {
+            if let link = node as? Markdown.Link {
+                if let target = link.destination, let host = URL(string: target)?.host {
+                    hosts.insert(host.lowercased())
+                }
+            } else if let text = node as? Markdown.Text {
+                let range = NSRange(text.string.startIndex..., in: text.string)
+                for match in self.linkDetector?.matches(in: text.string, range: range) ?? [] {
+                    if let host = match.url?.host { hosts.insert(host.lowercased()) }
+                }
+            } else if !(node is Markdown.Image) {
+                for child in node.children {
+                    collect(child)
+                }
+            }
+        }
+        let processed = ChatMarkdownPreprocessor.preprocess(markdown: excerpt, preserveImagePositions: true)
+        func collectBlocks(_ blocks: [ChatMarkdownBlock]) {
+            for block in blocks {
+                switch block {
+                case let .disclosure(details):
+                    if let summary = details.summary { collect(Document(parsing: summary)) }
+                    collectBlocks(details.blocks)
+                case let .quote(nested): collectBlocks(nested)
+                case let .prose(text): collect(Document(parsing: text))
+                case let .heading(heading): collect(Document(parsing: heading.markdown))
+                case let .table(table):
+                    for cell in table.header + table.rows.flatMap(\.self) {
+                        collect(Document(parsing: cell))
+                    }
+                case let .list(list): collectList(list)
+                case .code, .math, .thematicBreak: break
+                }
+            }
+        }
+        func collectList(_ list: ChatMarkdownList) {
+            for item in list.items.flatMap(\.content) {
+                switch item {
+                case let .markdown(text): collectText(text)
+                case let .list(nested): collectList(nested)
+                case .code: break
+                }
+            }
+        }
+        func collectText(_ markdown: String) {
+            collectBlocks(ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true))
+        }
+        collectText(processed.cleaned)
+        for part in processed.parts {
+            if case let .text(markdown) = part { collectText(markdown) }
+        }
+        return hosts
+    }
+
     /// Turns GitHub item references into chips and marks file references in rendered prose.
     /// File references keep their source text: they become chips only where the renderer enables
     /// file links, labelled across the whole message (`resolvingFiles`).
@@ -514,35 +616,53 @@ enum ChatMarkdownInlineChips {
 
     /// Sets code and strong runs in the given faces. Left to the system, code falls back to the
     /// system monospace at the prose size and strong text to 700, both louder than the line they sit in.
-    static func restyled(_ source: AttributedString, fonts: inout ChatMarkdownInlineFonts?) -> AttributedString {
+    @MainActor static func restyled(
+        _ source: AttributedString,
+        fonts: inout ChatMarkdownInlineFonts?,
+        environment: EnvironmentValues = EnvironmentValues()) -> AttributedString
+    {
         #if os(iOS)
         guard let size = fonts?.size, let textStyle = fonts?.relativeTo else { return source }
         let ink = fonts.flatMap(\.ink)
         let reading = OpenClawChatTypography.Reading.self
         let codeInset = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
             .scaledValue(for: size * reading.inlineCodeInset)
+        let swatchSize = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+            .scaledValue(for: size * ChatInlineCodeSwatch.scale)
         var output = source
         for run in source.runs {
-            if let ink, run.link != nil, run[ChatInlineChipAttribute.self] == nil {
-                output[run.range].underlineStyle = Text.LineStyle(
-                    pattern: .solid,
-                    color: ink.opacity(reading.linkUnderlineOpacity))
+            let isLink = run.link != nil
+            if let link = run.link, run[ChatInlineChipAttribute.self] == nil {
+                let session = environment.openClawChatSessionLinkAvailable?(link)
+                output[run.range][ChatInlineSessionAttribute.self] = session
+                if session == false {
+                    output[run.range].foregroundColor = OpenClawChatTheme.muted
+                } else {
+                    output[run.range].underlineStyle = .single
+                }
             }
-            guard let intent = run.inlinePresentationIntent else { continue }
-            if let ink, intent.contains(.strikethrough) {
+            guard isLink || run.inlinePresentationIntent != nil else { continue }
+            let intent = run.inlinePresentationIntent ?? []
+            if let ink, !isLink, intent.contains(.strikethrough) {
                 output[run.range].foregroundColor = ink.opacity(reading.quietInkOpacity)
             }
             let isCode = intent.contains(.code)
             let isStrong = intent.contains(.stronglyEmphasized)
-            guard isCode || isStrong, var font = fonts?.font(isCode: isCode, isStrong: isStrong) else { continue }
+            guard isCode || isStrong || isLink,
+                  var font = fonts?.font(isCode: isCode, isStrong: isStrong, isLink: isLink)
+            else { continue }
             if intent.contains(.emphasized) { font = font.italic() }
             output[run.range].font = font
             // The face now carries these; left in place the system would apply its own on top.
             output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
             guard ink != nil, isCode, run.link == nil, !run.range.isEmpty else { continue }
             output[run.range][ChatInlineCodeInsetAttribute.self] = codeInset
+            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map {
+                ChatInlineCodeSwatch(color: $0, size: swatchSize)
+            }
+            if let swatch { output[run.range][ChatInlineCodeSwatchAttribute.self] = swatch }
             let last = output.characters.index(before: run.range.upperBound)
-            output[last..<run.range.upperBound].kern = codeInset
+            output[last..<run.range.upperBound].kern = codeInset + (swatch?.advance ?? 0)
             if run.range.lowerBound > output.startIndex {
                 let before = output.characters.index(before: run.range.lowerBound)
                 output[before..<run.range.lowerBound].kern = codeInset
@@ -642,8 +762,6 @@ enum ChatMarkdownInlineChips {
 
     // MARK: Rendering
 
-    /// Text with a tinted symbol before each chip label. SwiftUI Text cannot host capsule views
-    /// inline without losing wrapping and selection, so the symbol and link tint carry the chip.
     /// `fileLabels` is nil where file links are off; marked file references then stay plain text.
     @MainActor static func text(
         _ attributed: AttributedString,
@@ -661,48 +779,41 @@ enum ChatMarkdownInlineChips {
         }
         let resolved = fileLabels.map { self.resolvingFiles(in: attributed, labels: $0) } ?? attributed
         // After file references resolve: a resolved path reads as code too.
-        let attributed = self.restyled(resolved, fonts: &inlineFonts)
+        let attributed = self.restyled(resolved, fonts: &inlineFonts, environment: environment)
         var text = SwiftUI.Text(verbatim: "")
         var hasChip = false
         for (link, range) in attributed.runs[\.link] {
             if !hasChip, link == nil, range.upperBound == attributed.endIndex { break }
-            let slice = self.codeMarkedText(AttributedString(attributed[range]))
+            var slice = self.codeMarkedText(AttributedString(attributed[range]))
             var prefix = SwiftUI.Text(verbatim: "")
             if let link {
-                let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
+                let chip = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
-                if case let .person(profileID) = kind {
-                    hasChip = true
-                    let name = String(attributed[range].characters)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                    prefix = ChatInlineGlyph.initials(
-                        name,
-                        hue: OpenClawChatParticipantColors.hue(for: profileID),
-                        font: font,
-                        environment: environment)
-                        + SwiftUI.Text(verbatim: "\u{00A0}")
-                    text = text + prefix + slice.fontWeight(.semibold)
-                    continue
-                }
+                let kind = chip ?? (fileLabels == nil ? nil : self.githubItem(link)?.kind)
+                let session = attributed[range].runs.first?[ChatInlineSessionAttribute.self]
+                    .flatMap { fileLabels != nil || !$0 ? $0 : nil }
                 let asset: String? = switch kind {
                 case .person: nil
                 case .file: self.fileTarget(from: link).map { ChatInlineGlyph.fileAsset(for: $0.path) }
                 case .pullRequest: "inline-pullRequest"
                 case .issue: "inline-issue"
                 case nil:
-                    if fileLabels != nil, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
+                    if session == nil, fileLabels != nil, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
                         self.githubHosts.contains(link.host?.lowercased() ?? "") ? "github" : "link"
                     } else {
                         nil
                     }
                 }
-                if let asset {
+                if let session {
                     hasChip = true
-                    // Bind the mark to the first word, not to the entire reference.
+                    prefix = Text(Image(systemName: session ? "bubble.left" : "lock"))
+                        .font(OpenClawChatTypography.caption2)
+                        .foregroundStyle(session ? AnyShapeStyle(.tint) : AnyShapeStyle(OpenClawChatTheme.muted))
+                        + Text(verbatim: "\u{00A0}")
+                } else if let asset {
+                    hasChip = true
                     let intent = attributed[range].runs.first?.inlinePresentationIntent
-                    var linkedFont = self.isCode(intent) ? font.monospaced() : font
-                    if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
-                    if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+                    let linkedFont = self.linkedFont(font, intent: intent)
                     prefix = ChatInlineGlyph.text(
                         for: asset,
                         font: linkedFont,
@@ -710,10 +821,25 @@ enum ChatMarkdownInlineChips {
                         favicon: asset == "link" ? favicon(link) : nil)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
-                #else
-                if let kind {
+                if case let .person(profileID) = kind {
                     hasChip = true
-                    prefix = SwiftUI.Text(Image(systemName: kind.systemImage)).foregroundStyle(.tint)
+                    let label = attributed[range].characters
+                    let name = String(label.dropFirst(label.first == "@" ? 1 : 0))
+                    slice = ChatInlineGlyph.personText(
+                        name,
+                        profileID: profileID,
+                        font: font,
+                        environment: environment)
+                } else if fileLabels != nil, kind != nil || session == true {
+                    let label = self.resourceLabel(in: attributed, range: range, chip: chip)
+                    slice = (Text(verbatim: "\u{202F}") + prefix + Text(label))
+                        .customAttribute(ChatInlineResourceMark(link: link))
+                    prefix = Text(verbatim: "")
+                }
+                #else
+                if let chip {
+                    hasChip = true
+                    prefix = SwiftUI.Text(Image(systemName: chip.systemImage)).foregroundStyle(.tint)
                         + SwiftUI.Text(verbatim: "\u{2009}")
                 }
                 #endif
@@ -723,6 +849,36 @@ enum ChatMarkdownInlineChips {
         return hasChip ? text : self.codeMarkedText(attributed)
     }
 
+    private static func linkedFont(
+        _ font: Font,
+        intent: InlinePresentationIntent?) -> Font
+    {
+        var linkedFont = self.isCode(intent) ? font.monospaced() : font
+        if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
+        if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+        return linkedFont
+    }
+
+    #if os(iOS)
+    private static func resourceLabel(
+        in attributed: AttributedString,
+        range: Range<AttributedString.Index>,
+        chip: ChatInlineChipKind?) -> AttributedString
+    {
+        var label = AttributedString(attributed[range])
+        if chip == .pullRequest || chip == .issue, let slash = label.characters.firstIndex(of: "/") {
+            label = AttributedString(label[label.characters.index(after: slash)...])
+        }
+        label.underlineStyle = nil
+        let followsPunctuation = range.upperBound < attributed.endIndex &&
+            attributed.characters[range.upperBound].isPunctuation
+        if let last = label.characters.indices.last {
+            label[last...].kern = followsPunctuation ? 1 : 4
+        }
+        return label
+    }
+    #endif
+
     static func codeMarkedText(_ attributed: AttributedString) -> SwiftUI.Text {
         #if os(iOS)
         let runs = attributed.runs[ChatInlineCodeInsetAttribute.self]
@@ -730,7 +886,8 @@ enum ChatMarkdownInlineChips {
         return runs.reduce(SwiftUI.Text(verbatim: "")) { text, run in
             let piece = SwiftUI.Text(AttributedString(attributed[run.1]))
             guard let inset = run.0 else { return text + piece }
-            return text + piece.customAttribute(ChatInlineCodeMark(inset: inset))
+            let swatch = attributed[run.1].runs.first?[ChatInlineCodeSwatchAttribute.self]
+            return text + piece.customAttribute(ChatInlineCodeMark(inset: inset, swatch: swatch))
         }
         #else
         SwiftUI.Text(attributed)

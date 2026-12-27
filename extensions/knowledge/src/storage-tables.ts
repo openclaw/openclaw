@@ -2,6 +2,7 @@ import type { Generated } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 
 export type StorageTables = {
   attachment_uploads: { scope: string; request: string };
+  claim_publications_v1: { scope: string; request: string; ordinal: number; plan: string | null };
   identities: { agent_key: string; manifest: string };
   mutations: {
     rowid: Generated<number>;

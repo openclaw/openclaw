@@ -5,6 +5,7 @@ import { buffer as consumeBuffer } from "node:stream/consumers";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import type { ClawdbotConfig } from "../runtime-api.js";
 
@@ -124,7 +125,9 @@ export async function withFeishuTransport(
   );
 }
 
-export function readFeishuQueueState(stateDir: string, id: string) {
+export async function readFeishuQueueState(stateDir: string, id: string) {
+  // Let the state worker finish its WAL checkpoint before opening a raw reader.
+  await closeOpenClawStateDatabaseAsync();
   const database = openNodeSqliteDatabase(path.join(stateDir, "state", "openclaw.sqlite"), {
     readOnly: true,
   });

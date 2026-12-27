@@ -20,7 +20,7 @@ import type {
   ServiceChildRelayRelease,
   ServiceChildStart,
 } from "./service-child-protocol.js";
-import { reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
+import { releaseInheritedStdin, reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
@@ -231,6 +231,7 @@ function runServiceChildRelay(): void {
       return;
     }
     anchor.once("spawn", () => {
+      releaseInheritedStdin(start);
       closeSync(start.controlFd!);
       if (start.lineageFd !== undefined) {
         closeSync(start.lineageFd);

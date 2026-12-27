@@ -1,10 +1,13 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { isExactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { materializeRequesterScopedMcpToolsForHarnessRunCore } from "../agent-bundle-mcp-harness.js";
 import { setBundleMcpToolServerInstructions } from "../agent-bundle-mcp-instructions.js";
 import { getAdvertisedScopedMcpCatalog } from "../agent-bundle-mcp-manager-api.js";
-import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -12,9 +15,9 @@ import {
 import type { BundleMcpToolRuntime } from "../agent-bundle-mcp-types.js";
 import { applyFinalEffectiveToolPolicy } from "../embedded-agent-runner/effective-tool-policy.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -36,7 +39,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
   agentId: string;
   agentDir: string;
   resolveCapabilityProfile: () => Promise<CliCapabilityProfile>;
-  runtimeToolsAllow?: string[];
+  runtimeToolsAllow?: ToolGrant;
 }): Promise<CliLoopbackBundleMcp | undefined> {
   const { run } = params;
   if (!run.sessionId) {
@@ -58,25 +61,23 @@ export async function prepareCliLoopbackBundleMcp(params: {
     toolOverrides: run.toolOverrides,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
-  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+  const resolved = loadSessionMcpConfig({
     ...mcpConfig,
     logDiagnostics: false,
   });
-  if (Object.keys(loaded.mcpServers).length === 0) {
+  if (Object.keys(resolved.loaded.mcpServers).length === 0) {
     return undefined;
   }
   const toolsAllow = params.runtimeToolsAllow ?? run.cliToolAvailability?.openClaw;
-  const enabled = shouldCreateBundleMcpRuntimeForAttempt({
+  const enabled = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: true,
     disableTools: run.disableTools,
     toolsAllow,
     resolveConfiguredMcpNamespaces: () =>
-      Object.keys(params.config.mcp?.servers ?? {}).flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      }),
+      listSessionMcpNamespaces(
+        resolved,
+        isExactToolGrant(toolsAllow) ? undefined : Object.keys(params.config.mcp?.servers ?? {}),
+      ),
   });
   if (!enabled) {
     return undefined;
@@ -151,7 +152,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
   if (materialized.restrictAppTools) {
     materialized.restrictAppTools(
       applyFinalEffectiveToolPolicy({
-        bundledTools: applyEmbeddedAttemptToolsAllow(
+        bundledTools: applyEmbeddedToolGrant(
           materialized.appTools ?? materialized.tools,
           toolsAllow,
           { toolMeta: (tool) => getPluginToolMeta(tool) },

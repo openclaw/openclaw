@@ -3,7 +3,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { expect, it, onTestFinished } from "vitest";
-import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
+import { createConfigIO } from "../config/io.factory.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
@@ -29,7 +30,12 @@ async function createAcpProcessEnv(): Promise<NodeJS.ProcessEnv> {
     scenario: "minimal",
   });
   onTestFinished(() => state.cleanup());
-  closeOpenClawStateDatabaseByPath(openOpenClawStateDatabase({ env: state.env }).path);
+  const { path: databasePath } = openOpenClawStateDatabase({ env: state.env });
+  try {
+    await createConfigIO({ env: state.env, configPath: state.configPath }).loadConfigAsync();
+  } finally {
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+  }
   return {
     ...state.env,
     NODE_ENV: undefined,

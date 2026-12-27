@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
@@ -18,7 +19,6 @@ import {
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -29,6 +29,7 @@ import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 type CandidateRateLimit = { eligible: boolean; retryAt?: number; loginRefused?: true };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
+  onEligibilityChangeAt?: (at: number) => void;
   cfg: OpenClawConfig | undefined;
   agentId?: string;
   agentDir?: string;
@@ -126,13 +127,30 @@ type FallbackAuthContext = RateLimitContext & {
   preparedModels?: PreparedModelRuntimeSnapshot["fallbackRateLimitModels"];
 };
 
+export function resolveFallbackAuthProfileId(
+  params: Pick<FallbackAuthContext, "candidate" | "cfg" | "authStore" | "userLockedAuthProfileId">,
+) {
+  const { candidate, cfg, authStore } = params;
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  return userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+    ? userProfileId
+    : candidate.configuredFallbackProfileId;
+}
+
 function prepareFallbackCandidateAuth(
   params: FallbackAuthContext,
   allowTransientCooldownProbe: boolean,
 ) {
   const { candidate, cfg, authStore } = params;
   const lookup = { provider: candidate.provider, modelId: candidate.model, cfg };
-  const routeKey = modelKey(candidate.provider, candidate.model);
+  const routeKey = buildModelCatalogRef(candidate.provider, candidate.model);
   const model = params.preparedModels?.has(routeKey)
     ? params.preparedModels.get(routeKey)
     : resolveFallbackRateLimitModel(lookup);
@@ -152,18 +170,7 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
-  const userProfileId = params.userLockedAuthProfileId;
-  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
-  const authProfileId =
-    userProfileId &&
-    (!userProfile ||
-      isStoredCredentialCompatibleWithAuthProvider({
-        cfg,
-        provider: candidate.provider,
-        credential: userProfile,
-      }))
-      ? userProfileId
-      : candidate.configuredFallbackProfileId;
+  const authProfileId = resolveFallbackAuthProfileId(params);
   if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
@@ -197,7 +204,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
-      isFallbackCandidateSkipped({ sessionId: params.sessionId, ...candidate, authScope })
+      isFallbackCandidateSkipped(
+        { sessionId: params.sessionId, ...candidate, authScope },
+        params.onEligibilityChangeAt,
+      )
     ) {
       return { eligible: false };
     }
@@ -211,6 +221,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: true };
     }
     let retryAt = Infinity;
+    let expiresAt = Infinity;
     const profile = attempt.kind === "profile" ? authStore?.profiles[attempt.profileId] : undefined;
     const source = attempt.plan.credentialSource;
     const direct = source?.kind === "direct" ? source.evidence : undefined;
@@ -244,6 +255,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
         return { eligible: true };
       }
       retryAt = Math.min(retryAt, state.retryAt);
+      expiresAt = Math.min(expiresAt, state.expiresAt);
+    }
+    if (Number.isFinite(expiresAt)) {
+      params.onEligibilityChangeAt?.(Math.ceil(expiresAt));
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {

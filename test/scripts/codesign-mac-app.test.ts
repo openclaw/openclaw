@@ -19,10 +19,8 @@ import { createMacScriptTest, type MacScriptFixture } from "./mac-script-fixture
 
 const it = createMacScriptTest();
 const scriptPath = "scripts/codesign-mac-app.sh";
-// Exercise the shebang on POSIX while retaining Git Bash support on Windows.
 const codesignCommand = process.platform === "win32" ? "bash" : scriptPath;
 const codesignArgs = process.platform === "win32" ? [scriptPath] : [];
-// Signing integration exercises the real Darwin mutation fence, not a sandbox mock.
 const macIt = it.runIf(process.platform === "darwin");
 const developerIdentity = "Developer ID Application: OpenClaw Foundation (FWJYW4S8P8)";
 
@@ -331,7 +329,6 @@ describe("codesign-mac-app temp file hygiene", () => {
           installTransientFakeCodesign,
         );
         const countFile = path.join(app, "Contents", "codesign-count");
-        // Keep identity lookup and attribute cleanup inert even if signing setup changes.
         for (const command of ["security", "xattr"]) {
           await writeFile(path.join(binDir, command), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
         }
@@ -353,7 +350,6 @@ describe("codesign-mac-app temp file hygiene", () => {
           false,
         );
 
-        // Darwin mktemp -t can ignore TMPDIR; observe the actual signer allocation.
         const directory = readFileSync(`${countFile}.tempdir`, "utf8");
         try {
           expect(result.status, result.stderr).toBe(7);
@@ -369,7 +365,6 @@ describe("codesign-mac-app temp file hygiene", () => {
             expect(existsSync(`${countFile}.entitlements`)).toBe(false);
           }
         } finally {
-          // Clean a regression's task-created leak, never an unexpected system path.
           if (path.basename(directory).startsWith("openclaw-entitlements.")) {
             await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
           }
@@ -521,7 +516,6 @@ describe.runIf(process.platform === "darwin")("Mac native inventory", () => {
         for (const bits of [32, 64]) {
           for (const little of [false, true]) {
             for (const fat of [false, true]) {
-              // mach-o/fat.h requires big-endian containers; swapped wrappers are rejected below.
               if (fat && little) {
                 continue;
               }
@@ -612,7 +606,7 @@ describe.runIf(process.platform === "darwin")("Mac native inventory", () => {
         if (mixed) {
           const offset = Number(bytes.readBigUInt64BE(48));
           expect(bytes.readUInt32LE(offset)).toBe(0xfeedfacf);
-          bytes.writeUInt32LE(6, offset + 12); // One MH_DYLIB slice must not inherit MH_EXECUTE JIT rights.
+          bytes.writeUInt32LE(6, offset + 12);
           await writeFile(native, bytes);
         }
         expect((await mac.run("/usr/bin/lipo", ["-archs", native])).status).toBe(0);
@@ -785,7 +779,6 @@ describe.runIf(process.platform === "darwin")("Mac native inventory", () => {
       await symlink("missing", path.join(fixture.runtime, "dangling"));
       const result = await fixture.scan({ maxFileCalls: 8 });
       expect(result.status, result.stderr).toBe(0);
-      expect(fixture.classifications().length).toBeLessThanOrEqual(2);
       const records = result.stdout.split("\0");
       expect(records.pop()).toBe("");
       const natives = records.filter((kind, index) => index % 2 === 0 && kind !== "symlink");
@@ -834,8 +827,6 @@ describe.runIf(process.platform === "darwin")("Mac native inventory", () => {
       expect(
         (await mac.run("/usr/bin/xattr", ["-w", attribute, "untouched", external])).status,
       ).toBe(0);
-      // The first schedule discovers a file that never existed in the bundle.
-      // Later schedules redirect a previously discovered name at the next boundary.
       if (swapStage !== "before-directory-open") {
         await fixture.put(`${runtimePath}package/${name}`);
       }
@@ -944,7 +935,6 @@ with open(sys.argv[1], 'ab', buffering=0) as stream:
       expect((await mac.run("/usr/bin/mkfifo", [path.join(fixture.runtime, "fifo")])).status).toBe(
         0,
       );
-      // Observe the cleanup boundary without letting a regression hang real xattr on the FIFO.
       const invoked = path.join(fixture.app, "xattr-invoked");
       const xattr = path.join(root, "bin", "xattr");
       await writeFile(

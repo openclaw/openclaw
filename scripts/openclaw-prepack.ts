@@ -18,6 +18,7 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const requiredPreparedPathGroups = [
   ["dist/index.js", "dist/index.mjs"],
   ["dist/control-ui/index.html"],
+  ["dist/control-ui/assets/gzip.list"],
 ];
 const requiredControlUiAssetPrefix = "dist/control-ui/assets/";
 const requiredControlUiCompressionSuffixes = [".br", ".gz"] as const;
@@ -259,7 +260,7 @@ export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.e
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
   await preparePackageDocsMap(process.cwd());
   try {
-    await preparePackagedWorkerBundle(process.cwd());
+    await preparePackagedWorkerBundle(process.cwd(), "zstd");
     await preparePackagedPluginAssets(process.cwd());
     await writePackageDistInventoryForPublish(process.cwd());
     await preparePackageManifest(process.cwd());

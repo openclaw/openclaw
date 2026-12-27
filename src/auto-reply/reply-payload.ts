@@ -104,7 +104,7 @@ const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
   "file-not-found": "File not found. Check the path and try again.",
   "file-too-large": "Too large to attach. Look for this file in Files.",
   "unsupported-format": "Rejected by the local attachment allowlist. Send a supported file type.",
-  "delivery-failed": "Delivery failed. Try sending this file again.",
+  "delivery-failed": "Delivery failed. Try again.",
   "invalid-reference":
     "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
 };
@@ -232,6 +232,13 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type ReplyInputLane = {
+  release: () => void;
+  retainDelivery: (error: unknown) => boolean;
+  releaseDedupe?: () => void;
+  adoptionFailure?: { error: unknown };
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeRendered?: true;
   silentReply?: true;
@@ -247,6 +254,7 @@ export type ReplyPayloadMetadata = {
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
+  ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
@@ -262,6 +270,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   inlineCommandReply?: true;
   contextFreeCommand?: true;
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
@@ -302,6 +311,7 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   terminalProviderError?: true;
   runFailureReply?: true;
+  genericRunFailure?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {
     reason: FailoverReason | null;
@@ -313,7 +323,7 @@ export type ReplyPayloadMetadata = {
   nonTerminalToolErrorWarning?: boolean;
   hostNotice?: true;
   modelFallbackNotice?: true;
-  queueAdmissionNotice?: true | "queued";
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
 const replyPayloadMetadata = resolveGlobalSingleton(
@@ -484,6 +494,13 @@ export function selectAutomationReplyPayloads(
       : payloads;
 }
 
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
+}
+
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
@@ -532,13 +549,14 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
 }
 
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
+  const metadata = getReplyPayloadMetadata(payload);
   const supplement = getReplyPayloadTtsSupplement(payload);
   return (
-    getReplyPayloadMetadata(payload)?.independentDeliveryIntentId === undefined &&
+    metadata?.independentDeliveryIntentId === undefined &&
+    metadata?.sourceReplyFinal !== false &&
     payload.isReasoning !== true &&
     payload.isCommentary !== true &&
-    (!isReplyPayloadStatusNotice(payload) ||
-      getReplyPayloadMetadata(payload)?.commandReply === true) &&
+    (!isReplyPayloadStatusNotice(payload) || metadata?.commandReply === true) &&
     (!supplement ||
       (supplement.visibleTextAlreadyDelivered !== true &&
         Boolean(readNonBlankString(payload.text))))

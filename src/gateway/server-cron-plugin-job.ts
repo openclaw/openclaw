@@ -111,6 +111,7 @@ export function toCronBroadcastEvent(evt: CronEvent) {
               "runningAtMs",
               "oneShotEnded",
               "autoDisabled",
+              "review",
             ]),
           },
         }

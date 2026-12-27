@@ -248,7 +248,7 @@ it.for([
       },
     });
     const progressText = fileLink
-      ? `See ${pageLink} and [Gone](file://${path.join(state.workspaceDir, "gone.pdf")}).`
+      ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
       : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
@@ -453,7 +453,7 @@ it.for([
         );
         if (fileLink) {
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
-            textBlock(`See ${pageLink} and`),
+            textBlock(pageLink),
             {
               type: "attachment_error",
               attachment: {
@@ -463,7 +463,6 @@ it.for([
                 mimeType: "application/pdf",
               },
             },
-            textBlock("."),
           ]);
         }
         if (scenario === "sender-denied") {

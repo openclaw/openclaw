@@ -70,8 +70,8 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
     k
       .selectFrom("worktrees")
       .select((eb) => [
-        "id",
-        eb.val("live").as("kind"),
+        eb.val<string | null>(null).as("id"),
+        eb.fn.countAll<number>().as("live"),
         eb.val<string | null>(null).as("owner"),
         eb.val<string | null>(null).as("payload_json"),
       ])
@@ -79,18 +79,17 @@ function readWorktreeSlotCountInDatabase(db: EngineConnection): number {
       .unionAll(
         k
           .selectFrom("state_leases")
-          .select((eb) => ["lease_key as id", eb.val("slot").as("kind"), "owner", "payload_json"])
+          .select((eb) => ["lease_key as id", eb.val(0).as("live"), "owner", "payload_json"])
           .where("scope", "=", PENDING_SCOPE),
       ),
   ).rows;
-  return rows.reduce(
-    (count, row) =>
-      count +
-      (row.kind === "live" || decodeSlot({ ...row, lease_key: row.id }).state === "pending"
-        ? 1
-        : 0),
-    0,
-  );
+  return rows.reduce((count, row) => {
+    if (row.id === null) {
+      return count + row.live;
+    }
+    const slot = decodeSlot({ ...row, lease_key: row.id });
+    return count + Number(slot.state === "pending");
+  }, 0);
 }
 
 function readPendingWorktreesInDatabase(db: EngineConnection): PendingWorktreeSlot[] {
@@ -123,7 +122,11 @@ export function reservePendingWorktreeInDatabase(
   }
   const slots = [
     ...readSlots(db),
-    ...listRegistryWorktreesInDatabase(db, { liveOnly: true }).map((current) => ({
+    ...listRegistryWorktreesInDatabase(db, {
+      liveOnly: true,
+      unordered: true,
+      reservationCandidatesFor: record,
+    }).map((current) => ({
       record: current,
       state: "pending",
     })),

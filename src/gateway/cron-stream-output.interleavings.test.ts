@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 
 // mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
 
@@ -68,10 +69,7 @@ async function queueTwoBatches(fake: ReturnType<typeof createFixture>["fake"]) {
 }
 
 describe("cron stream output", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("coalesces late quiet and busy-retry wakes and resumes after an owner stop", async () => {
     const clock = schedulerClock(1_000);

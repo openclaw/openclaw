@@ -8,6 +8,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createPluginRegistryOwner, setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { ProviderPlugin } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerProviderPlugin } from "../../test-utils/plugin-registration.js";
 
@@ -31,10 +32,7 @@ beforeAll(async () => {
   ).providers;
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it("saves an allowed chat login completion once", () =>
   withOpenClawTestState({ label: "minimax-chat-login", applyEnv: true }, async (state) => {

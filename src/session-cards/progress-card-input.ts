@@ -53,7 +53,6 @@ export function normalizeProgressCardInput(input: {
       throw new ProgressCardInputError(`plan can contain at most ${PROGRESS_CARD_MAX_STEPS} steps`);
     }
     const normalizedSteps: ProgressCardStep[] = [];
-    let inProgressCount = 0;
     for (const [index, entry] of input.plan.entries()) {
       const record = asOptionalObjectRecord(entry);
       if (!record) {
@@ -76,13 +75,7 @@ export function normalizeProgressCardInput(input: {
           `plan[${index}].status must be one of pending, in_progress, completed`,
         );
       }
-      if (record.status === "in_progress") {
-        inProgressCount += 1;
-      }
       normalizedSteps.push({ step, status: record.status });
-    }
-    if (inProgressCount > 1) {
-      throw new ProgressCardInputError("plan can contain at most one in_progress step");
     }
     if (normalizedSteps.length > 0) {
       steps = normalizedSteps;

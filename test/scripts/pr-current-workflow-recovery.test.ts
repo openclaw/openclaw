@@ -37,9 +37,6 @@ function sourceCommit(
   copyPrWrapperSources(directory);
   writeFileSync(join(directory, "owner.txt"), f.git(["show", `${parent}:owner.txt`]) + "\n");
   if (!current) {
-    // Pre-admission writers preserve unknown JSON and their predecessor, but
-    // retain only the historical schema's direct parents. The old reader also
-    // ignores retirement provenance, unlike workflowRecovery's strict shape.
     const outcome = join(directory, "scripts/pr-lib/merge-outcome.sh");
     writeFileSync(
       outcome,
@@ -102,6 +99,40 @@ function useOfficialOrigin(f: ReturnType<typeof fixture>) {
   f.git(["remote", "set-url", "origin", "https://github.com/openclaw/openclaw"]);
 }
 
+const baseModified =
+  '{"data":{"mergePullRequest":null},"errors":[{"type":"UNPROCESSABLE","path":["mergePullRequest"],"locations":[{"line":1,"column":58}],"message":"Base branch was modified. Review and try the merge again."}]}gh: Base branch was modified. Review and try the merge again.\n';
+
+const rejectedGraphql = reuseCompletedSetup(() => {
+  const f = fixture();
+  const original = join(f.root, "retained-source");
+  const source = sourceCommit(f, f.base, original, false);
+  f.git(["push", "-q", "origin", source + ":refs/heads/main"]);
+  f.workflowSource(source, original);
+  f.fork();
+  f.bindWorkflow();
+  configureMerge(f, {
+    mode: "graphql-refusal",
+    refusalCapture: baseModified,
+    retentionForkRepository: {
+      ...f.state().retentionForkRepository,
+      permissions: { push: false, admin: false, maintain: false },
+    },
+  });
+  expectExit(f.retain(), 1);
+  const outcome = f.git(["rev-parse", outcomeRef]);
+  const binding = f.git(["rev-parse", bindingRef]);
+  const record = f.record();
+  expect(f.captures()).toEqual([["merge-output." + record.attempt + ".log", baseModified]]);
+  const directory = join(f.root, "selected-source");
+  const current = sourceCommit(f, source, directory, true);
+  f.git(["push", "-q", "origin", current + ":refs/heads/main"]);
+  f.git(["fetch", "-q", "origin", "main"]);
+  f.workflowSource(source, directory);
+  configureMerge(f, { mode: "success" });
+  useOfficialOrigin(f);
+  return { f, outcome, binding, source, current, record };
+});
+
 const cancelled = reuseCompletedSetup((confirmed = true, replace = true) => {
   const f = fixture();
   const retainedDirectory = join(f.root, "retained-source");
@@ -125,7 +156,6 @@ const cancelled = reuseCompletedSetup((confirmed = true, replace = true) => {
   f.git(["fetch", "-q", "origin", "main"]);
   f.workflowSource(source, directory);
   configureMerge(f, { mode: "success", pr: { mergeStateStatus: "CLEAN" } });
-  // Keep Git transport private while qualifying the configured product source.
   useOfficialOrigin(f);
   return { f, outcome, binding, replacement, original, source, directory, retainedDirectory };
 });
@@ -173,9 +203,9 @@ const firstAdmission = reuseCompletedSetup(() => {
 
 function runCurrent(
   f: ReturnType<typeof fixture>,
-  { outcome = "", head = "", cancel = false, admin = "" } = {},
+  { outcome = "", head = "", cancel = false, admin = "", retain = false } = {},
 ) {
-  return f.run(
+  return (retain ? f.retain : f.run)(
     false,
     f.repo,
     "squash",
@@ -212,8 +242,6 @@ function nativeEntrypoint(f: ReturnType<typeof fixture>) {
 }
 
 function historicalSuccessor(f: ReturnType<typeof fixture>, source: string) {
-  // Storage fixture for the later merge owner: the prepare command's authority
-  // and interruption behavior are exercised by pr-workflow-successor.test.ts.
   const record = {
     version: 1,
     repository: realpathSync(f.remote),
@@ -448,8 +476,6 @@ describePosix("current-workflow selection handoff", () => {
       );
       f.workflowAfterHold(hook);
 
-      // The fixture loses only the final comment acknowledgment. Reaching its
-      // durable result proves both the descriptor read and locked qualification.
       expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
       expect(f.record()).toMatchObject({
         phase: "commenting",
@@ -654,6 +680,7 @@ describePosix("current-main recovery of a retained workflow", () => {
     for (const options of [
       ["--current-workflow", "--cancel-auto"],
       ["--cancel-auto", "--current-workflow"],
+      ["--retain-resources", "--current-workflow", "--body-file", "body.md"],
     ]) {
       const result = invoke([...args.slice(0, 4), ...options]);
       expect(result.status, result.stderr).toBe(1);
@@ -661,6 +688,7 @@ describePosix("current-main recovery of a retained workflow", () => {
     }
     for (const extra of [
       ["--cancel-auto"],
+      ["--retain-resources"],
       ["--current-workflow"],
       ["--replacement-head", f.head],
       ["--admin-evidence", "proof.json", "--confirmed-operator-admin"],
@@ -677,6 +705,62 @@ describePosix("current-main recovery of a retained workflow", () => {
     expect(f.git(["rev-parse", bindingRef])).toBe(binding);
     expect(f.state()).toEqual(before);
   });
+
+  it("recovers a retained GraphQL base change only on explicit current workflow selection", () => {
+    const { f, outcome, binding, source, current, record } = rejectedGraphql();
+    const captures = f.captures();
+    expectExit(f.run(false, f.repo, "squash", outcome), 1);
+    expectRetained(f, outcome, captures);
+    configureMerge(f, { comment: "lost" });
+    expectExit(runCurrent(f, { outcome, retain: true }), 1);
+    expect(f.record().phase).toBe("commenting");
+    const interrupted = f.git(["rev-parse", outcomeRef]);
+    expectExit(runCurrent(f, { outcome: interrupted, retain: true }));
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "retained",
+      head: f.head,
+      retention: record.retention,
+      workflowRecovery: { binding, from: source, to: current },
+      recovery: {
+        outcome,
+        attempt: record.attempt,
+        providerRejection: { kind: "github-base-modified-graphql" },
+      },
+    });
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    expectAncestors(f, [outcome, binding, source, current], outcomeRef);
+    expectCapturedFiles(f, captures, outcomeRef);
+    expectExit(runCurrent(f, { outcome: f.git(["rev-parse", outcomeRef]), retain: true }));
+    expect(f.state().graphqlMergePayloads).toHaveLength(2);
+    expect(f.state().posts).toBe(1);
+  });
+
+  it.each(["ambiguous", "head drift", "merged", "wrong outcome", "check rerun"])(
+    "refuses retained GraphQL recovery after %s",
+    (fault) => {
+      const { f, outcome, record } = rejectedGraphql();
+      if (fault === "ambiguous") {
+        writeFileSync(
+          join(f.worktree, ".local", "merge-output." + record.attempt + ".log"),
+          baseModified + "gateway timeout",
+        );
+      } else if (fault === "check rerun") {
+        configureMerge(f, { duringChecks: { rerun: true } });
+      } else if (fault === "head drift") {
+        configureMerge(f, { pr: { headRefOid: f.base } });
+      } else if (fault === "merged") {
+        configureMerge(f, { pr: { state: "MERGED", mergeCommit: { oid: f.base } } });
+      }
+      const captures = f.captures();
+      expectExit(
+        runCurrent(f, { outcome: fault === "wrong outcome" ? f.head : outcome, retain: true }),
+        1,
+      );
+      expectRetained(f, outcome, captures);
+      expect(f.state().mutations).toBe(1);
+    },
+  );
 
   it("explicitly selects current workflow for qualified same-head admin rejection recovery", () => {
     const { f, outcome, binding, source, current } = rejectedAdmin();
@@ -857,7 +941,6 @@ describePosix("current-main recovery of a retained workflow", () => {
     const selected = selection(setup);
     expectExit({ ...selected, output: selected.stdout + selected.stderr }, 0);
     expect(selected.stdout.trim()).toBe(`${binding}\t${main}`);
-    // Lost comment acknowledgement leaves ordinary reconciliation meaningful.
     configureMerge(f, { comment: "lost" });
     f.useScripts(join(directory, "scripts"));
     const recovery = runCurrent(f, { outcome, head: replacement });

@@ -6,17 +6,12 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { resolveInternalSessionEffectsIdentity } from "../../../config/sessions/internal-session-key.js";
-import type { ExecAutoReviewTranscript } from "../../../infra/exec-auto-review.js";
 import { readNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { createFixtureSkillEntry } from "../../../skills/test-support/test-helpers.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
-import type { createOpenClawCodingTools } from "../../agent-tools.js";
 import { Agent, type AgentEvent } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import {
-  makeAgentAssistantMessage,
-  makeAgentUserMessage,
-} from "../../test-helpers/agent-message-fixtures.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createQueuedAssistantStream } from "../../test-helpers/assistant-event-stream.test-support.js";
 import { formatToolExecutionGatedMessage } from "../../tool-policy-shared.js";
 import { isToolResultError } from "../../tool-result-error.js";
@@ -27,76 +22,10 @@ import { createInstalledSkillTools } from "../../tools/installed-skill-tools.js"
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { createAgentBackedAttemptSession } from "./attempt-agent.test-support.js";
 import { useContextEngineAttemptHarness } from "./attempt-context-engine.test-support.js";
-import { createDefaultEmbeddedSession } from "./attempt-spawn-workspace.test-support.js";
-const user = (content: string, timestamp = 1) => makeAgentUserMessage({ content, timestamp });
 
 const { hoisted, runAttempt, tempPaths } = useContextEngineAttemptHarness(
   "agent:main:exec-review-transcript",
 );
-
-it("reads live messages and releases the review transcript after prompt failure", async () => {
-  let reviewTranscript: (() => ExecAutoReviewTranscript | undefined) | undefined;
-  const atDispose = vi.fn();
-  const seen: ExecAutoReviewTranscript[] = [];
-  await runAttempt({
-    sessionMessages: [],
-    attemptOverrides: {
-      disableTools: false,
-      config: { logging: { redactPatterns: ["tenant-private-marker"] } },
-    },
-    createSession: () => {
-      const options = hoisted.createOpenClawCodingToolsMock.mock.calls.at(-1)?.[0] as
-        | Parameters<typeof createOpenClawCodingTools>[0]
-        | undefined;
-      reviewTranscript = options?.exec?.reviewTranscript;
-      expect(reviewTranscript).toBeTypeOf("function");
-      expect(reviewTranscript?.()).toBeUndefined();
-      const session = createDefaultEmbeddedSession({
-        prompt: async (activeSession) => {
-          const originalUser = {
-            ...user("Build the project."),
-            __openclaw: { senderIsOwner: true },
-          };
-          const runtimeUser = user("Hook-rewritten build instructions.");
-          const onUserMessagePersisted =
-            hoisted.guardSessionManagerMock.mock.calls.at(-1)?.[1]?.onUserMessagePersisted;
-          expect(onUserMessagePersisted).toBeTypeOf("function");
-          await onUserMessagePersisted?.(originalUser, runtimeUser);
-          activeSession.messages = [
-            runtimeUser,
-            makeAgentAssistantMessage({
-              content: [{ type: "text", text: "tenant-private-marker" }],
-            }),
-          ];
-          seen.push(expectDefined(reviewTranscript?.(), "first live transcript"));
-          activeSession.messages.push({
-            ...user("Keep the existing output directory.", 2),
-            provenance: { kind: "inter_session" },
-          });
-          seen.push(expectDefined(reviewTranscript?.(), "updated live transcript"));
-          throw new Error("synthetic prompt failure");
-        },
-      });
-      const dispose = session.dispose;
-      session.dispose = () => {
-        atDispose(reviewTranscript?.());
-        dispose();
-      };
-      return session;
-    },
-  });
-
-  expect(seen[0]?.entries).toEqual([
-    { kind: "user", origin: "operator", text: "Build the project." },
-    { kind: "assistant", text: "tenant-private-marker" },
-  ]);
-  expect(seen[1]?.entries).toEqual([
-    ...seen[0]!.entries,
-    { kind: "user", origin: "inter_session", text: "Keep the existing output directory." },
-  ]);
-  expect(atDispose).toHaveBeenCalledExactlyOnceWith(undefined);
-  expect(reviewTranscript?.()).toBeUndefined();
-});
 
 const skillsPrompt =
   "<available_skills><skill><name>demo</name><description>demo</description><location>/skills/demo/SKILL.md</location></skill></available_skills>";

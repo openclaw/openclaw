@@ -301,6 +301,7 @@ async function runManagedWorkerCommand(
             {
               environmentStateDir: environment.stateDir,
               localMcp: current.mcp.call,
+              ...(request.terminalEvidence ? { terminalEvidence: true } : {}),
               ...(assertWorkspaceCurrent ? { assertWorkspaceCurrent } : {}),
               nativeInference: options.nativeInference,
               nodeExecution: options.nodeExecution,

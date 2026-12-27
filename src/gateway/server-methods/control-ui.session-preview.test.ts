@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as subagentState from "../../agents/subagents/registry/subagent-registry-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -91,8 +92,7 @@ describe("controlUi.sessionPreview", () => {
         replaceSessionEntrySync(scope, entry);
         const previousRegistry = captureActivePluginRegistrySnapshot();
         const registry = createEmptyPluginRegistry();
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         let holdOwnership = false;
         registry.agentHarnesses.push({
           pluginId: "preview-owner",
@@ -103,8 +103,7 @@ describe("controlUi.sessionPreview", () => {
             supports: () => ({ supported: true }),
             async resolveSessionRuntimeOwnershipAsync({ assertCurrent }) {
               if (holdOwnership) {
-                entered.resolve();
-                await release.promise;
+                await gate.hold();
               }
               assertCurrent();
               return undefined;
@@ -115,7 +114,7 @@ describe("controlUi.sessionPreview", () => {
           },
         });
         setActivePluginRegistry(registry);
-        const abort = () => release.resolve();
+        const abort = () => gate.release();
         signal.addEventListener("abort", abort, { once: true });
         let projection: Awaited<ReturnType<typeof createSessionRowProjection>> | undefined;
         let pending: Promise<void> | undefined;
@@ -135,9 +134,9 @@ describe("controlUi.sessionPreview", () => {
             );
             const winner = await Promise.race([
               pending.then(() => "response" as const),
-              entered.promise.then(() => "native ownership" as const),
+              gate.entered.then(() => "native ownership" as const),
             ]);
-            release.resolve();
+            gate.release();
             await pending;
             expectPreview(
               respond,
@@ -152,7 +151,7 @@ describe("controlUi.sessionPreview", () => {
           });
           expect(first).toBe("response");
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled(pending ? [pending] : []);
           projection?.dispose();
           restoreActivePluginRegistrySnapshot(previousRegistry);

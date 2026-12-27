@@ -15,7 +15,10 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
-import type { SessionRowPlacementFacts } from "./session-row-placement-projection.types.js";
+import type {
+  SessionRowPlacementFacts,
+  SessionDeviceFilter,
+} from "./session-row-placement-projection.types.js";
 import {
   privateSessionRowReadKey,
   readPreparedSessionRows,
@@ -29,8 +32,40 @@ import {
   type Row,
   type Lookup,
 } from "./session-row-projection-record.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./worker-environments/device-provider-identity.js";
+import { readWorkerPlacementIdentity } from "./worker-environments/placement-projector.js";
 import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { isWorkerEnvironmentAttachedTo } from "./worker-environments/placement-target.js";
+
+function matchesSessionDevice(
+  environmentId: string,
+  execNode: string | undefined,
+  facts?: SessionRowPlacementFacts,
+) {
+  const placement = facts?.placement;
+  if (!placement || placement.state === "local") {
+    const node = execNode?.trim();
+    return environmentId === (node ? `node:${node}` : "gateway");
+  }
+  if (!placement.environmentId) {
+    return environmentId === "unassigned";
+  }
+  if (environmentId === placement.environmentId) {
+    return true;
+  }
+  const environment = facts.environment;
+  if (environment?.providerId !== DEVICE_WORKER_PROVIDER_ID || !environmentId.startsWith("node:")) {
+    return false;
+  }
+  const device = environmentId.slice(5);
+  return (
+    (placement.state === "active" &&
+      environment.nodeDeviceId === device &&
+      isWorkerEnvironmentAttachedTo(environment, placement)) ||
+    readWorkerPlacementIdentity(placement, undefined, environment)?.profileId === `device:${device}`
+  );
+}
 
 const MAX_CONCURRENT_PLACEMENT_READS = 2;
 const MAX_COALESCED_PLACEMENT_IDS = 256;
@@ -192,6 +227,56 @@ export function createSessionRowPlacementProjection(
     }
   };
   const owner = {
+    async withDeviceFilter<T>(
+      environmentId: string,
+      consume: (filter: SessionDeviceFilter) => Promise<T>,
+    ): Promise<T> {
+      const pending = new Set<string>();
+      const held: ReturnType<typeof acquireRead>[] = [];
+      const retry = new Error("Session device facts require preparation");
+      const filter: SessionDeviceFilter = {
+        matches({ sessionId, execNode }) {
+          const facts =
+            resident.get(sessionId) ??
+            held.find((read) => read.ids.has(sessionId))?.ids.get(sessionId);
+          if (reader && !facts) {
+            pending.add(sessionId);
+            return false;
+          }
+          return matchesSessionDevice(environmentId, execNode, facts);
+        },
+        assertReady() {
+          if (pending.size) {
+            throw retry;
+          }
+        },
+      };
+      try {
+        for (;;) {
+          try {
+            return await consume(filter);
+          } catch (error) {
+            if (error !== retry) {
+              throw error;
+            }
+            getAsyncWorkSignal()?.throwIfAborted();
+            const read = acquireRead([...pending], "exact");
+            held.push(read);
+            const snapshot = await read.result;
+            for (const id of pending) {
+              if (read.ids.has(id) && !read.ids.get(id)) {
+                read.ids.set(id, select(snapshot, id));
+              }
+            }
+            pending.clear();
+          }
+        }
+      } finally {
+        for (const read of held) {
+          read.release();
+        }
+      }
+    },
     getProjectionFacts: (id: string) => resident.get(id) ?? exact?.get(id),
     isPrepared: (id: string) => !reader || exact?.has(id) === true || resident.has(id),
     get needsPreparation() {
@@ -495,7 +580,15 @@ export function createSessionRowPlacementProjection(
         }
         const read = acquireRead(requested, "exact");
         try {
-          const snapshot = await read.result;
+          const snapshot = prepareSelection
+            ? (
+                await Promise.all([
+                  read.result,
+                  (async () =>
+                    runWithMainThreadTask(task, prepareSelectedRows, "session-rows:prepare"))(),
+                ])
+              )[0]
+            : await read.result;
           assertActive();
           for (let pending = prepare(); pending; pending = prepare()) {
             await pending;

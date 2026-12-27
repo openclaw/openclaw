@@ -1,7 +1,10 @@
 import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CodexConfigReadResponse, JsonObject } from "./protocol.js";
-import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
+import type {
+  CodexThreadConfigurationOptions,
+  PreparedCodexThreadPrompt,
+} from "./thread-configuration-options.js";
 import { fingerprintCodexThreadConfig } from "./thread-fingerprints.js";
 import {
   createAppServerOptions,
@@ -114,8 +117,14 @@ describe("Codex prepared profile generation", () => {
       expect(native.modelProfile?.resolved.selection.source).toBe(
         modelProfile === "auto" ? "class" : "agent-explicit",
       );
+      const observed: PreparedCodexThreadPrompt["modelProfile"][] = [];
       const common = {
-        ...options({ preparedRuntimePrompt: native }),
+        ...options({
+          preparedRuntimePrompt: native,
+          onDeveloperInstructions: (_text, preparedProfile) => {
+            observed.push(preparedProfile);
+          },
+        }),
         cwd: params.workspaceDir,
         dynamicTools: [],
         modelProvider: "openai",
@@ -125,7 +134,13 @@ describe("Codex prepared profile generation", () => {
         ...common,
         threadId: "native-thread",
       });
+      expect(observed).toHaveLength(2);
+      expect(observed[0]).toBe(native.modelProfile);
+      expect(observed[1]).toBe(native.modelProfile);
       for (const request of [start, resume]) {
+        expect(JSON.stringify(request)).not.toMatch(
+          /"modelProfile"|"selectionSource"|openclaw\/openai-gpt-5/u,
+        );
         expect(request.model).toBe(modelId);
         expect(request.modelProvider).toBe("openai");
         expect(request.config?.model_verbosity).toBe(modelProfile === "auto" ? "low" : undefined);

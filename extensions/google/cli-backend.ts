@@ -84,7 +84,9 @@ function resolveGeminiCliExecutionArgs(
   }
 
   const allowedServer = ctx.toolAvailability.openClaw.length > 0 ? "openclaw" : crypto.randomUUID();
-  return [...args, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
+  // Trust from argv applies after settings load, so workspace settings stay unloaded.
+  const trustArgs = args.includes("--skip-trust") ? [] : ["--skip-trust"];
+  return [...args, ...trustArgs, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
 }
 
 export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
@@ -170,6 +172,7 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       ],
       output: "jsonl",
       input: "arg",
+      maxPromptArgChars: 24_000,
       jsonlDialect: "gemini-stream-json",
       imageArg: "@",
       imagePathScope: "workspace",
@@ -177,6 +180,8 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       modelAliases: GEMINI_MODEL_ALIASES,
       sessionMode: "existing",
       sessionIdFields: ["session_id", "sessionId"],
+      reseedFromRawTranscriptWhenUncompacted: true,
+      freshSessionRecovery: "invalidated-only",
       serialize: true,
     },
   };

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   createSubscriptionHydrationHarness,
   sessionsResult,
@@ -39,18 +40,14 @@ async function createViews(count: number, views: number) {
   });
   const publish = (index: number, placement: Placement) => {
     const session = (rows[index] = { ...rows[index]!, snapshotAt: Date.now(), placement });
-    const event = {
-      type: "event" as const,
-      event: "sessions.changed",
-      payload: {
-        reason: "placement",
-        sessionKey: session.key,
-        agentId: "main",
-        session,
-        ancestorSessions: [],
-        ts: Date.now(),
-      },
-    };
+    const event = gatewayEventFrame("sessions.changed", {
+      reason: "placement",
+      sessionKey: session.key,
+      agentId: "main",
+      session,
+      ancestorSessions: [],
+      ts: Date.now(),
+    });
     clients.forEach((client) => client.emitEvent(event));
   };
   clients.forEach((client) => client.connect());

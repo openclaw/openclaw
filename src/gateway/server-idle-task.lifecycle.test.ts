@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as factsBackfill from "../config/sessions/session-transcript-facts-backfill.js";
 import * as agentRuns from "../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -146,13 +147,11 @@ it.each(["complete", "shutdown"] as const)(
 it.each(["idle", "handler"] as const)(
   "joins started %s work before the Gateway sidecar owner closes",
   async (kind) => {
-    const released = createDeferred();
-    const started = createDeferred();
+    const gate = createEnteredGate();
     const events: string[] = [];
     const run = async () => {
       events.push("started");
-      started.resolve();
-      await released.promise;
+      await gate.hold();
       events.push("finished");
     };
     const log = { warn: vi.fn() };
@@ -163,7 +162,7 @@ it.each(["idle", "handler"] as const)(
     try {
       await Promise.resolve();
       void clock.advanceBy(0);
-      await started.promise;
+      await gate.entered;
       expect([...events]).toEqual(["started"]);
       owner.beginClose();
       stopping = owner.stop().then(() => {
@@ -174,7 +173,7 @@ it.each(["idle", "handler"] as const)(
     } finally {
       owner.beginClose();
       stopping ??= owner.stop();
-      released.resolve();
+      gate.release();
       await stopping;
     }
     expect(events).toEqual(["started", "finished", "closed"]);

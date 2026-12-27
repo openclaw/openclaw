@@ -42,6 +42,129 @@ export async function createCodexSessionInitializationFixtureForTest(params: {
   return await createCodexSessionInitializationFixture(params);
 }
 
+export async function playLateCodexCommentaryForTest(
+  folder: string,
+  runId: string,
+  sessionKey: string,
+  calls: readonly [string] | readonly [string, string],
+  flush: () => Promise<void>,
+  beforePreview: (round: number) => () => void,
+  resetBeforeEqualPreview = false,
+) {
+  const { join } = await import("node:path");
+  const { createContractToolTerminalObserver } =
+    await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
+  const { createParams, resetThreadLifecycleTestFixtures } =
+    await import("./src/app-server/thread-lifecycle.test-fixtures.js");
+  const { THREAD_ID, TURN_ID } = await import("./src/app-server/event-projector.test-harness.js");
+  const { prepareCodexServerNotification } =
+    await import("./src/app-server/protocol-validators.js");
+  const { createProjection } =
+    await import("./src/app-server/event-projector-projection.test-support.js");
+  const params = createParams(join(folder, "session.jsonl"), folder);
+  Object.assign(params, {
+    runId,
+    sessionKey,
+    observeToolTerminal: createContractToolTerminalObserver(runId),
+  });
+  try {
+    const { projector, events } = await createProjection(params);
+    const deliver = async (notification: Promise<unknown>) => {
+      await notification;
+      await flush();
+    };
+    const item = (id: string, text: string, phase: "commentary" | "final_answer" | null) => ({
+      type: "agentMessage",
+      id,
+      text,
+      phase,
+      memoryCitation: null,
+      delivery: null,
+      questions: null,
+    });
+    const answer = item("answer", "WREN: GOLD.", "final_answer");
+    const notes = new Map([
+      ["note", "MINT."],
+      ["other", "JADE."],
+    ]);
+    const items: JsonObject[] = [];
+    let clock = 0;
+    try {
+      for (const [index, callId] of calls.entries()) {
+        const preview = resetBeforeEqualPreview ? "Checking." : index === 0 ? "PLUM." : "LARK.";
+        const progress = item(
+          index === 0 ? "progress" : "next-progress",
+          resetBeforeEqualPreview && index === 0 ? "" : preview,
+          "commentary",
+        );
+        const read = {
+          type: "mcpToolCall",
+          id: callId,
+          server: "notes",
+          tool: "read",
+          arguments: { key: index === 0 ? "note" : "other" },
+          appContext: null,
+          mcpAppUi: null,
+          pluginId: null,
+          readOnlyHint: true,
+        };
+        await deliver(events.started(item(progress.id, "", null), { startedAtMs: ++clock }));
+        const checkPreview = beforePreview(index);
+        await deliver(events.delta(preview, progress.id));
+        checkPreview();
+        await deliver(events.completed(progress, { completedAtMs: ++clock }));
+        await deliver(
+          events.started(
+            { ...read, status: "inProgress", result: null, error: null, durationMs: null },
+            { startedAtMs: ++clock },
+          ),
+        );
+        const text = notes.get(read.arguments.key);
+        if (text === undefined) {
+          throw new Error("Missing synthetic note");
+        }
+        const result = {
+          ...read,
+          status: "completed",
+          error: null,
+          durationMs: 1,
+          result: { content: [{ type: "text", text }], structuredContent: null, _meta: null },
+        };
+        await deliver(events.completed(result, { completedAtMs: ++clock }));
+        items.push(progress, result);
+      }
+      await deliver(events.started(item(answer.id, "", "final_answer"), { startedAtMs: ++clock }));
+      await deliver(events.delta(answer.text, answer.id));
+      await deliver(events.completed(answer, { completedAtMs: ++clock }));
+      await deliver(
+        projector.handleNotification(
+          prepareCodexServerNotification({
+            method: "turn/completed",
+            params: {
+              threadId: THREAD_ID,
+              turn: {
+                id: TURN_ID,
+                status: "completed",
+                items: [...items, answer],
+                itemsView: "full",
+                error: null,
+                startedAt: null,
+                completedAt: null,
+                durationMs: null,
+              },
+            },
+          }),
+        ),
+      );
+      return events.result().assistantTexts;
+    } finally {
+      await projector.closeProjection();
+    }
+  } finally {
+    resetThreadLifecycleTestFixtures();
+  }
+}
+
 export const loadCodexSettledFinalizerTestFixture = () =>
   import("./src/app-server/settled-turn-finalizer.test-support.js");
 
@@ -167,3 +290,6 @@ export const loadNativeCommandGatewayTestFixture = () =>
 
 export const loadCodexSharedClientShutdownTestFixture = () =>
   import("./src/app-server/shared-client-shutdown.test-support.js");
+
+export const loadCodexResetIsolationTestFixture = () =>
+  import("./native-reset-isolation.test-api.js");

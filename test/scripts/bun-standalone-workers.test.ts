@@ -44,6 +44,22 @@ it("admits Knowledge's package-declared workers into the standalone and source b
   }
 });
 
+it("includes the browser compiler in the standalone core worker graph", () => {
+  const entry = "plugins/runtime-compiler-host";
+  const output = `dist/${entry}.js`;
+  const declarations = createStandaloneRuntimeProcessEntrypoints(import.meta.url, []);
+  expect(declarations.pluginBrowserCompiler.distWorkerPath).toBe(`${entry}.js`);
+  expect(runtimeProcessBuildEntries[entry]).toBe(
+    fileURLToPath(new URL(`../../src/${entry}.ts`, import.meta.url)),
+  );
+  expect(
+    discoverStandaloneWorkers({
+      runtimeRoot: fixture({ [output]: "" }),
+      runtimeEntrypoints: { pluginBrowserCompiler: declarations.pluginBrowserCompiler },
+    }),
+  ).toEqual([output]);
+});
+
 it("embeds only declared targets, including names without worker suffixes", () => {
   const runtimeRoot = fixture({
     "dist/process/relay.js": "",
@@ -121,7 +137,6 @@ it("routes declared physical worker paths through their embedded bootstrap", () 
         ? { Worker: NativeWorker }
         : process.getBuiltinModule(specifier),
   });
-  // The shim resolves its sidecar relative to the executable, independently of this fixture root.
   const physical = path.join(runtimeRoot, "..", "runtime", "dist/commands/doctor.worker.js");
   expect(new exported.exports!.Worker(physical).filename.toString()).toBe(
     "file:///$bunfs/root/standalone-workers/dist/commands/doctor.worker.js",

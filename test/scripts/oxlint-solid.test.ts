@@ -23,7 +23,6 @@ const componentDiagnostics = [
 ];
 
 it("enforces Solid 2 rules across UI helpers and plugin views", () => {
-  // Exercise the actual path-scoped config, including non-UI negative controls.
   const scopes = [
     { root: "ui/src/lib/reactive", extension: "ts", diagnostics: helperDiagnostics },
     { root: "ui/src/lib/reactive", extension: "tsx", diagnostics: componentDiagnostics },

@@ -4,9 +4,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.js";
 import {
   deferGatewayRestartUntilIdle,
+  type GatewayRestartEmitter,
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
+  shouldDeferConfigRestart,
 } from "../infra/restart.js";
+import { runOutsidePluginInvocationScope } from "../plugins/plugin-instance-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { GatewayReloadPlan } from "./config-reload.js";
 import type { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import type {
@@ -150,14 +154,28 @@ class GatewayRestartTransaction {
       return false;
     }
     const requestRecoveryRestart = params.requestRecoveryRestart;
+    const emitRestart: GatewayRestartEmitter = (...args) => {
+      const result = requestRecoveryRestart(...args);
+      if (result.status === "failed") {
+        params.logReload.warn(
+          "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
+        );
+      } else if (result.status === "coalesced") {
+        params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
+      }
+      return result;
+    };
     let emissionPrepared = true;
     let preparing = false;
     const prepareForEmit = async () => {
       try {
         await params.assertRestartReady?.(nextConfig);
-        const preparedConfig = options?.prepareRuntimeConfig
-          ? await options.prepareRuntimeConfig()
-          : nextConfig;
+        let preparedConfig = nextConfig;
+        if (options?.prepareRuntimeConfig) {
+          preparedConfig = await runOutsidePluginRuntimeGenerationScope(() =>
+            runOutsidePluginInvocationScope(() => options.prepareRuntimeConfig!()),
+          );
+        }
         if (!this.isCurrentRequest(operation)) {
           return false;
         }
@@ -173,7 +191,12 @@ class GatewayRestartTransaction {
 
     const active = this.options.getActiveCounts();
 
-    if (active.totalActive > 0 || options?.prepareRuntimeConfig || params.assertRestartReady) {
+    if (
+      active.totalActive > 0 ||
+      options?.prepareRuntimeConfig ||
+      params.assertRestartReady ||
+      shouldDeferConfigRestart()
+    ) {
       if (active.totalActive > 0) {
         const initialDetails = this.options.formatActiveDetails(active);
         params.logReload.warn(
@@ -209,13 +232,10 @@ class GatewayRestartTransaction {
               );
               return { status: "failed" };
             }
-            const emitResult = requestRecoveryRestart(resolvedReason, intent);
+            const emitResult = emitRestart(resolvedReason, intent);
             if (emitResult.status === "failed") {
               operation.state = "rejected";
-              params.logReload.warn(
-                "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-              );
-            } else {
+            } else if (emitResult.status === "emitted" && !intent?.force) {
               params.logReload.info("all operations and replies completed; restarting gateway now");
             }
             return emitResult;
@@ -246,15 +266,8 @@ class GatewayRestartTransaction {
       return true;
     }
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    const emitResult = requestRecoveryRestart(restartReason);
-    if (emitResult.status === "failed") {
-      params.logReload.warn(
-        "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-      );
+    if (emitRestart(restartReason).status === "failed") {
       return false;
-    }
-    if (emitResult.status === "coalesced") {
-      params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
     }
     setGatewayRestartPolicy({ allowExternal: isRestartEnabled(nextConfig) });
     return true;

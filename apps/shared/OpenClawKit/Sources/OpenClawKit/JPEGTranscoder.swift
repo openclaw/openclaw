@@ -28,11 +28,6 @@ struct JPEGTranscoder: Sendable {
         min(1.0, max(0.05, quality))
     }
 
-    /// Re-encodes image data to JPEG, optionally downscaling so the *oriented* longest edge is <= `maxLongEdgePx`.
-    ///
-    /// When `maxLongEdgePx` is provided it takes precedence over `maxWidthPx`.
-    /// - Important: This normalizes EXIF orientation (the output pixels are rotated if needed; orientation tag is not
-    ///   relied on).
     static func transcodeToJPEG(
         imageData: Data,
         maxWidthPx: Int? = nil,
@@ -66,11 +61,11 @@ struct JPEGTranscoder: Sendable {
         let maxDim = max(orientedWidth, orientedHeight)
         let targetMaxPixelSize: Int = {
             if let maxLongEdgePx, maxLongEdgePx > 0 {
-                guard maxDim > maxLongEdgePx else { return maxDim } // never upscale
+                guard maxDim > maxLongEdgePx else { return maxDim }
                 return maxLongEdgePx
             }
             guard let maxWidthPx, maxWidthPx > 0 else { return maxDim }
-            guard orientedWidth > maxWidthPx else { return maxDim } // never upscale
+            guard orientedWidth > maxWidthPx else { return maxDim }
 
             let scale = Double(maxWidthPx) / Double(orientedWidth)
             return max(1, Int((Double(maxDim) * scale).rounded(.toNearestOrAwayFromZero)))
@@ -140,8 +135,6 @@ struct JPEGTranscoder: Sendable {
         throw JPEGTranscodeError.sizeLimitExceeded(maxBytes: byteLimit, actualBytes: actualBytes)
     }
 
-    /// JPEG cannot store alpha. Flatten transparent sources over white before encoding so ImageIO does not composite
-    /// transparent pixels onto black by default.
     private static func flattenAlphaIfNeeded(_ image: CGImage) -> CGImage {
         switch image.alphaInfo {
         case .none, .noneSkipFirst, .noneSkipLast:

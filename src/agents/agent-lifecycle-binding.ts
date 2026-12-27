@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SqliteCommittedFact } from "../infra/sqlite-commit-receipt.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
 import { agentDeletionJournalPublication } from "../state/agent-deletion-journal-publication.js";
 import type { AgentLifecycleStoreFacts } from "../state/agent-lifecycle-read.worker.js";
 import { agentProvenancePublication } from "../state/agent-provenance-publication.js";
@@ -116,15 +116,10 @@ async function readLifecycleFactsInWorker(
   return knownLifecycleFacts(observed) ? observed : { deletionBlocked: true, provenance: null };
 }
 
-function admitsLifecycleBinding(
-  config: OpenClawConfig,
-  agentId: string,
-  options: OpenClawStateDatabaseOptions,
-): boolean {
-  return (
-    Boolean(resolveAgentConfig(config, agentId)) &&
-    !readAgentDatabaseAdmissionRefusal(agentId, options)
-  );
+function bindLifecycleAdmission(agentId: string, options: OpenClawStateDatabaseOptions) {
+  const readRefusal = bindAgentDatabaseAdmissionRefusalReader(options);
+  return (config: OpenClawConfig) =>
+    Boolean(resolveAgentConfig(config, agentId)) && !readRefusal(agentId);
 }
 
 export async function captureAgentLifecycleBinding(
@@ -137,11 +132,12 @@ export async function captureAgentLifecycleBinding(
     env: { ...(options.env ?? process.env) },
   };
   const id = normalizeAgentId(agentId);
-  if (!admitsLifecycleBinding(getConfig(), id, capturedOptions)) {
+  const admitted = bindLifecycleAdmission(id, capturedOptions);
+  if (!admitted(getConfig())) {
     return undefined;
   }
   const facts = await readLifecycleFactsInWorker(id, capturedOptions);
-  if (facts.deletionBlocked || !admitsLifecycleBinding(getConfig(), id, capturedOptions)) {
+  if (facts.deletionBlocked || !admitted(getConfig())) {
     return undefined;
   }
   return Object.freeze({ agentId: id, provenance: structuredClone(facts.provenance) });
@@ -158,13 +154,14 @@ export async function matchesAgentLifecycleBindingAsync(
     env: { ...(options.env ?? process.env) },
   };
   const id = normalizeAgentId(capturedBinding.agentId);
-  if (id !== capturedBinding.agentId || !admitsLifecycleBinding(getConfig(), id, capturedOptions)) {
+  const admitted = bindLifecycleAdmission(id, capturedOptions);
+  if (id !== capturedBinding.agentId || !admitted(getConfig())) {
     return false;
   }
   const facts = await readLifecycleFactsInWorker(id, capturedOptions);
   return (
     !facts.deletionBlocked &&
-    admitsLifecycleBinding(getConfig(), id, capturedOptions) &&
+    admitted(getConfig()) &&
     isDeepStrictEqual(facts.provenance, capturedBinding.provenance)
   );
 }
@@ -174,25 +171,35 @@ export function matchesAgentLifecycleBinding(
   binding: AgentLifecycleBinding,
   options: OpenClawStateDatabaseOptions = {},
 ): boolean {
+  return bindAgentLifecycleMatcher(binding, options)(config);
+}
+
+export function bindAgentLifecycleMatcher(
+  binding: AgentLifecycleBinding,
+  options: OpenClawStateDatabaseOptions = {},
+) {
   const id = normalizeAgentId(binding.agentId);
-  if (id !== binding.agentId || !admitsLifecycleBinding(config, id, options)) {
-    return false;
-  }
+  const admitted = bindLifecycleAdmission(id, options);
   const pathname = path.resolve(
     options.database?.path ??
       options.path ??
       resolveOpenClawStateSqlitePath(options.env ?? process.env),
   );
-  const store = lifecycleStores.get(pathname);
-  try {
-    store?.context.admission.assertCurrent();
-  } catch {
-    return false;
-  }
-  const facts = store?.agents.get(id);
-  return (
-    knownLifecycleFacts(facts) &&
-    !facts.deletionBlocked &&
-    isDeepStrictEqual(facts.provenance, binding.provenance)
-  );
+  return (config: OpenClawConfig) => {
+    if (id !== binding.agentId || !admitted(config)) {
+      return false;
+    }
+    const store = lifecycleStores.get(pathname);
+    try {
+      store?.context.admission.assertCurrent();
+    } catch {
+      return false;
+    }
+    const facts = store?.agents.get(id);
+    return (
+      knownLifecycleFacts(facts) &&
+      !facts.deletionBlocked &&
+      isDeepStrictEqual(facts.provenance, binding.provenance)
+    );
+  };
 }

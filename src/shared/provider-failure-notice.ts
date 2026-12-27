@@ -1,6 +1,7 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   FAILURE_CAUSES,
+  isProviderFailureReason,
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
@@ -12,6 +13,23 @@ export type ProviderFailure = {
   failoverReason: ProviderFailureReason;
   rateLimitResetAt?: number;
 };
+
+export function resolveProviderFailure(facts: {
+  provider?: string;
+  model?: string;
+  failoverReason?: string | null;
+  rateLimitResetAt?: number;
+}): ProviderFailure | undefined {
+  const { provider, model, failoverReason, rateLimitResetAt } = facts;
+  return provider && isProviderFailureReason(failoverReason)
+    ? {
+        provider,
+        failoverReason,
+        ...(model && { model }),
+        ...(rateLimitResetAt !== undefined && { rateLimitResetAt }),
+      }
+    : undefined;
+}
 
 export type ProviderFailureSetting = {
   label: string;
@@ -29,6 +47,7 @@ export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
     names?: { provider?: string; model?: string };
+    surface?: "control-ui";
     allowedRecovery?: readonly ProviderFailureRecovery[];
     setting?: ProviderFailureSetting;
     nowMs?: number;
@@ -37,14 +56,7 @@ export function resolveProviderFailureNotice(
   } = {},
 ): ProviderFailureNotice {
   const cause = FAILURE_CAUSES[failure.failoverReason];
-  const names = {
-    provider: options.names?.provider || "the model provider",
-    model: options.names?.model || "the selected model",
-  };
-  let sentence = cause.sentence.replace(
-    /\{(provider|model)\}/gu,
-    (_, key: keyof typeof names) => names[key],
-  );
+  let deadline = "";
   const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
   if (
     failure.failoverReason === "rate_limit" &&
@@ -58,9 +70,22 @@ export function resolveProviderFailureNotice(
         timeZoneName: "short",
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
-      sentence = sentence.slice(0, -1) + " until " + reset + ".";
+      deadline = " until " + reset;
     } catch {}
   }
+  const values = {
+    provider: options.names?.provider || "the model provider",
+    model: options.names?.model || "the selected model",
+    deadline,
+  };
+  const template =
+    options.surface === "control-ui" && "controlUiSentence" in cause
+      ? cause.controlUiSentence
+      : cause.sentence;
+  const sentence = template.replace(
+    /\{(provider|model|deadline)\}/gu,
+    (_, key: keyof typeof values) => values[key],
+  );
   return {
     sentence: sentence.replace(/^the (model provider|selected model)\b/u, "The $1"),
     ...(options.allowedRecovery?.includes(cause.recovery) ? { recovery: cause.recovery } : {}),

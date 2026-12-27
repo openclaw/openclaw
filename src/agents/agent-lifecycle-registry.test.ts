@@ -3,14 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
 import { registerActiveCronTaskRun } from "../cron/service/active-run-cancellation.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { isSessionStoreTopologyChange, sessionChanges } from "../sessions/session-row-changes.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
@@ -64,6 +62,7 @@ import {
   withAgentDeletion as withAgentDeletionRuntime,
   type AgentLifecycleBinding,
 } from "./agent-lifecycle-registry.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const tempDirs: string[] = [];
 let options: ReturnType<typeof createOptions>;
@@ -463,20 +462,17 @@ describe("agent lifecycle registry", () => {
       await withAgentDeletion(async (begin) => {
         const deletion = await begin(createEntry());
         const execute = stateWorker.runOpenClawStateWorkerOperation;
-        const entered = createDeferredCore();
-        const resume = createDeferredCore();
+        const gate = createEnteredGate();
         const heldRead = vi
           .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
           .mockImplementationOnce(async (...args) => {
             const authority = await execute(...args);
-            entered.resolve();
-            await resume.promise;
+            await gate.hold();
             return authority;
           });
         const checking = deletion.assertCurrentAsync();
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
+          await gate.waitForEntry(
             checking,
             "Deletion guard settled before the real authority read",
           );
@@ -500,10 +496,10 @@ describe("agent lifecycle registry", () => {
               }, options),
             ).toBe(true);
           }
-          resume.resolve();
+          gate.release();
           await expect(checking).rejects.toThrow("no longer owns");
         } finally {
-          resume.resolve();
+          gate.release();
           await Promise.allSettled([checking]);
           heldRead.mockRestore();
         }

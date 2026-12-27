@@ -247,6 +247,7 @@ export async function withGatewayRuntimeArtifactPublication<T>(
         env: params.env,
         requireEffective: true,
         requireLoadedCommand: true,
+        requireExclusiveState: true,
         timeoutMs: params.timeoutMs,
       });
       assertCurrent();

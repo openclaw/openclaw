@@ -36,6 +36,7 @@ import {
 } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { createPluginOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import {
@@ -51,13 +52,7 @@ let registerBrowserPlugin: NonNullable<OpenClawPluginDefinition["register"]>;
 const sessionKey = "agent:main:policy-regression";
 const registries: PluginRegistry[] = [];
 const releases: Array<() => void> = [];
-const pluginOnlyPlan = {
-  includeBaseCodingTools: false,
-  includeShellTools: false,
-  includeChannelTools: false,
-  includeOpenClawTools: false,
-  includePluginTools: true,
-};
+const pluginOnlyPlan = createPluginOnlyToolConstructionPlan();
 
 function requireTool(tools: AnyAgentTool[], name: string) {
   const tool = tools.find((candidate) => candidate.name === name);

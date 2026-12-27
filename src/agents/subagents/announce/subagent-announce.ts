@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -11,6 +12,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { waitForSessionRunEnd } from "../../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createLazyPromise } from "../../../shared/lazy-promise.js";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
@@ -32,8 +34,9 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
-import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
+import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -134,7 +137,7 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   onAccepted?: () => void;
   onExecutionStarted?: () => void;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
-  onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
+  deleteChildSession?: () => Promise<void>;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
   endedReason?: SubagentRunRecord["endedReason"];
 };
@@ -363,7 +366,8 @@ async function runSubagentAnnounceFlowBound(
 
     const taskLabel = params.label || params.task || "task";
     const statusLabel = killed
-      ? describeChildrenEndedWithoutResult([taskLabel])
+      ? describeChildrenEndedWithoutResult([truncateUtf16Safe(taskLabel, 300)]) +
+        (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
       : {
           ok: "completed; ready for parent review",
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
@@ -437,7 +441,7 @@ async function runSubagentAnnounceFlowBound(
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
-      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      ? describeReadyEndedSubagentCommands(subagentRuns.get(params.childRunId))
       : undefined;
     const statsLine =
       [
@@ -582,25 +586,28 @@ async function runSubagentAnnounceFlowBound(
   } finally {
     if (params.controllerInput && !params.controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(params.controllerInput);
+      settleRetiredSubagentControllerInput(params.controllerInput);
     }
     if (
       shouldDeleteChildSession &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed() &&
-      ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
       childSessionEffectsAllowed()
     ) {
-      await deleteSubagentSessionForCleanup({
-        callGateway: callSubagentLifecycleGateway,
-        gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
-        prepareCurrent: prepareChildSessionEffects,
-        isCurrent: childSessionEffectsAllowed,
-        childSessionKey: params.childSessionKey,
-        childAgentId: params.childAgentId,
-        spawnMode: params.spawnMode,
-        expectedSessionId: params.childSessionIdentity?.sessionId,
-        expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
-      });
+      if (params.deleteChildSession) {
+        await params.deleteChildSession();
+      } else {
+        await deleteSubagentSessionForCleanup({
+          callGateway: callSubagentLifecycleGateway,
+          gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
+          prepareCurrent: prepareChildSessionEffects,
+          isCurrent: childSessionEffectsAllowed,
+          childSessionKey: params.childSessionKey,
+          childAgentId: params.childAgentId,
+          spawnMode: params.spawnMode,
+          expectedSessionId: params.childSessionIdentity?.sessionId,
+          expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
+        });
+      }
     }
   }
   return obligation.outcome;

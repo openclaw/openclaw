@@ -30,6 +30,28 @@ export class McpSdkCompatibilityError extends Error {
   }
 }
 
+function normalizeTextContentMimeType(value: unknown): unknown {
+  if (isRecord(value) && Array.isArray(value.content)) {
+    const hasTextMimeType = value.content.some(
+      (block) => isRecord(block) && block.type === "text" && typeof block.mimeType === "string",
+    );
+    if (!hasTextMimeType) {
+      return value;
+    }
+    return {
+      ...value,
+      content: value.content.map((block) => {
+        if (isRecord(block) && block.type === "text" && typeof block.mimeType === "string") {
+          const { mimeType: _, ...rest } = block;
+          return rest;
+        }
+        return block;
+      }),
+    };
+  }
+  return value;
+}
+
 function preservesWireFields(wire: unknown, parsed: unknown): boolean {
   if (Array.isArray(wire)) {
     return (
@@ -52,17 +74,19 @@ function preservesWireFields(wire: unknown, parsed: unknown): boolean {
 function losslessWireResultSchema<T>(
   method: string,
   schema: z.ZodType<T>,
+  normalize?: (wire: unknown) => unknown,
 ): StandardSchemaV1<unknown, T> {
   return {
     "~standard": {
       version: 1 as const,
       vendor: "openclaw",
       validate(wire: unknown) {
-        const parsed = schema.safeParse(wire);
+        const cleaned = normalize ? normalize(wire) : wire;
+        const parsed = schema.safeParse(cleaned);
         if (!parsed.success) {
           return { issues: parsed.error.issues };
         }
-        if (!preservesWireFields(wire, parsed.data)) {
+        if (!preservesWireFields(cleaned, parsed.data)) {
           throw new McpSdkCompatibilityError(method);
         }
         return { value: parsed.data };
@@ -74,7 +98,17 @@ function losslessWireResultSchema<T>(
 export const mcpCallToolResultSchema = losslessWireResultSchema(
   "tools/call",
   V2CallToolResultSchema,
+  normalizeTextContentMimeType,
 );
+export const mcpToolCallOutcomeSchema: StandardSchemaV1<unknown, CallToolResult> = {
+  "~standard": {
+    ...mcpCallToolResultSchema["~standard"],
+    validate: (wire) =>
+      isRecord(wire) && wire.resultType === "task"
+        ? { value: { content: [], ...wire } }
+        : mcpCallToolResultSchema["~standard"].validate(wire),
+  },
+};
 export const mcpListToolsResultSchema = losslessWireResultSchema(
   "tools/list",
   V2ListToolsResultSchema,

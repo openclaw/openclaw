@@ -64,6 +64,7 @@ export function createMemoryRegistrars(state: PluginRegistryState) {
     const {
       runtime: _droppedRuntime,
       providerRuntime: _droppedProviderRuntime,
+      workspacePromptBuilder: _droppedWorkspacePrompt,
       recallToolNames: _droppedRecallToolNames,
       deterministicRecallToolName: _droppedRecallToolName,
       supportsPrivateTranscriptRecall: _droppedPrivateRecall,

@@ -94,7 +94,8 @@ function visit(dir, packageDirectory = false) {
     const manifest = path.join(dir, "package.json");
     if (fs.existsSync(manifest)) {
       const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
-      if (!supports(pkg.os, "darwin") || !supports(pkg.cpu, cpu)) {
+      if (!supports(pkg.os, "darwin") || !supports(pkg.cpu, cpu) ||
+        pkg.name === `@trycua/cua-driver-darwin-${cpu}`) {
         fs.rmSync(dir, { recursive: true }); return;
       }
       if (pkg.name === "npm") {

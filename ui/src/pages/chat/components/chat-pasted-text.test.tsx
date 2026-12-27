@@ -28,7 +28,13 @@ function pendingFetch() {
 function mountPaste(initial: ComponentProps<typeof ChatPastedText>) {
   const view = mountSolid(ChatPastedText, initial);
   document.body.append(view.container);
-  onTestFinished(view.dispose);
+  onTestFinished(() => {
+    try {
+      view.dispose();
+    } finally {
+      view.container.remove();
+    }
+  });
   return view;
 }
 
@@ -74,6 +80,22 @@ it.each(["src", "sizeBytes", "scope"] as const)(
     expect(view.container.childElementCount).toBe(0);
   },
 );
+
+it("clears a loaded excerpt when only the chat scope changes", async () => {
+  const requests = pendingFetch();
+  const initial = { src: "/paste.txt", scope: "first", sizeBytes: 13 };
+  const view = mountPaste(initial);
+  const chip = view.container.querySelector<HTMLElement>(".chat-attachment-thumb")!;
+  requests[0]!.resolve(new Response("First excerpt"));
+  await waitForSolid(() => expect(chip.textContent).toBe("First excerpt"));
+
+  view.update({ ...initial, scope: "second" });
+  expect(requests).toHaveLength(2);
+  expect(chip.textContent).toBe("Pasted text");
+
+  requests[1]!.resolve(new Response("Other excerpt"));
+  await waitForSolid(() => expect(chip.textContent).toBe("Other excerpt"));
+});
 
 it("keeps the generic card usable without a source and after an excerpt failure", async () => {
   const requests = pendingFetch();

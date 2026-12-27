@@ -121,7 +121,7 @@ export async function discoverClaudeCliModels(params: {
         input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         maxTokens: 128_000,
-        ...(option.supportsFastMode === true ? { params: { claudeCodeFastMode: true } } : {}),
+        params: { claudeCodeFastMode: option.supportsFastMode === true },
         thinkingLevelMap: {
           off: option.supportsThinkingOff === false ? null : "off",
           minimal: null,
@@ -131,11 +131,13 @@ export async function discoverClaudeCliModels(params: {
         },
       });
     }
-    for (const [id, aliases] of nativeAliases) {
-      const model = models.get(id);
-      if (model) {
-        model.params = { ...model.params, nativeModelAliases: [...aliases].toSorted() };
-      }
+    // Publish negative capabilities too. Otherwise a hosted metadata donor
+    // can introduce a selector or fast mode missing from the native menu.
+    for (const [id, model] of models) {
+      model.params = {
+        ...model.params,
+        nativeModelAliases: [...(nativeAliases.get(id) ?? [])].toSorted(),
+      };
     }
     return [...models.values()];
   } finally {

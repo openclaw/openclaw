@@ -1,6 +1,7 @@
 import { listMusicGenerationProviders } from "../../media-generation/registry.js";
 import { listSupportedMusicGenerationModes } from "../../music-generation/capabilities.js";
 import type { MusicGenerationProvider } from "../../music-generation/provider-types.js";
+import type { MusicGenerationModeCapabilities } from "../../music-generation/types.js";
 import {
   buildMusicGenerationTaskStatusDetails,
   buildMusicGenerationTaskStatusText,
@@ -12,42 +13,75 @@ import {
   createMediaGenerateTaskActions,
 } from "./media-generate-tool-actions-shared.js";
 
-function summarizeMusicGenerationCapabilities(provider: MusicGenerationProvider): string {
-  const supportedModes = listSupportedMusicGenerationModes(provider);
-  const generate = provider.capabilities.generate;
-  const edit = provider.capabilities.edit;
-  const capabilities = [
-    supportedModes.length > 0 ? `modes=${supportedModes.join("/")}` : null,
-    generate?.maxTracks ? `maxTracks=${generate.maxTracks}` : null,
-    edit?.maxInputImages ? `maxInputImages=${edit.maxInputImages}` : null,
-    generate?.maxDurationSeconds ? `maxDurationSeconds=${generate.maxDurationSeconds}` : null,
-    generate?.supportsLyrics ? "lyrics" : null,
-    generate?.supportsLyricsByModel && Object.keys(generate.supportsLyricsByModel).length > 0
-      ? `supportsLyricsByModel=${Object.entries(generate.supportsLyricsByModel)
-          .map(([modelId, supported]) => `${modelId}:${supported}`)
-          .join("; ")}`
-      : null,
-    generate?.supportsInstrumental ? "instrumental" : null,
-    generate?.supportsInstrumentalByModel &&
-    Object.keys(generate.supportsInstrumentalByModel).length > 0
-      ? `supportsInstrumentalByModel=${Object.entries(generate.supportsInstrumentalByModel)
-          .map(([modelId, supported]) => `${modelId}:${supported}`)
-          .join("; ")}`
-      : null,
-    generate?.supportsDuration ? "duration" : null,
-    generate?.supportsFormat ? "format" : null,
-    generate?.supportedFormats?.length
-      ? `supportedFormats=${generate.supportedFormats.join("/")}`
-      : null,
-    generate?.supportedFormatsByModel && Object.keys(generate.supportedFormatsByModel).length > 0
-      ? `supportedFormatsByModel=${Object.entries(generate.supportedFormatsByModel)
-          .map(([modelId, formats]) => `${modelId}:${formats.join("/")}`)
-          .join("; ")}`
-      : null,
+function summarizeOverrides<T>(
+  key: string,
+  values: Readonly<Record<string, T>> | undefined,
+  show: (value: T) => string = String,
+) {
+  if (!values) {
+    return undefined;
+  }
+  const entries = Object.keys(values)
+    .toSorted()
+    .map((id) => `${id}:${show(values[id]!)}`);
+  // Keep tool text bounded for long catalogs without splitting a model rule.
+  const text = entries.join("; ");
+  if (text.length > 256) {
+    return `${key}=varies by model`;
+  }
+  return text ? `${key}=${text}` : undefined;
+}
+
+function summarizeMusicMode(mode: MusicGenerationModeCapabilities) {
+  return [
+    mode.maxTracks ? `maxTracks=${mode.maxTracks}` : undefined,
+    mode.supportsLyrics && "lyrics",
+    summarizeOverrides("supportsLyricsByModel", mode.supportsLyricsByModel),
+    mode.supportsInstrumental && "instrumental",
+    summarizeOverrides("supportsInstrumentalByModel", mode.supportsInstrumentalByModel),
+    mode.supportsDuration && "duration",
+    mode.supportsDuration && mode.maxDurationSeconds
+      ? `maxDurationSeconds=${mode.maxDurationSeconds}`
+      : undefined,
+    // Exact model constraints override the mode's normal duration clamping, even when false.
+    summarizeOverrides("durationSecondsByModel", mode.durationConstraintsByModel, (rule) =>
+      rule === false
+        ? "unsupported"
+        : `${rule.minSeconds}-${rule.maxSeconds}${rule.integer ? " (integer)" : ""}`,
+    ),
+    mode.supportsFormat && "format",
+    mode.supportsFormat && mode.supportedFormats?.length
+      ? `supportedFormats=${mode.supportedFormats.join("/")}`
+      : undefined,
+    mode.supportsFormat &&
+      summarizeOverrides(
+        "supportedFormatsByModel",
+        mode.supportedFormatsByModel,
+        (formats) => formats.join("/") || "any",
+      ),
   ]
-    .filter((entry): entry is string => Boolean(entry))
+    .filter(Boolean)
     .join(", ");
-  return capabilities;
+}
+
+function summarizeMusicGenerationCapabilities(provider: MusicGenerationProvider): string {
+  const { generate, edit } = provider.capabilities;
+  const generating = generate && summarizeMusicMode(generate);
+  const editing =
+    edit?.enabled &&
+    [
+      edit.maxInputImages ? `maxInputImages=${edit.maxInputImages}` : undefined,
+      summarizeMusicMode(edit),
+    ]
+      .filter(Boolean)
+      .join(", ");
+  return [
+    `modes=${listSupportedMusicGenerationModes(provider).join("/")}`,
+    generating && (edit?.enabled ? `generate: ${generating}` : generating),
+    editing && `edit: ${editing}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 export const createMusicGenerateListActionResult = createMediaGenerateProviderListAction({

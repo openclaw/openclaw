@@ -70,3 +70,58 @@ syncBuiltinESMExports();
     ),
   ]);
 });
+
+it("reports SDK import syntax without widening the public bans", () => {
+  const root = fs.realpathSync(createTempDir("deprecated-report-"));
+  const sdk = "openclaw/plugin-sdk/agent-runtime";
+  writeFixtureFiles(root, {
+    "extensions/probe/usage.ts": [
+      `import type { A } from "${sdk}";`,
+      `import { type B } from "@${sdk}.js";`,
+      `export { type C } from "${sdk}";`,
+      `type D = import("${sdk}").D;`,
+      `import type E = require("${sdk}");`,
+      `import { type F, g } from "${sdk}";`,
+      `export * from "${sdk}";`,
+      `void import("${sdk}");`,
+      `require("${sdk}");`,
+      `// import "${sdk}";`,
+      `const text = 'require("${sdk}")';`,
+      `import "${sdk}-extra";`,
+    ].join("\n"),
+    "extensions/probe/escaped.ts": String.raw`import "openclaw/plugin-sdk/agent\u002druntime";`,
+    "src/ignored.test.ts": `import "${sdk}";`,
+  });
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      [
+        "--import",
+        new URL("../../scripts/tsx.mjs", import.meta.url).href,
+        fileURLToPath(new URL("../../scripts/check-deprecated-api-usage.mts", import.meta.url)),
+        "--report-sdk-imports",
+        "--rule=plugin-sdk-compat-subpaths",
+        "--rule=extension-plugin-sdk-compat-subpaths",
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+  const result = run();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain(`${sdk} removal-pending advisory value=5 type=5`);
+  expect(result.stdout).toContain(`${inbound} deprecated restricted value=0 type=0`);
+  expect(result.stdout).toContain(`extensions/probe/usage.ts:4 type ${sdk}`);
+  expect(result.stdout).toContain(`extensions/probe/usage.ts:6 value ${sdk}`);
+  expect(result.stdout).toContain(`extensions/probe/escaped.ts:1 value ${sdk}`);
+
+  const referencesBeyondPipeBuffer = 8192;
+  writeFixtureFiles(root, {
+    "packages/banned.ts": `import "${inbound}";`,
+    "packages/bulk.ts": `import "${sdk}";\n`.repeat(referencesBeyondPipeBuffer),
+  });
+  const failed = run();
+  expect(failed.status).toBe(1);
+  expect(failed.stdout.match(/^packages\/bulk\.ts:/gm)).toHaveLength(referencesBeyondPipeBuffer);
+  expect(failed.stdout).not.toContain("guard passed");
+  expect(failed.stdout).toContain(`${inbound} deprecated restricted value=1 type=0`);
+  expect(failed.stderr).toContain("plugin-sdk-compat-subpaths: packages/banned.ts:1");
+});

@@ -34,7 +34,6 @@ const fixture = reuseBaselineFixture((root) => {
     "correction-review.json",
     "review.json",
   ]);
-  // The preparation host has verification authority but cannot sign.
   f.git(f.repo, "config", "user.signingKey", join(f.root, "unavailable-key"));
   const requestArgs = [...f.successor(baseline), "--signer", signer];
   return { f, credit, source, baseline, before, requestArgs };
@@ -268,8 +267,6 @@ if (process.argv[1]?.endsWith('/baseline-refresh.mjs') && process.argv[2] === 'c
     expect(lockDrift.status, lockDrift.stdout + lockDrift.stderr).not.toBe(0);
     expect(f.prepGit("rev-parse", "HEAD")).toBe(source);
     expect(existsSync(f.local("review-transition.json"))).toBe(false);
-    // This fixture owns the deliberately corrupted ref; the real supervisor
-    // must preserve it, and no fixture child remains after its joined return.
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(baseline);
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", baseline);
   });
@@ -287,7 +284,6 @@ if (process.argv[1]?.endsWith('/baseline-refresh.mjs') && process.argv[2] === 'c
     expect(JSON.parse(journalBytes.toString()).target).toBe(signed.target);
     expect(f.prepGit("rev-parse", "HEAD")).toBe(source);
     expect(readFileSync(requestPath)).toEqual(requestBytes);
-    // Older interrupted installations retired this still-current hosted receipt.
     rmSync(f.local("prepare-push-result.env"));
     f.pass("prepare-baseline-signing-continue", args);
     expect(f.readLocal("prepare-push-result.env")).toEqual(receipt);

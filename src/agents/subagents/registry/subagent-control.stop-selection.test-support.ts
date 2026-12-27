@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { tryFastAbortFromMessage } from "../../../auto-reply/reply/abort.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
 import { createAcpTestBindingRegistry } from "../../../auto-reply/reply/test-fixtures/acp-runtime.js";
@@ -24,6 +20,7 @@ import {
   setActivePluginRegistry,
 } from "../../../plugins/runtime.js";
 import { captureExecRequestCancellation } from "../../bash-process-control.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
@@ -59,7 +56,7 @@ const stopResult = (stoppedSubagents: number) => ({
 });
 
 function holdConversationLookup(failure?: Error) {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const released = createDeferred();
   const registry = captureActivePluginRegistrySnapshot();
   setActivePluginRegistry(createAcpTestBindingRegistry("stop-lookup"));
@@ -79,14 +76,7 @@ function holdConversationLookup(failure?: Error) {
   return {
     release: released.resolve,
     wait: (stop: Promise<unknown>, signal: AbortSignal) =>
-      withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          stop,
-          "Stop completed before its ACP lookup boundary",
-        ),
-        signal,
-      ),
+      entered.waitBefore(stop, "Stop completed before its ACP lookup boundary", signal),
     restore() {
       lookup.mockRestore();
       restoreActivePluginRegistrySnapshot(registry);
@@ -265,7 +255,7 @@ export function registerRequestFrontierControlTests(fixture: { readonly stateDir
         identity.sessionId,
         storePath,
       );
-      const ownerEntered = createDeferred<readonly ExecRequestOwner[]>();
+      const ownerEntered = createTestCheckpoint<readonly ExecRequestOwner[]>();
       const finishOriginal = createDeferred();
       const originalTurn = withExecRequestTurn({ identity }, async () => {
         ownerEntered.resolve(expectDefined(captureExecRequestOwners(identity), "original owners"));
@@ -276,12 +266,9 @@ export function registerRequestFrontierControlTests(fixture: { readonly stateDir
       let stopping: ReturnType<typeof tryFastAbortFromMessage> | undefined;
       let lookup: ReturnType<typeof holdConversationLookup> | undefined;
       try {
-        const owners = await withinTest(
-          awaitGateBeforeSettlement(
-            ownerEntered.promise,
-            originalTurn,
-            "Original request completed before owner capture",
-          ),
+        const owners = await ownerEntered.waitBefore(
+          originalTurn,
+          "Original request completed before owner capture",
           signal,
         );
         const lookupFailure = new Error("ACP lookup failed");

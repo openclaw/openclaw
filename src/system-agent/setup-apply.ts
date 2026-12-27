@@ -235,7 +235,7 @@ export async function applySystemAgentSetup(
       config: onboardingSourceConfig,
       workspace: setupWorkspace,
       baseConfig: onboardingSourceConfig,
-      firstAgent: params.firstAgent ?? { name: "main" },
+      firstAgent: params.firstAgent,
       expectedConfigHash: configHashBefore ?? null,
       beforePersistentApply,
     });
@@ -521,7 +521,7 @@ export async function applySystemAgentSetup(
           }
         } else if (gateway.reason === "external") {
           lines.push(`Gateway: ${formatExternalSupervisorActionRequired("start the gateway")}`);
-        } else if (params.installDaemon === false) {
+        } else if (params.installDaemon === false || gateway.reason === "container-host") {
           const { formatUserCliCommand } = await import("../daemon/durable-service-entrypoint.js");
           lines.push(
             `Gateway: service installation skipped. Run \`${await formatUserCliCommand("gateway run")}\` to start it in the foreground.`,

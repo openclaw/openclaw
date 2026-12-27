@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type, type Static } from "typebox";
 import { text, type LoadedRecord } from "./model.js";
@@ -57,22 +58,32 @@ export function appendActivity(
   action: "read" | "write",
   records: { id: string; revision: number }[],
 ) {
-  const insert = db.prepare(`INSERT INTO session_activity
-    (scope,agent_id,session_key,session_id,call_id,operation,action,at,record_id,revision) VALUES (?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT DO NOTHING`);
-  for (const r of records) {
-    insert.run(
-      scope,
-      agent,
-      origin.sessionKey,
-      origin.sessionId,
-      origin.toolCallId,
-      origin.operation,
-      action,
-      origin.at,
-      r.id,
-      r.revision,
-    );
+  if (!records.length) {
+    return;
+  }
+  const append = () => {
+    const insert = db.prepare(`INSERT INTO session_activity
+      (scope,agent_id,session_key,session_id,call_id,operation,action,at,record_id,revision) VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT DO NOTHING`);
+    for (const r of records) {
+      insert.run(
+        scope,
+        agent,
+        origin.sessionKey,
+        origin.sessionId,
+        origin.toolCallId,
+        origin.operation,
+        action,
+        origin.at,
+        r.id,
+        r.revision,
+      );
+    }
+  };
+  if (records.length === 1 || db.isTransaction) {
+    append();
+  } else {
+    runSqliteImmediateTransactionSync(db, append, { operationLabel: "knowledge.activity" });
   }
 }
 export function sessionActivity(

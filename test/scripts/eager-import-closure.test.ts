@@ -138,14 +138,10 @@ it("keeps oMLX default projection independent of bundled thinking-profile owners
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
-  // scripts/pr archives all of pr-lib implicitly. Other inventory entries also
-  // seed the graph: shell-launched helpers and workers are not ordinary imports.
   const closure = collectRuntimeImportClosure(process.cwd(), [
     ...filesUnder("scripts/pr-lib"),
     ...components.filter((file) => existsSync(file)),
   ]);
-  // Forked children resolve through the process manifest, not an import edge. Wrapper
-  // processes never select PostgreSQL, so its bridge (and unpinned pg) stays unextracted.
   const entrypoints = new Map(Object.entries(createRuntimeProcessEntrypoints(import.meta.url)));
   entrypoints.delete("postgresBridge");
   const forked = closure.flatMap((file) =>
@@ -160,7 +156,6 @@ it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const missing = [...new Set([...closure, ...forked])].filter(
     (file) => !file.startsWith("scripts/pr-lib/") && !extracted.has(file),
   );
-  // Existing assets can be path-loaded; only absent inventory paths are stale.
   const diagnostic = [
     "The trusted-anchor PR wrapper extracts only scripts/pr, scripts/pr-lib, and its inventory.",
     `Missing runtime imports (add to ${wrapperInventory}):\n${missing.join("\n")}`,
@@ -414,7 +409,6 @@ itPosix.each([
     git(root, "init", "-b", "main", canonical);
     git(canonical, "remote", "add", "origin", origin);
     const wrapper = join(canonical, "scripts/pr");
-    // Workflow policy is historical; bootstrap authority comes from the later main commit.
     writeFixture(canonical, {
       "scripts/pr":
         '#!/bin/bash\n# OPENCLAW_PR_ANCHOR_REPO_ROOT\nexec node "$(dirname "$0")/pr-lib/legacy-entry.mjs"\n',
@@ -561,7 +555,6 @@ it("reuses overlapping runtime edges only within the same native snapshot", () =
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);
   expect(requests() - beforeReuse).toBe(measurementOverhead);
 
-  // Admitting a root replaces the compiler snapshot; old edge answers must be discarded.
   graph.dependencies("extra.mts");
   const beforeRefresh = requests();
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);

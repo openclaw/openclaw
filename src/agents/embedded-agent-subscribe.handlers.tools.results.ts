@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
@@ -306,19 +305,6 @@ export function didShellCronAddSucceed(args: unknown, result: unknown): boolean 
   }
   const details = readExecToolDetails(result);
   return details?.status === "completed" && details.exitCode === 0;
-}
-
-export function readApplyPatchSummary(result: unknown): ApplyPatchSummary | null {
-  const details = readToolResultDetails(result);
-  const summary = readRecordField(details?.summary);
-  if (!summary) {
-    return null;
-  }
-  return {
-    added: filterStringEntries(summary.added),
-    modified: filterStringEntries(summary.modified),
-    deleted: filterStringEntries(summary.deleted),
-  };
 }
 
 export function buildPatchSummaryText(summary: ApplyPatchSummary): string {

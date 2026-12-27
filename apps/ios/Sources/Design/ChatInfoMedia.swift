@@ -23,6 +23,7 @@ enum ChatInfoRead<Value: Sendable>: Sendable {
 
 extension ChatInfoVisit {
     static let stripLimit = 10
+    static let tileRadius: CGFloat = 14
 
     static func mediaQuery(for target: OpenClawChatSessionTarget) -> ArtifactsListParams {
         // Same catalog as Control UI Outputs; do not also scan for image previews or include uploads.
@@ -158,7 +159,8 @@ struct ChatInfoMedia: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(0..<6, id: \.self) { _ in
-                        OpenClawBrand.surfaceMuted.frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 10))
+                        OpenClawBrand.surfaceMuted.frame(width: 72, height: 72)
+                            .clipShape(.rect(cornerRadius: ChatInfoVisit.tileRadius))
                     }
                 }.padding(12)
             }.scrollDisabled(true).scrollIndicators(.hidden).accessibilityHidden(true)
@@ -175,7 +177,7 @@ struct ChatInfoMedia: View {
                             stripVisible: self.stripVisible,
                             isOpening: self.requestedID != nil,
                             open: { self.requestedID = item.id })
-                            .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 10))
+                            .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: ChatInfoVisit.tileRadius))
                     }
                     if items.count > ChatInfoVisit.stripLimit {
                         Button { self.showsGallery = true } label: {
@@ -186,7 +188,7 @@ struct ChatInfoMedia: View {
                             }
                             .foregroundStyle(OpenClawBrand.textStrong)
                             .frame(width: 72, height: 72)
-                            .background(OpenClawBrand.selection, in: .rect(cornerRadius: 10))
+                            .background(OpenClawBrand.selection, in: .rect(cornerRadius: ChatInfoVisit.tileRadius))
                         }
                         .buttonStyle(.plain).accessibilityLabel(Text("See all media and files"))
                         .accessibilityIdentifier("chat-info-media-see-all-tile")
@@ -245,6 +247,7 @@ struct ChatInfoMediaButton: View {
         Button(action: self.open) {
             ChatInfoMediaTile(
                 symbol: ChatInfoMedia.symbol(for: self.item),
+                name: self.item.type == "image" ? nil : self.item.title,
                 isImage: supported && self.item.type == "image",
                 stripVisible: self.stripVisible,
                 cached: ChatInfoThumbnails.image(for: key))
@@ -332,6 +335,7 @@ enum ChatInfoThumbnails {
 
 private struct ChatInfoMediaTile: View {
     let symbol: String
+    let name: String?
     let isImage: Bool
     let stripVisible: Bool
     let cached: UIImage?
@@ -346,6 +350,12 @@ private struct ChatInfoMediaTile: View {
             .overlay {
                 if let image = shown {
                     Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
+                } else if let name = self.name {
+                    VStack(spacing: 5) {
+                        Image(systemName: self.symbol).font(.title3)
+                        Text(verbatim: name).font(OpenClawType.caption2).lineLimit(1).truncationMode(.middle)
+                    }
+                    .foregroundStyle(OpenClawBrand.textSecondary).padding(.horizontal, 7).accessibilityHidden(true)
                 } else {
                     Image(systemName: self.symbol).font(.title3).foregroundStyle(OpenClawBrand.textSecondary)
                 }

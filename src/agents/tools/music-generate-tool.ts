@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -220,30 +221,6 @@ export function createMusicGenerateTool(
                 })
               : undefined;
             const selectedProviderId = selectedProvider?.id ?? selectedModelRef?.provider;
-            const requestKey = buildMediaGenerationRequestKey({
-              tool: "music_generate",
-              prompt,
-              provider: selectedProviderId,
-              model:
-                model !== undefined
-                  ? (explicitModelRef?.model ?? model)
-                  : (primaryModelRef?.model ??
-                    musicGenerationModelConfig.primary ??
-                    selectedProvider?.defaultModel),
-              lyrics,
-              instrumental,
-              durationSeconds,
-              format,
-              filename,
-              imageInputs,
-            });
-            const duplicateGuardResult = await createMusicGenerateDuplicateGuardResult(
-              options?.agentSessionKey,
-              { prompt, requestKey, agentId: options?.requesterAgentId },
-            );
-            if (duplicateGuardResult) {
-              return { kind: "result" as const, result: duplicateGuardResult };
-            }
             signal?.throwIfAborted();
             acquired?.assertOpen();
             const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
@@ -266,6 +243,35 @@ export function createMusicGenerateTool(
                 fileName: "fileName" in media ? media.fileName : undefined,
               }),
             });
+            const requestKey = buildMediaGenerationRequestKey({
+              tool: "music_generate",
+              prompt,
+              provider: selectedProviderId,
+              model:
+                model !== undefined
+                  ? (explicitModelRef?.model ?? model)
+                  : (primaryModelRef?.model ??
+                    musicGenerationModelConfig.primary ??
+                    selectedProvider?.defaultModel),
+              lyrics,
+              instrumental,
+              durationSeconds,
+              format,
+              filename,
+              imageInputs,
+              referenceContents: loadedReferenceImages.map(({ source }) =>
+                createHash("sha256").update(source.buffer).digest("hex"),
+              ),
+            });
+            const duplicateGuardResult = await createMusicGenerateDuplicateGuardResult(
+              options?.agentSessionKey,
+              { prompt, requestKey, agentId: options?.requesterAgentId },
+            );
+            if (duplicateGuardResult) {
+              return { kind: "result" as const, result: duplicateGuardResult };
+            }
+            signal?.throwIfAborted();
+            acquired?.assertOpen();
             return {
               kind: "task" as const,
               params: {

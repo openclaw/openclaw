@@ -6,6 +6,7 @@ import {
   signStatement,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -18,6 +19,7 @@ import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
@@ -70,13 +72,7 @@ it("restores browser notices and cancellation receipts without changing membersh
   const peer = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "viewer",
-        peer_keys: [peer],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "viewer", [peer], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -329,13 +325,7 @@ it("settles a durably committed removal after its write acknowledgement is lost"
   const memberKey = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [memberKey],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [memberKey], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -388,13 +378,7 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
     ).toMatchObject([{ ok: true, status: "pending" }]);
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: accountId,
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition(accountId, "operator", [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -490,32 +474,30 @@ for (const end of ["disable", "stop"] as const) {
       verified ||= valid;
       return valid;
     });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const gate = createEnteredGate();
     const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
       if (command.type === "pluginState.replace") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return scope.execute(command, args);
     });
     const pending = service.rebind("commit", "local_operator", { binding });
     try {
-      await entered.promise;
+      await gate.entered;
       expect(verified).toBe(true);
       if (end === "stop") {
         await service.stop();
       } else {
         config.enabled = false;
       }
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(await readStoredClaw()).toEqual(before);
       expect(authority.current()).toEqual(before);
       expect(activeKeys()).toEqual(beforeKeys);
       expect(result).toMatchObject({ ok: false, code: "rebind_cancelled" });
     } finally {
-      release.resolve();
+      gate.release();
       await pending.catch(() => {});
       dispatch.mockRestore();
       await service.stop();

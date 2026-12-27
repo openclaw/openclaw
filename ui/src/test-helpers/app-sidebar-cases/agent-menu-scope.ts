@@ -55,7 +55,7 @@ describe("AppSidebar agent menu scope", () => {
   });
 
   it.each(["chip", "roster"] as const)(
-    "opens sessions across agents from %s mode even after selecting a page scope",
+    "opens the sidebar across agents from %s mode without navigating",
     async (mode) => {
       const { sidebar, context, dom, open } = await mountAgentMenu();
       const onNavigate = vi.fn();
@@ -68,7 +68,7 @@ describe("AppSidebar agent menu scope", () => {
         mode === "roster" ? "scope:all" : "agent:main",
       );
       await dom.click('.sidebar-agent-menu [data-value="scope:all"]');
-      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("sessions");
+      expect(onNavigate).not.toHaveBeenCalled();
       expect(context.agentSelection.state).toEqual({ selectedId: "main", scopeId: null });
       expect(sidebar.sidebarAgentsMode).toBe("roster");
       expect(sidebar.querySelector(".sidebar-agent-menu")).toBeNull();

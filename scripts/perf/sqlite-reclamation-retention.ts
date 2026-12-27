@@ -3,11 +3,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { SqliteSessionReclamationDiagnostics } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { SqliteSessionReclamationPlan } from "../../src/config/sessions/session-accessor.sqlite-lifecycle-types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -143,13 +143,6 @@ function reclaimInCallerContext(
   return context.run(caller, runSqliteSessionReclamation, params);
 }
 
-async function collect() {
-  for (let index = 0; index < 5; index++) {
-    await yieldToEventLoop();
-    global.gc!();
-  }
-}
-
 try {
   await remove(0);
   await remove(1);
@@ -159,7 +152,7 @@ try {
     measurements[0]?.workerThreadId,
     "Worker must be reused",
   );
-  await collect();
+  await collectGarbage(5);
   if (values.snapshot) {
     writeHeapSnapshot(path.join(output, "retained.heapsnapshot"));
   }

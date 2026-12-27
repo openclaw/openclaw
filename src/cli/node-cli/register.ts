@@ -3,6 +3,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
 import { inheritOptionFromParent } from "../command-options.js";
@@ -107,14 +108,17 @@ export function registerNodeCli(program: Command) {
       let gatewayOptions;
       try {
         const setupCode = opts.pair ?? opts.pairIfNeeded;
-        pair = setupCode
-          ? resolveNodePairGatewayOptions(setupCode, {
-              allowExpired: opts.pairIfNeeded !== undefined,
-            })
-          : undefined;
+        if (setupCode !== undefined) {
+          pair = resolveNodePairGatewayOptions(setupCode, {
+            allowExpired: opts.pairIfNeeded !== undefined,
+          });
+        }
         const existing = await loadNodeHostConfig();
         gatewayOptions = resolveNodeGatewayOptions(opts, existing, pair);
       } catch (error) {
+        if (findStartupMaintenanceRequiredError(error)?.kind === "newer-schema") {
+          throw error;
+        }
         defaultRuntime.error(error instanceof Error ? error.message : String(error));
         defaultRuntime.exit(1);
         return;

@@ -26,7 +26,9 @@ vi.mock("node:timers/promises", { spy: true });
 const tailscaleBin = "tailscale";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function useTailscaleSudoFixture(mode: "password" | "conflict" | "authentication") {
+function useTailscaleSudoFixture(
+  mode: "password" | "conflict" | "authentication" | "must-be-root",
+) {
   const fixture = fileURLToPath(
     new URL("../../test/fixtures/tailscale-sudo-fixture.mjs", import.meta.url),
   );
@@ -475,6 +477,7 @@ describe("tailscale helpers", () => {
         /sudo: a password is required[\s\S]*sudo tailscale set --operator=\$USER/,
       ],
       ["conflict", 18789, "ownership OpenClaw cannot prove; it was not modified"],
+      ["must-be-root", 18791, /sudo: a password is required[\s\S]*path or Unix socket handlers/],
     ] as const)("preserves %s diagnostics", async (mode, port, diagnostic) => {
       useTailscaleSudoFixture(mode);
       await expect(claimTailscaleRoute("serve", port, port, vi.fn())).rejects.toThrow(diagnostic);

@@ -315,7 +315,7 @@ const contextGuards = installEmbeddedAttemptContextGuards({
   getPrePromptMessageCount: () => initialMessages,
   getPromptCache: () => undefined,
   getPromptCacheRetention: () => "none",
-  getServerToolClearingEnabled: () => false,
+  getSkipsClientPruning: () => false,
   toolResultPromptProjectionState: projectionState,
   getSystemPrompt: () => systemPrompt,
   isOpenAIResponsesApi: true,
@@ -395,7 +395,7 @@ contextGuards.observeRequestPressure = async (request) => {
   const cpu = process.threadCpuUsage(cpuStart);
   precheckCpuUs += cpu.user + cpu.system;
   precheckMs.push(performance.now() - started);
-  pressures.push(pressure);
+  pressures.push(typeof pressure === "number" ? pressure : pressure.estimatedPromptTokens);
   return pressure;
 };
 const streamGuards = installEmbeddedAttemptStreamGuards(input, {
@@ -483,7 +483,6 @@ async function replay() {
     toolResultAggregateMaxChars: 4_000_000,
     toolResultPromptProjectionState: projectionState,
     trajectoryRecorder: null,
-    transcriptLeafId: null,
     onFinalPromptText: noop,
     persistToolResultProjections: async () => {},
     prepareRequestTokenPressure,

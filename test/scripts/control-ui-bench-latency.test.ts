@@ -19,7 +19,6 @@ it("keeps explicit delivery overrides independent of profile selection", () => {
     methodLatencyMs: { connect: 17, "board.get": 60, "chat.startup": 220 },
     sidebarQueryLatencyMs: { ownerFirst: 90 },
   });
-  // One run's overrides must not mutate the preset used by a later run.
   expect(resolveColdLoadLatency({ ...input, methodLatencyMs: [] }).methodLatencyMs.connect).toBe(
     41,
   );

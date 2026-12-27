@@ -18,7 +18,6 @@ public enum GatewayEndpointID {
     public static func stableID(_ endpoint: NWEndpoint) -> String {
         switch endpoint {
         case let .service(name, type, domain, _):
-            // Keep stable across encoded/decoded differences (e.g. \032 for spaces).
             let normalizedName = Self.normalizeServiceNameForID(name)
             return "\(type)|\(domain)|\(normalizedName)"
         default:

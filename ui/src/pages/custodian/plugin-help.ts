@@ -19,7 +19,7 @@ import {
 registerPluginManagementEnglish();
 
 export type PluginHelpReference = Pick<SystemAgentPluginReference, "id" | "name" | "declared">;
-export type PluginHelpSetting = {
+type PluginHelpSetting = {
   path: Array<string | number>;
   label: string;
   value: unknown;

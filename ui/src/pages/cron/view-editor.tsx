@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { CronJob } from "../../api/types.ts";
 import type { AgentSelectOption } from "../../components/agent-select-types.ts";
 import "../../components/agent-select-registration.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
@@ -109,13 +110,12 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   );
 }
 
-export function Editor(props: EditorProps & { phoneLayout: boolean }) {
+export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?: CronJob }) {
   const { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode } =
     payloadFacts(props);
   const { blockingFields, blockedByValidation } = createSubmitState(props);
   const formDisabled = () => props.busy || !props.canManage;
-  const editableJob = () =>
-    props.mode === "job" && props.phoneLayout && props.canManage ? props.editingJob : undefined;
+  const editableJob = () => (props.phoneLayout && props.canManage ? props.selectedJob : undefined);
   return (
     <>
       <div class="cron-editor-layout">

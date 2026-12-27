@@ -46,7 +46,9 @@ export function resolveVllmQwenThinkingFormatFromCompat(
 }
 
 export function isVllmNemotronThinkingModel(modelId: string): boolean {
-  return /nemotron-3(?:[-_](?:nano|super|ultra))?\b/i.test(modelId);
+  // Underscores are word characters. Accept the catalog's precision suffixes
+  // without rewriting a served ID or extending the exact profile binding.
+  return /nemotron-3(?:[-_](?:nano|super|ultra))?(?:_fp[48])?\b/i.test(modelId);
 }
 
 export function resolveThinkingProfile(
@@ -60,7 +62,25 @@ export function resolveThinkingProfile(
     return resolveVllmEffortProfile(ctx) ?? VLLM_BINARY_THINKING_PROFILE;
   }
   if (ctx.reasoning === true && isVllmNemotronThinkingModel(ctx.modelId)) {
-    return VLLM_BINARY_THINKING_PROFILE;
+    // Only this exact route admits the authored default. Keep ordinary default
+    // normalization so disabled or unsupported levels retain the existing fallback.
+    const defaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    if (
+      ctx.modelId !== "nemotron-3-super" ||
+      ctx.api !== "openai-completions" ||
+      ctx.compat?.thinkingFormat !== undefined ||
+      defaultLevel === undefined
+    ) {
+      return VLLM_BINARY_THINKING_PROFILE;
+    }
+    const admitted = VLLM_BINARY_THINKING_PROFILE.levels.some(
+      ({ id }) => id === defaultLevel && ctx.thinkingLevelMap?.[id] !== null,
+    );
+    return {
+      ...VLLM_BINARY_THINKING_PROFILE,
+      defaultLevel,
+      ...(admitted ? { requestedDefaultLevel: defaultLevel } : {}),
+    };
   }
   return null;
 }

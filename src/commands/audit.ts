@@ -473,7 +473,7 @@ function formatAuditRunInspection(result: AuditRunInspectResult): string[] {
   }
   lines.push("", "Decisions");
   if (decisionDisplays.length === 0) {
-    lines.push("  none [absent]");
+    lines.push("  No decision receipts returned on this page.");
   } else {
     for (const receipt of decisionDisplays) {
       lines.push(...decisionLines(receipt));

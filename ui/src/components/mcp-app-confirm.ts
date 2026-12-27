@@ -4,6 +4,7 @@ type Confirmation = {
   frame: HTMLIFrameElement;
   title: string;
   text: string;
+  messageSummary?: { excerpt: string; count: number; bytes: number };
   kind: "message" | "file";
   isCurrent: () => boolean;
 };

@@ -27,6 +27,7 @@ import {
   COLLABORATIVE_STEERING_DISABLED_TEXT,
   createFinalDispatchPayloadDedupeKey,
   QUEUE_CAP_REJECTION_TEXT,
+  REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT,
   shouldDeliverDespiteSourceReplySuppression,
 } from "./dispatch-from-config.payloads.js";
 import {
@@ -80,16 +81,19 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     queueAdmission.reason === "collaborative-steering-disabled";
   const queuedFollowup =
     queueAdmission?.status === "accepted" && queueAdmission.mode === "followup";
+  const stuckFollowup = queuedFollowup && state.replyOperationRunState.queuedBehindStuckRun;
   let queueNotice: ReplyPayload | undefined;
   if (collaborativeSteeringRefused || queuedFollowup) {
     queueNotice = markReplyPayloadForSourceSuppressionDelivery({
       text: collaborativeSteeringRefused
         ? COLLABORATIVE_STEERING_DISABLED_TEXT
-        : "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
+        : stuckFollowup
+          ? REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT
+          : "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
       isStatusNotice: true,
     });
     setReplyPayloadMetadata(queueNotice, {
-      queueAdmissionNotice: queuedFollowup ? "queued" : true,
+      queueAdmissionNotice: stuckFollowup ? "stuck" : queuedFollowup ? "queued" : true,
     });
     replies.push(queueNotice);
   }
@@ -152,7 +156,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             "Your queued message was dropped because the session queue is full. It hasn’t changed the work already in progress." +
             (explicitFollowup ? "" : " Please send it again after the current response finishes.");
           setReplyPayloadMetadata(reply, { queueAdmissionNotice: true });
-        } else if (queueAdmission.reason !== "explicit-followup") {
+        } else if (!stuckFollowup && queueAdmission.reason !== "explicit-followup") {
           continue;
         }
       }
@@ -413,15 +417,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       trigger: ctx.InternalTurnSource === "event" ? "event" : undefined,
     });
   const fallbackEligible = (completion = replyCompletion()) =>
-    completion.outcome === "missing" &&
+    (completion.outcome === "missing" || turnLedger.hasFailedFinal()) &&
     missingReplyNoticeAllowed &&
     !acceptedMode &&
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
+  if (
+    noVisibleReplyFallbackAllowed() ||
+    turnLedger.hasQueuedTerminal() ||
+    turnLedger.resolveTerminalDelivery() === "pending" ||
+    (explicitSilence && queuedFinal)
+  ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
   }
   if (queuedSettleResult === "settled") {
     channelTransformSuppressed ||=
@@ -452,7 +462,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
                 ? "This message was not queued because the session queue is full."
                 : QUEUE_CAP_REJECTION_TEXT,
           }
-        : createMissingReplyNotice();
+        : createMissingReplyNotice(
+            turnLedger.hasFailedFinal()
+              ? "Part of my reply may be missing. Please ask again."
+              : undefined,
+          );
       const result = await routeReplyToOriginating(fallbackPayload, {
         abortSignal: getDispatchAbortSignal(),
         kind: "final",
@@ -549,10 +563,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
       : {}),
-    ...(getObservedReplyDelivery() ? { observedReplyDelivery: true } : {}),
+    ...(getObservedReplyDelivery() || turnLedger.hasObservedPartialDelivery()
+      ? { observedReplyDelivery: true }
+      : {}),
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&
+    completion.outcome === "missing" &&
     fallbackEligible(completion)
       ? { noVisibleReplyFallbackEligible: true }
       : {}),

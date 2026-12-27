@@ -14,6 +14,7 @@ extension OpenClawChatViewModel {
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
         var runOwnershipGeneration: UInt64
+        var settingsPatchRevision: UInt64
         var latestUserTurn: LatestUserTurn?
 
         struct SharingKey: Equatable {
@@ -105,8 +106,6 @@ extension OpenClawChatViewModel {
         let policy = HistoryRefreshPolicy(
             preservingOptimisticLocalMessages: preservingHeldHistory,
             syncThinkingOptions: true)
-        #if os(iOS)
-        // A run can change while the Gateway reads its transcript. Retry the read, not the connection.
         for attempt in 0..<2 {
             let result = await self.refreshHistory(
                 request: request, policy: policy, openingPage: attempt == 0 ? openingPage : nil)
@@ -117,7 +116,6 @@ extension OpenClawChatViewModel {
                 return .failed
             }
         }
-        #endif
         return await self.refreshHistory(request: request, policy: policy)
     }
 
@@ -184,6 +182,9 @@ extension OpenClawChatViewModel {
                        original.sharingKey == request.sharingKey)
                 {
                     admittedOpeningPage = nil
+                }
+                if admittedOpeningPage != nil {
+                    request.settingsPatchRevision = original.settingsPatchRevision
                 }
             }
             let admitted = request

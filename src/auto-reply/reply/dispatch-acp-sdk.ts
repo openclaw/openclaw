@@ -5,6 +5,7 @@ import type {
   PluginHookReplyDispatchResult,
 } from "../../plugins/types.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { readReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
 import { hasExplicitCommandContextText } from "./context-text.js";
 import { finalizeInboundContextForSdk, isFinalizedInboundContext } from "./inbound-context.js";
 
@@ -85,6 +86,7 @@ export async function tryDispatchAcpReplyHookCore(
     prepareAssistantTranscriptMessage: ctx.prepareAssistantTranscriptMessage,
     recordProcessed: ctx.recordProcessed,
     markIdle: ctx.markIdle,
+    chatOperatorAuthority: readReplyDispatchChatOperatorAuthority(ctx),
   });
 
   if (!result) {

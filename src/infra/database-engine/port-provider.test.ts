@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { admitDatabasePortDescriptor } from "./port-descriptor.js";
 import { fixtureDescriptor } from "./port-provider-fixture.test-support.js";
@@ -220,6 +220,25 @@ it("matches an unbuffered typed-v1 reference encoder across chunk boundaries", (
   expect(actual(cases.at(-2)!)).not.toEqual(actual(cases.at(-1)!));
   expect(() => actual([{ t: null, b: null, n: 2n ** 63n }])).toThrow("outside 64 bits");
   expect(() => actual([{ t: null, b: null, n: -(2n ** 63n) - 1n }])).toThrow("outside 64 bits");
+});
+
+it("does not reserve a row buffer to hash an empty typed table or legacy JSON rows", () => {
+  const columns = [{ name: "v", type: "text" }];
+  const prefix = JSON.stringify(columns) + "\n";
+  using allocations = vi.spyOn(Buffer, "allocUnsafe");
+  const empty = createPortTableDigest(columns, false).result();
+  const legacy = createPortTableDigest(columns, true);
+  legacy.add({ v: "ok" });
+  const populated = legacy.result();
+  const reserved = allocations.mock.calls.reduce((sum, [size]) => sum + size, 0);
+  expect(empty).toEqual({ rows: 0, sha256: createHash("sha256").update(prefix).digest("hex") });
+  expect(populated).toEqual({
+    rows: 1,
+    sha256: createHash("sha256")
+      .update(prefix + '["ok"]\n')
+      .digest("hex"),
+  });
+  expect(reserved).toBeLessThan(Buffer.poolSize);
 });
 
 it("keeps recorded row digest formats stable", async () => {

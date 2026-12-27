@@ -80,7 +80,9 @@ export function respondRecordedChatSend(
     respond(
       false,
       { runId, status: "error", summary },
-      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      errorShape(ErrorCodes.UNAVAILABLE, summary, {
+        details: comparison.completion.activeSteer ? undefined : { reason: "chat-input-failed" },
+      }),
       meta,
     );
     return;
@@ -91,6 +93,20 @@ export function respondRecordedChatSend(
     ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
   };
   respond(true, payload, undefined, meta);
+}
+
+export function matchesChatSendRetryComparison(
+  session: ComparisonSession,
+  comparison: ChatSendRetryComparison,
+) {
+  return (
+    comparison.agentId === session.agentId &&
+    comparison.storePath === session.storePath &&
+    comparison.sessionKey === session.sessionKey &&
+    comparison.sessionId === session.entry?.sessionId &&
+    comparison.lifecycleRevision === session.entry?.lifecycleRevision &&
+    comparison.clientRunId === session.clientRunId
+  );
 }
 
 export function compareChatSendSubmittedInput(
@@ -109,13 +125,7 @@ export function compareChatSendSubmittedInput(
 ) {
   if (
     (!comparison && session.entry?.sessionId) ||
-    (comparison &&
-      (comparison.agentId !== session.agentId ||
-        comparison.storePath !== session.storePath ||
-        comparison.sessionKey !== session.sessionKey ||
-        comparison.sessionId !== session.entry?.sessionId ||
-        comparison.lifecycleRevision !== session.entry?.lifecycleRevision ||
-        comparison.clientRunId !== session.clientRunId))
+    (comparison && !matchesChatSendRetryComparison(session, comparison))
   ) {
     throw new SessionTranscriptProjectionUnavailableError(
       session.entry?.sessionId ?? comparison?.sessionId ?? session.clientRunId,

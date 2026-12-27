@@ -15,7 +15,7 @@ import type { PluginInstallRequest, PluginMutationResult } from "../../lib/plugi
 import { t } from "../../lib/reactive/i18n.ts";
 import { readPluginInstallPolicyWarning } from "./install-policy-warning.ts";
 
-export type PluginInstallRetry =
+type PluginInstallRetry =
   | { kind: "install"; request: PluginInstallRequest }
   | { kind: "reload"; pluginId: string };
 

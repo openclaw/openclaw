@@ -1,4 +1,12 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Show,
+  createDeferred,
+  createMemo,
+  createSignal,
+  isPending,
+  onSettled,
+} from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   canDecideApproval,
@@ -23,6 +31,7 @@ import {
 import {
   approvalTitle,
   ExecApprovalCard,
+  type ExecApprovalCardProps,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
 import { activeElement } from "./focus-navigation.ts";
@@ -36,60 +45,68 @@ export type ExecApprovalProps = {
   errors: ReadonlyMap<string, string>;
   nodeNames?: ReadonlyMap<string, string>;
   sessions?: readonly GatewaySessionRow[];
+  describeSourceSession?: (key: string) => Promise<GatewaySessionRow | null | undefined>;
   currentSessionKey?: string;
-  onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
+  onDecision: ExecApprovalCardProps["onDecision"];
 };
 
-function renderApprovalQueueList(params: {
+function ApprovalQueueList(props: {
   queue: readonly ExecApprovalRequest[];
-  activeId: string;
+  activeId: string | undefined;
   agentLabel: (id: string) => string;
   onSelect: (approvalId: string, row: HTMLButtonElement) => void;
 }) {
-  const others = params.queue.filter((entry) => entry.id !== params.activeId);
-  if (others.length === 0) {
-    return undefined;
-  }
-  const label = t("execApproval.morePending", { count: String(others.length) });
+  const others = createMemo(() => props.queue.filter((entry) => entry.id !== props.activeId));
+  const label = () => t("execApproval.morePending", { count: String(others().length) });
   return (
-    <div class="exec-approval-list" aria-label={label}>
-      <div class="exec-approval-list__heading">{label}</div>
-      <For each={others}>
-        {(entry) => {
-          const command = entry.request.command;
-          const agentId = entry.request.agentId?.trim();
-          const agent = createMemo(() => (agentId ? params.agentLabel(agentId) : "—"));
-          return (
-            <button
-              class="exec-approval-list__item"
-              type="button"
-              aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
-              onClick={(event) => params.onSelect(entry.id, event.currentTarget)}
-            >
-              <Show
-                when={agentId}
-                fallback={<span class="exec-approval-list__agent" aria-hidden="true" />}
+    <Show when={others().length > 0}>
+      <div class="exec-approval-list" aria-label={label()}>
+        <div class="exec-approval-list__heading">{label()}</div>
+        <For each={others()} keyed={(entry) => entry.id}>
+          {(entry) => {
+            const command = () => entry().request.command;
+            const agentId = createMemo(() => entry().request.agentId?.trim());
+            const agent = createMemo(() => {
+              const id = agentId();
+              return id ? props.agentLabel(id) : "—";
+            });
+            return (
+              <button
+                class="exec-approval-list__item"
+                type="button"
+                aria-label={t("execApproval.reviewRequest", {
+                  agent: agent(),
+                  command: command(),
+                })}
+                onClick={(event) => props.onSelect(entry().id, event.currentTarget)}
               >
-                {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
-              </Show>
-              <span class="exec-approval-list__request">
-                {agentId && (
-                  <span class="exec-approval-list__name" title={agentId}>
-                    {agent()}
+                <Show
+                  when={agentId()}
+                  fallback={<span class="exec-approval-list__agent" aria-hidden="true" />}
+                >
+                  {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
+                </Show>
+                <span class="exec-approval-list__request">
+                  <Show when={agentId()}>
+                    {(id) => (
+                      <span class="exec-approval-list__name" title={id()}>
+                        {agent()}
+                      </span>
+                    )}
+                  </Show>
+                  <span class="exec-approval-list__command mono" title={command()}>
+                    {command()}
                   </span>
-                )}
-                <span class="exec-approval-list__command mono" title={command}>
-                  {command}
                 </span>
-              </span>
-              <span class="exec-approval-list__expiry" aria-hidden="true">
-                <ApprovalCountdown expiresAtMs={entry.expiresAtMs} compact={true} />
-              </span>
-            </button>
-          );
-        }}
-      </For>
-    </div>
+                <span class="exec-approval-list__expiry" aria-hidden="true">
+                  <ApprovalCountdown expiresAtMs={entry().expiresAtMs} compact={true} />
+                </span>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
   );
 }
 
@@ -157,12 +174,37 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
         }
       });
     };
+    const renderPendingQueue = (agentLabel: (id: string) => string) => (
+      <ApprovalQueueList
+        agentLabel={agentLabel}
+        queue={queue()}
+        activeId={active()?.id}
+        onSelect={reviewApproval}
+      />
+    );
     const sourceSession = createMemo(() => {
       const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
       return key
         ? bridgeProps.props?.sessions?.find((row) => areUiSessionKeysEquivalent(row.key, key))
         : undefined;
     });
+    const describedSource = createDeferred(
+      () => {
+        const props = bridgeProps.props;
+        const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
+        if (
+          !focusOrigin() ||
+          !props?.connected ||
+          !key ||
+          sourceSession() ||
+          (props.currentSessionKey && areUiSessionKeysEquivalent(key, props.currentSessionKey))
+        ) {
+          return null;
+        }
+        return props.describeSourceSession?.(key).catch(() => null) ?? null;
+      },
+      { loadingValue: null },
+    );
     let decide: ExecApprovalProps["onDecision"] | undefined;
     let deciding = () => false;
     controls.set(host, {
@@ -245,7 +287,9 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
               <ExecApprovalCard
                 props={{
                   approval: active()!,
-                  sourceSession: sourceSession(),
+                  sourceSession:
+                    sourceSession() ??
+                    (isPending(describedSource) ? undefined : (describedSource() ?? undefined)),
                   currentSessionKey: bridgeProps.props!.currentSessionKey,
                   nodeDisplayName: bridgeProps.props!.nodeNames?.get(
                     active()!.request.nodeId ?? "",
@@ -257,13 +301,7 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   variant: "modal",
                   queueCount: queue().length,
                   onReviewHeading: (element) => (reviewHeading = element),
-                  renderPendingQueue: (agentLabel) =>
-                    renderApprovalQueueList({
-                      agentLabel,
-                      queue: queue(),
-                      activeId: active()!.id,
-                      onSelect: reviewApproval,
-                    }),
+                  renderPendingQueue,
                   onDecision: bridgeProps.props!.onDecision,
                   onDecisionReady: (handler, busy) => {
                     decide = handler;

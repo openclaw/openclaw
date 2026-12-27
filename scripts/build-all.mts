@@ -42,6 +42,7 @@ import {
   TSDOWN_PACKAGES_CACHE_INPUT,
   listTsdownOutputRoots,
   resolveTsdownBuildPlan,
+  resolveTsdownEnv,
 } from "./tsdown-build.mts";
 
 const nodeBin = resolveNodeRuntimeExecutable() ?? process.execPath;
@@ -484,9 +485,10 @@ export async function runBuildAllSteps(
   params.signal?.throwIfAborted();
   await preflightInstalledSourceArtifacts(params.env ?? process.env);
   params.signal?.throwIfAborted();
+  const inputEnv = resolveBuildAllEnvironment(params.env);
   const { env: buildEnv, heapShortfall } = resolveBuildAllTsdownPlan(
     profile,
-    resolveBuildAllEnvironment(params.env),
+    inputEnv,
     params.memoryLimit,
   );
   const steps = params.steps ?? resolveBuildAllSteps(profile, buildEnv);
@@ -621,7 +623,16 @@ export async function runBuildAllSteps(
       }
       logger.error(`[build-all] ${step.label}${reusedCache ? " (cache restored)" : ""}`);
       const invocation = resolveBuildAllStep(stepToRun, {
-        env: buildEnv,
+        // Preserve caller tuning and the assigned heap. The shared resolver
+        // checks current headroom before expanding the SDK Go budget.
+        env:
+          step.label === "write-plugin-sdk-entry-dts"
+            ? resolveTsdownEnv(
+                inputEnv,
+                { ...params.memoryLimit, env: buildEnv },
+                "sdk-declarations",
+              )
+            : buildEnv,
         deferIsolatedAssets,
         controlUiAssetsPrepared,
       });

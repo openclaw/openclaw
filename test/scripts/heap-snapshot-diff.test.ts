@@ -58,7 +58,6 @@ function fixture(grown: boolean) {
     [15, "WeakOnly", 2_000],
     ...growthNodes,
   ];
-  // An unused string crosses the streaming reader's chunk boundary without becoming a class label.
   return snapshot(nodes, "x".repeat(1024 * 1024));
 }
 
@@ -292,7 +291,6 @@ it.each([
 ])(
   "excludes ambiguous duplicate prefixes at the snapshot string limit $stringLimit",
   ({ stringLimit, args }) => {
-    // V8 can intern different long strings under one truncated strings-table entry.
     const prefix = "z".repeat(stringLimit);
     const complete = "y".repeat(stringLimit - 1);
     const contents = snapshot([

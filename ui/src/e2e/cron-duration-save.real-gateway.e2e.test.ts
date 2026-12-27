@@ -747,6 +747,7 @@ suite.define(() => {
         await openAdvanced(page, job.name);
         const reloadedStagger = await amount.inputValue();
         await amount.scrollIntoViewIfNeeded();
+        expect(request.params).not.toHaveProperty("patch.enabled");
         expect({ loadedStagger, submitted: request.params, stored, reloadedStagger }).toMatchObject(
           {
             loadedStagger: "1.001",
@@ -754,7 +755,6 @@ suite.define(() => {
               id: jobId,
               expectedConfigRevision: job.configRevision,
               patch: {
-                enabled: false,
                 schedule: { kind: "cron", expr: "*/5 * * * *", tz: "UTC", staggerMs: 1_001 },
               },
             },

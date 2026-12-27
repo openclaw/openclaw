@@ -118,6 +118,7 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
     const stop = page.getByRole("button", { name: "Stop", exact: true });
     await expect.poll(() => stop.isVisible()).toBe(true);
+    await page.waitForTimeout(750);
     await textarea.focus();
     if (touch) {
       await expectSafeArea(page);

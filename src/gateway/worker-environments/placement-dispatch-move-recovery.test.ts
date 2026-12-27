@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateSessionsMoveParams } from "../../../packages/gateway-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -10,7 +11,6 @@ import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transactio
 import * as operationAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createGatewayWorkerPlacementReclaimBarriers } from "../server-worker-placement-reclaim.js";
 import { sessionRuntime } from "../server-worker-placement-reclaim.test-support.js";
@@ -20,6 +20,7 @@ import type { createWorkerPlacementDispatchService } from "./placement-dispatch.
 import { makeClaimInput } from "./placement-lifecycle.test-support.js";
 import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
@@ -46,11 +47,7 @@ describe("worker Gateway move recovery", () => {
     await expect(
       harness.service.move({
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       }),
     ).rejects.toThrow("workspace conflict");
@@ -108,11 +105,7 @@ describe("worker Gateway move recovery", () => {
       active,
       request: {
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" as const },
         abandonSource: true as const,
       },
@@ -203,11 +196,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (begun.placement.state !== "draining") {
@@ -311,11 +300,7 @@ describe("worker Gateway move recovery", () => {
           : undefined;
       await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (claim) {
@@ -403,11 +388,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       const reconciling = await placements.startReconcile({
@@ -422,8 +403,7 @@ describe("worker Gateway move recovery", () => {
       const restartedStore = createWorkerSessionPlacementStore({
         database: support.testState.stateDb,
       });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       const checkout = path.join(support.testState.root, "recovered-checkout");
       const file = path.join(checkout, "result.txt");
       let restoreAdmission: (() => void) | undefined;
@@ -438,8 +418,7 @@ describe("worker Gateway move recovery", () => {
           agentId: active.agentId,
         });
         assertCurrent();
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         assertCurrent();
         await fs.mkdir(checkout);
         await fs.writeFile(file, "accepted repository result\n");
@@ -464,7 +443,7 @@ describe("worker Gateway move recovery", () => {
       }
       const recovering = restarted.service.reconcile();
       try {
-        await Promise.race([entered.promise, recovering]);
+        await Promise.race([gate.entered, recovering]);
         expect(prepareGatewayMove).toHaveBeenCalledTimes(owner === "policy-required" ? 0 : 1);
         expect(restartedStore.get(active.sessionId)).toEqual(reconciling);
         expect(restarted.log).not.toContain("placement:local");
@@ -473,7 +452,7 @@ describe("worker Gateway move recovery", () => {
           setRuntimeConfigSnapshot({ cloudWorkers: { requiredProfile: "development" } });
         }
       } finally {
-        release.resolve();
+        gate.release();
         try {
           await recovering;
         } finally {
@@ -534,11 +513,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target,
       });
       await support.reopenWorkerEnvironmentStore();

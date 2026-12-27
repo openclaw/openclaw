@@ -16,7 +16,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { prepareSessionFileWorkspace } from "../session-file-workspace.js";
 import * as workspaceRoots from "../session-workspace-roots.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -58,26 +58,20 @@ function successful(response: Awaited<ReturnType<typeof dispatch>>) {
   return response.mock.calls[0]?.[1];
 }
 
-async function dispatch(
+function dispatch(
   method: "sessions.files.list" | "sessions.files.get" | "sessions.files.download",
   filePath?: string,
   client: GatewayClient | null = null,
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: method,
-      method,
-      params: { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+  return dispatchAuthorizationRequest(
+    method,
+    { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+    {
+      client,
+      context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
+      extraHandlers: sessionsFilesHandlers,
     },
-    client,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: sessionsFilesHandlers,
-  });
-  return respond;
+  );
 }
 
 async function seedWorktreeSession(workspaceDir: string) {

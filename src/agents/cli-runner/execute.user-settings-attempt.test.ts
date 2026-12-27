@@ -44,13 +44,18 @@ async function runWithUserSettingsAttempt(
   }
   context.params.abortSignal = signal;
   context.executionTarget = { kind: "plugin", execute };
-  const calls: Array<{ backendPreparedEnv?: Record<string, string>; version?: string }> = [];
+  const calls: Array<{
+    backendPreparedEnv?: Record<string, string>;
+    version?: string;
+    restricted?: boolean;
+  }> = [];
   const cleanup = vi.fn(async () => {});
   context.preparedBackend.backendPreparedEnv = { GEMINI_CLI_HOME: "/staged-home" };
   context.preparedBackend.prepareUserSettingsAttempt = async (params) => {
     calls.push({
       backendPreparedEnv: params.backendPreparedEnv,
       version: await params.resolvePackageVersion(),
+      restricted: params.restricted,
     });
     return { env: { GEMINI_CLI_HOME: "/attempt-home" }, cleanup };
   };
@@ -65,18 +70,30 @@ it.skipIf(process.platform === "win32")(
     const { result, calls, cleanup } = await runWithUserSettingsAttempt("ordinary", signal);
     expect(result.text).toBe("/attempt-home");
     expect(calls).toEqual([
-      { backendPreparedEnv: { GEMINI_CLI_HOME: "/staged-home" }, version: "0.60.0" },
+      {
+        backendPreparedEnv: { GEMINI_CLI_HOME: "/staged-home" },
+        version: "0.60.0",
+        restricted: false,
+      },
     ]);
     expect(cleanup).toHaveBeenCalledTimes(1);
   },
 );
 
-it.for(["restricted", "isolated"] as const)(
-  "keeps the existing launch env for %s runs",
-  async (variant, { signal }) => {
-    const { result, calls, cleanup } = await runWithUserSettingsAttempt(variant, signal);
-    expect(result.text).toBe("/staged-home");
-    expect(calls).toEqual([]);
-    expect(cleanup).not.toHaveBeenCalled();
-  },
-);
+it("lets the Gemini settings owner stage a restricted run's attempt", async ({ signal }) => {
+  const { calls } = await runWithUserSettingsAttempt("restricted", signal);
+  expect(calls).toEqual([
+    {
+      backendPreparedEnv: { GEMINI_CLI_HOME: "/staged-home" },
+      version: "0.60.0",
+      restricted: true,
+    },
+  ]);
+});
+
+it("keeps the existing launch env for isolated runs", async ({ signal }) => {
+  const { result, calls, cleanup } = await runWithUserSettingsAttempt("isolated", signal);
+  expect(result.text).toBe("/staged-home");
+  expect(calls).toEqual([]);
+  expect(cleanup).not.toHaveBeenCalled();
+});

@@ -584,6 +584,26 @@ describe("installTestEnv", () => {
     },
   );
 
+  it.each(["live-aware", "hermetic"] as const)(
+    "isolates and restores container and session bus variables in %s mode",
+    async (mode) => {
+      const containerEnv = {
+        DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter",
+        CONTAINER_ID: "dev-box",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      };
+      setEnv(containerEnv);
+
+      const testEnv = await install({ mode });
+
+      expectEnvAbsent(Object.keys(containerEnv));
+      testEnv.cleanup();
+      for (const [key, value] of Object.entries(containerEnv)) {
+        expect(process.env[key]).toBe(value);
+      }
+    },
+  );
+
   it("does not load ~/.profile for normal isolated test runs", async () => {
     const realHome = useProfileHome(Object.fromEntries(liveFlags.map((key) => [key, undefined])));
     const testEnv = await install();

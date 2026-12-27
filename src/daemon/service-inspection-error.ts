@@ -113,7 +113,7 @@ const SERVICE_OWNERSHIP_REFUSALS = {
   "systemd-unit-changed":
     "The systemd Gateway unit identity changed after inspection; refusing service activation. Run openclaw gateway status --deep and inspect its current definition.",
   "systemd-competing-managers":
-    "Both user and system systemd units own this Gateway name. Run openclaw doctor interactively to inspect the competing supervisors before maintenance.",
+    "Both user and system Gateways point to the same database. Keep one service or set up separate data folders before trying again.",
   "launchd-system-owned": SERVICE_INSPECTION_MESSAGES["launchd-system-owned"],
 } as const;
 

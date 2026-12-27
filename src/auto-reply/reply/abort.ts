@@ -12,7 +12,8 @@ export function resolveAbortReplyOutcome(
   outcome: SessionStopOutcome,
   channelCancelled = 0,
 ): AbortReplyOutcome {
-  const aborted = outcome.aborted || outcome.childCommandsCancelled;
+  const aborted =
+    outcome.aborted || outcome.childCommandsCancelled || outcome.continuationRetired === true;
   const dropped = Number.isInteger(channelCancelled) && channelCancelled > 0 ? channelCancelled : 0;
   return {
     aborted,

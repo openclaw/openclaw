@@ -1,3 +1,4 @@
+import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
@@ -39,5 +40,26 @@ export function invalidateModelAuthStatusRequests(
   } else {
     entries?.delete(JSON.stringify([agentId, false]));
     entries?.delete(JSON.stringify([agentId, true]));
+  }
+}
+
+type ReadyVoice = Map<string | undefined, Promise<TalkCatalogResult>>;
+
+const readyVoice = new WeakMap<GatewayBrowserClient, ReadyVoice>();
+
+export function readyVoiceByAgent(client: GatewayBrowserClient): ReadyVoice {
+  const agents: ReadyVoice = readyVoice.get(client) ?? new Map();
+  readyVoice.set(client, agents);
+  return agents;
+}
+
+export function dropReadyVoice(client: GatewayBrowserClient, event?: GatewayEventFrame): void {
+  if (
+    !event ||
+    event.event === "config.changed" ||
+    event.event === "plugins.changed" ||
+    modelAuthEventInvalidates(event)
+  ) {
+    readyVoice.delete(client);
   }
 }

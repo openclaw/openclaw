@@ -148,5 +148,30 @@ export function readWindowsProcessStartTimeSync(
       stdio: ["ignore", "pipe", "ignore"],
     },
   );
-  return !wmic.error && wmic.status === 0 ? parseWindowsProcessStartTime(wmic.stdout) : null;
+  if (!wmic.error && wmic.status === 0) {
+    const startTime = parseWindowsProcessStartTime(wmic.stdout);
+    if (startTime !== null) {
+      return startTime;
+    }
+  }
+  const cimBudgetMs = Math.ceil(deadline - performance.now());
+  if (cimBudgetMs <= 0) {
+    return null;
+  }
+  const cim = spawnSync(
+    windowsPowerShellPath(env),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$process = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if ($process -ne $null) { [Console]::Out.Write($process.CreationDate.ToUniversalTime().ToString("o", [System.Globalization.CultureInfo]::InvariantCulture)) }`,
+    ],
+    {
+      encoding: "utf8",
+      env: resolveDiagnosticProcessEnv(env, "win32"),
+      timeout: Math.min(cimBudgetMs, DEFAULT_TIMEOUT_MS),
+      windowsHide: true,
+    },
+  );
+  return !cim.error && cim.status === 0 ? parseWindowsProcessStartTime(cim.stdout) : null;
 }

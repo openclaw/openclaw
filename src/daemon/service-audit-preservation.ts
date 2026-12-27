@@ -8,6 +8,7 @@ import {
   resolveGatewayServiceDescription,
 } from "./constants.js";
 import { readServiceHeapExecArgv, resolveGatewayHeapNodeOptions } from "./gateway-heap.js";
+import { repairLinuxGatewayRuntimePath } from "./linux-gateway-runtime-path.js";
 import { isNodeRuntime } from "./runtime-binary.js";
 import type {
   GatewayServiceCommand,
@@ -200,7 +201,9 @@ export function auditGatewayInstallPreservation(
     if (upper === "PATH" && replacement !== undefined) {
       const paths = (text: string) =>
         text.split(":").map((part) => normalizeServicePathEntry(part, platform));
-      const previousPaths = paths(value);
+      const previousPaths = paths(
+        platform === "linux" ? repairLinuxGatewayRuntimePath(value, current, expected) : value,
+      );
       const nextPaths = paths(replacement);
       const previousNode = current.programArguments[0] ?? "";
       const nextNode = expected.programArguments[0] ?? "";

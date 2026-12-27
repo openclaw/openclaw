@@ -84,7 +84,6 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
     ).toBe(unrelated);
   });
 
-  // esbuild and Bun share this rule: imports after an exit load, imports in a dead branch do not.
   const dynamicImports = (contents: string) =>
     Object.values(
       buildSync({
@@ -346,10 +345,13 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
 
   it("stages the canonical startup helper asset once for each owning config", async () => {
     const { sourceRoot, runtimeRoot, write } = fixture();
-    write("node_modules/@openclaw/fs-safe/package.json", '{"optionalDependencies":{}}');
+    write(
+      "node_modules/@openclaw/fs-safe/package.json",
+      '{"name":"@openclaw/fs-safe","optionalDependencies":{}}',
+    );
     const filename = write(
       "node_modules/@openclaw/fs-safe/dist/native.js",
-      'const manifest = require("../package.json");',
+      'const manifest = getModuleRequire()("../package.json");',
     );
     const executable = write(
       "node_modules/@openclaw/fs-safe/dist/windows-security-helper.exe",
@@ -364,7 +366,9 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
     const transform = () =>
       adapter.transform({ filename, contents: fs.readFileSync(filename, "utf8"), config });
     const [first, second] = await Promise.all([transform(), transform()]);
-    expect(first.contents).toBe('const manifest = {"optionalDependencies":{}};');
+    expect(first.contents).toBe(
+      'const manifest = {"name":"@openclaw/fs-safe","optionalDependencies":{}};',
+    );
     expect(second.contents).toBe(first.contents);
     expect(inputs.filter((input) => input === executable)).toHaveLength(1);
     expect(
@@ -424,6 +428,11 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
         config: { plugins: [{ name: "unknown", buildStart() {} }] },
       }),
     ).rejects.toThrow("unknown.buildStart");
+    await expect(
+      classifyStandaloneSourcePlugins({
+        plugins: [{ name: "openclaw:worker-deploy", buildEnd() {} }],
+      }),
+    ).rejects.toThrow("openclaw:worker-deploy.buildEnd");
     const deferred = await adapter.transform({
       filename: "main.ts",
       contents: "",

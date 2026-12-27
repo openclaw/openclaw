@@ -62,6 +62,22 @@ describe("AgentsPage routing", () => {
     ],
   };
 
+  function selectedRoster(selectedId: string) {
+    const currentGateway = gateway(snapshot(null, false));
+    const selection = settingsSelection(roster, selectedId);
+    const agents = agentsCapability(async () => files(selectedId, selectedId));
+    agents.state.agentsList = roster;
+    const context = selectionContext(currentGateway, selection, agents);
+    return { currentGateway, selection, context };
+  }
+
+  function mainFilesPage(context: ApplicationContext) {
+    return createAgentsPage(
+      context,
+      agentsRouteData(context.gateway, roster, "main", context.settingsAgentSelection),
+    );
+  }
+
   it.each([
     { requestedAgentId: "research", selectedId: "main", expectedAgentId: "research" },
     { requestedAgentId: "missing", selectedId: "research", expectedAgentId: null },
@@ -71,11 +87,7 @@ describe("AgentsPage routing", () => {
   ])(
     "resolves $requestedAgentId with the shared Settings selection",
     ({ requestedAgentId, selectedId, expectedAgentId }) => {
-      const currentGateway = gateway(snapshot(null, false));
-      const selection = settingsSelection(roster, selectedId);
-      const agents = agentsCapability(async () => files(selectedId, selectedId));
-      agents.state.agentsList = roster;
-      const context = selectionContext(currentGateway, selection, agents);
+      const { currentGateway, selection, context } = selectedRoster(selectedId);
       const page = createAgentsPage(context);
       page.read().agentFiles.onFileDraftChange("AGENTS.md", "Previous agent's file");
       page.setRouteData({
@@ -94,15 +106,8 @@ describe("AgentsPage routing", () => {
   );
 
   it("publishes admitted memory targets from the retained page owner", () => {
-    const currentGateway = gateway(snapshot(null, false));
-    const selection = settingsSelection(roster, "main");
-    const agents = agentsCapability(async () => files("main", "main"));
-    agents.state.agentsList = roster;
-    const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const { currentGateway, selection, context } = selectedRoster("main");
+    const page = mainFilesPage(context);
     const target = page.read().memoryTarget;
     const notify = vi.fn((agentId: string | null) => agentId);
     const stop = target.subscribe(() => notify(target.read()));
@@ -179,10 +184,7 @@ describe("AgentsPage routing", () => {
     const currentGateway = gateway(snapshot(null, false));
     const { agents, selection, publishRoster } = liveRoster(currentGateway, roster);
     const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const page = mainFilesPage(context);
     try {
       publishRoster({ ...roster, agents: [{ id: "research" }] });
 
@@ -213,10 +215,7 @@ describe("AgentsPage routing", () => {
       const { agents, selection, publishRoster } = liveRoster(currentGateway, roster);
       agents.ensureFiles = vi.fn(async (agentId) => files(agentId, agentId));
       const context = selectionContext(currentGateway, selection, agents);
-      const page = createAgentsPage(
-        context,
-        agentsRouteData(currentGateway, roster, "main", selection),
-      );
+      const page = mainFilesPage(context);
       try {
         await waitForFast(() => expect(page.data().agentFilesList?.workspace).toBe("main"));
 
@@ -268,10 +267,7 @@ describe("AgentsPage routing", () => {
       ),
     };
     const context = selectionContext(currentGateway, selection, agents);
-    const page = createAgentsPage(
-      context,
-      agentsRouteData(currentGateway, roster, "main", selection),
-    );
+    const page = mainFilesPage(context);
 
     selection.set("research");
     pending.resolve(files("main", "retired-main-workspace"));

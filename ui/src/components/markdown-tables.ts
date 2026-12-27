@@ -6,7 +6,6 @@ import { formatUiError, UserFacingError } from "../lib/format-error.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { showToast } from "../lib/toast.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import { copyMarkdownText } from "./markdown-copy.ts";
 import { createIconElement } from "./markdown-icon.ts";
 import { registerSessionTitleTarget } from "./markdown-link-display.ts";
@@ -89,9 +88,6 @@ export function markdownTableCopyText(table: HTMLTableElement): string {
 }
 
 function measureTableOverflow(shell: HTMLElement, bounds: TableBounds): (() => void) | undefined {
-  if (isMarkdownBlockParked(shell)) {
-    return undefined;
-  }
   if (bounds.viewport === undefined || bounds.table === undefined) {
     return undefined;
   }
@@ -139,7 +135,7 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const shell = entry.target.closest<HTMLElement>(tableShellSelector);
-        if (!shell || isMarkdownBlockParked(shell)) {
+        if (!shell) {
           continue;
         }
         const viewport = entry.target.closest<HTMLElement>(tableViewportSelector)!;
@@ -167,15 +163,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (!owner.contains(shell)) {
           continue;
         }
-        if (isMarkdownBlockParked(shell)) {
-          for (const node of observedNodes) {
-            if (shell.contains(node)) {
-              observedNodes.delete(node);
-              resizeObserver.unobserve(node);
-            }
-          }
-          continue;
-        }
         enhanceTableShell(shell);
         for (const node of shell.querySelectorAll<HTMLElement>(`${tableViewportSelector}, table`)) {
           if (!observedNodes.has(node)) {
@@ -201,9 +188,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         const target =
           record.target instanceof Element ? record.target : record.target.parentElement;
         const shell = target?.closest<HTMLElement>(tableShellSelector);
-        if (record.type === "attributes" && target instanceof HTMLElement) {
-          collectShells(target);
-        }
         if (shell && (target === shell || target?.closest(tableViewportSelector))) {
           shells.add(shell);
         }
@@ -274,8 +258,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
       childList: true,
       subtree: true,
       characterData: true,
-      attributes: true,
-      attributeFilter: ["data-prepared-row", "data-preparing-row"],
     });
   }
   return state;

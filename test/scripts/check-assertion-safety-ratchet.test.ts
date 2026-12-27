@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectAssertionSafetyReport as assertionReport,
   collectCurrentAssertionSafetyCounts as currentCounts,
@@ -98,7 +98,9 @@ function readBaseline(root: string, baselinePath: string) {
   );
 }
 
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -207,16 +209,46 @@ describe("check-assertion-safety-ratchet", () => {
     expect(readBaseline(root, baselinePath)).toEqual(new Map());
   });
 
-  it("allows rebaselining assertion debt already present in the base tree", () => {
-    const { root, baselinePath } = ratchetFixture(
-      `${firstAssertion}export const mergedConcurrently = value as number;\n`,
+  it("prunes unused allowances without absorbing assertions inherited from the base", () => {
+    const two = firstAssertion + "export const second = value as number;\n";
+    const root = fileFixture(
+      {
+        "src/over.ts": two,
+        "src/unlisted.ts": firstAssertion,
+        "src/reduced.ts": two,
+        [baselineFile]: "src/over.ts\t1\nsrc/reduced.ts\t2\n",
+      },
+      true,
     );
-
+    const baselinePath = path.join(root, baselineFile);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+    fixtureFiles(root).write("src/reduced.ts", firstAssertion);
     expect(main(root, ["--base", "HEAD", "--prune"])).toBe(0);
-    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 2]]));
+    expect(readBaseline(root, baselinePath)).toEqual(
+      new Map([
+        ["src/over.ts", 1],
+        ["src/reduced.ts", 1],
+      ]),
+    );
+    expect(output).toHaveBeenCalledWith(expect.stringContaining("2 -> 2 files; 3 -> 2"));
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
+  });
+
+  it("initializes a missing baseline only once when the base commit predates it", () => {
+    const root = fileFixture({ "src/example.ts": firstAssertion, "config/.keep": "" }, true);
+    const baselinePath = path.join(root, baselineFile);
+    const prune = () => main(root, ["--base", "HEAD", "--prune"]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(prune()).toBe(0);
+    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 1]]));
+    fs.appendFileSync(path.join(root, "src/example.ts"), "export const extra = value as number;\n");
+    expect(prune()).toBe(1);
+    expect(readBaseline(root, baselinePath)).toEqual(new Map([["src/example.ts", 1]]));
   });
 
   it("reports frozen sites, policy exemptions, unused allowances, and ambiguous fingerprints", () => {
@@ -247,7 +279,6 @@ describe("check-assertion-safety-ratchet", () => {
     };
     const root = fileFixture(files, true);
     const commit = git(root, ["rev-parse", "HEAD"]).trim();
-    // A report ref selects source bytes, unlike the ratchet's comparison-only --base.
     fixtureFiles(root).write("src/a.ts", "const broken = ;");
     fs.rmSync(path.join(root, "src/b.ts"));
     const report = assertionReport(root, "HEAD");

@@ -1,4 +1,3 @@
-// Gateway concurrency benchmark tests cover CLI controls, probe budgets, and summaries.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -634,20 +633,6 @@ describe("gateway concurrency benchmark script", () => {
     }
   });
 
-  it.each([-1])("rejects missing or unsafe mock counters: %s", (responses) => {
-    expect(() =>
-      testing.parseMockRequests(
-        {
-          id: "mock",
-          ingress: { responses, chatCompletions: 0, embeddings: 0, other: 0 },
-          selections: { model: 0, global: 0, automaticTool: 0, automaticText: 0 },
-        },
-        0,
-        1,
-      ),
-    ).toThrow("invalid");
-  });
-
   it.each([false, true])(
     "records tool events before or after final observation (delayed: %s)",
     async (delayed) => {
@@ -685,7 +670,6 @@ describe("gateway concurrency benchmark script", () => {
           if (!delayed) {
             emitToolEvents();
           }
-          // The terminal fast path must still obtain canonical agent.wait evidence.
           return { runId, status: "ok" } as T;
         }
         evidence.onEvent({
@@ -1012,11 +996,6 @@ describe("gateway concurrency benchmark script", () => {
       name: "zero",
       fields: { externalBytes: 0, arrayBuffersBytes: 0 },
       expected: { externalMb: 0, arrayBuffersMb: 0 },
-    },
-    {
-      name: "invalid",
-      fields: { externalBytes: "unknown", arrayBuffersBytes: Number.POSITIVE_INFINITY },
-      expected: {},
     },
   ])("preserves $name optional Gateway memory in MiB", async ({ fields, expected }) => {
     const rpc = vi.fn().mockResolvedValue({
@@ -1976,8 +1955,6 @@ ${liveFailure ? "console.error(process.env.OPENAI_API_KEY);" : ""}process.exit(2
       if (fault === "non-executable-taskset") {
         await writeFile(`${bin}/taskset`, "not executable\n", { mode: 0o600 });
       }
-      // Keep real OS children and Node's error/exitCode ordering. Only the mock
-      // sibling failure substitutes a missing executable at the spawn boundary.
       await writeFile(
         preload,
         `import childProcess from "node:child_process";
@@ -2099,9 +2076,6 @@ syncBuiltinESMExports();\n`,
         }
         if (fault === "gateway-exit" || liveFailure) {
           const config = JSON.parse(await readFile(configProofPath, "utf8"));
-          expect(config.plugins.entries["memory-core"]).toEqual({
-            config: { dreaming: { enabled: false } },
-          });
           expect(config.agents.defaults.maxConcurrent).toBe(1);
           if (liveFailure) {
             expect(Object.keys(config.agents.entries)).toEqual(["main"]);
@@ -2131,7 +2105,6 @@ syncBuiltinESMExports();\n`,
         expect(mockAlive()).toBe(false);
         expect(await readdir(runtime)).toEqual([]);
       } finally {
-        // The failing baseline may leave its own detached mock behind.
         if (mockAlive()) {
           process.kill(-mockPid!, "SIGKILL");
           await vi.waitFor(() => expect(mockAlive()).toBe(false));

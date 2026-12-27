@@ -9,6 +9,8 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import type { BootstrapInjectionStat } from "./bootstrap-budget.types.js";
+import type { PreparedModelProfile } from "./model-profile.types.js";
+import { buildModelProfileReport } from "./system-prompt-profile-report.js";
 import { compactCatalogForSkillRead } from "./system-prompt-skills.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 type PromptReportTool = { name: string; parameters: unknown; description?: string; label?: string };
@@ -172,9 +174,32 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   return "";
 }
 
+export function measureSystemPromptText(
+  systemPrompt: string,
+  skillsPrompt: string,
+): Pick<SessionSystemPromptReport, "systemPrompt" | "skills"> {
+  const systemPromptChars = systemPrompt.length;
+  const projectContextChars = measureRenderedProjectContextChars(systemPrompt);
+  const renderedSkills = resolveRenderedSkillsPrompt(systemPrompt, skillsPrompt);
+  return {
+    systemPrompt: {
+      chars: systemPromptChars,
+      hash: sha256Hex(systemPrompt),
+      projectContextChars,
+      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
+    },
+    skills: {
+      promptChars: renderedSkills.length,
+      hash: sha256Hex(renderedSkills),
+      entries: parseSkillBlocks(renderedSkills),
+    },
+  };
+}
+
 export function buildSystemPromptReport(params: {
   source: SessionSystemPromptReport["source"];
   generatedAt: number;
+  modelProfile?: PreparedModelProfile;
   sessionId?: string;
   sessionKey?: string;
   provider?: string;
@@ -191,16 +216,16 @@ export function buildSystemPromptReport(params: {
   catalogEntries?: readonly ToolSearchCatalogEntry[];
   currentTurn?: SessionSystemPromptReport["currentTurn"];
 }): SessionSystemPromptReport {
-  const systemPromptChars = params.systemPrompt.length;
-  const projectContextChars = measureRenderedProjectContextChars(params.systemPrompt);
+  const measured = measureSystemPromptText(params.systemPrompt, params.skillsPrompt);
   const toolsEntries = buildToolsEntries(params.tools, params.catalogEntries);
   const toolsSchemaChars = toolsEntries.reduce((sum, t) => sum + (t.schemaChars ?? 0), 0);
-  const skillsPrompt = resolveRenderedSkillsPrompt(params.systemPrompt, params.skillsPrompt);
-  const skillsEntries = parseSkillBlocks(skillsPrompt);
 
   return {
     source: params.source,
     generatedAt: params.generatedAt,
+    ...(params.source === "run" && params.modelProfile
+      ? { modelProfile: buildModelProfileReport(params.modelProfile) }
+      : {}),
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     provider: params.provider,
@@ -210,19 +235,10 @@ export function buildSystemPromptReport(params: {
     bootstrapTotalMaxChars: params.bootstrapTotalMaxChars,
     ...(params.bootstrapTruncation ? { bootstrapTruncation: params.bootstrapTruncation } : {}),
     sandbox: params.sandbox,
-    systemPrompt: {
-      chars: systemPromptChars,
-      hash: sha256Hex(params.systemPrompt),
-      projectContextChars,
-      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
-    },
+    systemPrompt: measured.systemPrompt,
     ...(params.currentTurn ? { currentTurn: params.currentTurn } : {}),
     injectedWorkspaceFiles: params.injectedWorkspaceFiles,
-    skills: {
-      promptChars: skillsPrompt.length,
-      hash: sha256Hex(skillsPrompt),
-      entries: skillsEntries,
-    },
+    skills: measured.skills,
     tools: {
       listChars: 0,
       schemaChars: toolsSchemaChars,

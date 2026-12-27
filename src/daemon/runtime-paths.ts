@@ -341,6 +341,7 @@ export async function resolveSystemNodeInfo(params: {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   acceptNodeVersion?: (version: string | null) => boolean;
+  probeTimeoutMs?: () => number;
 }): Promise<SystemNodeInfo | null> {
   const env = params.env ?? process.env;
   const platform = params.platform ?? process.platform;
@@ -354,7 +355,7 @@ export async function resolveSystemNodeInfo(params: {
     if (await isVersionManagedRealNodePath(systemNode, platform)) {
       continue;
     }
-    const runtime = await resolveRuntimeInfo(systemNode, "node", env);
+    const runtime = await resolveNodeRuntimeInfo(systemNode, env, params.probeTimeoutMs?.());
     const info = { path: systemNode, ...runtime };
     if (info.status === "supported" && (params.acceptNodeVersion?.(info.version) ?? true)) {
       return info;

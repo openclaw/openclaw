@@ -61,9 +61,7 @@ it("batches fallback delivery reads without hiding individual target results", (
           : preview(index === 0 ? "source-recipient" : "main-recipient", index !== 0, sessionKey),
       ),
     );
-    expect(
-      reads.mock.calls.filter(([input]) => input.sessionKeys?.includes("agent:main:main")),
-    ).toHaveLength(1);
+    expect(reads).toHaveBeenCalledTimes(1);
     expect(
       parse.mock.calls.filter(([json]) => json.includes("unrelated-session-payload")),
     ).toHaveLength(0);

@@ -250,6 +250,19 @@ describe("web_fetch extraction fallbacks", () => {
     expect((await fetchWithLimit(64_000)).details).toMatchObject({ rawLength: 40_000 });
   });
 
+  it("reuses cached pages only when the readability setting matches", async () => {
+    const requests = installResponse(EMPTY_HTML, "text/html");
+    extractReadableContentMock.mockResolvedValue({ extractor: "readability", text: "Article" });
+    mockProvider(async () => ({ text: "Provider content" }));
+    const load = (readability: boolean) =>
+      fetchPage("cached-readability", { cacheTtlMinutes: 1, readability });
+
+    expect((await load(true)).details.text).toContain("Article");
+    expect((await load(false)).details.text).toContain("Provider content");
+    expect((await load(false)).details).toMatchObject({ cached: true });
+    expect(requests).toHaveBeenCalledTimes(2);
+  });
+
   it("bounds endless response streams and marks their spills as partial", async () => {
     const fullText = "z".repeat(40_000);
     const chunk = new TextEncoder().encode(fullText);

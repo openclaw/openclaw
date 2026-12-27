@@ -83,15 +83,15 @@ export class RealVault {
     }
     const before = await this.identity(),
       key = checkpointKey(this.config.vaultId);
-    const existing = await this.identities.lookup(key);
-    if (!existing) {
+    let checkpoint = await this.identities.lookup(key);
+    if (!checkpoint) {
       if (before.manifest.generation !== 0) {
         throw unavailable();
       }
       access.assertCurrent();
       await this.identities.registerIfAbsent(key, before.manifest);
+      checkpoint = await this.identities.lookup(key);
     }
-    const checkpoint = await this.identities.lookup(key);
     if (JSON.stringify(checkpoint) !== JSON.stringify(before.manifest)) {
       throw unavailable();
     }

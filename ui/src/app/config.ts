@@ -29,9 +29,10 @@ type ApplicationConfig = {
   readOnlyConfig?: ReadOnlyConfigNotice;
   embedSandboxMode: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls: boolean;
-  automaticallyFetchFavicons: boolean;
+  automaticallyFetchFavicons?: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
   newSessionModelDefaults?: "last-used" | "configured" | null;
@@ -41,6 +42,7 @@ type ApplicationConfig = {
   pluginAssetsRequireAuth: boolean;
   pluginFrameGrants: ControlUiPluginFrameGrantAck[];
   pluginControlUiModules: NonNullable<ControlUiBootstrapConfig["pluginControlUiModules"]>;
+  browserTelemetry: { sampleRate: number } | null;
 };
 
 export type ApplicationConfigCapability = ReturnType<typeof createApplicationConfigCapability>;
@@ -71,9 +73,9 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   environment: null,
   embedSandboxMode: "strict",
   allowExternalEmbedUrls: false,
-  automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
+  audioRecordingsEnabled: false,
   openclawIdEnabled: false,
   composerPredictionsEnabled: false,
   newSessionModelDefaults: null,
@@ -83,6 +85,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   pluginAssetsRequireAuth: true,
   pluginFrameGrants: [],
   pluginControlUiModules: [],
+  browserTelemetry: null,
 };
 
 function loadControlUiPresentation(
@@ -129,6 +132,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
+    audioRecordingsEnabled: parsed.audioRecordingsEnabled === true,
     openclawIdEnabled: parsed.openclawIdEnabled === true,
     composerPredictionsEnabled: parsed.composerPredictionsEnabled === true,
     newSessionModelDefaults: parsed.newSessionModelDefaults ?? "last-used",
@@ -137,6 +141,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     cliAgentsEnabled: Boolean(parsed.cliAgentsEnabled),
     pluginAssetsRequireAuth: parsed.pluginAssetsRequireAuth !== false,
     pluginControlUiModules: parsed.pluginControlUiModules ?? [],
+    browserTelemetry: parsed.browserTelemetry ?? null,
     pluginFrameGrants: (parsed.pluginFrameGrants ?? [])
       .filter(
         (grant): grant is ControlUiPluginFrameGrantAck =>

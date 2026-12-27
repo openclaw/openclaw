@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
@@ -200,7 +197,7 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
   signal,
 }) => {
   const { cron, state, scheduler, job, events, runCommandJob, storePath } = await createFixture();
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const startup: CronJob = {
     ...job,
@@ -225,20 +222,6 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
     await reconciliation();
   };
   runCommandJob.mockImplementationOnce(async () => {
-    entered.resolve();
-    await release.promise;
-    return { status: "ok" as const };
-  });
-  const starting = cron.start();
-  try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        starting,
-        "Startup did not execute its due command",
-      ),
-      signal,
-    );
     runOpenClawStateWriteTransaction((database) => {
       const storeKey = cronStoreKey(storePath);
       const current = loadCronStoreFromDatabase(database.db, storeKey).store;
@@ -248,8 +231,14 @@ it("reconciles non-timed jobs provisioned while startup execution is pending", a
       });
       publishCronJobsStoreMutation(storePath, database.db);
     });
+    entered.resolve();
+    await release.promise;
+    return { status: "ok" as const };
+  });
+  const starting = cron.start();
+  try {
+    await entered.waitBefore(starting, "Startup did not execute its due command", signal);
     expect(reconciliation).not.toHaveBeenCalled();
-    release.resolve();
     await withinTest(starting, signal);
     expect(events.filter((event) => event.action === "added")).toEqual([
       expect.objectContaining({

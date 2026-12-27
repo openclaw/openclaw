@@ -259,6 +259,49 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("preserves the materialized runtime when acknowledging a masked source edit", async () => {
+    const pair = configPair("openclaw");
+    const source: OpenClawConfig = { ...pair.source, logging: { level: "info" } };
+    const current: OpenClawConfig = { ...pair.config, logging: { level: "info" } };
+    const overlay = (config: OpenClawConfig): OpenClawConfig => ({
+      ...config,
+      logging: { level: "info" },
+    });
+    activateSecretsRuntimeSnapshotWithSource(await prepare(current), source);
+    const handlers = createSecretHandlers(createActivator(), prepare);
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const readSnapshot = vi.fn(async () => makeSnapshot({ config: current, sourceConfig: source }));
+    const harness = createReloaderHarness(readSnapshot, {
+      scheduler,
+      initialConfig: current,
+      initialCompareConfig: source,
+      prepareConfigCandidate: async ({ runtimeConfig, sourceConfig }) => ({
+        runtimeConfig: overlay(runtimeConfig),
+        compareConfig: overlay(sourceConfig),
+        reapplyRuntimeOverlays: overlay,
+      }),
+      onHotReload: handlers.onHotReload,
+      onNoopConfigCommit: handlers.onHotReload,
+      onEffectiveConfigUnchanged: handlers.onEffectiveConfigUnchanged,
+    });
+    await harness.reloader.ready;
+    for (const level of ["debug", "warn"] as const) {
+      const written: OpenClawConfig = { ...source, logging: { level } };
+      const application = createRuntimeConfigWriteApplication();
+      const settled: RuntimeConfigWriteApplicationStatus[] = [];
+      void application.result.then((status) => settled.push(status));
+      const write = makeWrite(written, `masked-${level}`);
+      readSnapshot.mockResolvedValue(write.snapshot);
+      harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+      await clock.advanceBy(0);
+
+      expect(settled).toEqual(["applied"]);
+      expect(getRuntimeConfigSnapshot()).toEqual(current);
+      expect(getRuntimeConfigSourceSnapshot()).toEqual(written);
+    }
+    await harness.reloader.stop();
+  });
+
   it("applies an empty approvals section before acknowledging the write", async () => {
     const initial = { logging: { level: "info" } } satisfies OpenClawConfig;
     const config = { ...initial, approvals: {} };

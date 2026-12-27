@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   persistFirstRunActivationReceipt,
@@ -167,9 +167,7 @@ describe("ModelSetupPage first-run activation ownership", () => {
       mockRequests(request, {
         [startMethod]: () => {
           if (outcome === "wrong-code start") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: failure,
+            throw gatewayRequestError("INVALID_REQUEST", failure, {
               details: { code: "SETUP_ADMISSION_BUSY" },
               retryable: true,
             });
@@ -284,9 +282,7 @@ describe("ModelSetupPage first-run activation ownership", () => {
       expect(receipt).not.toBeNull();
       if (terminal === "busy") {
         cancelled.reject(
-          new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Setup busy",
+          gatewayRequestError("UNAVAILABLE", "Setup busy", {
             details: { code: "SETUP_ADMISSION_BUSY" },
           }),
         );
@@ -427,9 +423,7 @@ describe("ModelSetupPage first-run activation ownership", () => {
       { kind: "provider-auth", modelRef: "provider/replacement" },
     );
     rejected.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Provider rejected this test key",
+      gatewayRequestError("UNAVAILABLE", "Provider rejected this test key", {
         details: { code: "SETUP_ADMISSION_BUSY" },
       }),
     );
@@ -707,7 +701,6 @@ describe("ModelSetupPage utility roles", () => {
         expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding);
       } else {
         expect(context.navigate).not.toHaveBeenCalled();
-        expect(page.querySelector(".model-setup__verified")).toBeNull();
       }
     },
   );

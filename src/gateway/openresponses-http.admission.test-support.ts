@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { createOpenAiHttpTestClient, parseSseEvents } from "./http-stream.test-support.js";
@@ -18,7 +15,7 @@ export function registerOpenResponsesHttpAdmissionTests(getPort: () => number) {
     "keeps the %s admitted until its deferred SSE terminal is written",
     async ([_label, name, failed, providerTerminal, reject], { signal }) => {
       const idleRootCount = getActiveGatewayRootWorkCount();
-      const entered = createDeferred<string>();
+      const entered = createTestCheckpoint<string>();
       const terminalAdmission = createDeferred<number>();
       const wireResponse = createDeferred<string>();
       const continueAgent = createDeferred();
@@ -62,11 +59,7 @@ export function registerOpenResponsesHttpAdmissionTests(getPort: () => number) {
       stream.on("response.failed", () => terminalEvents.push("response.failed"));
       const completion = Promise.all([stream.finalResponse(), wireResponse.promise]);
       try {
-        const entry = awaitGateBeforeSettlement(
-          entered.promise,
-          completion,
-          "Response ended before entry",
-        );
+        const entry = entered.waitBefore(completion, "Response ended before entry");
         const activeRunId = await withinTest(entry, signal);
         unsubscribe = onAgentEventForRun(activeRunId, (event) => {
           const phase = event.data?.phase;
