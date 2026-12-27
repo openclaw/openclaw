@@ -494,14 +494,15 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       const access =
-        operatorAuthority &&
-        createExecRequestOwner({
-          agentId: params.sessionStoreTarget.agentId,
-          sessionKey: params.sessionStoreTarget.canonicalKey,
-          sessionId: activeRunSessionId,
-          storePath: params.sessionStoreTarget.storePath,
-          initiatingPersonalOperator: operatorAuthority,
-        });
+        otherPerson && operatorAuthority
+          ? createExecRequestOwner({
+              agentId: params.sessionStoreTarget.agentId,
+              sessionKey: params.sessionStoreTarget.canonicalKey,
+              sessionId: activeRunSessionId,
+              storePath: params.sessionStoreTarget.storePath,
+              initiatingPersonalOperator: operatorAuthority,
+            })
+          : undefined;
       const releaseAccess = access && holdExecRequestOwners([access], async () => {});
       const steerTarget = () =>
         steerSessionControllerOperation({
@@ -524,12 +525,13 @@ export async function trySessionsSendActiveRunDelivery(
             },
             onQueueSettled: (error, closeReason) => {
               releaseAccess?.();
+              const restarted = readAgentRunAbortCause(closeReason) === "restart";
               if (
                 !context ||
                 childReport ||
                 !accepted ||
                 !(error instanceof MessageInjectionWithdrawnError) ||
-                readAgentRunAbortCause(closeReason) !== "restart"
+                (access ? access.signal.aborted : !restarted)
               ) {
                 return;
               }
@@ -543,7 +545,14 @@ export async function trySessionsSendActiveRunDelivery(
                       agentId: params.sessionStoreTarget.agentId,
                     },
                     {
-                      provenance: inputProvenance,
+                      provenance: access
+                        ? {
+                            kind: "inter_session",
+                            sourceSessionKey: caller?.sessionKey,
+                            sourceTool: "sessions_send",
+                          }
+                        : inputProvenance,
+                      turnStopped: !restarted,
                       sourceAgentId: caller?.agentId,
                       inputId: buildRunUserTurnIdempotencyKey(params.runId),
                       runId: params.runId,

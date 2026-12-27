@@ -187,6 +187,7 @@ async function steerWithTranscriptLifecycle(
       const mail =
         runtimeReason === "steering_closed" &&
         accepted &&
+        !withdrawalSignal &&
         waitForTranscriptCommit === false &&
         userTurnTranscriptRecorder?.message?.provenance?.sourceTool === "sessions_send"
           ? admission?.withdrawnMail

@@ -653,7 +653,10 @@ export async function executeSessionsSend(
           inputProvenance,
           replyDestination: opts.replyDestination,
         });
-        if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
+        if (
+          !workerMessageOwner &&
+          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey
+        ) {
           return await recordSessionsSendForRequester({
             cfg,
             callGateway: communication.callGateway,

@@ -277,12 +277,13 @@ it("collects accepted session mail before closing returns and refuses a send sti
   const { session } = await createTestSession();
   const closed = new AbortController();
   const withdrawnMail: UserMessage[] = [];
-  const send = (text: string) =>
+  const send = (text: string, withdrawalSignal?: AbortSignal) =>
     steerActiveSessionWithOptionalDeliveryWait(
       session,
       text,
       {
         waitForTranscriptCommit: false,
+        withdrawalSignal,
         userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
           input: { text, provenance: { kind: "inter_session", sourceTool: "sessions_send" } },
           target: createTestUserTurnTranscriptTarget(),
@@ -297,6 +298,7 @@ it("collects accepted session mail before closing returns and refuses a send sti
     );
   await send("first");
   await send("second");
+  await send("withdrawable", new AbortController().signal);
   const inFlight = observe(send("in flight"));
 
   closed.abort();
