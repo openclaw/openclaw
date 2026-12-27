@@ -1138,13 +1138,15 @@ export async function createManagedOutgoingMediaBlocks(params: {
             });
         savedOriginalPath = savedOriginal.path;
         let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
+        const normalizedContentType = normalizeMimeType(savedOriginalContentType);
         const genericLocalHint =
           localMediaPath &&
           item.trustedLocal &&
           !savedOriginal.contentType &&
-          normalizeMimeType(item.mimeType) === "application/octet-stream";
+          (normalizedContentType === "application/octet-stream" ||
+            normalizedContentType === "binary/octet-stream");
         if (
-          normalizeMimeType(savedOriginalContentType) === PATCH_MIME ||
+          normalizedContentType === PATCH_MIME ||
           ((!savedOriginalContentType || genericLocalHint) && isPatchFileName(savedOriginal.path))
         ) {
           const documentMaxBytes = maxBytesForManagedMediaKind(

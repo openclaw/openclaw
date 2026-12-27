@@ -556,6 +556,7 @@ describe("WebChat message tool internal source reply", () => {
       const files = {
         "fix.diff": diff,
         "fix.patch": diff,
+        "alias.patch": diff.replace("+new", "+alias"),
         "0001-fix.patch": `From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fix\n\n---\n${diff}`,
         "debug.log": "plain text\n",
         "binary.patch": Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]),
@@ -591,17 +592,28 @@ describe("WebChat message tool internal source reply", () => {
           ...attachment,
         });
 
+      const outboundDir = path.join(stateDir, "media", "outbound");
+      await fs.mkdir(outboundDir, { recursive: true });
+      const cachedBinary = path.join(outboundDir, "cached-binary.patch");
+      await fs.writeFile(cachedBinary, files["binary.patch"]);
+      await expect(send(cachedBinary, { contentType: "binary/octet-stream" })).rejects.toThrow(
+        'Managed media attachment "cached-binary.patch" could not be prepared',
+      );
+      expect(await listManagedImageRecordEntries({ stateDir, sessionKey })).toEqual([]);
+
       await send(path.join(workspaceDir, "fix.diff"));
       await send(path.join(workspaceDir, "0001-fix.patch"));
-      const outboundDir = path.join(stateDir, "media", "outbound");
       const cached = (await fs.readdir(outboundDir)).find((name) => name.endsWith(".diff"));
       expect(cached).toBeDefined();
       await send(path.join(outboundDir, String(cached)));
       await send(path.join(workspaceDir, "fix.diff"), { filename: "review.patch" });
-      const sent = await send(path.join(workspaceDir, "fix.patch"), {
-        contentType: "application/octet-stream",
-      });
-      expect(sent.details).toMatchObject({ status: "ok", deliveryStatus: "sent" });
+      for (const [name, contentType] of [
+        ["fix.patch", "application/octet-stream"],
+        ["alias.patch", "binary/octet-stream"],
+      ] as const) {
+        const sent = await send(path.join(workspaceDir, name), { contentType });
+        expect(sent.details).toMatchObject({ status: "ok", deliveryStatus: "sent" });
+      }
       const forwarded = diff.replace("+new", "+forwarded");
       const inboundDir = path.join(stateDir, "media", "inbound");
       await fs.mkdir(inboundDir, { recursive: true });
@@ -630,6 +642,7 @@ describe("WebChat message tool internal source reply", () => {
         [expect.stringMatching(/\.diff$/), diff],
         ["review.patch", diff],
         ["fix.patch", diff],
+        ["alias.patch", files["alias.patch"]],
         ["forwarded.patch", forwarded],
       ] as const;
       expect(attachments.map((a) => [a?.label, a?.mimeType])).toEqual(
