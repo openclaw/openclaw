@@ -7,11 +7,10 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
-import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
-import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
@@ -250,7 +249,7 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
-  let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let answeredByMessageTool = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -564,12 +563,8 @@ export function enqueueSessionEventForHost(
       }
       const answered =
         delivery.answerConfirmed ??
-        (sourceReplyDelivery === "delivered" ||
-          sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
-      const unconfirmed =
-        status === "completed" &&
-        !answered &&
-        (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
+        (answeredByMessageTool || sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      const unconfirmed = status === "completed" && delivery.answerConfirmed === false;
       waitProgress?.leave(
         status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
       );
@@ -997,14 +992,12 @@ export function enqueueSessionEventForHost(
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }
-            if (
+            answeredByMessageTool =
               outcome === "completed" &&
-              deliveryEvidence &&
+              deliveryEvidence !== undefined &&
               !deliveryEvidence.meta?.yielded &&
-              !deliveryEvidence.meta?.continuationPending
-            ) {
-              sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
-            }
+              !deliveryEvidence.meta?.continuationPending &&
+              hasCompletedSourceReplyDeliveryEvidence(deliveryEvidence);
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

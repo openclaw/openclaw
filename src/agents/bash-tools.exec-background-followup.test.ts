@@ -1653,7 +1653,12 @@ test.for([
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
       expectation = params.terminalReplyExpectation;
-      return { payloads: [], meta: { durationMs: 1 }, sourceReplyDeliveryState: second };
+      return {
+        payloads: [],
+        meta: { durationMs: 1 },
+        didSendViaMessagingTool: second !== "missing",
+        sourceReplyDeliveryState: second,
+      };
     });
     await wait.exit("second");
     await wait.settled();
@@ -1662,6 +1667,36 @@ test.for([
     expect(expectation).toBe(expects);
   },
 );
+
+test("a reply to a quiet notice leaves the awaited answer owed", async ({ signal }) => {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const wait = await startYieldedWait("quiet-notice", ["only"], signal);
+  const [check] = expectDefined(
+    timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
+    "quiet-output deadline",
+  );
+  timers.mockRestore();
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    return {
+      payloads: [{ text: "Still running." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Still running." } },
+    };
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  (check as () => void)();
+  clock.mockRestore();
+  await completion(signal);
+  let expectation: string | undefined;
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    expectation = params.terminalReplyExpectation;
+    return { payloads: [{ text: "All passed." }], meta: { durationMs: 1 } };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(expectation).toBe("result-required"), WAKE_WAIT);
+});
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
   const wait = await startYieldedWait("sibling", ["only"], signal);
