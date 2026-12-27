@@ -89,7 +89,8 @@ directory or the database file is a symbolic link, when memory search indexes a
 folder that contains them, when an agent workspace inside `agents/` contains
 the folder, when the database records a different owner or cannot be read, when
 an interrupted move does not match the database recorded in `archive.json`
-(delete that file to archive the database that is there now), or
+(if `agent/` is still in the old folder, you can delete that file to archive the
+database that is there now), or
 when the folder belongs to a deleted agent. The `main` folder
 is never archived.
 

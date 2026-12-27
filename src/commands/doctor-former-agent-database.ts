@@ -249,7 +249,6 @@ function findHolder(
   return undefined;
 }
 
-// An interrupted archive may already have moved the database into the archive.
 function selectDatabase(candidate: Candidate): string | undefined {
   return [candidate.path]
     .concat(candidate.interrupted ? movedDatabase(candidate.interrupted) : [])
@@ -318,7 +317,6 @@ function checkpoint(databasePath: string): void {
   }
 }
 
-// Survives writes to the same database, unlike its content hash.
 function fileIdentity(pathname: string): string {
   return String(fs.statSync(pathname, { bigint: true }).ino);
 }
