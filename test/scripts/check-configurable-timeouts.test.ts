@@ -117,6 +117,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       'request(Object.fromEntries(Object.entries({ timeoutMs: 2500, headers }).filter(([key]) => { return key !== "timeoutMs"; })));',
       "request(Object.fromEntries(Object.entries({ timeoutMs: 2550, headers }).filter(shouldSend)));",
       "request(Object.fromEntries(Object.entries({ timeoutMs: 2650, headers }).filter(([, value]) => value === null)));",
+      "{ const undefined = 2750; request(Object.fromEntries(Object.entries({ timeoutMs: 2750 }).filter(([, value]) => value !== undefined))); }",
     ].join("\n"),
   );
   write(
@@ -144,7 +145,39 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     ].join("\n"),
   );
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
-  write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
+  write("src/report.ts", "JSON.stringify({ timeoutMs: 5000 });");
+  write(
+    "src/cloned.ts",
+    [
+      "structuredClone({ timeoutMs: 5000 });",
+      "const options = structuredClone({ timeoutMs: 5100 }); client.request(options);",
+      "new Client(structuredClone({ timeoutMs: 5200 }));",
+      "client.request({ ...structuredClone({ timeoutMs: 5300 }), timeoutMs: configured });",
+      "function send(structuredClone) { structuredClone({ timeoutMs: 5400 }); }",
+    ].join("\n"),
+  );
+  write(
+    "src/gateway/server-methods/example.ts",
+    [
+      "function reply({ respond, client }) {",
+      "  respond(true, { timeoutMs: 5000 });",
+      "  respond(true, client.request({ timeoutMs: 5100 }));",
+      "  client.respond(true, { timeoutMs: 5200 });",
+      "}",
+    ].join("\n"),
+  );
+  write(
+    "src/serialized.ts",
+    [
+      "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));",
+      "const saved = JSON.stringify({ timeout: 5100 }, undefined, 2); axios.get(url, JSON.parse(saved, undefined));",
+      'axios.get(url, JSON.parse(JSON.stringify({ timeout: 5200 }, ["headers"])));',
+      'axios.get(url, JSON.parse(JSON.stringify({ timeout: 5300 }), (key, value) => key === "timeout" ? undefined : value));',
+      'function send(undefined = ["headers"]) { axios.get(url, JSON.parse(JSON.stringify({ timeout: 5400 }, undefined))); }',
+      '{ const undefined = (key, value) => key === "timeout" ? 0 : value; axios.get(url, JSON.parse(JSON.stringify({ timeout: 5500 }), undefined)); }',
+      "function encode(JSON) { JSON.stringify({ timeout: 5600 }); }",
+    ].join("\n"),
+  );
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
   write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
@@ -203,6 +236,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
         "src/unknown-filter.ts:1 fixed timeoutMs: 2500",
         "src/unknown-filter.ts:2 fixed timeoutMs: 2550",
         "src/unknown-filter.ts:3 fixed timeoutMs: 2650",
+        "src/unknown-filter.ts:4 fixed timeoutMs: 2750",
+        "src/report.ts:1 fixed timeoutMs: 5000",
+        "src/cloned.ts:1 fixed timeoutMs: 5000",
+        "src/gateway/server-methods/example.ts:2 fixed timeoutMs: 5000",
+        "src/serialized.ts:3 fixed timeout: 5200",
+        "src/serialized.ts:4 fixed timeout: 5300",
+        "src/serialized.ts:5 fixed timeout: 5400",
+        "src/serialized.ts:6 fixed timeout: 5500",
       ]),
     );
   expect(findings).toEqual([
@@ -219,6 +260,9 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/browser.ts:2 fixed timeout: 5000",
     "src/browser.ts:4 fixed timeout: 5000",
     "src/browser.ts:5 fixed timeout: 6000",
+    "src/cloned.ts:2 fixed timeoutMs: 5100",
+    "src/cloned.ts:3 fixed timeoutMs: 5200",
+    "src/cloned.ts:5 fixed timeoutMs: 5400",
     "src/conditional.ts:1 fixed timeoutMs: 1400",
     "src/conditional.ts:1 fixed timeoutMs: 1500",
     "src/constructor.ts:1 fixed timeoutMs: 1900",
@@ -232,6 +276,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
     "src/frozen.ts:3 fixed timeoutMs: 1600",
     "src/frozen.ts:5 fixed timeoutMs: 1700",
+    "src/gateway/server-methods/example.ts:3 fixed timeoutMs: 5100",
+    "src/gateway/server-methods/example.ts:4 fixed timeoutMs: 5200",
     "src/kept.ts:1 fixed timeoutMs: 2900",
     "src/kept.ts:2 fixed timeoutMs: 3100",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
@@ -242,6 +288,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/sdk.ts:1 fixed timeout: 5000",
     "src/sdk.ts:1 fixed timeout: 30000",
     "src/serialized.ts:1 fixed timeout: 5000",
+    "src/serialized.ts:2 fixed timeout: 5100",
+    "src/serialized.ts:7 fixed timeout: 5600",
     "src/spread.ts:1 fixed timeoutMs: 5000",
     "src/tuples.ts:1 fixed timeoutMs: 3700",
     "src/tuples.ts:3 fixed timeoutMs: 3900",

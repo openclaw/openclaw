@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import * as ts from "typescript/ast";
+import { createFileSystem } from "typescript/fs";
+import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
+import { API, type Checker } from "typescript/sync";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
@@ -115,27 +118,94 @@ function inspectsData(callee: ts.Expression): boolean {
   );
 }
 
-function excludesNullish(expr: ts.Expression, value: string): boolean {
+function isNullish(argument: ts.Expression | undefined, checker: Checker): boolean {
+  const node = argument && unwrapExpression(argument);
+  if (!node || node.kind === ts.SyntaxKind.NullKeyword) {
+    return true;
+  }
+  if (!ts.isIdentifier(node) || node.text !== "undefined") {
+    return false;
+  }
+  const symbol = checker.getSymbolAtLocation(node);
+  return symbol !== undefined && checker.isUndefinedSymbol(symbol);
+}
+
+function dataTransform(callee: ts.Expression, checker: Checker) {
+  const node = unwrapExpression(callee);
+  if (
+    ts.isIdentifier(node) &&
+    node.text === "structuredClone" &&
+    !checker.getSymbolAtLocation(node)
+  ) {
+    return "clone";
+  }
+  if (
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "JSON" &&
+    (node.name.text === "stringify" || node.name.text === "parse") &&
+    !checker.getSymbolAtLocation(node.expression)
+  ) {
+    return node.name.text;
+  }
+  return undefined;
+}
+
+type OptionsForm = "options" | "entries" | "json";
+
+function inputForm(
+  node: ts.CallExpression | ts.NewExpression,
+  form: OptionsForm,
+  checker: Checker,
+): OptionsForm | undefined {
+  const method = objectMethod(node.expression);
+  const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
+  if (
+    method === "freeze" ||
+    transform === "clone" ||
+    (form === "entries" &&
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "Map")
+  ) {
+    return form;
+  }
+  if (form === "entries" && method === "entries") {
+    return "options";
+  }
+  if (form === "options" && method === "fromEntries") {
+    return "entries";
+  }
+  if (form === "options" && transform === "parse" && isNullish(node.arguments?.[1], checker)) {
+    return "json";
+  }
+  if (form === "json" && transform === "stringify" && isNullish(node.arguments?.[1], checker)) {
+    return "options";
+  }
+  return undefined;
+}
+
+function excludesNullish(expr: ts.Expression, value: string, checker: Checker): boolean {
   const node = unwrapExpression(expr);
   if (!ts.isBinaryExpression(node)) {
     return false;
   }
   const { left, right, operatorToken } = node;
   if (operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-    return excludesNullish(left, value) && excludesNullish(right, value);
+    return excludesNullish(left, value, checker) && excludesNullish(right, value, checker);
   }
   return (
     (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken ||
       operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) &&
     ts.isIdentifier(left) &&
     left.text === value &&
-    (right.kind === ts.SyntaxKind.NullKeyword ||
-      (ts.isIdentifier(right) && right.text === "undefined"))
+    isNullish(right, checker)
   );
 }
 
 function entryFilter(
   predicate: ts.Expression | undefined,
+  checker: Checker,
 ): ((key: string) => boolean) | "non-nullish" | undefined {
   if (!predicate || !ts.isArrowFunction(predicate)) {
     return undefined;
@@ -155,7 +225,7 @@ function entryFilter(
     !value.dotDotDotToken &&
     value.name &&
     ts.isIdentifier(value.name) &&
-    excludesNullish(body, value.name.text)
+    excludesNullish(body, value.name.text, checker)
   ) {
     return "non-nullish";
   }
@@ -185,7 +255,7 @@ function entryFilter(
   }
 }
 
-function fixedTimeouts(source: ts.SourceFile) {
+function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
@@ -228,7 +298,7 @@ function fixedTimeouts(source: ts.SourceFile) {
     seen: Set<ts.Node>,
     properties: Set<ts.Node>,
     include?: (key: string) => boolean,
-    entries = false,
+    form: OptionsForm = "options",
   ) {
     const node = unwrapExpression(value);
     if (seen.has(node)) {
@@ -238,24 +308,16 @@ function fixedTimeouts(source: ts.SourceFile) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
-        collectOptions(initializer, keys, seen, properties, include, entries);
+        collectOptions(initializer, keys, seen, properties, include, form);
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const method = objectMethod(node.expression);
       const first = node.arguments?.[0];
-      if (
-        first &&
-        (method === "freeze" ||
-          (entries &&
-            ts.isNewExpression(node) &&
-            ts.isIdentifier(node.expression) &&
-            node.expression.text === "Map"))
-      ) {
-        collectOptions(first, keys, seen, properties, include, entries);
-      } else if (first && method === (entries ? "entries" : "fromEntries")) {
-        collectOptions(first, keys, seen, properties, include, !entries);
-      } else if (entries && ts.isPropertyAccessExpression(node.expression)) {
-        const filter = node.expression.name.text === "filter" ? entryFilter(first) : undefined;
+      const input = first && inputForm(node, form, checker);
+      if (first && input) {
+        collectOptions(first, keys, seen, properties, include, input);
+      } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
+        const filter =
+          node.expression.name.text === "filter" ? entryFilter(first, checker) : undefined;
         const keep = typeof filter === "function" ? filter : undefined;
         collectOptions(
           node.expression.expression,
@@ -263,25 +325,25 @@ function fixedTimeouts(source: ts.SourceFile) {
           new Set(seen),
           filter ? properties : otherProperties,
           keep && include ? (key) => keep(key) && include(key) : (keep ?? include),
-          true,
+          "entries",
         );
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, properties, include, entries);
+      collectOptions(node.expression, keys, seen, properties, include, form);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), properties, include, entries);
-      collectOptions(node.whenFalse, right, new Set(seen), properties, include, entries);
+      collectOptions(node.whenTrue, left, new Set(seen), properties, include, form);
+      collectOptions(node.whenFalse, right, new Set(seen), properties, include, form);
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
         }
       }
-    } else if (entries && ts.isArrayLiteralExpression(node)) {
+    } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
-          collectOptions(element.expression, keys, seen, properties, include, true);
+          collectOptions(element.expression, keys, seen, properties, include, "entries");
           continue;
         }
         const pair = unwrapExpression(element);
@@ -296,10 +358,10 @@ function fixedTimeouts(source: ts.SourceFile) {
           properties.add(pair);
         }
       }
-    } else if (!entries && ts.isObjectLiteralExpression(node)) {
+    } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, properties, include, entries);
+          collectOptions(property.expression, keys, seen, properties, include, form);
         } else {
           const name = getPropertyNameText(property.name);
           if (name && !keys.has(name) && (!include || include(name))) {
@@ -311,13 +373,23 @@ function fixedTimeouts(source: ts.SourceFile) {
     }
   }
   function collectRequestObjects(node: ts.Node): void {
-    const inspection = ts.isCallExpression(node) && inspectsData(node.expression);
     if (
       (ts.isCallExpression(node) && objectMethod(node.expression) !== "freeze") ||
       ts.isNewExpression(node)
     ) {
-      const properties = inspection ? otherProperties : requestProperties;
+      const callee = unwrapExpression(node.expression);
+      const inspection =
+        ts.isCallExpression(node) && (inspectsData(callee) || dataTransform(callee, checker));
+      const payload =
+        ts.isCallExpression(node) &&
+        file.startsWith("src/gateway/") &&
+        ts.isIdentifier(callee) &&
+        callee.text === "respond" &&
+        node.arguments[0]?.kind === ts.SyntaxKind.TrueKeyword
+          ? node.arguments[1]
+          : undefined;
       for (const argument of node.arguments ?? []) {
+        const properties = inspection || argument === payload ? otherProperties : requestProperties;
         collectOptions(argument, new Set(), new Set(), properties);
       }
     }
@@ -464,7 +536,8 @@ export function findNewFixedTimeouts(
   );
   const after = options.staged ? loadRatchetSources(root, [...files.keys()]) : undefined;
   const findings: string[] = [];
-  using parser = createNativeTypeScriptParser({ cwd: root });
+  using resources = new DisposableStack();
+  let compiler: API | undefined;
   for (const [file, previous] of files) {
     const path = join(root, file);
     if (!after && !lstatSync(path).isFile()) {
@@ -475,10 +548,39 @@ export function findNewFixedTimeouts(
       continue;
     }
     const prior = previous && before.get(previous);
-    const scan = (source: string): TimeoutHit[] =>
-      jsSource.test(file)
-        ? fixedTimeouts(parser.parseSourceFile(file, source))
-        : nativeTimeouts(file, source);
+    const scan = (source: string): TimeoutHit[] => {
+      if (!jsSource.test(file)) {
+        return nativeTimeouts(file, source);
+      }
+      compiler ??= resources.use(
+        new API({ cwd: root, tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable }),
+      );
+      const fileName = resolve(path);
+      using snapshot = compiler.createSnapshot({
+        fileSystem: createFileSystem([[fileName, source]]),
+        createPrograms: [
+          {
+            rootFiles: [fileName],
+            compilerOptions: {
+              allowJs: true,
+              experimentalDecorators: true,
+              jsx: JsxEmit.Preserve,
+              noLib: true,
+              noResolve: true,
+              types: [],
+              target: ts.ScriptTarget.ESNext,
+              moduleDetection: ModuleDetectionKind.Force,
+            },
+          },
+        ],
+      });
+      const [program] = snapshot.operation.createdPrograms;
+      const parsed = program.getSourceFile(fileName);
+      if (!parsed) {
+        throw new Error(`Native TypeScript did not parse ${fileName}`);
+      }
+      return fixedTimeouts(parsed, program.getProject().checker, file);
+    };
     const existing = prior ? scan(prior) : [];
     for (const hit of scan(text)) {
       const index = existing.findIndex(
