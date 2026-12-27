@@ -5,7 +5,7 @@ import {
   isPathInside,
   root as fsRoot,
 } from "openclaw/plugin-sdk/file-access-runtime";
-import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type {
   DirectoryEntry,
   SandboxFsBridge,
@@ -30,11 +30,75 @@ type ResolvedMountPath = SandboxResolvedPath & {
   writable: boolean;
 };
 
+type CopySourceAdmissionContract = NonNullable<SandboxFsBridge["copySourceAdmission"]>;
+
+type MirrorPolicyMount = {
+  remote: string;
+  owner: "workspace" | "agent";
+  hostRoot: string;
+  writable: boolean;
+  canonicalHostRoot: string;
+};
+
+function normalizeMirrorContainerPath(value: string): string {
+  const normalized = path.posix.normalize(value);
+  if (normalized === ".") {
+    return "/";
+  }
+  return normalized.startsWith("/") ? normalized : `/${normalized}`;
+}
+
+async function canonicalMirrorHostPath(targetPath: string): Promise<string> {
+  const fallback = path.resolve(targetPath);
+  const suffix: string[] = [];
+  let current = fallback;
+  while (true) {
+    try {
+      const real = await fsPromises.realpath(current);
+      return path.resolve(suffix.length > 0 ? path.join(real, ...suffix.toReversed()) : real);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return fallback;
+      }
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function probeMirrorHostIdentity(
+  hostPath: string,
+): Promise<{ kind: "ok"; identity: string } | { kind: "missing" } | { kind: "error" }> {
+  try {
+    const stats = await fsPromises.stat(hostPath, { bigint: true });
+    return { kind: "ok", identity: `${stats.dev}:${stats.ino}` };
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return { kind: "missing" };
+    }
+    return { kind: "error" };
+  }
+}
+
+function mirrorRemoteDepth(remote: string): number {
+  return remote.split("/").filter(Boolean).length;
+}
+
+function mirrorOwnerOrder(owner: "workspace" | "agent"): number {
+  return owner === "workspace" ? 0 : 1;
+}
+
 export class OpenShellFsBridge implements SandboxFsBridge {
   private readonly resolveRenameTargets = createWritableRenameTargetResolver(
     (target) => this.resolveTarget(target),
     (target, action) => this.ensureWritable(target, action, true),
   );
+
+  readonly copySourceAdmission: CopySourceAdmissionContract = {
+    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params),
+    readDirectory: (params) => this.readAdmittedDirectory(params),
+  };
 
   constructor(
     private readonly sandbox: OpenShellFsBridgeContext,
@@ -50,8 +114,248 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     };
   }
 
+  private mirrorIdentityError(containerPath: string): Error {
+    return new Error(
+      `Sandbox copy stopped because the sandbox could not verify source access. Select a readable source or ask the operator to check mirror permissions: ${containerPath}`,
+    );
+  }
+
+  private expandMirrorPolicyMounts(
+    mounts: ReturnType<OpenShellFsBridge["containerMounts"]>,
+  ): Promise<MirrorPolicyMount[]> {
+    return Promise.all(
+      mounts.map(async (mount) => ({
+        remote: mount.remote,
+        owner: mount.owner,
+        hostRoot: mount.value.hostRoot,
+        writable: mount.value.writable,
+        canonicalHostRoot: await canonicalMirrorHostPath(mount.value.hostRoot),
+      })),
+    );
+  }
+
+  private resolveMirrorPolicyMount(
+    mounts: readonly MirrorPolicyMount[],
+    containerPath: string,
+  ): MirrorPolicyMount | undefined {
+    return mounts
+      .toSorted(
+        (a, b) =>
+          mirrorRemoteDepth(b.remote) - mirrorRemoteDepth(a.remote) ||
+          mirrorOwnerOrder(a.owner) - mirrorOwnerOrder(b.owner),
+      )
+      .find((mount) => isOpenShellRemotePathInside(mount.remote, containerPath));
+  }
+
+  private mirrorMountMayNameSource(
+    mount: MirrorPolicyMount,
+    target: ResolvedMountPath,
+    canonicalHostPath: string,
+  ): boolean {
+    return (
+      isPathInside(mount.canonicalHostRoot, canonicalHostPath) ||
+      isPathInside(mount.hostRoot, canonicalHostPath) ||
+      isOpenShellRemotePathInside(mount.remote, target.containerPath)
+    );
+  }
+
+  async resolveCopySourcePolicyPaths(
+    params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
+  ): Promise<[string, ...string[]]> {
+    const target = this.resolveTarget(params);
+    const containerMounts = this.containerMounts();
+    const policyMounts = await this.expandMirrorPolicyMounts(containerMounts);
+    const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
+    const requestedRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
+    const requestedMount = policyMounts.find(
+      (mount) =>
+        mount.remote === requestedRoot?.remote &&
+        mount.hostRoot === requestedRoot?.value.hostRoot &&
+        mount.owner === requestedRoot?.owner,
+    );
+    const selectedMount =
+      requestedMount && isPathInside(requestedMount.canonicalHostRoot, canonicalHostPath)
+        ? requestedMount
+        : policyMounts
+            .toSorted((a, b) => b.canonicalHostRoot.length - a.canonicalHostRoot.length)
+            .find((mount) => isPathInside(mount.canonicalHostRoot, canonicalHostPath));
+    if (!selectedMount) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+      );
+    }
+    const relativeHost = path.relative(selectedMount.canonicalHostRoot, canonicalHostPath);
+    const first = normalizeMirrorContainerPath(
+      relativeHost
+        ? path.posix.join(selectedMount.remote, ...relativeHost.split(path.sep))
+        : selectedMount.remote,
+    );
+    const paths: [string, ...string[]] = [first];
+    const directStatus = await probeMirrorHostIdentity(canonicalHostPath);
+    if (directStatus.kind === "error") {
+      throw this.mirrorIdentityError(target.containerPath);
+    }
+    let anchorHostPath = canonicalHostPath;
+    const trailingSegments: string[] = [];
+    if (directStatus.kind === "missing") {
+      let currentPath = canonicalHostPath;
+      while (true) {
+        const parentPath = path.dirname(currentPath);
+        if (parentPath === currentPath) {
+          throw this.mirrorIdentityError(target.containerPath);
+        }
+        trailingSegments.unshift(path.basename(currentPath));
+        currentPath = parentPath;
+        const status = await probeMirrorHostIdentity(currentPath);
+        if (status.kind === "error") {
+          throw this.mirrorIdentityError(target.containerPath);
+        }
+        if (status.kind === "ok") {
+          break;
+        }
+      }
+      anchorHostPath = currentPath;
+    }
+    if (!isPathInside(selectedMount.canonicalHostRoot, anchorHostPath)) {
+      throw this.mirrorIdentityError(target.containerPath);
+    }
+    const anchorRelative = path.relative(selectedMount.canonicalHostRoot, anchorHostPath);
+    const segments = anchorRelative.split(path.sep).filter(Boolean);
+    const prefixIdentities = new Map<string, string>();
+    let sourceIdentity: string | undefined;
+    for (let index = 0; index <= segments.length; index += 1) {
+      const prefix = segments.slice(0, index).join(path.sep);
+      const hostPath = prefix
+        ? path.join(selectedMount.canonicalHostRoot, prefix)
+        : selectedMount.canonicalHostRoot;
+      const status = await probeMirrorHostIdentity(hostPath);
+      if (status.kind === "error") {
+        throw this.mirrorIdentityError(target.containerPath);
+      }
+      if (status.kind !== "ok") {
+        throw this.mirrorIdentityError(target.containerPath);
+      }
+      prefixIdentities.set(status.identity, prefix);
+      if (index === segments.length) {
+        sourceIdentity = status.identity;
+      }
+    }
+    for (const mount of policyMounts) {
+      const mountStatus = await probeMirrorHostIdentity(mount.hostRoot);
+      if (mountStatus.kind === "error") {
+        if (this.mirrorMountMayNameSource(mount, target, canonicalHostPath)) {
+          throw this.mirrorIdentityError(target.containerPath);
+        }
+        continue;
+      }
+      if (mountStatus.kind === "missing") {
+        continue;
+      }
+      const matchedPrefix = prefixIdentities.get(mountStatus.identity);
+      if (matchedPrefix === undefined) {
+        continue;
+      }
+      const remainder = path.relative(matchedPrefix || ".", anchorRelative || ".");
+      const anchorPolicyPath = normalizeMirrorContainerPath(
+        remainder === "."
+          ? mount.remote
+          : remainder
+            ? path.posix.join(mount.remote, ...remainder.split(path.sep))
+            : mount.remote,
+      );
+      const policyPath = normalizeMirrorContainerPath(
+        trailingSegments.length > 0
+          ? path.posix.join(anchorPolicyPath, ...trailingSegments)
+          : anchorPolicyPath,
+      );
+      const effectiveMount = this.resolveMirrorPolicyMount(policyMounts, policyPath);
+      if (
+        !effectiveMount ||
+        !isOpenShellRemotePathInside(effectiveMount.remote, anchorPolicyPath)
+      ) {
+        continue;
+      }
+      const effectiveRelative = path.posix.relative(effectiveMount.remote, policyPath);
+      const effectiveAnchorRelative = path.posix.relative(effectiveMount.remote, anchorPolicyPath);
+      if (
+        effectiveRelative === ".." ||
+        effectiveRelative.startsWith("../") ||
+        path.posix.isAbsolute(effectiveRelative) ||
+        effectiveAnchorRelative === ".." ||
+        effectiveAnchorRelative.startsWith("../") ||
+        path.posix.isAbsolute(effectiveAnchorRelative)
+      ) {
+        continue;
+      }
+      const normalizedEffectiveRelative = effectiveRelative === "." ? "" : effectiveRelative;
+      const expectedEffectiveRelative =
+        trailingSegments.length > 0
+          ? path.posix.join(effectiveAnchorRelative, ...trailingSegments)
+          : effectiveAnchorRelative === "."
+            ? ""
+            : effectiveAnchorRelative;
+      if (normalizedEffectiveRelative !== expectedEffectiveRelative) {
+        continue;
+      }
+      const effectiveRelativeSegments = normalizedEffectiveRelative
+        ? normalizedEffectiveRelative.split("/")
+        : [];
+      const effectiveHostPath = path.resolve(effectiveMount.hostRoot, ...effectiveRelativeSegments);
+      const effectiveAnchorHostPath = path.resolve(
+        effectiveMount.hostRoot,
+        ...(effectiveAnchorRelative && effectiveAnchorRelative !== "."
+          ? effectiveAnchorRelative.split("/")
+          : []),
+      );
+      const effectiveCanonicalHostPath = await canonicalMirrorHostPath(effectiveHostPath);
+      if (effectiveCanonicalHostPath !== canonicalHostPath) {
+        const effectiveStatus = await probeMirrorHostIdentity(effectiveAnchorHostPath);
+        if (effectiveStatus.kind === "error") {
+          throw this.mirrorIdentityError(target.containerPath);
+        }
+        if (effectiveStatus.kind !== "ok" || effectiveStatus.identity !== sourceIdentity) {
+          continue;
+        }
+      }
+      if (!paths.includes(policyPath)) {
+        paths.push(policyPath);
+      }
+    }
+    return paths;
+  }
+
+  async readAdmittedDirectory(
+    params: Parameters<CopySourceAdmissionContract["readDirectory"]>[0],
+  ): Promise<Awaited<ReturnType<CopySourceAdmissionContract["readDirectory"]>>> {
+    const target = this.resolveTarget(params);
+    const policyPaths = await this.resolveCopySourcePolicyPaths(params);
+    const expectedPolicyPath = normalizeMirrorContainerPath(params.expectedPolicyPath);
+    if (!policyPaths.includes(expectedPolicyPath)) {
+      throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
+    }
+    const root = await fsRoot(target.mountHostRoot);
+    const entries: Array<{ name: string; isDirectory: boolean; isFile: boolean }> = [];
+    for await (const { name, isDirectory } of root.entries(
+      relativeToRoot(target, target.hostPath),
+      {
+        order: "sorted",
+      },
+    )) {
+      const stats = await fsPromises.lstat(path.join(target.hostPath, name));
+      entries.push({ name, isDirectory, isFile: stats.isFile() });
+    }
+    return entries;
+  }
+
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     const target = this.resolveTarget(params);
+    if (params.expectedPolicyPath !== undefined) {
+      const expectedPolicyPath = normalizeMirrorContainerPath(params.expectedPolicyPath);
+      const policyPaths = await this.resolveCopySourcePolicyPaths(params);
+      if (!policyPaths.includes(expectedPolicyPath)) {
+        throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
+      }
+    }
     const hostPath = target.hostPath;
     try {
       const root = await fsRoot(target.mountHostRoot);

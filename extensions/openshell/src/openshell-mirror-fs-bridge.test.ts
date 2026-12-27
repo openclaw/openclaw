@@ -316,3 +316,29 @@ it.each([
     await expectDirectory(agent, { "note.txt": false });
   }
 });
+
+it("resolves mirror copy source policy paths and admitted listings", async () => {
+  await seedLocal("dir/child.txt", "ok");
+  await seedLocal("dir/sub/grand.txt", "ok");
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: "dir/child.txt" }),
+  ).resolves.toEqual(["/sandbox/dir/child.txt"]);
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: "dir/missing.txt" }),
+  ).resolves.toEqual(["/sandbox/dir/missing.txt"]);
+  await expect(
+    bridge.readFile({ filePath: "dir/child.txt", expectedPolicyPath: "/sandbox/dir/child.txt" }),
+  ).resolves.toEqual(Buffer.from("ok"));
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "dir",
+      expectedPolicyPath: "/sandbox/dir",
+    }),
+  ).resolves.toEqual([
+    { name: "child.txt", isDirectory: false, isFile: true },
+    { name: "sub", isDirectory: true, isFile: false },
+  ]);
+  await expect(
+    bridge.readFile({ filePath: "dir/child.txt", expectedPolicyPath: "/sandbox/other.txt" }),
+  ).rejects.toThrow("changed after authorization");
+});

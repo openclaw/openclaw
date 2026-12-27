@@ -745,7 +745,7 @@ describe("remote sandbox fs bridge", () => {
       } catch (caught) {
         error = caught instanceof Error ? caught : new Error(String(caught));
       }
-      expect(error?.message).toContain("remote mount identity lookup failed for copy source ");
+      expect(error?.message).toContain("could not verify source access");
       expect(error?.message).toContain("reports/note.txt");
       expect(error?.message).not.toContain("Permission denied");
     },
@@ -803,7 +803,7 @@ describe("remote sandbox fs bridge", () => {
       } catch (caught) {
         error = caught instanceof Error ? caught : new Error(String(caught));
       }
-      expect(error?.message).toContain("remote mount identity lookup failed for copy source ");
+      expect(error?.message).toContain("could not verify source access");
       expect(error?.message).toContain("team/inbox");
       expect(error?.message).not.toContain("Permission denied");
     },
