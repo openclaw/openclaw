@@ -36,10 +36,10 @@ enum ChatReplyAttribution {
             }
         }
         var lines: [UUID: ChatReplyLine] = [:]
-        // A message split around its tool calls shows the line over its first visible text.
+        // A message split around its tool calls shows the line over its first visible text or media.
         func attach(_ line: ChatReplyLine, to message: OpenClawChatMessage) {
             lines[message.presentationID] = line
-            if let part = message.workPresentationParts.first(where: ChatMessageVisibleText.hasVisibleText(in:)) {
+            if let part = message.workPresentationParts.first(where: \.hasWorkReplyContent) {
                 lines[part.presentationID] = line
             }
         }
@@ -70,10 +70,9 @@ enum ChatReplyAttribution {
         return lines
     }
 
-    /// The row that now shows a message's text; a message split around its tool calls has several rows.
+    /// The first row that now shows a message; one split around its tool calls has several.
     static func displayedRow(for messageID: UUID, in rows: [ChatTranscriptRow]) -> UUID {
-        rows.lazy.compactMap(\.workMessage)
-            .first { $0.id == messageID && ChatMessageVisibleText.hasVisibleText(in: $0) }?.presentationID ?? messageID
+        rows.lazy.compactMap(\.workMessage).first { $0.id == messageID }?.presentationID ?? messageID
     }
 
     private static func explicitLine(

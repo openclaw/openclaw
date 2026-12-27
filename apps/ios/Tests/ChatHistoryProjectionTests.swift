@@ -562,6 +562,32 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(steps(.toolActivity), ["stop", "wait", "view", "send"])
     }
 
+    func testRepliesReachMediaSplitFromItsTools() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Make a diagram.","__openclaw":{"id":"request","runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","__openclaw":{"id":"diagram","runId":"r",
+           "replyToId":"request","replyToPreview":{"text":"Make a diagram.","senderLabel":"Alex"}},"content":[
+            {"type":"image","mimeType":"image/png","url":"https://example.test/diagram.png"},
+            {"type":"toolCall","id":"notes","name":"read","arguments":{"path":"notes.txt"}},
+            {"type":"tool_result","id":"notes","name":"read","text":"Done"}]},
+          {"role":"user","content":"Keep it.","__openclaw":{"runId":"next","replyToId":"diagram",
+           "replyToPreview":{"text":"Diagram","senderLabel":"Assistant"}}}
+        ]
+        """#.utf8))
+        model.replaceMessages(history)
+        let transcript = self.checked(self.inputs(model))
+        XCTAssertEqual(transcript.rows.count, 4)
+        let media = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(media.content.map(\.type), ["image"])
+        XCTAssertEqual(transcript.replyLines[media.presentationID]?.name, "Alex")
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), media.presentationID)
+    }
+
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
         let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))
