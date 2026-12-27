@@ -144,6 +144,17 @@ export function assertResolvedFsSandboxAccess(
 }
 
 function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAccessMode {
+  return matchingFsAccess(policy, rawPath) ?? "none";
+}
+
+export function isExplicitReadDenial(policy: ResolvedFsSandboxPolicy, rawPath: string): boolean {
+  return matchingFsAccess(policy, rawPath) === "none";
+}
+
+function matchingFsAccess(
+  policy: ResolvedFsSandboxPolicy,
+  rawPath: string,
+): FsAccessMode | undefined {
   const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
   for (const entry of policy.entries) {
@@ -173,7 +184,7 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
       selected = candidate;
     }
   }
-  return selected?.access ?? "none";
+  return selected?.access;
 }
 
 export function assertNoReadOnlyDescendant(

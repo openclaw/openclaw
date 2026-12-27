@@ -8,6 +8,7 @@ import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
   assertNoReadOnlyDescendant,
   assertResolvedFsSandboxAccess,
+  isExplicitReadDenial,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
   pathContains,
@@ -94,6 +95,11 @@ async function authorizePhysicalReadPath(
 }
 
 function directoryFailure(message: string, filePath: string): Error {
+  if (message.startsWith("Sandbox path is container-only:")) {
+    return new Error(
+      `Sandbox path is container-only: ${filePath}. Use exec to access this mount; file tools require a host-backed bind mount.`,
+    );
+  }
   const reason =
     [
       "Sandbox path escapes allowed mounts",
@@ -130,8 +136,9 @@ async function authorizeDirectoryReadPath(
     typeof target === "string" ? { policyPath: target, pinnedPath: target } : target;
   try {
     const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
-    for (const path of [policyPath, ...extra]) {
-      assertResolvedFsSandboxAccess(policy, [{ path, access: "read" }]);
+    assertResolvedFsSandboxAccess(policy, [{ path: policyPath, access: "read" }]);
+    if (extra.some((alias) => isExplicitReadDenial(policy, alias))) {
+      throw new Error("Directory alias denied");
     }
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);

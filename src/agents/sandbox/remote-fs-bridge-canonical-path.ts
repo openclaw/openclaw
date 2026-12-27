@@ -91,9 +91,23 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       'if [ ! -r "$1" ] || [ ! -x "$1" ]; then',
       "  printf denied; exit 0",
       "fi",
+      'target=$(readlink -n -f -- "$1" && printf .) || exit 1',
+      'target="${target%.}"',
+      'printf "%s\\0" "$target"',
+      "shift",
       'for entry in "$@"; do',
       '  canonical=$(readlink -n -f -- "$entry" && printf .) || canonical=""',
       '  printf "%s\\0" "${canonical%.}"',
+      // Bind mounts need not share a canonical pathname. Test each projected
+      // suffix against the actual guest directory (device and inode), not its name.
+      '  cursor="$target"; suffix=""',
+      "  while :; do",
+      '    if [ "$entry$suffix" -ef "$target" ]; then printf "%s\\0" ".$suffix"; fi',
+      '    [ "$cursor" != / ] || break',
+      '    suffix="/${cursor##*/}$suffix"',
+      "    cursor=${cursor%/*}; cursor=${cursor:-/}",
+      "  done",
+      '  printf "\\0"',
       "done",
     ].join("\n"),
     args: [params.containerPath.replace(/\/+$/u, "") || "/", ...params.roots],
@@ -113,19 +127,26 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   if (result.code === 0 && output === "missing") {
     throw new Error("No such file or directory");
   }
-  const [pinnedPath, ...physicalRoots] = output.split("\0");
-  if (
-    result.code !== 0 ||
-    !pinnedPath?.startsWith("/") ||
-    physicalRoots.length !== params.roots.length + 1
-  ) {
+  const [pinnedPath, ...fields] = output.split("\0");
+  if (result.code !== 0 || !pinnedPath?.startsWith("/")) {
     throw new Error("Permission denied");
   }
   const matches = new Set<string>();
   let bestRoot = "";
   let policyPath: string | undefined;
-  for (const [index, root] of params.roots.entries()) {
-    const physical = physicalRoots[index];
+  let offset = 0;
+  for (const root of params.roots) {
+    const physical = fields[offset++];
+    while (fields[offset]) {
+      const alias = path.posix.join(root, fields[offset++]!);
+      if (!isPathInsideContainerRoot(root, alias)) {
+        throw new Error("Permission denied");
+      }
+      matches.add(alias);
+    }
+    if (fields[offset++] !== "") {
+      throw new Error("Permission denied");
+    }
     if (!physical?.startsWith("/") || !isPathInsideContainerRoot(physical, pinnedPath)) {
       continue;
     }
@@ -135,6 +156,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       bestRoot = physical;
       policyPath = logical;
     }
+  }
+  if (offset !== fields.length - 1 || fields[offset] !== "") {
+    throw new Error("Permission denied");
   }
   if (!policyPath) {
     throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");

@@ -328,6 +328,51 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
   });
 
+  it("keeps container-only advice without exposing a guest path", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw new Error("Sandbox path is container-only: /secret/guest");
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
+      message:
+        "Sandbox path is container-only: /workspace/public. Use exec to access this mount; file tools require a host-backed bind mount.",
+    });
+  });
+
+  it("allows a scoped directory grant unless an alternate name is explicitly denied", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => ({
+        policyPath: "/workspace/public",
+        pinnedPath: "/guest/docs",
+        additionalPolicyPaths: ["/workspace/private/docs"],
+      }),
+    });
+    const grant = {
+      path: { type: "path", path: "file:///workspace/public" },
+      access: "read",
+    } as const;
+    await expect(
+      fileRpc(socket, "readDirectory", "public", {
+        sandbox: codexFsSandboxContext({ entries: [grant] }),
+      }),
+    ).resolves.toEqual({ entries: [] });
+    const sandbox = codexFsSandboxContext({
+      entries: [grant, { path: globPath("/workspace/private/*"), access: "deny" }],
+    });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(runShellCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("checks every logical mount spelling before guest enumeration", async () => {
     const runShellCommand = vi.fn(async () => ({
       code: 0,

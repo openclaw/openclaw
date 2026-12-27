@@ -131,6 +131,30 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     await expect(resolve("none")).rejects.toThrow(/escapes allowed mounts/);
   });
 
+  it("checks backing identity across distinct remote roots without including a decoy", async () => {
+    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
+    const agent = path.join(root, "agent");
+    await fs.mkdir(agent);
+    await fs.mkdir(at("docs"));
+    await fs.mkdir(at("other"));
+    await fs.symlink(at("docs"), path.join(agent, "docs"));
+    await fs.mkdir(path.join(agent, "other"));
+    const { runtime } = createLocalRemoteRuntime({
+      remoteWorkspaceDir: remoteDir,
+      remoteAgentWorkspaceDir: agent,
+    });
+    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
+      agentWorkspaceDir: path.join(root, "local-agent"),
+      workspaceAccess: "ro",
+    });
+    const resolve = (filePath: string) => bridge.resolveDirectoryReadPolicyPath!({ filePath });
+    await expect(resolve("docs")).resolves.toMatchObject({
+      policyPath: at("docs"),
+      additionalPolicyPaths: [path.join(agent, "docs")],
+    });
+    await expect(resolve("other")).resolves.not.toHaveProperty("additionalPolicyPaths");
+  });
+
   it("retains outer and nested mount policy names for the same guest directory", async () => {
     const { root, workspaceDir, remoteDir, at } = await createFixture(true);
     await fs.mkdir(at("nested/docs"), { recursive: true });
