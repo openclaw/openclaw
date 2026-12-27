@@ -2696,7 +2696,7 @@ EOF
     const home = tempDirs.make("openclaw-install-nvm-prefix-");
     const npmrc = join(home, ".npmrc");
     writeFileSync(npmrc, "fund=false\n");
-    const script = `${strictInstaller}
+    const prefixScript = `${strictInstaller}
       OS=linux
       NO_PROMPT=1
       npm() {
@@ -2709,7 +2709,7 @@ EOF
       load_nvm_for_node_detection
       fix_npm_permissions`;
     const env = { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash" };
-    const stale = runInstallShell(script, { ...env, NVM_DIR: join(home, "removed-nvm") });
+    const stale = runInstallShell(prefixScript, { ...env, NVM_DIR: join(home, "removed-nvm") });
     const output = stale.stdout + stale.stderr;
     expect(stale.status, output).toBe(1);
     expect(output).toContain("the active npm prefix is not writable");
@@ -2719,7 +2719,7 @@ EOF
     expect(readFileSync(npmrc, "utf8")).toBe("fund=false\n");
     expect(existsSync(join(home, ".npm-global"))).toBe(false);
 
-    const retry = runSuccessfulInstall(script, { ...env, NVM_DIR: undefined });
+    const retry = runSuccessfulInstall(prefixScript, { ...env, NVM_DIR: undefined });
     expect(retry.stdout).toContain("npm configured for user installs");
     expect(readFileSync(npmrc, "utf8")).toBe(`fund=false\nprefix=${join(home, ".npm-global")}\n`);
   });

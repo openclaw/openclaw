@@ -134,22 +134,15 @@ To use mirrors, set:
 
 ### Existing nvm installations
 
-The installer uses a Node version you already have in nvm when it qualifies, and prints the
-`nvm use <version>` command to run later. Your default version does not change.
+The installer reuses compatible Node versions, prints `nvm use <version>` and
+preserves your default. If nvm loads but lacks a compatible version, it asks before
+running `nvm install 26`. Declining or running noninteractively stops installation
+with instructions.
 
-If none qualifies, it asks before it runs `nvm install 26`. If you decline, or run without a
-terminal, it exits with an error and prints the commands to run.
-
-If the installer finds nvm settings but cannot load nvm, it stops when it needs to install
-Node.js or fix an unwritable Linux npm prefix. It leaves Node.js and your npm settings alone.
-
-- **Still using nvm?** Set and export `NVM_DIR` to the directory containing `nvm.sh`, then
-  run the installer again.
-- **Uninstalled nvm?** Remove only obsolete nvm lines from the listed profiles. Move
-  `~/.nvm` aside only if you no longer use it. Run `unset NVM_DIR` in the same terminal,
-  then rerun the installer. Normal Node.js setup resumes. On Linux, if Node.js already
-  qualifies but npm's global prefix is unwritable, the installer configures `~/.npm-global`
-  for your user instead.
+If nvm won't load, export `NVM_DIR` pointing to the directory containing `nvm.sh`.
+If you uninstalled nvm, remove stale profile entries, move unused `~/.nvm`
+aside and run `unset NVM_DIR` in this terminal. Retry to resume Node setup or
+switch an unwritable Linux npm prefix to `~/.npm-global`.
 
 ### Git installs
 
