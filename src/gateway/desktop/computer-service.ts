@@ -126,10 +126,15 @@ export function createGatewayComputerService(options: {
       throw new Error("The selected desktop requires the bundled local computer provider.");
     }
   };
+  let recoveryCommand: Promise<string> | undefined;
+  const desktopSetupCommand = () =>
+    (recoveryCommand ??= import("../../daemon/durable-service-entrypoint.js").then(
+      ({ formatUserCliCommand }) => formatUserCliCommand("configure --section desktop"),
+    ));
   const requireConsent = async (consentCurrent?: () => Promise<boolean>) => {
     if (!(await consentCurrent?.())) {
       throw new Error(
-        "Run openclaw configure --section desktop on this Gateway computer to confirm access.",
+        `Run ${await desktopSetupCommand()} on this Gateway computer to confirm access.`,
       );
     }
   };
@@ -422,8 +427,7 @@ export function createGatewayComputerService(options: {
         return {
           configured: true,
           available: false,
-          error:
-            "Gateway desktop control is off. Run openclaw configure --section desktop on the Gateway computer to enable it.",
+          error: `Gateway desktop control is off. Run ${await desktopSetupCommand()} on the Gateway computer to enable it.`,
         };
       }
       result.configured =

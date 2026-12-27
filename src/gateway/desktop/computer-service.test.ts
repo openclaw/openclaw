@@ -6,6 +6,7 @@ import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as memory from "../../infra/host-memory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -408,6 +409,25 @@ describe("Gateway computer service", () => {
     f.config.plugins = { entries: { [plugin.id]: { enabled: true } } };
     f.config.desktop = { computer: logicalId };
   }
+
+  it("keeps the Gateway profile in desktop recovery commands", async () => {
+    await withEnvAsync(
+      { OPENCLAW_PROFILE: "example", OPENCLAW_CONTAINER_HINT: undefined },
+      async () => {
+        const command = "--profile example configure --section desktop";
+        f.config.desktop = { computer: "off" };
+        expect.soft((await f.declared()).error).toContain(command);
+        selectInteractive();
+        const read = vi.fn(async () => true);
+        using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+        expect((await f.service.status()).available).toBe(true);
+        read.mockResolvedValue(false);
+        await expect(f.invoke()).rejects.toThrow(command);
+        expect(capture).toHaveBeenCalledOnce();
+        f.calls({ start: 1, snapshot: 0 });
+      },
+    );
+  });
 
   it.each(["screen.snapshot", "computer.act", "status"])(
     "retires a lost login before reusing a prepared worker for %s",
