@@ -1,5 +1,6 @@
 import os from "node:os";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveLegacyConfigAuditLogPath, scrubConfigAuditLog } from "../config/io.audit.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 
@@ -37,8 +38,7 @@ export function configAuditScrubToHealthFinding(
     docsUrl: "https://docs.openclaw.ai/gateway/audit",
     message: `${formatEntryCount(result.rewritten)} in config-audit.jsonl still contain pre-redactor argv values.`,
     path: result.auditPath,
-    fixHint:
-      "Run `openclaw doctor --fix` to rewrite argv/execArgv fields through the current redactor.",
+    fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to rewrite argv/execArgv fields through the current redactor.`,
   };
 }
 
@@ -66,7 +66,7 @@ export async function maybeScrubConfigAuditLog(params: {
     });
     if (params.shouldRepair && result.aborted) {
       note(
-        "Config audit scrub was aborted because new entries were appended to config-audit.jsonl during the rewrite. No records were modified. Stop the gateway (or wait until it is idle) and rerun `openclaw doctor --fix`.",
+        `Config audit scrub was aborted because new entries were appended to config-audit.jsonl during the rewrite. No records were modified. Stop the gateway (or wait until it is idle) and rerun \`${formatRecoveryCommand("openclaw doctor --fix", env)}\`.`,
         NOTE_TITLE,
       );
       return;
@@ -76,7 +76,7 @@ export async function maybeScrubConfigAuditLog(params: {
       note(
         params.shouldRepair
           ? `Scrubbed ${count} in config-audit.jsonl that still contained pre-redactor argv values. Rotate any credentials that may have been written to the log before the forward redactor shipped.`
-          : `${count} in config-audit.jsonl still contain pre-redactor argv values (likely plaintext credentials at rest). Run \`openclaw doctor --fix\` to rewrite the argv/execArgv fields through the same redactor used for new entries.`,
+          : `${count} in config-audit.jsonl still contain pre-redactor argv values (likely plaintext credentials at rest). Run \`${formatRecoveryCommand("openclaw doctor --fix", env)}\` to rewrite the argv/execArgv fields through the same redactor used for new entries.`,
         NOTE_TITLE,
       );
     }
