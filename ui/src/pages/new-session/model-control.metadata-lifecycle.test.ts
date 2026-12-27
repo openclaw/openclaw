@@ -521,6 +521,65 @@ describe("model selection policy", () => {
     },
   );
 
+  it.each([
+    { identified: true, model: "openai/gpt-5.6-sol", partial: { pendingProviders: ["openai"] } },
+    { identified: false, model: "gpt-5.6-sol", partial: { refreshFailed: true } },
+  ])(
+    "keeps unresolved model and effort through speed edits %j",
+    async ({ identified, model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
+      const fallback = testModel("openai", "gpt-5.6-luna", {
+        available: true,
+        supportsFastMode: true,
+      });
+      const previous = testModel("openai", "gpt-5.6-sol", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+        supportsFastMode: true,
+      });
+      let catalog: ModelCatalogResult = { models: [fallback], ...partial };
+      const prefs = identityPreferences(identified, async () => catalog);
+      const draft = prefs.make();
+      const drafts = [draft];
+      onTestFinished(() =>
+        drafts.forEach((item) => {
+          item.place.modelControl.reset();
+          disposeWorktreeDraft(item);
+        }),
+      );
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      await loadModelCatalog(client, scope);
+      const control = draft.place.modelControl;
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      for (const speed of ["on", "off"] as const) {
+        const controls = control.renderProps({
+          agentId: "main",
+          context: draft.context,
+          sending: false,
+        });
+        controls.onFastModeSelect?.(speed, controls.sessionKey);
+        await vi.waitFor(() =>
+          expect(prefs.stored()).toMatchObject({ ...saved, fastMode: speed === "on" }),
+        );
+      }
+      catalog = { models: [fallback, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      const next = prefs.make(draft.context.gateway);
+      drafts.push(next);
+      await next.place.modelControl.metadataRead;
+      expect(next.place.modelControl).toMatchObject({
+        selected: "openai/gpt-5.6-sol",
+        thinkingLevel: "high",
+        fastMode: false,
+      });
+    },
+  );
+
   it("requires a permitted choice when URL intent is forbidden and policy has no default", async () => {
     const { context, request, control, draw, blocked } = setupModel(models, agent);
     const wire = deferred<ModelCatalogResult>();
