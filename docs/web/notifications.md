@@ -132,7 +132,7 @@ When [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-rem
 | --------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------------------- |
 | A member's browser asks to sign in                                                            | **Approval requested** | The browser approval dialog                  |
 | A member or node asks to join                                                                 | **Approval requested** | **Access → People**                          |
-| A member used a recovery kit to add a browser                                                 | **Account security**   | That member in **Access → People**           |
+| A member used a recovery kit to set up a browser                                              | **Account security**   | That member in **Access → People**           |
 | Remote access is off because a key file is missing or doesn't match, or newer keys are in use | **Account security**   | **Move to new keys**, on the claw's computer |
 
 - Browser alerts go only to browsers that are OpenClaw ID owner devices. A browser paired directly with the Gateway shows these alerts only in the **Notifications** panel.
