@@ -295,7 +295,7 @@ private struct OpenClawSideRailNewChatButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
-        .disabled(!self.appModel.isOperatorGatewayConnected)
+        .disabled(!self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
         .accessibilityIdentifier("RootTabs.Rail.newChat")
     }
