@@ -9,7 +9,7 @@ import {
   isRegularFile,
   resolveExecutableFromPathEnv,
 } from "../infra/executable-path.js";
-import { mergeProcessEnv } from "../infra/process-env.js";
+import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { isWindowsBatchCommand, resolveWindowsChildCommand } from "../process/windows-command.js";
 import { parseMcpDockerCommand } from "./mcp-docker-command.js";
@@ -30,6 +30,7 @@ function dockerTraceExclusion(
 function resolveWindowsTraceExecutable(
   program: string,
   cwd: string,
+  env: NodeJS.ProcessEnv,
 ): string | { reason: "windows-suffix" } | undefined {
   const { root, dir, base } = path.win32.parse(program);
   if (!dir || (root && root !== path.parse(cwd).root && root.length < 3)) {
@@ -42,7 +43,12 @@ function resolveWindowsTraceExecutable(
   }
   const prefix = file.endsWith(".") ? file : file + ".";
   const native = isExecutableFile(prefix + "com") ? prefix + "com" : prefix + "exe";
-  if (process.versions.bun && !program.includes("/") && !/\.(exe|com)$/iu.test(base)) {
+  if (
+    process.versions.bun &&
+    !program.includes("/") &&
+    !/\.(exe|com)$/iu.test(base) &&
+    resolveEnvironmentValue(env, "PATH")
+  ) {
     const bun = [".exe", ".cmd", ".bat", ".com"].map((suffix) => file + suffix).find(isRegularFile);
     if (bun !== native && (bun || isRegularFile(native))) {
       return { reason: "windows-suffix" };
@@ -107,7 +113,7 @@ export function resolveStdioTraceTarget(
       if (candidate.resolution !== "direct" || isWindowsBatchCommand(program)) {
         return { reason: "windows-wrapper" };
       }
-      const resolved = resolveWindowsTraceExecutable(program, launchCwd);
+      const resolved = resolveWindowsTraceExecutable(program, launchCwd, env);
       if (typeof resolved !== "string") {
         return resolved;
       }

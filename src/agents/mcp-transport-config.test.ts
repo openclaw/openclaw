@@ -130,6 +130,28 @@ describe("resolveMcpTransportConfig", () => {
     },
   );
 
+  it.runIf(Boolean(process.versions.bun)).each(["PATH", "Path"])(
+    "uses native Windows suffix selection for empty %s under Bun",
+    (key) => {
+      const cwd = dirs.make("mcp-bun-empty-");
+      const command = ".\\probe";
+      const file = path.resolve(cwd, command);
+      const probe = { cwd, command, env: { [key]: "" } };
+      fs.writeFileSync(file + ".com", "", { mode: 0o755 });
+      withMockedWindowsPlatform(() => {
+        const grant = mcpStdioTraceTarget("probe", probe);
+        expect(grant).toMatch(/^stdio:/);
+        const mcp = { servers: { probe }, traceContextTargets: { probe: grant! } };
+        fs.writeFileSync(file + ".exe", "", { mode: 0o755 });
+        expect(mcpStdioTraceTarget("probe", probe)).toBe(grant);
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, probe.env)?.target).toBe("stdio");
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, { [key]: cwd })).toBeUndefined();
+        fs.unlinkSync(file + ".com");
+        expect(resolveMcpTraceTarget(mcp, "probe", probe, probe.env)).toBeUndefined();
+      });
+    },
+  );
+
   it.runIf(Boolean(process.versions.bun))(
     "withholds consent for conflicting trailing-dot Windows launches",
     () => {
