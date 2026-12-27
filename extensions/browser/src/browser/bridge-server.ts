@@ -14,7 +14,9 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { deleteBridgeAuthForPort, setBridgeAuthForPort } from "./bridge-auth-registry.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { listenBrowserHttpServer } from "./http-listen.js";
+import { normalizeCdpUrl } from "./pw-session-state.js";
 import { stopBrowserBridgeRuntime } from "./runtime-lifecycle.js";
+import { releaseSandboxDownloadDirs, retainSandboxDownloadDir } from "./sandbox-downloads.js";
 import type { BrowserServerState, ProfileContext } from "./server-context.js";
 import {
   hasVerifiedBrowserAuth,
@@ -175,6 +177,13 @@ export async function startBrowserBridgeServer(params: {
   state.port = resolvedPort;
   state.resolved.controlPort = resolvedPort;
   bridgeStates.set(server, state);
+  if (params.resolveSandboxNoVncToken) {
+    for (const { cdpUrl } of Object.values(state.resolved.profiles)) {
+      if (cdpUrl) {
+        retainSandboxDownloadDir(normalizeCdpUrl(cdpUrl), server);
+      }
+    }
+  }
 
   setBridgeAuthForPort(resolvedPort, { token: authToken, password: authPassword });
 
@@ -207,6 +216,9 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
     onWarn: () => {},
   });
   const settled = await Promise.allSettled([httpClose, runtimeClose]);
+  if (settled[0].status === "fulfilled") {
+    releaseSandboxDownloadDirs(server);
+  }
   const failed = settled.find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );

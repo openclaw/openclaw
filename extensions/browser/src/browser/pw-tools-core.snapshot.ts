@@ -290,6 +290,7 @@ export async function navigateViaPlaywright(
     const downloadCapture = createDownloadCaptureForPage(page, pageState, timeout, {
       mode: "passive",
       timeoutMessage: "Timeout waiting for navigation download",
+      signal: opts.signal,
       beforeSave: async (download) => {
         await assertBrowserNavigationResultAllowed({
           url: download.url || url,

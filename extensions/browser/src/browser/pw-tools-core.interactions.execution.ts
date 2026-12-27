@@ -204,6 +204,7 @@ export async function runActionExecution<T extends Record<string, unknown>>(
     return { ...payload, ...(targetId ? { targetId } : {}) };
   };
   const downloadCapture = beginActionDownloadCaptureOnPage(page, {
+    readSignal: opts.signal,
     beforeSave: async (download) => {
       if (!download.url) {
         throw new Error("Action download URL is unavailable");

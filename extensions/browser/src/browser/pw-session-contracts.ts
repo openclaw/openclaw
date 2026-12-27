@@ -92,6 +92,7 @@ export type ConnectedBrowser = {
 
 export type ActionDownloadCapture = {
   beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+  readSignal?: AbortSignal;
   lastEventAtMs?: number;
   pending: Array<Promise<BrowserDownloadResult>>;
   waiters: Array<() => void>;

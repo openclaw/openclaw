@@ -20,6 +20,7 @@ import {
 import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
   createDownloadCaptureForPage,
+  DownloadGoneError,
   type PendingBrowserDownload,
 } from "./pw-download-capture.js";
 import {
@@ -345,7 +346,9 @@ export async function waitForDownloadViaPlaywright(
       pendingDownload,
     });
     return await capture.promise.catch((error: unknown) => {
-      retirePendingDownload = !signal.aborted && isPolicyDenyNavigationError(error);
+      retirePendingDownload =
+        !signal.aborted &&
+        (isPolicyDenyNavigationError(error) || error instanceof DownloadGoneError);
       throw error;
     });
   };
