@@ -346,6 +346,7 @@ A sandbox with protected native installations can also provide `runInstalledSkil
 Read the selected path from `installedSkillRoots` in the factory, then pass its skill name,
 a relative executable path, argument vector, and per-frame byte limits. The callback reads
 and writes UTF-8 records terminated by LF and calls `finish()` to check process completion.
+The helper waits for a reply before sending its next request. The host can retain one unread record and rejects additional unsolicited records.
 An optional `verify` command runs the same executable first and requires exact stdout and a zero exit.
 If the sandbox cannot confirm that every process exited, the exchange fails, retains the remaining command directories and records the cleanup failure in the sandbox log.
 The callback methods expire when it ends. Caller cancellation terminates the process.

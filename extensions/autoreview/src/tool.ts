@@ -126,7 +126,14 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
       eof = true;
       return undefined;
     }
-    const value: unknown = JSON.parse(raw);
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        "Auto Review returned an invalid JSON record. Verify or reinstall the matching Windows skill and retry.",
+      );
+    }
     if (isRecord(value) && Object.hasOwn(value, "code")) {
       if (
         !Number.isSafeInteger(value.code) ||
@@ -134,7 +141,9 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
         !Object.hasOwn(value, "status") ||
         Object.keys(value).length !== 3
       ) {
-        throw new Error("Auto Review returned an invalid final report envelope.");
+        throw new Error(
+          "Auto Review returned an invalid final report envelope. Verify or reinstall the matching Windows skill and retry.",
+        );
       }
       terminal = raw;
       return undefined;
