@@ -105,6 +105,14 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "request({ timeoutMs: 2800, ...without });",
     ].join("\n"),
   );
+  write(
+    "src/kept.ts",
+    [
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 2900, headers }).filter(([key]) => key !== "headers")));',
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 3100, headers }).filter(([key]) => key === "timeoutMs")));',
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 3200, headers }).filter(([key]) => key === "headers")));',
+    ].join("\n"),
+  );
   write("src/axios.ts", "axios.create({ timeout: 5000 });");
   write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
   write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
@@ -170,6 +178,8 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
     "src/frozen.ts:3 fixed timeoutMs: 1600",
     "src/frozen.ts:5 fixed timeoutMs: 1700",
+    "src/kept.ts:1 fixed timeoutMs: 2900",
+    "src/kept.ts:2 fixed timeoutMs: 3100",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
     "src/removed.ts:3 fixed timeoutMs: 2800",
     "src/roundtrip.ts:1 fixed timeoutMs: 2500",

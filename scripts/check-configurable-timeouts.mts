@@ -102,26 +102,44 @@ function inspectsData(callee: ts.Expression): boolean {
   );
 }
 
-function retainsNumericEntries(predicate: ts.Expression | undefined): boolean {
+function entryFilter(predicate: ts.Expression | undefined): ((key: string) => boolean) | undefined {
   if (!predicate || !ts.isArrowFunction(predicate) || !ts.isBinaryExpression(predicate.body)) {
-    return false;
+    return undefined;
   }
   const pattern = predicate.parameters[0]?.name;
-  const value = pattern && ts.isArrayBindingPattern(pattern) ? pattern.elements[1] : undefined;
   const { left, operatorToken, right } = predicate.body;
-  return Boolean(
-    value &&
-    ts.isBindingElement(value) &&
-    !value.dotDotDotToken &&
-    value.name !== undefined &&
-    ts.isIdentifier(value.name) &&
-    ts.isIdentifier(left) &&
-    left.text === value.name.text &&
-    (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-      operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken) &&
-    (right.kind === ts.SyntaxKind.NullKeyword ||
-      (ts.isIdentifier(right) && right.text === "undefined")),
+  if (!pattern || !ts.isArrayBindingPattern(pattern) || !ts.isIdentifier(left)) {
+    return undefined;
+  }
+  const index = pattern.elements.findIndex(
+    (binding) =>
+      ts.isBindingElement(binding) &&
+      !binding.dotDotDotToken &&
+      binding.name !== undefined &&
+      ts.isIdentifier(binding.name) &&
+      binding.name.text === left.text,
   );
+  const notEqual =
+    operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+    operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken;
+  if (
+    index === 0 &&
+    ts.isStringLiteral(right) &&
+    (notEqual ||
+      operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)
+  ) {
+    return (key) => (key === right.text) !== notEqual;
+  }
+  if (
+    index === 1 &&
+    notEqual &&
+    (right.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(right) && right.text === "undefined"))
+  ) {
+    return () => true;
+  }
+  return undefined;
 }
 
 type TimeoutHit = { key: string; line: number; advisory?: boolean };
@@ -168,6 +186,7 @@ function fixedTimeouts(source: ts.SourceFile) {
     keys: Set<string>,
     seen: Set<ts.Node>,
     properties: Set<ts.Node>,
+    include?: (key: string) => boolean,
   ) {
     const node = unwrapExpression(value);
     if (seen.has(node)) {
@@ -177,28 +196,36 @@ function fixedTimeouts(source: ts.SourceFile) {
     if (ts.isIdentifier(node)) {
       const initializer = constants.get(node.text);
       if (initializer) {
-        collectOptions(initializer, keys, seen, properties);
+        collectOptions(initializer, keys, seen, properties, include);
       }
     } else if (
       ts.isCallExpression(node) &&
       node.arguments[0] &&
       ["freeze", "entries", "values", "fromEntries"].includes(objectMethod(node.expression) ?? "")
     ) {
-      collectOptions(node.arguments[0], keys, seen, properties);
+      collectOptions(node.arguments[0], keys, seen, properties, include);
     } else if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "filter" &&
-      retainsNumericEntries(node.arguments[0])
+      node.expression.name.text === "filter"
     ) {
-      collectOptions(node.expression.expression, new Set(keys), new Set(seen), properties);
+      const keep = entryFilter(node.arguments[0]);
+      if (keep) {
+        collectOptions(
+          node.expression.expression,
+          keys,
+          new Set(seen),
+          properties,
+          include ? (key) => keep(key) && include(key) : keep,
+        );
+      }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, properties);
+      collectOptions(node.expression, keys, seen, properties, include);
     } else if (ts.isConditionalExpression(node)) {
       const left = new Set(keys);
       const right = new Set(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), properties);
-      collectOptions(node.whenFalse, right, new Set(seen), properties);
+      collectOptions(node.whenTrue, left, new Set(seen), properties, include);
+      collectOptions(node.whenFalse, right, new Set(seen), properties, include);
       for (const key of left) {
         if (right.has(key)) {
           keys.add(key);
@@ -207,10 +234,10 @@ function fixedTimeouts(source: ts.SourceFile) {
     } else if (ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, properties);
+          collectOptions(property.expression, keys, seen, properties, include);
         } else {
           const name = getPropertyNameText(property.name);
-          if (name && !keys.has(name)) {
+          if (name && !keys.has(name) && (!include || include(name))) {
             keys.add(name);
             properties.add(property);
           }
