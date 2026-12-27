@@ -24,7 +24,7 @@ try {
     throw new Error("Retired checkout path is required");
   }
   if (process.argv[3] === "backlog") {
-    process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory)));
+    process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory, process.argv[4])));
   } else if (process.argv[3] === "preflight") {
     await inspectIdleRetiredCheckout(directory);
   } else {

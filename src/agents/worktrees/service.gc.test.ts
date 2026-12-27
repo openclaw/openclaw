@@ -14,6 +14,8 @@ import {
 import * as backoff from "../../infra/backoff.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as execOutput from "../../process/exec-output.js";
 import * as commandRunner from "../../process/exec-runner.js";
@@ -44,6 +46,7 @@ import { RETIRED_CHECKOUT_IN_USE } from "./retired-worktree-cleanup-contract.js"
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
+  makeWorktreeRecord,
   materializeManagedWorktreeFixture,
   removeForExpiry,
   useManagedWorktreeTestRepository,
@@ -1058,18 +1061,44 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readFile(path.join(replacement, "edits"), "utf8")).toBe("uncaptured");
   });
 
-  it("reports an inherited markerless retirement after its record expired", async () => {
-    const retired = path.join(
-      stateDir,
-      "worktrees",
-      "fingerprint",
-      ".openclaw-removing-expired.01234567-89ab-4def-8abc-0123456789ab",
+  async function leaveRetirement(storage: string, parent = "0123456789abcdef", id = "expired") {
+    const directory = path.join(
+      storage,
+      parent,
+      `.openclaw-removing-${id}.01234567-89ab-4def-8abc-0123456789ab`,
     );
-    await fs.mkdir(retired, { recursive: true });
-    await fs.writeFile(path.join(retired, "edits"), "unverified");
-    for (const params of [{ automatic: true }, { retryDeferred: true }]) {
-      const result = await service.gc(params);
-      expect(result.retiredCheckoutPaths).toContain(retired);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, "edits"), "unverified");
+    return directory;
+  }
+
+  it("reports markerless retirements in both roots after their records expire", async () => {
+    const worktreeRoot = path.join(root, "custom");
+    service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+    const custom = await leaveRetirement(worktreeRoot);
+    const unrelated = await leaveRetirement(worktreeRoot, "documents");
+    const first = await service.gc({ automatic: true });
+    expect(first.retiredCheckoutBacklog).toEqual({
+      directories: 1,
+      directoriesComplete: true,
+      bytes: 10,
+      bytesComplete: true,
+    });
+    expect(first.retiredCheckoutPaths).toEqual([custom]);
+
+    const defaultRoot = path.join(stateDir, "worktrees");
+    const previous = await leaveRetirement(defaultRoot);
+    const stat = fs.stat;
+    using _ = vi
+      .spyOn(fs, "stat")
+      .mockImplementation((target, options) =>
+        stat(target === worktreeRoot ? defaultRoot : target, options),
+      );
+    const result = await service.gc({ retryDeferred: true });
+    expect(result.retiredCheckoutBacklog).toMatchObject({ directories: 2, bytes: 20 });
+    expect(result.retiredCheckoutPaths.toSorted()).toEqual([custom, previous].toSorted());
+    expect(await fs.readFile(path.join(unrelated, "edits"), "utf8")).toBe("unverified");
+    for (const retired of [custom, previous]) {
       expect(result.issues).toContainEqual(
         expect.objectContaining({
           stage: "orphans",
@@ -1081,6 +1110,204 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
     }
   });
+
+  async function mountAlias(storage: string, alias: string) {
+    await fs.symlink(storage, alias, process.platform === "win32" ? "junction" : "dir");
+    const realpath = fs.realpath;
+    return vi
+      .spyOn(fs, "realpath")
+      .mockImplementation((target) =>
+        target === alias ? Promise.resolve(alias) : realpath(target),
+      );
+  }
+
+  it("counts a mounted alias once when the storage paths have different realpaths", async ({
+    onTestFinished,
+  }) => {
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent", file: path.join(root, "gc.log") });
+    onTestFinished(() => {
+      logs.cleanup();
+      setLoggerOverride(null);
+      resetLogger();
+    });
+    const storage = path.join(stateDir, "worktrees");
+    const retired = await leaveRetirement(storage);
+    const worktreeRoot = path.join(root, "mount");
+    using _ = await mountAlias(storage, worktreeRoot);
+    await insertRegistryWorktree(
+      env,
+      makeWorktreeRecord(repo, "neighbor", {
+        path: path.join(worktreeRoot, "0123456789abcdef", "neighbor"),
+        removedAt: now,
+      }),
+    );
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot }),
+    }).gc();
+    expect(result.retiredCheckoutBacklog).toEqual({
+      directories: 1,
+      directoriesComplete: true,
+      bytes: 10,
+      bytesComplete: true,
+    });
+    expect(result.retiredCheckoutPaths).toEqual([retired]);
+    expect(result.deferredCount).toBe(1);
+    await logs.flush();
+    expect(logs.records.map((entry) => entry.message)).toContainEqual(
+      expect.stringContaining("remaining=1 skipped=missing registry record (1)"),
+    );
+  });
+
+  it("reports the current path when deletion defers after renaming an aliased retirement", async () => {
+    const record = await materializeRegisteredFixture("deferred-alias");
+    const marker = await fs.readFile(path.join(record.path, ".git"));
+    await removeForExpiry(service, record);
+    const parent = path.dirname(record.path);
+    const original = path.join(
+      parent,
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    await fs.mkdir(original, { recursive: true });
+    await fs.writeFile(path.join(original, ".git"), marker);
+    const worktreeRoot = path.join(root, "z-mount");
+    using _ = await mountAlias(path.dirname(parent), worktreeRoot);
+    using worker = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockRejectedValueOnce(new RetiredCheckoutInUseError("in use"));
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot }),
+    }).gc();
+    const held = worker.mock.calls[0]![0];
+    expect(result.retiredCheckoutPaths).toEqual([held]);
+    expect(result.issues).toEqual([expect.objectContaining({ id: held, reason: "in use" })]);
+    expect((await fs.stat(held)).isDirectory()).toBe(true);
+  });
+
+  it.each([
+    ["moved", "parent"],
+    ["previous", "Git marker"],
+    ["alias-first", "Git marker"],
+    ["markerless", "Git marker"],
+  ])("reports a %s custom retirement without removing it", async (layout, reason) => {
+    const worktreeRoot = path.join(root, "custom");
+    const retired = await leaveRetirement(worktreeRoot);
+    await insertRegistryWorktree(
+      env,
+      makeWorktreeRecord(repo, "expired", {
+        path: path.join(
+          layout === "moved" ? path.join(root, "old") : worktreeRoot,
+          "0123456789abcdef",
+          "original",
+        ),
+        removedAt: now,
+      }),
+    );
+    const alias = path.join(root, "a-mount");
+    using _ = layout === "alias-first" ? await mountAlias(worktreeRoot, alias) : undefined;
+    const current =
+      layout === "previous"
+        ? path.join(root, "new")
+        : layout === "alias-first"
+          ? alias
+          : worktreeRoot;
+    const result = await new ManagedWorktreeService({
+      env,
+      getConfig: () => ({ worktreeRoot: current }),
+    }).gc({ retryDeferred: true });
+    expect(result.retiredCheckoutPaths).toEqual([retired]);
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({
+        id: retired,
+        outcome: "deferred",
+        reason: expect.stringContaining(reason),
+      }),
+    );
+    expect(await fs.readFile(path.join(retired, "edits"), "utf8")).toBe("unverified");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports readable retirements but defers deletion when a registered path is unreadable",
+    async () => {
+      const worktreeRoot = path.join(root, "custom");
+      const retired = await leaveRetirement(worktreeRoot);
+      const blocked = path.join(root, "old", "0123456789abcdef");
+      await fs.mkdir(blocked, { recursive: true });
+      await insertRegistryWorktree(
+        env,
+        makeWorktreeRecord(repo, "blocked", {
+          path: path.join(blocked, "checkout"),
+          removedAt: now,
+        }),
+      );
+      const readable = [retired];
+      for (const id of ["current", "former"]) {
+        const storage = id === "current" ? worktreeRoot : path.join(root, "former");
+        const directory = await leaveRetirement(storage, "0123456789abcdef", id);
+        readable.push(directory);
+        await insertRegistryWorktree(
+          env,
+          makeWorktreeRecord(repo, id, {
+            path: path.join(path.dirname(directory), id),
+            removedAt: now,
+          }),
+        );
+      }
+      const ordinary = path.join(stateDir, "worktrees", "other", "ordinary");
+      await fs.mkdir(ordinary, { recursive: true });
+      service = new ManagedWorktreeService({ env, getConfig: () => ({ worktreeRoot }) });
+      await fs.chmod(blocked, 0o000);
+      try {
+        const result = await service.gc({ retryDeferred: true });
+        expect(result).toMatchObject({ outcome: "deferred", orphansDeleted: 0 });
+        expect(result.retiredCheckoutPaths.toSorted()).toEqual(readable.toSorted());
+        for (const directory of readable.slice(1)) {
+          expect(result.issues).toContainEqual(
+            expect.objectContaining({
+              id: directory,
+              outcome: "deferred",
+              reason: expect.stringContaining("access"),
+            }),
+          );
+        }
+        expect(result.issues).toContainEqual(
+          expect.objectContaining({ stage: "orphans", id: "blocked", outcome: "deferred" }),
+        );
+        expect(await fs.readdir(ordinary)).toEqual([]);
+      } finally {
+        await fs.chmod(blocked, 0o700);
+      }
+      expect((await service.gc()).orphansDeleted).toBe(1);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reports but does not remove orphans when the configured root cannot be resolved",
+    async () => {
+      const worktreeRoot = path.join(root, "loop");
+      await fs.symlink("loop", worktreeRoot);
+      const retired = await leaveRetirement(path.join(stateDir, "worktrees"));
+      const ordinary = path.join(path.dirname(retired), "orphan");
+      await fs.mkdir(ordinary);
+      const result = await new ManagedWorktreeService({
+        env,
+        getConfig: () => ({ worktreeRoot }),
+      }).gc();
+      expect(result).toMatchObject({
+        failedCount: 1,
+        retiredCheckoutPaths: [retired],
+        retiredCheckoutBacklog: {
+          directories: 1,
+          directoriesComplete: false,
+          bytes: 10,
+          bytesComplete: false,
+        },
+      });
+      expect(await fs.readdir(ordinary)).toEqual([]);
+    },
+  );
 
   it("keeps the recovery link across interrupted expiry under a symlinked default root", async () => {
     const physical = path.join(root, "physical-worktrees");
@@ -1389,9 +1616,9 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(await fs.readdir(parent)).toEqual([]);
   });
 
-  const layouts = ["ancestor", "nested", "symlink"];
+  const layouts = ["ancestor", "nested", "symlink", "relocated", "mounted"];
   if (process.platform !== "win32") {
-    layouts.push("unavailable");
+    layouts.push("unavailable", "unavailable slash-suffixed", "file above configured");
   }
   it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
     const ancestor = path.join(root, "custom");
@@ -1408,7 +1635,9 @@ describe("ManagedWorktreeService garbage collection", () => {
     const initial = new ManagedWorktreeService({ env, getConfig });
     const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
-    const brokenDefault = layout === "unavailable";
+    const withSeparator = layout === "unavailable slash-suffixed";
+    const brokenDefault = layout === "unavailable" || withSeparator;
+    const brokenParent = layout === "file above configured";
     if (brokenDefault) {
       await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
     }
@@ -1440,10 +1669,29 @@ describe("ManagedWorktreeService garbage collection", () => {
     );
     if (layout !== "symlink") {
       worktreeRoot = brokenDefault ? path.join(stateDir, "worktrees") : ancestor;
+      if (withSeparator) {
+        worktreeRoot += path.sep;
+      }
       await fs.mkdir(unrelated);
       await fs.writeFile(path.join(unrelated, "keep"), "private");
     } else {
       await fs.rename(repo, path.join(root, "offline"));
+    }
+    if (brokenParent) {
+      const file = path.join(root, "not-a-directory");
+      await fs.writeFile(file, "");
+      worktreeRoot = path.join(file, "new");
+    }
+    if (layout === "relocated") {
+      worktreeRoot = path.join(root, "new");
+    }
+    const mount = path.join(root, "a-mount");
+    using _ = layout === "mounted" ? await mountAlias(path.dirname(parent), mount) : undefined;
+    if (layout === "mounted") {
+      worktreeRoot = mount;
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
     }
     const restarted = new ManagedWorktreeService({ env, getConfig });
     if (layout === "symlink") {
@@ -1478,13 +1726,34 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.chmod(defaultRoot, 0o600);
     }
     try {
-      const result = await restarted.gc();
+      const result = await restarted.gc(
+        brokenParent || withSeparator || layout === "relocated" || layout === "mounted"
+          ? { retryDeferred: true }
+          : undefined,
+      );
       expect(result.orphansDeleted).toBe(1);
-      if (brokenDefault || blocked) {
+      if (layout === "relocated") {
+        expect(result.snapshotsPruned).toBe(0);
+        expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBeTruthy();
+        expect(result.retiredCheckoutPaths).toEqual([unrelated]);
+      }
+      if (layout === "mounted") {
+        expect(result.snapshotsPruned).toBe(1);
+        expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+        expect(result.retiredCheckoutPaths).toEqual([
+          path.join(mount, record.repoFingerprint, path.basename(unrelated)),
+        ]);
+      }
+      if (withSeparator) {
+        expect(result.failedCount).toBe(1);
+      }
+      if (brokenDefault || blocked || brokenParent) {
         expect(result.issues).toContainEqual(
           expect.objectContaining({
             stage: "orphans",
-            reason: expect.stringContaining(blocked ? "EACCES" : "ELOOP"),
+            reason: expect.stringContaining(
+              blocked ? "EACCES" : brokenParent ? "ENOTDIR" : "ELOOP",
+            ),
           }),
         );
       }

@@ -16,3 +16,14 @@ const RETIRED_NAME =
 export function isRetiredCheckoutName(name: string): boolean {
   return RETIRED_NAME.test(name);
 }
+
+export function isWorktreeRepositoryFingerprint(name: string): boolean {
+  return /^[0-9a-f]{16}$/u.test(name);
+}
+
+export function retiredCheckoutInventoryKey(
+  directory: string,
+  identity: { dev: bigint; ino: bigint },
+): string {
+  return identity.ino === 0n ? directory : `${identity.dev}:${identity.ino}`;
+}

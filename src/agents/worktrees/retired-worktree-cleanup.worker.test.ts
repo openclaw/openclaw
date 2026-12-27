@@ -625,9 +625,11 @@ it("preserves the Git marker and reports a failed cleanup preflight as an error"
   expect(await fs.readFile(marker, "utf8")).toBe("marker");
 });
 
-it("reports the on-disk backlog for both retirement names without following symlinks", async () => {
+it("counts retirements once across root aliases and marks invalid roots partial", async () => {
   const root = directories.make("retired-worktree-backlog-");
-  const repository = path.join(root, "repository");
+  const alias = path.join(root, "alias");
+  await fs.symlink(root, alias, "junction");
+  const repository = path.join(root, "0123456789abcdef");
   const old = path.join(repository, ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab");
   const current = path.join(
     repository,
@@ -640,13 +642,50 @@ it("reports the on-disk backlog for both retirement names without following syml
   }
   await fs.symlink(recovery, path.join(current, "symlink"), "junction");
   const { readRetiredCheckoutBacklog } = await import("./removal-git.js");
-  await expect(readRetiredCheckoutBacklog(root)).resolves.toEqual({
+  await expect(readRetiredCheckoutBacklog(root, alias)).resolves.toEqual({
     directories: 2,
     directoriesComplete: true,
     bytes: 8,
     bytesComplete: true,
   });
+  const file = path.join(root, "not-a-directory");
+  await fs.writeFile(file, "");
+  for (const configuredRoot of [file, path.join(file, "child")]) {
+    await expect(readRetiredCheckoutBacklog(root, configuredRoot)).resolves.toEqual({
+      directories: 2,
+      directoriesComplete: false,
+      bytes: 8,
+      bytesComplete: false,
+    });
+  }
   expect(await fs.readdir(repository)).toHaveLength(3);
+});
+
+it("counts a retirement once through two repository mount paths", async () => {
+  const root = directories.make("retired-worktree-mount-");
+  const custom = directories.make("retired-worktree-custom-");
+  const retirement = (storage: string) =>
+    path.join(
+      storage,
+      "0123456789abcdef",
+      ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+    );
+  for (const storage of [root, custom]) {
+    const directory = retirement(storage);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, "data"), "1234");
+  }
+  const lstat = fsSync.lstatSync;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((target, options) =>
+    lstat(target === retirement(custom) ? retirement(root) : target, options),
+  );
+  const { scanRetiredCheckoutBacklog } = await import("./retired-worktree-backlog.js");
+  expect(scanRetiredCheckoutBacklog(root, custom)).toEqual({
+    directories: 1,
+    directoriesComplete: true,
+    bytes: 4,
+    bytesComplete: true,
+  });
 });
 
 it("keeps observed backlog totals when a repository directory is unreadable", async () => {

@@ -621,6 +621,7 @@ export function startWorktreeMaintenance(params: {
             assertCurrent();
             const deadline = scheduler.now() + PRESSURE_BACKOFF_MS - REMOVAL_INTERVAL_MS;
             const result = await managedWorktrees.collectArtifacts({
+              getConfig: params.getRuntimeConfig,
               signal: scheduler.signal,
               commitGuard: assertCurrent,
               admitOrphanRemoval: (alreadyRetired) =>

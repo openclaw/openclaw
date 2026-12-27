@@ -27,6 +27,7 @@ import {
 import {
   canonicalPathKey,
   defaultWorktreeRootKey,
+  resolveWorktreeGcRoots,
   retiredCheckoutName,
   worktreePathKey,
 } from "./orphan-paths.js";
@@ -61,6 +62,7 @@ function runRetiredCheckoutWorker(
   directory: string,
   mode: "resume" | "backlog" | "preflight" | undefined,
   signal?: AbortSignal,
+  customRoot?: string,
 ) {
   const argv = [
     process.execPath,
@@ -69,6 +71,7 @@ function runRetiredCheckoutWorker(
     ),
     directory,
     ...(mode ? [mode] : []),
+    ...(customRoot ? [customRoot] : []),
   ];
   return runOutsideCommandProcessScope(() =>
     withChildProcessOperation("worktree.cleanup", () =>
@@ -88,13 +91,26 @@ function runRetiredCheckoutWorker(
 
 export async function readRetiredCheckoutBacklog(
   root: string,
+  configuredRoot?: string,
   signal?: AbortSignal,
 ): Promise<RetiredCheckoutBacklog | undefined> {
+  const { defaultRoot, customRoot, errors } = await resolveWorktreeGcRoots(root, configuredRoot);
+  if (!defaultRoot && !customRoot) {
+    return undefined;
+  }
   try {
-    await fs.access(root);
-    const result = await runRetiredCheckoutWorker(root, "backlog", signal);
+    const result = await runRetiredCheckoutWorker(
+      defaultRoot ?? root,
+      "backlog",
+      signal,
+      customRoot,
+    );
     if (result.termination === "exit" && result.code === 0) {
       const backlog: RetiredCheckoutBacklog = JSON.parse(result.stdout);
+      if (errors.size) {
+        backlog.directoriesComplete = false;
+        backlog.bytesComplete = false;
+      }
       return backlog;
     }
   } catch {
