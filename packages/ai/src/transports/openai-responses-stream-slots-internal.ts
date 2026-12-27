@@ -348,11 +348,12 @@ export function createResponsesOutputTracker(
   return {
     beforeTextDelta(item: ResponsesOutputIdentityItem, content: readonly unknown[]) {
       const project = options?.projectSnapshotText;
-      if (!snapshot?.projected || !snapshot.part || snapshot.previewAt !== undefined || !project) {
+      if (!project || !options?.requestObservation) {
         return;
       }
       const entries = byItem.get(item);
-      if (!entries || entries[0] !== snapshot) {
+      const owner = entries?.[0];
+      if (!entries || !owner?.projected || owner.previewAt !== undefined) {
         return;
       }
       const { parts, ordered } = latestTextParts(entries, content);
@@ -378,7 +379,7 @@ export function createResponsesOutputTracker(
         previews,
       );
       const { first, uncertain } = firstVisibleSnapshot(entries, previews);
-      snapshot.previewAt = first?.timestamp ?? uncertain?.timestamp ?? null;
+      owner.previewAt = first?.timestamp ?? uncertain?.timestamp ?? null;
     },
     observeTextSnapshot(
       item: ResponsesOutputIdentityItem,
@@ -513,9 +514,9 @@ export function createResponsesOutputTracker(
         }
       }
     },
-    trackStream(sink: ResponsesEventSink): ResponsesEventSink {
+    trackStream(sink: ResponsesEventSink) {
       return {
-        push(event) {
+        push(event: Parameters<ResponsesEventSink["push"]>[0], item?: ResponsesOutputIdentityItem) {
           const projectedEnd =
             event.type === "text_end" && observeProjectedEnd(event.contentIndex, event.content);
           const projectedReplay =
@@ -537,13 +538,15 @@ export function createResponsesOutputTracker(
             (event.type === "toolcall_delta" && event.delta.length > 0) ||
             event.type === "toolcall_end";
           const outgoing = detachPartialSnapshot(event);
-          if (snapshot || projectedEnd || projectedReplay) {
+          const local = item && options?.projectSnapshotText && options.requestObservation;
+          const selected = local ? byItem.get(item)?.[0] : snapshot;
+          if (selected || projectedEnd || projectedReplay) {
             recordAssistantEventSnapshot(
               outgoing,
-              snapshot?.previewAt === null
+              selected?.previewAt === null
                 ? undefined
-                : (snapshot?.previewAt ?? snapshot?.timestamp),
-              !snapshot?.confirmed,
+                : (selected?.previewAt ?? selected?.timestamp),
+              !selected?.confirmed,
               projectedEnd || projectedReplay,
             );
           }

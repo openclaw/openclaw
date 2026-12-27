@@ -198,12 +198,15 @@ export async function processResponsesStream<TApi extends Api>(
     outputs.set(slot.item, slot.contentIndex, slot.outputIndex);
     stream.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
     if (text) {
-      stream.push({
-        type: "text_delta",
-        contentIndex: slot.contentIndex,
-        delta: text,
-        ...(buffered ? { buffered: true } : {}),
-      });
+      stream.push(
+        {
+          type: "text_delta",
+          contentIndex: slot.contentIndex,
+          delta: text,
+          ...(buffered ? { buffered: true } : {}),
+        },
+        slot.item,
+      );
     }
     if (lastTextBlock === slot.collapseCandidate) {
       lastTextBlock = null;
@@ -223,11 +226,14 @@ export async function processResponsesStream<TApi extends Api>(
       appendResponsesPendingTextDelta(slot, delta, materializeDeferredTextSlot);
     } else if (slot.block && slot.contentIndex !== undefined) {
       slot.block.text += delta;
-      stream.push({
-        type: "text_delta",
-        contentIndex: slot.contentIndex,
-        delta,
-      });
+      stream.push(
+        {
+          type: "text_delta",
+          contentIndex: slot.contentIndex,
+          delta,
+        },
+        slot.item,
+      );
     }
   };
   const terminal = createResponsesTerminalController({

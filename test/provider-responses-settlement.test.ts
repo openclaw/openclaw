@@ -325,6 +325,46 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
             : []),
           ...(kind === "text" && seed === "output_item.added"
             ? [
+                ...["snapshot", "end", "earlier live"].map((order) => ({
+                  outcome: "slot ordering before live reasoning / " + order,
+                  prior: "draft",
+                  order,
+                  closed: true,
+                  initial: order === "end" ? "" : "ready",
+                  raw: "ready",
+                  id: "m",
+                  live: true,
+                  bound: order === "earlier live" ? undefined : 60,
+                  transforms: [erase],
+                })),
+                ...[false, true].map((closed) => ({
+                  outcome: closed
+                    ? "visible slot after closed hidden slot"
+                    : "visible slot alongside hidden slot",
+                  prior: "draft",
+                  closed,
+                  initial: "ready",
+                  raw: "ready!",
+                  id: "m",
+                  bound: 60,
+                  preview: 60,
+                  transforms: [erase],
+                })),
+                ...[16, 256].map((count) => {
+                  const prefix = Array.from({ length: count - 1 }, () => "part");
+                  return {
+                    outcome: "literal before live delta / " + count,
+                    literal: "~last~",
+                    initialParts: [...prefix, "~last~"],
+                    parts: [...prefix, "~last~!"],
+                    raw: prefix.join("") + "~last~!",
+                    visible: prefix.join("") + "!",
+                    id: "m",
+                    preview: 20,
+                    bound: 20,
+                    transforms: [{ from: "~last~", to: "" }],
+                  };
+                }),
                 {
                   outcome: "trimmed revision spanning unchanged neighbor",
                   initialParts: ["Draft:", " obsolete"],
@@ -559,6 +599,9 @@ const matrix = (["text", "reasoning"] as const).flatMap((kind) =>
           citation: "citation" in row && row.citation,
           sequential: "sequential" in row ? row.sequential : undefined,
           preview: "preview" in row ? row.preview : undefined,
+          literal: "literal" in row ? row.literal : undefined,
+          closed: "closed" in row && row.closed,
+          order: "order" in row ? row.order : undefined,
           revision: "revision" in row ? row.revision : undefined,
           revisionIndex: "revisionIndex" in row ? row.revisionIndex : 0,
           disabled: "disabled" in row && row.disabled,
@@ -595,6 +638,9 @@ it.each(matrix)(
     citation,
     sequential,
     preview,
+    literal,
+    closed,
+    order,
     revision,
     revisionIndex,
     disabled,
@@ -660,7 +706,8 @@ it.each(matrix)(
           }
         : item(finalId, raw);
     async function* wire() {
-      const deferred = prior === "intro";
+      const separate = prior === "draft";
+      const deferred = prior === "intro" || separate;
       const outputIndex = deferred ? 1 : 0;
       const priorIndex = deferred ? 0 : 1;
       now = start + 20;
@@ -668,20 +715,28 @@ it.each(matrix)(
         yield {
           type: "response.output_item.added",
           output_index: priorIndex,
-          item: item("prior", ""),
+          item: item("prior", separate ? "draft" : ""),
         };
+        if (separate) {
+          now = start + 30;
+        }
         yield {
           type: "response.output_text.delta",
           output_index: priorIndex,
           item_id: "prior",
           content_index: 0,
-          delta: prior,
+          delta: order === "earlier live" ? "shown" : prior,
         };
-        yield {
-          type: "response.output_item.done",
-          output_index: priorIndex,
-          item: item("prior", prior),
-        };
+        if (!separate || closed) {
+          yield {
+            type: "response.output_item.done",
+            output_index: priorIndex,
+            item: item("prior", order === "earlier live" ? "shown" : prior),
+          };
+        }
+        if (separate) {
+          now = start + 60;
+        }
       }
       yield {
         type: "response.output_item.added",
@@ -719,7 +774,7 @@ it.each(matrix)(
           text: initial,
         };
       }
-      if (preview) {
+      if (preview && !separate && !literal) {
         now = start + 60;
         yield {
           type: "response.content_part.added",
@@ -728,20 +783,26 @@ it.each(matrix)(
           content_index: 1,
           part: { type: "output_text", text: "answer", annotations: [] },
         };
+      }
+      if (preview) {
         now = start + 80;
         yield {
           type: "response.output_text.delta",
           item_id: "m",
-          output_index: 0,
-          content_index: 1,
+          output_index: outputIndex,
+          content_index: separate ? 0 : literal ? (initialParts?.length ?? 1) - 1 : 1,
           delta: "!",
         };
       }
+      if (order === "end") {
+        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
+      }
       if (live) {
-        now = start + 60;
+        const liveIndex = separate ? 2 : 1;
+        now = start + (separate ? 80 : 60);
         yield {
           type: "response.output_item.added",
-          output_index: 1,
+          output_index: liveIndex,
           item: text
             ? { type: "reasoning", id: "live", summary: [] }
             : { type: "message", id: "live", content: [] },
@@ -749,7 +810,7 @@ it.each(matrix)(
         yield {
           type: text ? "response.reasoning_text.delta" : "response.output_text.delta",
           item_id: "live",
-          output_index: 1,
+          output_index: liveIndex,
           delta: "live",
         };
       }
@@ -764,7 +825,14 @@ it.each(matrix)(
         };
       }
       now = start + 100;
-      if (itemDone) {
+      if (itemDone && order !== "end") {
+        if (separate && !closed) {
+          yield {
+            type: "response.output_item.done",
+            output_index: priorIndex,
+            item: item("prior", "draft"),
+          };
+        }
         yield { type: "response.output_item.done", output_index: outputIndex, item: final };
         if (interrupt) {
           const ends: string[] = [];
@@ -788,7 +856,10 @@ it.each(matrix)(
           id: "resp",
           status: "completed",
           output: deferred
-            ? [item("prior", "intro"), final]
+            ? [
+                item("prior", order === "earlier live" ? "shown" : separate ? "draft" : "intro"),
+                final,
+              ]
             : terminal
               ? [item(finalId, terminal)]
               : raw
@@ -826,6 +897,7 @@ it.each(matrix)(
     const project = providerSnapshotText.get(options);
     let settledProjections = 0;
     let previewPositions = 0;
+    let literalSearches = 0;
     const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
       requestObservation: providerRequestObservation.get(options),
       projectSnapshotText: legacy
@@ -836,6 +908,17 @@ it.each(matrix)(
               settledProjections++;
             } else {
               previewPositions += ends?.length ?? 1;
+              if (literal) {
+                const search = vi.spyOn(String.prototype, "indexOf");
+                try {
+                  return project(value, ends, phase);
+                } finally {
+                  literalSearches += search.mock.calls.filter(
+                    ([needle]) => needle === literal,
+                  ).length;
+                  search.mockRestore();
+                }
+              }
             }
             return project(value, ends, phase);
           }),
@@ -845,17 +928,19 @@ it.each(matrix)(
     if (!interrupt) {
       const deltas = [];
       for await (const event of stream) {
-        if (preview && event.type === "text_delta") {
+        if (preview && event.type === "text_delta" && event.delta) {
           deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt]);
         }
       }
       if (preview) {
-        expect(deltas).toEqual([["!", start + preview]]);
+        expect.soft(deltas).toEqual([["!", start + preview]]);
       }
       const reply = await stream.result();
       expect(reply.stopReason).toBe("stop");
       expect(reply.content).toMatchObject([
-        ...(prior ? [{ type: "text", text: prior === "shown" ? "shown" : "" }] : []),
+        ...(prior
+          ? [{ type: "text", text: prior === "shown" || order === "earlier live" ? "shown" : "" }]
+          : []),
         text ? { type: "text", text: delivered } : { type: "thinking", thinking: delivered },
         ...(live
           ? [text ? { type: "thinking", thinking: "live" } : { type: "text", text: "live" }]
@@ -883,23 +968,37 @@ it.each(matrix)(
       generation: attrs?.["openclaw.model_call.generation_duration_ms"],
     }).toEqual({
       bound,
-      first: bound !== undefined ? undefined : prior === "shown" ? 20 : live ? 60 : undefined,
+      first:
+        bound !== undefined
+          ? undefined
+          : order === "earlier live"
+            ? 30
+            : prior === "shown"
+              ? 20
+              : live
+                ? 60
+                : undefined,
       generation:
         interrupt || bound !== undefined
           ? undefined
-          : prior === "shown"
-            ? 140
-            : live
-              ? terminal
-                ? 100
-                : 40
-              : undefined,
+          : order === "earlier live"
+            ? 70
+            : prior === "shown"
+              ? 140
+              : live
+                ? terminal
+                  ? 100
+                  : 40
+                : undefined,
     });
     if (measure) {
       expect(settledProjections).toBe(1);
     }
     if (prior === "intro") {
       expect(settledProjections).toBe(2);
+    }
+    if (literal) {
+      expect(literalSearches).toBe(1);
     }
     if (sequential) {
       expect({ previewPositions, settledProjections }).toEqual({

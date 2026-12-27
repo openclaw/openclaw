@@ -373,18 +373,31 @@ function projectSnapshotText(
 ): string | undefined {
   let prefix = text;
   for (const { from, to } of replacements) {
-    if (
-      !phase &&
-      (typeof from !== "string" || to.includes("$'") || (prefix && !prefix.includes(from)))
-    ) {
-      return undefined;
-    }
-    if (partEnds?.length && phase === "settled") {
+    if (!phase) {
+      if (typeof from !== "string" || to.includes("$'")) {
+        return undefined;
+      }
+      const start = prefix.indexOf(from);
+      if (start < 0 && prefix) {
+        return undefined;
+      }
+      if (start >= 0 && partEnds?.length) {
+        const end = start + from.length;
+        const spans: RegExpIndicesArray = [[start, end]];
+        const width = replacementWidth(spans, spans, prefix.length, prefix.length, to).retained;
+        partEnds.forEach((position, index) => {
+          if (position > start) {
+            partEnds[index] =
+              position >= end
+                ? position + width - from.length
+                : to.startsWith("$&")
+                  ? position
+                  : start;
+          }
+        });
+      }
+    } else if (partEnds?.length) {
       mapSnapshotRanges(prefix, partEnds, from, to);
-    } else {
-      partEnds?.forEach((end, index) => {
-        partEnds[index] = rewrittenPrefixLength(prefix, end, from, to);
-      });
     }
     const pattern = typeof from === "string" ? from : new RegExp(from.source, from.flags);
     if (typeof pattern !== "string" && typeof from !== "string") {
