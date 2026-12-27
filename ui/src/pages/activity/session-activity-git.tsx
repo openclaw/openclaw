@@ -58,6 +58,12 @@ function PullRequest(props: { value: ControlUiSessionPullRequest }) {
       class="activity-feed__pr"
       data-state={props.value.state}
       href={props.value.url}
+      onFocus={(event) => {
+        const link = event.currentTarget;
+        const row = link.closest(".activity-feed__session-meta");
+        const overflows = row !== null && link.offsetWidth > row.clientWidth;
+        link.scrollIntoView({ block: "nearest", inline: overflows ? "end" : "nearest" });
+      }}
       target="_blank"
       rel="noopener noreferrer"
       aria-label={t("activity.git.pullRequest", {

@@ -4,6 +4,7 @@ type MessageElementRef = (element?: Element) => void;
 
 export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
+  workingIndicatorAdded?: (element: HTMLElement) => void,
 ) {
   const mounted = new Map<string, HTMLElement>();
   const indicators = new Set<HTMLElement>();
@@ -19,6 +20,7 @@ export function createTranscriptMessageElements(
     },
     workingIndicator: (element: HTMLElement): (() => void) => {
       indicators.add(element);
+      workingIndicatorAdded?.(element);
       return () => {
         indicators.delete(element);
       };

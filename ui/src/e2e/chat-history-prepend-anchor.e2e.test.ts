@@ -346,8 +346,14 @@ suite.define(() => {
         await thread.getByText(/^Transcript entry 1800\./).waitFor();
         await waitForChatScrollIdle(page);
         await gateway.deferNext("chat.history");
-        await thread.hover();
-        await page.mouse.wheel(0, -1_000_000);
+        if (manual) {
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
+        } else {
+          await thread.hover();
+          await page.mouse.wheel(0, -1_000_000);
+        }
         await waitForRequests(gateway, "chat.history", 1);
         if (manual) {
           await gateway.rejectDeferred("chat.history", {
