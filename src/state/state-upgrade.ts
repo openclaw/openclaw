@@ -791,6 +791,7 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
+                log.info(`Migrated config: ${includeRepair.changes.join("; ")}`);
                 upgraded ||= repaired.repaired;
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);

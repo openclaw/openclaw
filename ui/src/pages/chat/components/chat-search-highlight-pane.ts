@@ -62,7 +62,7 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
       for (const entry of block.result.nodes) {
         for (
           let child: Node = entry.node;
-          child !== element && child.parentElement;
+          child !== root && child.parentElement;
           child = child.parentElement
         ) {
           const parent = child.parentElement;
