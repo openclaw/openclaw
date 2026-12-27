@@ -7,10 +7,12 @@ const { summaries, orphaned, sleep } = vi.hoisted(() => ({
   orphaned: vi.fn(),
   sleep: vi.fn(),
 }));
-vi.mock("../config/sessions/session-entry-read-runtime.js", () => ({
+vi.mock("../config/sessions/session-entry-read-runtime.js", async (original) => ({
+  ...(await original<typeof import("../config/sessions/session-entry-read-runtime.js")>()),
   readSessionEntrySummariesInWorker: summaries,
 }));
-vi.mock("../config/sessions/session-pending-input-withdrawal.js", () => ({
+vi.mock("../config/sessions/session-pending-input-withdrawal.js", async (original) => ({
+  ...(await original<typeof import("../config/sessions/session-pending-input-withdrawal.js")>()),
   listOrphanedSessionPendingInputTargets: orphaned,
 }));
 vi.mock("../infra/backoff.js", async (original) => ({
