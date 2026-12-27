@@ -1271,7 +1271,7 @@ describe("ModelProvidersPage agent scope", () => {
       if (showsEmbeddingHint) {
         expect(note?.textContent).toContain("This check tests chat access only.");
         expect(note?.textContent).toContain(
-          "To check embeddings for Main, use Test on the Embeddings row.",
+          "To check configured embeddings for Main, use Test on the Embeddings row when shown.",
         );
         expect(link?.textContent).toBe("Open Memory → Overview");
       } else {
