@@ -98,6 +98,45 @@ it("loads changed locales without replacing the search input or its draft", asyn
   expect(request).not.toHaveBeenCalled();
 });
 
+it("searches native memory providers and opens results through memory.get", async () => {
+  const reference = { providerId: "memory-lancedb", id: "memory/native-record.md" };
+  request.mockImplementation(async (method) =>
+    method === "memory.search"
+      ? {
+          version: 2,
+          agentId: "main",
+          providerId: "memory-lancedb",
+          hits: [
+            {
+              reference,
+              excerpt: "A native provider hit.",
+              score: 0.91,
+              source: "memory",
+            },
+          ],
+        }
+      : {
+          version: 2,
+          agentId: "main",
+          providerId: "memory-lancedb",
+          status: "ok",
+          reference,
+          text: "Full native provider record.",
+        },
+  );
+  search("native");
+  await waitForSolid(() => expect(rows()).toHaveLength(1));
+  expect(request.mock.calls[0]).toEqual([
+    "memory.search",
+    { version: 2, query: "native", agentId: "main" },
+  ]);
+  expect(element.textContent).toContain("A native provider hit.");
+  expect(element.textContent).toContain(reference.id);
+  clickRow();
+  await waitText("Full native provider record.");
+  expect(request.mock.calls[1]).toEqual(["memory.get", { agentId: "main", reference }]);
+});
+
 it.each(["search", "detail", "resolve", "reject"])(
   "ignores retired/replaced %s completions",
   async (kind) => {

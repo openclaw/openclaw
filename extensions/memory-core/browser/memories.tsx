@@ -22,7 +22,15 @@ import { createTranslator } from "./i18n/index.ts";
 import { loadMessages } from "./i18n/locales.ts";
 import "./memories.css";
 
-type SearchResult = MemorySearchResponse["results"][number];
+type MemoryProviderReference = {
+  providerId: string;
+  id: string;
+  revision?: string;
+  fragment?: string;
+};
+type SearchResult = MemorySearchResponse["results"][number] & {
+  providerReference?: MemoryProviderReference;
+};
 type SearchResultPage = MemorySearchResponse & { query: string };
 
 type MemoryMemoriesProps = {
@@ -30,12 +38,86 @@ type MemoryMemoriesProps = {
   snapshot: ControlUiSettingsSnapshot;
 };
 
+function readProviderReference(value: unknown): MemoryProviderReference | undefined {
+  const record = asNullableRecord(value);
+  const providerId = readStringField(record, "providerId");
+  const id = readStringField(record, "id");
+  if (!providerId || !id) {
+    return undefined;
+  }
+  const revision = readStringField(record, "revision");
+  const fragment = readStringField(record, "fragment");
+  return {
+    providerId,
+    id,
+    ...(revision ? { revision } : {}),
+    ...(fragment ? { fragment } : {}),
+  };
+}
+
+function readFragmentLineRange(
+  fragment: string | undefined,
+): { startLine: number; endLine: number } | undefined {
+  const match = fragment?.match(/^L(\d+)-L(\d+)$/u);
+  if (!match) {
+    return undefined;
+  }
+  const startLine = Number(match[1]);
+  const endLine = Number(match[2]);
+  return startLine > 0 && endLine >= startLine ? { startLine, endLine } : undefined;
+}
+
+function normalizeSearchResponse(
+  raw: unknown,
+  agentId: string,
+): MemorySearchResponse & { results: SearchResult[] } {
+  const record = asNullableRecord(raw);
+  if (!Array.isArray(record?.hits)) {
+    return raw as MemorySearchResponse & { results: SearchResult[] };
+  }
+  const results: SearchResult[] = [];
+  for (const hit of record.hits) {
+    const hitRecord = asNullableRecord(hit);
+    const reference = readProviderReference(hitRecord?.reference);
+    if (!hitRecord || !reference) {
+      continue;
+    }
+    const score = hitRecord.score;
+    const lineRange = readFragmentLineRange(reference.fragment);
+    results.push({
+      path: reference.id,
+      startLine: lineRange?.startLine ?? 1,
+      endLine: lineRange?.endLine ?? 0,
+      score: typeof score === "number" && Number.isFinite(score) ? score : 0,
+      snippet: readStringField(hitRecord, "excerpt") ?? "",
+      source: readStringField(hitRecord, "source") === "sessions" ? "sessions" : "memory",
+      providerReference: reference,
+    });
+  }
+  const warning = readStringField(record, "warning");
+  return {
+    agentId: readStringField(record, "agentId") ?? agentId,
+    provider: readStringField(record, "providerId") ?? "memory",
+    searchMode: "hybrid",
+    results,
+    ...(warning ? { warning } : {}),
+  };
+}
+
 function resultKey(result: SearchResult, index: number): string {
   return `${index}:${result.path}:${result.startLine}:${result.endLine}`;
 }
 
-function isExpandableWorkspaceResult(result: SearchResult): boolean {
-  const normalizedPath = result.path.replaceAll("\\", "/");
+function detailCacheKey(result: SearchResult): string {
+  const reference = result.providerReference;
+  if (!reference) {
+    return result.path;
+  }
+  return `provider:${reference.providerId}:${reference.id}:${reference.revision ?? ""}:${reference.fragment ?? ""}`;
+}
+
+function isSafeWorkspaceMemoryPath(path: string): boolean {
+  const normalizedPath = path.replaceAll("\\", "/");
   const safeRelativePath =
     !normalizedPath.startsWith("/") &&
     !normalizedPath.startsWith("sessions/") &&
@@ -43,7 +125,19 @@ function isExpandableWorkspaceResult(result: SearchResult): boolean {
     normalizedPath.split("/").every((segment) => segment && segment !== "." && segment !== "..");
   const workspaceMemoryPath =
     normalizedPath === "MEMORY.md" || normalizedPath.startsWith("memory/");
-  return result.source === "memory" && safeRelativePath && workspaceMemoryPath;
+  return safeRelativePath && workspaceMemoryPath;
+}
+
+function isExpandableWorkspaceResult(result: SearchResult): boolean {
+  if (result.providerReference) {
+    // Legacy memory-core hits include session files that memory.get rejects; keep those rows
+    // non-expandable while native provider references stay provider-scoped and safe to open.
+    return (
+      result.providerReference.providerId !== "memory-core" ||
+      (result.source === "memory" && isSafeWorkspaceMemoryPath(result.providerReference.id))
+    );
+  }
+  return result.source === "memory" && isSafeWorkspaceMemoryPath(result.path);
 }
 
 function Empty(props: { children: string; status?: boolean }) {
@@ -58,23 +152,32 @@ function Empty(props: { children: string; status?: boolean }) {
 
 function FileContent(props: { content: string; result: SearchResult }) {
   let file!: HTMLPreElement;
-  let match!: HTMLElement;
-  onSettled(() => {
-    file.scrollTop = Math.max(0, match.offsetTop - file.offsetTop - 24);
-  });
+  let match: HTMLElement | undefined;
   const lines = createMemo(() => props.content.split(/\r?\n/));
   const start = () => Math.max(0, props.result.startLine - 1);
   const end = () => Math.min(lines().length, props.result.endLine);
+  const hasMatchRange = () => props.result.endLine >= props.result.startLine;
+  onSettled(() => {
+    if (match) {
+      file.scrollTop = Math.max(0, match.offsetTop - file.offsetTop - 24);
+    }
+  });
   return (
     <pre ref={(element) => (file = element)} class="memory-memories__file" tabindex={0}>
-      <span>
-        {lines().slice(0, start()).join("\n")}
-        {start() ? "\n" : ""}
-      </span>
-      <mark ref={(element) => (match = element)} data-memory-match="true">
-        {lines().slice(start(), end()).join("\n")}
-      </mark>
-      <span>{end() < lines().length ? `\n${lines().slice(end()).join("\n")}` : ""}</span>
+      {hasMatchRange() ? (
+        <>
+          <span>
+            {lines().slice(0, start()).join("\n")}
+            {start() ? "\n" : ""}
+          </span>
+          <mark ref={(element) => (match = element)} data-memory-match="true">
+            {lines().slice(start(), end()).join("\n")}
+          </mark>
+          <span>{end() < lines().length ? `\n${lines().slice(end()).join("\n")}` : ""}</span>
+        </>
+      ) : (
+        <span>{props.content}</span>
+      )}
     </pre>
   );
 }
@@ -116,7 +219,8 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     setQuery(normalizedQuery);
     setOpenResultKey(null);
     const result = props.context
-      .request<MemorySearchResponse>("memory.search", {
+      .request<unknown>("memory.search", {
+        version: 2,
         query: normalizedQuery,
         agentId,
       })
@@ -124,7 +228,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         if (searchRequest !== request || props.context.signal.aborted) {
           return undefined;
         }
-        return { ...response, query: normalizedQuery };
+        return { ...normalizeSearchResponse(response, agentId), query: normalizedQuery };
       })
       .catch((error: unknown) => {
         if (searchRequest !== request || props.context.signal.aborted) {
@@ -140,13 +244,15 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = resultKey(result, index);
     const opening = openResultKey() !== key;
     setOpenResultKey(opening ? key : null);
-    if (opening && !detailRequests.has(result.path)) {
-      loadDetail(result.path);
+    if (opening && !detailRequests.has(detailCacheKey(result))) {
+      loadDetail(result);
     }
   }
 
-  function loadDetail(path: string) {
+  function loadDetail(result: SearchResult) {
     const agentId = props.snapshot.agentId;
+    const { path, providerReference } = result;
+    const detailKey = detailCacheKey(result);
     if (
       !props.snapshot.connected ||
       !agentId ||
@@ -155,32 +261,52 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     ) {
       return;
     }
-    const request = props.context
-      .request<AgentsWorkspaceGetResult>("agents.workspace.get", { agentId, path })
-      .then((response) => {
-        if (detailRequests.get(path) !== request || props.context.signal.aborted) {
-          return undefined;
-        }
-        if (response.file.encoding !== "utf8") {
-          detailRequests.delete(path);
-          return null;
-        }
-        detailRequests.set(path, response.file.content);
-        return response.file.content;
-      })
-      .catch((error: unknown) => {
-        if (detailRequests.get(path) !== request || props.context.signal.aborted) {
-          return undefined;
-        }
-        detailRequests.delete(path);
-        throw error;
-      });
-    detailRequests.set(path, request);
+    const request = (
+      providerReference
+        ? props.context
+            .request<unknown>("memory.get", { agentId, reference: providerReference })
+            .then((response) => {
+              if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
+                return undefined;
+              }
+              const record = asNullableRecord(response);
+              if (readStringField(record, "status") !== "ok") {
+                throw new Error("Memory record unavailable");
+              }
+              const text = readStringField(record, "text");
+              if (text === undefined) {
+                detailRequests.delete(detailKey);
+                return null;
+              }
+              detailRequests.set(detailKey, text);
+              return text;
+            })
+        : props.context
+            .request<AgentsWorkspaceGetResult>("agents.workspace.get", { agentId, path })
+            .then((response) => {
+              if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
+                return undefined;
+              }
+              if (response.file.encoding !== "utf8") {
+                detailRequests.delete(detailKey);
+                return null;
+              }
+              detailRequests.set(detailKey, response.file.content);
+              return response.file.content;
+            })
+    ).catch((error: unknown) => {
+      if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
+        return undefined;
+      }
+      detailRequests.delete(detailKey);
+      throw error;
+    });
+    detailRequests.set(detailKey, request);
     void request.catch(() => undefined);
   }
 
   function Detail(detailProps: { result: SearchResult; panelId: string }) {
-    const detail = createMemo(() => detailRequests.get(detailProps.result.path));
+    const detail = createMemo(() => detailRequests.get(detailCacheKey(detailProps.result)));
     const loading = () => <p role="status">{t("memoryPage.memories.fileLoading")}</p>;
     return (
       <div id={detailProps.panelId} class="memory-memories__detail">
@@ -225,10 +351,14 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const panelId = () => `memory-detail-${rowProps.index}`;
     const details = () =>
       [
-        t("memoryPage.memories.lineRange", {
-          start: String(rowProps.result.startLine),
-          end: String(rowProps.result.endLine),
-        }),
+        ...(rowProps.result.endLine >= rowProps.result.startLine
+          ? [
+              t("memoryPage.memories.lineRange", {
+                start: String(rowProps.result.startLine),
+                end: String(rowProps.result.endLine),
+              }),
+            ]
+          : []),
         t(
           rowProps.result.source === "sessions"
             ? "memoryPage.memories.sourceSessions"
@@ -298,7 +428,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
   function Results(resultsProps: { ready: SearchResultPage }) {
     return (
       <>
-        {resultsProps.ready.stale && (
+        {(resultsProps.ready.stale || resultsProps.ready.warning) && (
           <div class="callout warn" role="status">
             {resultsProps.ready.warning && <p>{resultsProps.ready.warning}</p>}
             {resultsProps.ready.action && <p>{resultsProps.ready.action}</p>}

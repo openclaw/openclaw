@@ -158,4 +158,68 @@ suite.define(() => {
       await expect(search).toBeInViewport({ ratio: 1 });
     });
   });
+
+  it("searches native memory providers and opens provider records through memory.get", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 1440, height: 1000 },
+        locale: "en-US",
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+      },
+      async ({ page }) => {
+        const reference = { providerId: "memory-lancedb", id: "memory/native-record.md" };
+        const config = { agents: { entries: { main: {} } } };
+        const gateway = await installMockGateway(page, {
+          assistantAgentId: "main",
+          defaultAgentId: "main",
+          communityInvite: false,
+          featureMethods: [...defaultControlUiFeatureMethods, "memory.search", "memory.get"],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot(config, "memory-native-search-config"),
+            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+            "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
+            "memory.search": {
+              version: 2,
+              agentId: "main",
+              providerId: "memory-lancedb",
+              hits: [
+                {
+                  reference,
+                  excerpt: "A native provider hit.",
+                  score: 0.91,
+                  source: "memory",
+                },
+              ],
+            },
+            "memory.get": {
+              version: 2,
+              agentId: "main",
+              providerId: "memory-lancedb",
+              status: "ok",
+              reference,
+              text: "Full native provider record.",
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
+        await waitForControlUiRoute(page, { routeId: "memory" });
+        const memories = page.locator(".memory-memories");
+        await memories.getByRole("searchbox", { name: "Search memories" }).fill("native");
+        await memories.getByRole("button", { name: "Search", exact: true }).click();
+        await gateway.waitForRequest("memory.search", {
+          match: { version: 2, agentId: "main", query: "native" },
+        });
+        await expect(memories).toContainText("A native provider hit.");
+        await expect(memories).toContainText(reference.id);
+        await memories.locator("article > button").first().click();
+        await gateway.waitForRequest("memory.get", { match: { agentId: "main" } });
+        await expect(memories).toContainText("Full native provider record.");
+        expect((await gateway.getRequests("memory.get")).at(-1)?.params).toMatchObject({
+          agentId: "main",
+          reference,
+        });
+      },
+    );
+  });
 });
