@@ -1292,7 +1292,7 @@ function setupRecovered(
 
 it("shows the recovered effort slider over a startup fallback roster", async () => {
   const { control, changed, slider } = setupRecovered({ thinkingLevel: "high" });
-  await waitForFast(() => expect(slider()).toBe("low,medium,high,ultra"));
+  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,ultra"));
   expect(control.thinkingLevel).toBe("high");
   expect(changed).not.toHaveBeenCalled();
 });

@@ -229,7 +229,7 @@ export function resolveCurrentThinkingLevel(
 
 export function resolveChatThinkingSelectState(params: {
   catalog: readonly ModelCatalogEntry[];
-  defaults?: SessionsListResult["defaults"];
+  defaults?: SessionsListResult["defaults"] & { keepThinkingReset?: boolean };
   session?: ChatThinkingTarget;
   sessionKey: string;
   sessionsResult: SessionsListResult | null;
@@ -274,6 +274,9 @@ export function resolveChatThinkingSelectState(params: {
     options.length = 0;
   } else if (useDefault) {
     options.push({ value: "", label: t("chat.modelControls.default") });
+  }
+  if (params.defaults?.keepThinkingReset && currentOverride && !useDefault) {
+    options.unshift({ value: "", label: t("chat.modelControls.default") });
   }
   if (ultra) {
     options.push(ultra);

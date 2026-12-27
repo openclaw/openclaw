@@ -148,6 +148,12 @@ export function resolveDraftModelControls(params: {
       ),
     );
   const thinkingProfile = useSubmission ? submissionProfile : recovered;
+  const keepThinkingReset =
+    !useSubmission &&
+    Boolean(submissionProfile?.thinkingLevels?.length) &&
+    submissionProfile?.thinkingLevels?.every(
+      (level) => level.fallback || normalizeThinkingOptionValue(level.id) === "ultra",
+    );
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -185,6 +191,7 @@ export function resolveDraftModelControls(params: {
       agentRuntime: thinkingProfile?.agentRuntime,
       thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
       thinkingDefault: thinkingProfile?.thinkingDefault,
+      ...(keepThinkingReset ? { keepThinkingReset } : {}),
     },
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
   };

@@ -340,3 +340,24 @@ it.each(["with a session row", "without a session row"])(
     expect(isThinkingLevelOptionForSession(session, undefined, "low", [entry])).toBe(false);
   },
 );
+
+it.each([
+  { keepThinkingReset: true, thinkingLevel: "high", expected: ["", "low", "high"] },
+  { keepThinkingReset: true, thinkingLevel: "", expected: ["low", "high"] },
+  { keepThinkingReset: false, thinkingLevel: "high", expected: ["low", "high"] },
+])("offers a reset beside named stops only for a kept override %j", (input) => {
+  const { options } = resolveChatThinkingSelectState({
+    catalog: [],
+    sessionKey: "new-session:main",
+    sessionsResult: null,
+    session: { thinkingLevel: input.thinkingLevel },
+    defaults: {
+      modelProvider: "openai",
+      model: "sol",
+      contextTokens: null,
+      thinkingLevels: ["low", "high"].map((id) => ({ id, label: id })),
+      keepThinkingReset: input.keepThinkingReset,
+    },
+  });
+  expect(options.map(({ value }) => value)).toEqual(input.expected);
+});
