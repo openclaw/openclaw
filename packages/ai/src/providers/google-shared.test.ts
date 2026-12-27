@@ -436,6 +436,110 @@ it("preserves cancellation precedence over an observed candidate failure", async
   });
 });
 
+it("stops applying buffered chunks after cancellation while preserving prior text", async () => {
+  const controller = new AbortController();
+  const abortReason = Object.assign(new Error("User stopped run"), { code: "USER_ABORT" });
+  let closed = false;
+  let yieldedThirdChunk = false;
+  const { result, events } = await runFixture([], {
+    options: { signal: controller.signal },
+    generateContentStream: async () => ({
+      async *[Symbol.asyncIterator]() {
+        try {
+          yield response(candidate([textPart("hello")]));
+          controller.abort(abortReason);
+          yield response(finished([textPart(" world")]));
+          yieldedThirdChunk = true;
+          yield response(finished([textPart(" bye")]));
+        } finally {
+          closed = true;
+        }
+      },
+    }),
+  });
+  expect(closed).toBe(true);
+  expect(yieldedThirdChunk).toBe(false);
+  expect(result).toMatchObject({
+    stopReason: "aborted",
+    errorCode: "USER_ABORT",
+    errorMessage: "User stopped run",
+    content: [textOutput("hello")],
+  });
+  expect(events.filter((event) => event.type === "text_delta").map((event) => event.delta)).toEqual(
+    ["hello"],
+  );
+  expect(events.some((event) => event.type === "text_end")).toBe(false);
+});
+
+it("closes an unread stream without emitting content when aborted before the first chunk", async () => {
+  const controller = new AbortController();
+  let closed = false;
+  let readChunk = false;
+  const { result, events } = await runFixture([], {
+    options: { signal: controller.signal },
+    generateContentStream: async () => {
+      controller.abort(new Error("Cancelled before first chunk"));
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              readChunk = true;
+              return { value: response(finished([textPart("hello")])), done: false };
+            },
+            async return() {
+              closed = true;
+              return { value: undefined, done: true };
+            },
+          };
+        },
+      };
+    },
+  });
+  expect(closed).toBe(true);
+  expect(readChunk).toBe(false);
+  expect(result).toMatchObject({
+    stopReason: "aborted",
+    content: [],
+  });
+  expect(events.map((event) => event.type)).toEqual(["error"]);
+});
+
+it("drops buffered chunks when a subscriber aborts during the start event", async () => {
+  const controller = new AbortController();
+  let closed = false;
+  googleSdk.generateContentStream.mockImplementation(async () => ({
+    async *[Symbol.asyncIterator]() {
+      try {
+        await Promise.resolve();
+        yield response(candidate([textPart("hello")]));
+        yield response(finished([textPart(" world")]));
+      } finally {
+        closed = true;
+      }
+    },
+  }));
+  const stream = streamGoogle(
+    model,
+    { messages: [] },
+    { apiKey: "test-key", signal: controller.signal },
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) {
+    events.push(event);
+    if (event.type === "start") {
+      controller.abort(new Error("Aborted on start"));
+    }
+  }
+  const result = await stream.result();
+  expect(closed).toBe(true);
+  expect(result).toMatchObject({
+    stopReason: "aborted",
+    content: [],
+  });
+  expect(events.filter((event) => event.type === "text_delta")).toEqual([]);
+  expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+});
+
 it("surfaces blocked Google prompts without a reason as typed stream errors", async () => {
   const { result } = await runFixture([
     {
