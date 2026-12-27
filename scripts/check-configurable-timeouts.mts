@@ -774,34 +774,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
     return value;
   }
-  type Write = ts.BinaryExpression;
-  type Fields = Map<string, Set<Write | undefined>>;
-  type State = Map<ts.Expression, Fields>;
-  let state: State = new Map();
-  const atUse = new WeakMap<ts.Identifier, Fields>();
-  const appliedWrites = new Map<Write, string>();
-  const uncertainWrites = new Map<Write, string>();
-  function joinWrites(before: State, left: State, right: State) {
-    const merged: State = new Map();
-    for (const object of new Set([...left.keys(), ...right.keys()])) {
-      const a = left.get(object);
-      const b = right.get(object);
-      const fields: Fields = new Map();
-      for (const key of new Set([...(a?.keys() ?? []), ...(b?.keys() ?? [])])) {
-        const alternatives = new Set([
-          ...(a?.get(key) ?? [undefined]),
-          ...(b?.get(key) ?? [undefined]),
-        ]);
-        fields.set(key, alternatives);
-        for (const prior of before.get(object)?.get(key) ?? []) {
-          if (prior && !alternatives.has(prior)) {
-            uncertainWrites.set(prior, key);
-          }
-        }
-      }
-      merged.set(object, fields);
+  const writes = new Map<ts.Expression, Map<string, ts.BinaryExpression[]>>();
+  const appliedWrites = new Map<ts.BinaryExpression, string>();
+  const uncertainWrites = new Map<ts.BinaryExpression, string>();
+  function blockOf(node: ts.Node) {
+    let parent = node.parent;
+    while (!ts.isSourceFile(parent) && !ts.isBlock(parent)) {
+      parent = parent.parent;
     }
-    return merged;
+    return parent;
   }
   function recordWrite(node: ts.BinaryExpression) {
     if (
@@ -822,11 +803,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         const previous = replacements.get(declaration.name) ?? [];
         previous.push(node);
         replacements.set(declaration.name, previous);
-        for (const [key, writes] of state.get(declaration.name) ?? []) {
-          for (const write of writes) {
-            if (write) {
-              uncertainWrites.set(write, key);
-            }
+        for (const [key, assignments] of writes.get(declaration.name) ?? []) {
+          for (const write of assignments) {
+            uncertainWrites.set(write, key);
           }
         }
       }
@@ -847,7 +826,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (!key || !object || !deadlineField.test(key)) {
       return;
     }
-    state.set(object, new Map(state.get(object)).set(key, new Set([node])));
+    const fields = writes.get(object) ?? new Map<string, ts.BinaryExpression[]>();
+    const assignments = fields.get(key) ?? [];
+    assignments.push(node);
+    fields.set(key, assignments);
+    writes.set(object, fields);
   }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
@@ -867,19 +850,25 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     if (ts.isIdentifier(node)) {
       const initializer = resolveObjectInitializer(node);
       if (initializer) {
-        for (const [key, alternatives] of atUse.get(node) ?? []) {
+        for (const [key, history] of writes.get(initializer) ?? []) {
           if (form !== "options" || keys.has(key) || (include && !include(key))) {
             continue;
           }
-          if (!alternatives.has(undefined)) {
-            const values = Array.from(alternatives, (write) => write?.right);
-            keys.set(key, values.every(hasJsonValue) ? values[0] : undefined);
+          const block = blockOf(node);
+          const possible = history.filter(
+            (write) => write.end < node.pos || write.parent.parent !== block,
+          );
+          const last = possible.at(-1);
+          if (!last) {
+            continue;
           }
-          if (properties === requestProperties) {
-            for (const write of alternatives) {
-              if (write) {
-                appliedWrites.set(write, key);
-              }
+          const direct = last.parent.parent === block && last.end < node.pos;
+          keys.set(key, direct ? last.right : undefined);
+          if (direct && properties === requestProperties) {
+            appliedWrites.set(last, key);
+          } else {
+            for (const write of possible) {
+              uncertainWrites.set(write, key);
             }
           }
         }
@@ -1091,142 +1080,14 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ? last
       : -1;
   }
-  let exceptions: State[] | undefined;
-  function collectRequestObjects(node: ts.Node, breaks?: State[]): boolean {
-    if (breaks && ts.isTryStatement(node) && node.finallyBlock) {
-      const pending: State[] = [];
-      const entered = state;
-      state = new Map(entered);
-      const outerExceptions = exceptions;
-      const failures: State[] = [];
-      exceptions = failures;
-      const normal = collectRequestObjects(node.tryBlock, pending);
-      const afterTry = state;
-      if (node.catchClause) {
-        state = failures.length
-          ? failures.reduce((left, right) => joinWrites(entered, left, right))
-          : new Map(entered);
-        failures.length = 0;
-      }
-      const recovered = node.catchClause && collectRequestObjects(node.catchClause.block, pending);
-      exceptions = outerExceptions;
-      const fallthrough =
-        normal && recovered ? joinWrites(entered, afterTry, state) : normal ? afterTry : state;
-      const cleanup = node.finallyBlock;
-      const propagate = (paths: State[], target: State[] | undefined) => {
-        if (!target || paths.length === 0) {
-          return;
-        }
-        state = paths.reduce((left, right) => joinWrites(entered, left, right));
-        if (collectRequestObjects(cleanup, breaks)) {
-          target.push(state);
-        }
-      };
-      propagate(pending, breaks);
-      propagate(failures, outerExceptions);
-      state = fallthrough;
-      return collectRequestObjects(node.finallyBlock, breaks) && Boolean(normal || recovered);
+  function collectWrites(node: ts.Node): void {
+    if (ts.isBinaryExpression(node)) {
+      recordWrite(node);
     }
-    if (breaks && ts.isBreakStatement(node) && !node.label) {
-      breaks.push(new Map(state));
-      return false;
-    }
-    if (ts.isBlock(node) || ts.isSourceFile(node)) {
-      let reachable = true;
-      for (const statement of node.statements) {
-        if (ts.isFunctionDeclaration(statement)) {
-          collectRequestObjects(statement);
-        } else if (reachable) {
-          reachable = collectRequestObjects(statement, breaks);
-        }
-      }
-      return reachable;
-    }
-    if (ts.isIfStatement(node)) {
-      collectRequestObjects(node.expression);
-      const before = state;
-      state = new Map(before);
-      const thenContinues = collectRequestObjects(node.thenStatement, breaks);
-      const left = state;
-      state = new Map(before);
-      const elseContinues =
-        !node.elseStatement || collectRequestObjects(node.elseStatement, breaks);
-      if (thenContinues) {
-        state = elseContinues ? joinWrites(before, left, state) : left;
-      }
-      return thenContinues || elseContinues;
-    }
-    if (
-      ts.isWhileStatement(node) ||
-      ts.isForStatement(node) ||
-      ts.isForInStatement(node) ||
-      ts.isForOfStatement(node)
-    ) {
-      const before = state;
-      state = new Map(before);
-      node.forEachChild((child) => {
-        if (child !== node.statement) {
-          collectRequestObjects(child);
-        }
-      });
-      const condition = ts.isForStatement(node)
-        ? node.condition
-        : ts.isWhileStatement(node)
-          ? node.expression
-          : node;
-      const optional = condition && condition.kind !== ts.SyntaxKind.TrueKeyword;
-      const exits: State[] = optional ? [before] : [];
-      const header = new Map(state);
-      const reachesBackEdge = collectRequestObjects(node.statement, exits);
-      if (reachesBackEdge) {
-        if (optional) {
-          exits.push(state);
-        }
-        if ([...state].some(([object, fields]) => fields !== header.get(object))) {
-          state = joinWrites(header, header, state);
-          collectRequestObjects(node.statement, exits);
-        }
-      }
-      state = exits.length
-        ? exits.reduce((left, right) => joinWrites(before, left, right))
-        : before;
-      return true;
-    }
-    const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
-    const previousExceptions = exceptions;
-    if (outer) {
-      exceptions = undefined;
-      state = new Map(outer);
-    }
-    node.forEachChild((child) => {
-      collectRequestObjects(child, outer || ts.isSwitchStatement(node) ? undefined : breaks);
-    });
-    if (outer) {
-      state = outer;
-      exceptions = previousExceptions;
-    }
-    if (
-      exceptions &&
-      (ts.isCallExpression(node) ||
-        ts.isNewExpression(node) ||
-        ts.isAwaitExpression(node) ||
-        ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
-          !(
-            ts.isBinaryExpression(node.parent) &&
-            node.parent.left === node &&
-            node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
-          )) ||
-        ts.isThrowStatement(node))
-    ) {
-      exceptions.push(new Map(state));
-    }
-    if (state.size && ts.isIdentifier(node)) {
-      const object = resolveObjectInitializer(node);
-      const fields = object && state.get(object);
-      if (fields) {
-        atUse.set(node, fields);
-      }
-    }
+    node.forEachChild(collectWrites);
+  }
+  collectWrites(source);
+  function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const options = optionIndex(node);
       for (const [position, argument] of (node.arguments ?? []).entries()) {
@@ -1240,10 +1101,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         );
       }
     }
-    if (ts.isBinaryExpression(node)) {
-      recordWrite(node);
-    }
-    return !ts.isReturnStatement(node) && !ts.isThrowStatement(node);
+    node.forEachChild(collectRequestObjects);
   }
   collectRequestObjects(source);
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
