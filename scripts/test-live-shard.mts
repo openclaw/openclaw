@@ -112,6 +112,8 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["test/e2e/mxc-autoreview-duplex.live.test.ts", ["OPENCLAW_E2E_MXC_AUTOREVIEW"]],
   ["test/e2e/mxc-autoreview-git.live.test.ts", ["OPENCLAW_E2E_MXC_AUTOREVIEW_GIT"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
+  ["test/e2e/mxc-duplex.live.test.ts", ["OPENCLAW_E2E_MXC"]],
+  ["test/e2e/mxc-plugin-command.live.test.ts", ["OPENCLAW_E2E_MXC"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
 ]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);

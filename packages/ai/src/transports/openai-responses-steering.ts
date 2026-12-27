@@ -89,29 +89,37 @@ export function createResponsesSteering(params: {
         }
         const activeResponseId = response.id;
         responseId = activeResponseId;
+        const submit = (input: ResponseInput) => {
+          const callbacks = active;
+          if (!callbacks || input.length === 0) {
+            return Promise.resolve(false);
+          }
+          callbacks.assertActive();
+          return new Promise<boolean>((resolve, reject) => {
+            pending.push({ input, resolve, reject });
+            callbacks.send({
+              type: "response.steer",
+              previous_response_id: activeResponseId,
+              input,
+            });
+          });
+        };
         const cleanup = active.onActiveResponse({
           needsContinuation: needsContinuation === undefined ? undefined : () => needsContinuation,
+          async prepareSteer(messages) {
+            if (!active || messages.length === 0) {
+              return undefined;
+            }
+            active.assertActive();
+            const input = await active.toInput(messages);
+            return () => submit(input);
+          },
           steer(messages) {
             if (!active || messages.length === 0) {
               return Promise.resolve(false);
             }
             active.assertActive();
             const converted = active.toInput(messages);
-            const submit = (input: ResponseInput) => {
-              const callbacks = active;
-              if (!callbacks || input.length === 0) {
-                return Promise.resolve(false);
-              }
-              callbacks.assertActive();
-              return new Promise<boolean>((resolve, reject) => {
-                pending.push({ input, resolve, reject });
-                callbacks.send({
-                  type: "response.steer",
-                  previous_response_id: activeResponseId,
-                  input,
-                });
-              });
-            };
             return Array.isArray(converted) ? submit(converted) : converted.then(submit);
           },
         });

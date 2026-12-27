@@ -282,6 +282,20 @@ struct ChatCompletedWorkTests {
         #expect(unanchored.map(\.id) == [question.id, spoken.id, typed.id, reply.id])
     }
 
+    @MainActor
+    @Test func `a new message stays below an earlier one that history places after the stopped reply`() {
+        let first = Self.message("user", "Plan a day in Rome", at: 1)
+        let second = Self.message("user", "Add a walk", at: 2)
+        let stopped = Self.message("assistant", "Start at the Forum", at: 3)
+        let third = Self.message("user", "Add a museum", at: 4)
+        let answer = Self.message("assistant", "Try the Capitoline.", at: 5)
+        let merged = OpenClawChatViewModel.insertingRetainedMessages(
+            [third.id, answer.id],
+            from: [first, second, stopped, third, answer],
+            into: [first, stopped, second])
+        #expect(merged.map(\.id) == [first.id, stopped.id, second.id, third.id, answer.id])
+    }
+
     @Test @MainActor func `gateway split projections keep work and stable display IDs`() async throws {
         // Real history projects text and tools with the same canonical ID, then
         // delivers the parent's final answer on a requester-settle run.
