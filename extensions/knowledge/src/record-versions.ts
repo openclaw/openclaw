@@ -2,7 +2,6 @@ import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import { button, chip, date, el, type Detail, type RecordDetail } from "./page-dom.js";
 
-/** Load a claim's supersedes chain into `versions`, newest first, numbered from the original. */
 export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HTMLElement) {
   const { feature, live, failure, open } = ui;
   return (async () => {
@@ -37,7 +36,6 @@ export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HT
         }
       }
     }
-    // Walk forward from the oldest loaded version; anything off the chain follows.
     const oldest =
         [...found.values()].find(
           (v) => !v.metadata?.supersedes || !found.has(v.metadata.supersedes),
@@ -55,7 +53,6 @@ export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HT
         chain.push(v);
       }
     }
-    // Numbers are only meaningful when the chain reaches the original.
     const numbered = !oldest.metadata?.supersedes;
     for (const [index, version] of [...chain.entries()].toReversed()) {
       const item = el("div", undefined, "knowledge-version"),

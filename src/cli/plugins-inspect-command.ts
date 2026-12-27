@@ -3,6 +3,7 @@ import { sanitizeTerminalText, terminalText } from "../../packages/terminal-core
 import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { consoleReportWithFoldedSeparators } from "../logging/console.js";
 import { formatConsoleDiagnosticLine } from "../logging/json-console-line.js";
 import { isBlockedHookDiagnosticReported } from "../plugins/blocked-hook-diagnostics.js";
 import { normalizePluginId } from "../plugins/config-state.js";
@@ -14,6 +15,7 @@ import {
   tracePluginLifecyclePhaseAsync,
 } from "../plugins/plugin-lifecycle-trace.js";
 import { formatPluginTrustDiagnostic } from "../plugins/plugin-trust.js";
+import { resolvePluginRuntimeVersion } from "../plugins/reported-version.js";
 import type { PluginStatusReport } from "../plugins/status.js";
 import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
@@ -38,7 +40,6 @@ function failPluginInspect(message: string, json: boolean | undefined): void {
 }
 
 function formatGlobalPluginDiagnostics(diagnostics: readonly PluginDiagnostic[]): string {
-  // Global discovery diagnostics also matter when the JSON result is an empty array.
   return diagnostics
     .filter(({ pluginId }) => !pluginId)
     .map(
@@ -78,8 +79,6 @@ export async function runPluginsInspectCommand(
   );
   const ownershipResolver = createInstalledPluginOwnershipResolver(metadataSnapshot.index);
   const resolveInstallRecord = (pluginId: string) => {
-    // Runtime child ids need the package owner's record; ambiguous ownership
-    // must not borrow provenance from an unrelated same-id install.
     const ownership = ownershipResolver.resolvePackage(pluginId);
     return ownership.ok ? ownership.value.installRecord : undefined;
   };
@@ -91,7 +90,9 @@ export async function runPluginsInspectCommand(
       const { resolvePluginLifecycleGateway } = await import("./plugins-lifecycle-client.js");
       const gateway = await resolvePluginLifecycleGateway();
       if (gateway) {
-        gatewayPlugins = (await gateway<PluginsListResult>("plugins.list", {})).plugins;
+        gatewayPlugins = (
+          await gateway<PluginsListResult>("plugins.list", { runtimeVersion: true })
+        ).plugins;
       }
     } catch (error) {
       process.stderr.write(terminalText`Warning: Gateway status unavailable: ${String(error)}\n`);
@@ -287,8 +288,22 @@ export async function runPluginsInspectCommand(
           `${theme.muted("Trust:")} ${terminalText`${formatPluginTrustDiagnostic(inspect.plugin.trust)}`}`,
         );
       }
-      if (inspect.plugin.version) {
-        lines.push(`${theme.muted("Version:")} ${terminalText`${inspect.plugin.version}`}`);
+      const gatewayVersion = gatewayRuntime.get(inspect.plugin.id)?.version;
+      const version = gatewayVersion
+        ? resolvePluginRuntimeVersion(inspect.plugin)
+        : inspect.plugin.version;
+      if (version) {
+        lines.push(`${theme.muted("Version:")} ${terminalText`${version}`}`);
+      }
+      if (gatewayVersion && gatewayVersion !== version) {
+        lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
+        if (version) {
+          const nextStep =
+            inspect.plugin.origin === "bundled"
+              ? "Restart the Gateway to load the bundled update."
+              : "Retry the reload after active work finishes.";
+          lines.push(theme.warn(`Update not active. ${nextStep}`));
+        }
       }
       lines.push(`${theme.muted("Shape:")} ${terminalText`${inspect.shape}`}`);
       lines.push(`${theme.muted("Capability mode:")} ${terminalText`${inspect.capabilityMode}`}`);
@@ -445,6 +460,6 @@ export async function runPluginsInspectCommand(
   } else if (opts.json) {
     defaultRuntime.writeStdout(output);
   } else {
-    defaultRuntime.log(output);
+    defaultRuntime.log(consoleReportWithFoldedSeparators(output));
   }
 }

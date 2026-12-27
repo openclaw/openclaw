@@ -1,4 +1,3 @@
-// Shared hoisted state for the agent command test mocks.
 import { vi } from "vitest";
 
 const agentHarnessPluginMocks = vi.hoisted(() => ({

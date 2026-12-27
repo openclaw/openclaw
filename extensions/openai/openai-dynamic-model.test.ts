@@ -450,7 +450,6 @@ describe("OpenAI dynamic model capabilities", () => {
     expect(model?.compat).toEqual(exact.compat);
   });
 
-  // The API-key listing hides these families; config defaults and session overrides still name them.
   it.each([
     ["gpt-4o", false],
     ["o3", true],

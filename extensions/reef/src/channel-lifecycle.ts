@@ -23,27 +23,17 @@ async function runReconcileStep(params: {
   }
 }
 
-// One abort scope owns both account loops. On account exit, the inbox loop
-// must be torn down and awaited before startAccount settles: a leaked
-// loop keeps reconnecting as this handle, fights the replacement instance for
-// the single relay inbox socket, and drives the relay into rate limiting.
 export async function runReefChannelLifecycle(params: {
   scheduler: PluginServiceSchedulerV1;
   startInbox: (signal: AbortSignal) => Promise<void>;
   reconcile: (signal: AbortSignal) => Promise<void>;
   onReconcileError: (error: unknown) => void;
-  // Startup may continue only for retryable relay errors.
-  // Periodic reconcile remains best-effort once the account is already active.
-  // Runs after the startup reconcile either refreshes peer keys or reports a
-  // classified retryable failure, before the inbox can dispatch a turn.
   onReady?: () => Promise<void>;
 }): Promise<void> {
   if (params.scheduler.signal.aborted) {
     return;
   }
   const lifecycle = params.scheduler.scope();
-  // Declared outside the try so the finally can await it even when the startup
-  // steps below throw before the inbox is started.
   let inboxTask: Promise<void> | undefined;
   try {
     await runReconcileStep({
@@ -73,7 +63,6 @@ export async function runReefChannelLifecycle(params: {
     await inboxTask;
   } finally {
     lifecycle.beginClose();
-    // Neither branch may outlive the account, including a failed inbox drain.
     await Promise.allSettled([inboxTask, lifecycle.stop()]);
   }
 }

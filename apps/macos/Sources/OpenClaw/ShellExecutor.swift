@@ -96,9 +96,12 @@ enum ShellExecutor {
                 toProcessGroup: true,
                 allowedDurationToNextStep: .zero),
         ]
+        // env reads any leading word with "=" as an assignment and runs the
+        // next word instead, so an absolute path containing "=" runs directly.
+        let direct = command.first.map { $0.hasPrefix("/") && $0.contains("=") } ?? false
         return Configuration(
-            executable: .path(.init("/usr/bin/env")),
-            arguments: Arguments(command),
+            executable: .path(.init(direct ? command[0] : "/usr/bin/env")),
+            arguments: Arguments(direct ? Array(command.dropFirst()) : command),
             environment: env.map(ManagedProcess.environment) ?? .inherit,
             workingDirectory: cwd.map { .init($0) },
             platformOptions: platformOptions)

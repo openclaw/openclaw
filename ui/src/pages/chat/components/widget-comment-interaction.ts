@@ -7,7 +7,6 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 
-// Only the deferred widget renderer needs this overlay; it does not ship with chat CSS.
 export function widgetInspectionOutlineStyle(rect: DOMRect): JSX.CSSProperties {
   return {
     position: "absolute",

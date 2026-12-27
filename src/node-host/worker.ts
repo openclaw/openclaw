@@ -1,4 +1,3 @@
-/** Private JSONL worker exposing the CLI node-host runtime to the macOS app. */
 import { createInterface } from "node:readline";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
@@ -28,8 +27,6 @@ export async function runNodeHostWorker(
   await initializeSqliteRuntimeCapabilities();
   await ensureNodeHostStateReady();
   const nodeConfig = await loadNodeHostConfig();
-  // The private app worker is a capability superset; persisted headless
-  // command allowlists never apply here.
   const prepared = await prepareNodeHostRuntime({
     installedAppsSharingEnabled: nodeConfig?.installedAppsSharing === true,
     desktopSharingEnabled: options.desktopSharingEnabled,
@@ -107,8 +104,6 @@ export async function runNodeHostWorker(
       client.setConnection(generation, connected);
       runtime.disconnect();
       if (message.connection) {
-        // Publication belongs to this connection, even when a supervisor update
-        // originates during cleanup of an invocation from the retired route.
         const connectionGeneration = generation;
         runtime.connect(message.connection, {
           request: <T>(...args: Parameters<NodeHostClient["request"]>) =>
@@ -154,8 +149,6 @@ export async function runNodeHostWorker(
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);
     input.close();
-    // The supervisor keeps its writer until this process exits. Terminal worker
-    // shutdown must retire our read side rather than waiting for the parent EOF.
     process.stdin.destroy();
   }
 }

@@ -126,7 +126,6 @@ describe("doctor project clone shape", () => {
         expect(finding.message).toContain("Stored project");
         if (shape === "missing") {
           expect(finding.message).toContain("skipped");
-          // An unreadable clone cannot be ruled out, so Doctor counts it as undecidable.
           await expect(pending()).rejects.toThrow();
           return;
         }
@@ -164,7 +163,6 @@ describe("doctor project clone shape", () => {
           expect((await repair())[0]?.message).toContain("unshallow failed");
           expect(await fs.readFile(foreignLock, "utf8")).toBe("another fetch");
           await fs.unlink(foreignLock);
-          // A failed origin must remain retryable without losing local history.
           const savedOrigin = state.path("saved-origin.git");
           await fs.rename(origin, savedOrigin);
           expect((await repair())[0]?.message).toContain("unshallow failed");

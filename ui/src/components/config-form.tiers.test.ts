@@ -3,14 +3,14 @@ import type { JsonSchema } from "./config-form.shared.ts";
 import { splitConfigSchemaByTier } from "./config-form.tiers.ts";
 
 describe("splitConfigSchemaByTier", () => {
-  it("keeps a nested group whole in the tier of its common fields", () => {
-    const split = splitConfigSchemaByTier({
+  function splitReloadWith(key: string, sibling: JsonSchema, required?: string[]) {
+    return splitConfigSchemaByTier({
       path: ["gateway"],
       schema: {
         type: "object",
-        required: ["port", "reload"],
+        ...(required ? { required } : {}),
         properties: {
-          port: { type: "integer" },
+          [key]: sibling,
           reload: {
             type: "object",
             properties: {
@@ -21,11 +21,15 @@ describe("splitConfigSchemaByTier", () => {
         },
       },
       hints: {
-        "gateway.port": { advanced: false },
+        [`gateway.${key}`]: { advanced: false },
         "gateway.reload.mode": { advanced: false },
         "gateway.reload.debounceMs": { advanced: true },
       },
     });
+  }
+
+  it("keeps a nested group whole in the tier of its common fields", () => {
+    const split = splitReloadWith("port", { type: "integer" }, ["port", "reload"]);
 
     expect(split.common?.properties).toEqual({
       port: { type: "integer" },
@@ -39,24 +43,7 @@ describe("splitConfigSchemaByTier", () => {
   });
 
   it("splits inside a group the form renders in place", () => {
-    const split = splitConfigSchemaByTier({
-      path: ["gateway"],
-      schema: {
-        type: "object",
-        properties: {
-          names: { type: "array", items: { type: "string" } },
-          reload: {
-            type: "object",
-            properties: { mode: { type: "string" }, debounceMs: { type: "integer" } },
-          },
-        },
-      },
-      hints: {
-        "gateway.names": { advanced: false },
-        "gateway.reload.mode": { advanced: false },
-        "gateway.reload.debounceMs": { advanced: true },
-      },
-    });
+    const split = splitReloadWith("names", { type: "array", items: { type: "string" } });
     expect(split.common?.properties?.reload?.properties).toEqual({ mode: { type: "string" } });
     expect(split.advanced?.properties?.reload?.properties).toEqual({
       debounceMs: { type: "integer" },
@@ -83,6 +70,27 @@ describe("splitConfigSchemaByTier", () => {
       },
     });
     expect(split.common?.properties?.model).toEqual(model);
+    expect(split.advanced).toBeNull();
+  });
+
+  it("keeps a choice of object shapes whole so it appears in one tier", () => {
+    const account = (extra: string) => ({
+      type: "object",
+      properties: { name: { type: "string" }, [extra]: { type: "string" } },
+    });
+    const split = splitConfigSchemaByTier({
+      path: ["channels"],
+      schema: {
+        type: "object",
+        properties: { twitch: { anyOf: [account("token"), account("accounts")] } },
+      },
+      hints: {
+        "channels.twitch.name": { advanced: false },
+        "channels.twitch.token": { advanced: true },
+        "channels.twitch.accounts": { advanced: true },
+      },
+    });
+    expect(split.common?.properties?.twitch?.anyOf).toHaveLength(2);
     expect(split.advanced).toBeNull();
   });
 

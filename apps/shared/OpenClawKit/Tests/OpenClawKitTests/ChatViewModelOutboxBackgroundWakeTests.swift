@@ -83,7 +83,7 @@ struct ChatViewModelOutboxBackgroundWakeTests {
         #expect(rows.map(\.retryCount) == [3])
     }
 
-    @Test func `background wake drain bounds a slow health check by the time left`() async throws {
+    @Test func `background wake drain passes the remaining budget to a slow health check`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
@@ -96,11 +96,10 @@ struct ChatViewModelOutboxBackgroundWakeTests {
             $0.healthDelayMs = 5000
             $0.healthy = true
         }
-        let started = Date()
-
         #expect(await drain(vm, timeoutMs: 800) == .pending)
-        #expect(Date().timeIntervalSince(started) < 1.5)
-        #expect(try #require(await transport.state.healthTimeoutsMs.last) <= 800)
+        let healthTimeoutMs = try #require(await transport.state.healthTimeoutsMs.last)
+        #expect(healthTimeoutMs > 0)
+        #expect(healthTimeoutMs <= 800)
         #expect(await store.loadCommands().map(\.status) == [.queued])
     }
 

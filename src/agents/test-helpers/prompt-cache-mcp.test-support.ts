@@ -4,7 +4,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 
-/** A real MCP transport whose expired session keeps replacement initialization pending. */
 export async function startPromptCacheMcpServer(signal: AbortSignal) {
   const reconnectStarted = createDeferred();
   const reconnectReleased = createDeferred();

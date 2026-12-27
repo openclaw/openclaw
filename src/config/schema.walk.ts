@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-/** Visit schema wrappers and their fields in config path order, preserving array/wildcard paths. */
 export function walkConfigSchema(
   schema: z.ZodType,
   path: string,
@@ -18,7 +17,6 @@ export function walkConfigSchema(
     }
 
     if (current instanceof z.ZodPipe) {
-      // Config projections follow parsed output, including preprocess pipelines.
       walk(current.out, fieldPath);
     } else if (current instanceof z.ZodObject) {
       for (const key in current.shape) {
@@ -47,7 +45,6 @@ export function walkConfigSchema(
 function isUnwrappable(
   schema: z.core.$ZodType,
 ): schema is z.core.$ZodType & { unwrap: () => z.core.$ZodType } {
-  // Arrays also expose unwrap(), but introduce a path segment before visiting their element.
   return (
     "unwrap" in schema && typeof schema.unwrap === "function" && !(schema instanceof z.ZodArray)
   );

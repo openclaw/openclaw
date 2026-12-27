@@ -1,9 +1,3 @@
-// Environment owner for the managed signal-cli daemon: what it inherits from the Gateway,
-// and which commonly needed variables it no longer inherits.
-
-// signal-cli needs process essentials, its Java launcher inputs, and data-dir hints.
-// Everything else in the Gateway environment (provider keys, Gateway and hook tokens,
-// secret-manager credentials) stays out of the daemon's long-lived environment.
 const SIGNAL_CLI_INHERITED_ENV_KEYS = new Set([
   "PATH",
   "HOME",
@@ -21,11 +15,8 @@ const SIGNAL_CLI_INHERITED_ENV_KEYS = new Set([
   "JDK_JAVA_OPTIONS",
   "_JAVA_OPTIONS",
   "SIGNAL_CLI_OPTS",
-  // signal-cli reads these itself: the user config file (it can set trustNewIdentities,
-  // dataDir and account, and replaces the XDG lookup when set) and the server user agent.
   "SIGNAL_CLI_CONFIG",
   "SIGNAL_CLI_USER_AGENT",
-  // Builds without a bundled libsignal_jni for the platform locate it through the loader path.
   "LD_LIBRARY_PATH",
   "DYLD_LIBRARY_PATH",
   "DYLD_FALLBACK_LIBRARY_PATH",
@@ -52,10 +43,6 @@ const SIGNAL_CLI_INHERITED_ENV_KEYS = new Set([
 ]);
 const SIGNAL_CLI_INHERITED_ENV_PREFIXES = ["LC_", "XDG_"];
 
-// Non-secret proxy and trust-store variables that wrapper scripts and native tools commonly
-// rely on. They are not inherited, so operators who set them get told by name (never value:
-// proxy URLs can embed credentials). This is a fixed list of names, so arbitrary Gateway
-// variables, including secret-looking ones, can never appear in the notice.
 const SIGNAL_CLI_DROPPED_ENV_HINT_KEYS = new Set([
   "HTTP_PROXY",
   "HTTPS_PROXY",
@@ -88,7 +75,6 @@ export function buildSignalDaemonEnv(
     if (typeof value !== "string") {
       continue;
     }
-    // Windows environment names are case-insensitive; POSIX names are exact.
     const name = platform === "win32" ? key.toUpperCase() : key;
     if (!isSignalDaemonEnvKeyInherited(name)) {
       continue;
@@ -105,11 +91,9 @@ export function buildSignalDaemonEnv(
   return env;
 }
 
-/** Names (as set, sorted) of commonly needed non-secret variables the daemon does not inherit. */
 export function listSignalDaemonDroppedEnvHints(source: NodeJS.ProcessEnv = process.env): string[] {
   const names = new Set<string>();
   for (const [key, value] of Object.entries(source)) {
-    // Proxy variables are honored in either case by most tools, so match case-insensitively.
     if (
       typeof value === "string" &&
       value.trim() &&
@@ -121,7 +105,6 @@ export function listSignalDaemonDroppedEnvHints(source: NodeJS.ProcessEnv = proc
   return [...names].toSorted();
 }
 
-/** Operator notice naming the dropped variables and the supported ways to supply them. */
 export function formatSignalDaemonDroppedEnvNotice(names: readonly string[]): string {
   return (
     `The managed signal-cli daemon does not inherit ${names.join(", ")} from the OpenClaw process environment. ` +

@@ -1,21 +1,9 @@
 #!/usr/bin/env node
 
-// Rejects unresolved merge conflict markers in tracked files.
 import { spawnSync } from "node:child_process";
 
 const CONFLICT_MARKER_GREP_PATTERN = "^(<<<<<<< |\\|\\|\\|\\|\\|\\|\\| |=======$|>>>>>>> )";
 
-/**
- * Parses output from `git grep -n -z -o -I -E` into violation records.
- * The record format is:
- *   path\0line-number\0match-text\n
- * The path must be read from its NUL delimiter before any newline-based
- * record splitting: -z reports paths verbatim, and git allows newlines in
- * tracked filenames, so splitting the output on newlines first would cut a
- * newline-containing path across two records and silently mangle it.
- * Keeping parsing to exact grep match records avoids reading candidate files
- * whole and keeps memory bounded regardless of file size.
- */
 function parseGitGrepConflictMarkerOutput(stdout) {
   const byPath = new Map();
   const output = stdout.toString("utf8");
@@ -30,8 +18,6 @@ function parseGitGrepConflictMarkerOutput(stdout) {
     if (lineNumberEnd === -1) {
       break;
     }
-    // With -o the match text is a single-line match, so the record ends at
-    // the next newline after the line-number field.
     const matchEnd = output.indexOf("\n", lineNumberEnd + 1);
     const relativePath = output.slice(cursor, pathEnd);
     const lineNumber = Number(output.slice(pathEnd + 1, lineNumberEnd));
@@ -59,9 +45,6 @@ function parseGitGrepConflictMarkerOutput(stdout) {
   return violations;
 }
 
-/**
- * Uses git grep to find exact conflict-marker matches in tracked files.
- */
 export function findConflictMarkersInTrackedFiles(cwd = process.cwd()) {
   const result = spawnSync(
     "git",
@@ -81,9 +64,6 @@ export function findConflictMarkersInTrackedFiles(cwd = process.cwd()) {
   return parseGitGrepConflictMarkerOutput(result.stdout);
 }
 
-/**
- * Runs the merge conflict marker check.
- */
 export async function main() {
   const cwd = process.cwd();
   const violations = findConflictMarkersInTrackedFiles(cwd);
@@ -93,7 +73,6 @@ export async function main() {
 
   console.error("Found unresolved merge conflict markers:");
   for (const violation of violations) {
-    // findConflictMarkersInTrackedFiles already returns paths relative to cwd.
     console.error(`- ${violation.filePath}:${violation.lines.join(",")}`);
   }
   process.exitCode = 1;

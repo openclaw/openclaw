@@ -110,7 +110,6 @@ suite.define(() => {
             await waitForControlUiProofSurface(ring, [ring]);
             const ringBounds = await ring.boundingBox();
             expect(ringBounds).not.toBeNull();
-            // Capture after painting so session events cannot pass on stale SVG pixels.
             const screenshot = await page.screenshot({ animations: "disabled" });
             const frame = photon.PhotonImage.new_from_byteslice(screenshot);
             const crop = (bounds: NonNullable<typeof ringBounds>) =>
@@ -135,7 +134,6 @@ suite.define(() => {
               drawing.fillRect(0, 0, 1, 1);
               return [...drawing.getImageData(0, 0, 1, 1).data].slice(0, 3);
             }, token);
-            // Assert visible paint, not merely the ring's inherited CSS color.
             try {
               const pixels = image.get_raw_pixels();
               let matches = 0;

@@ -1,4 +1,3 @@
-// Vitest bundled config wires the bundled test shard.
 import path from "node:path";
 import {
   bundledPluginDependentUnitTestFiles,
@@ -40,7 +39,6 @@ export function createBundledVitestConfig(env: Record<string, string | undefined
     ...config,
     test: {
       ...config.test,
-      // Loader fixtures acquire the SQLite broker on the process main thread.
       pool: "forks" as const,
     },
   };

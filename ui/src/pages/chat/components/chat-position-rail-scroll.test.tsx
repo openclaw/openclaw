@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
@@ -10,10 +10,9 @@ import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   transcriptDomState,
   type TestContentRow,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 class RailScrollTestHost extends TranscriptTestHost {
@@ -22,8 +21,7 @@ class RailScrollTestHost extends TranscriptTestHost {
   });
 }
 customElements.define("rail-scroll-test-host", RailScrollTestHost);
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("follows native midpoint crossings and the final virtual range", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -113,13 +111,10 @@ it("follows native midpoint crossings and the final virtual range", async () => 
     expectCurrent("row-2");
     await move(55);
     expectCurrent("row-2");
-    // Neither intersections nor the virtual range change at this midpoint.
     await move(70);
     expectCurrent("row-3");
 
-    // Settle a nearby range so fast-jump overscan suppression cannot mask this boundary.
     await move(4070, 2, true);
-    // Native offsets must refresh the owner's precise end before range changes.
     await move(4198.5, 2, true);
     expect(recordViewport.mock.results.at(-1)?.value).toBe(false);
     await move(4199.5, 0, true);
@@ -137,7 +132,6 @@ it("follows native midpoint crossings and the final virtual range", async () => 
     expect(container.querySelector('[data-virtual-row-key="row-35"]')).not.toBeNull();
     expectCurrent("row-39");
     await move(70, 1, true);
-    // Intersection delivery order is independent of the transcript's message order.
     for (const id of ["row-4", "row-2", "row-3"]) {
       publishVisibility(container.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)!);
     }

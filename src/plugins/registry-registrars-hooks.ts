@@ -281,6 +281,14 @@ export function createHookRegistrars(state: PluginRegistryState) {
     if (opts?.matcher && hookName !== "before_tool_call" && hookName !== "after_tool_call") {
       reportRegistrationWarning(record, `typed hook "${hookName}" ignores tool matcher`);
     }
+    let priority: number | undefined;
+    if (opts?.priority !== undefined) {
+      if (typeof opts.priority === "number" && !Number.isNaN(opts.priority)) {
+        priority = opts.priority;
+      } else {
+        reportRegistrationWarning(record, `typed hook "${hookName}" ignores invalid priority`);
+      }
+    }
     record.hookCount += 1;
     registry.typedHooks.push({
       pluginId: record.id,
@@ -288,14 +296,15 @@ export function createHookRegistrars(state: PluginRegistryState) {
       hookName,
       handler,
       ...(matcher ? { matcher } : {}),
-      priority: opts?.priority,
+      ...(priority !== undefined ? { priority } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
-        ? { requiresToolAuthority: true }
+      ...(hookName === "before_prompt_build" &&
+      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
+        ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
-      ...(hookName === "session_end" && conversationAccessAllowed
+      ...(PLUGIN_HOOK_METADATA[hookName].conversationContent && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
         : {}),
       source: record.source,

@@ -4,9 +4,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 
-const TEMP_FILE_CLEANUP_DELAY_MS = 5 * 60 * 1000; // 5 minutes
+const TEMP_FILE_CLEANUP_DELAY_MS = 5 * 60 * 1000;
 
-/** Resolve the first non-blank API key in provider-defined precedence order. */
 export function resolveSpeechProviderApiKey(
   ...candidates: Array<string | undefined>
 ): string | undefined {
@@ -65,9 +64,7 @@ export function scheduleCleanup(
   const timer = setTimeout(() => {
     try {
       rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
-    }
+    } catch {}
   }, delayMs);
   timer.unref();
 }

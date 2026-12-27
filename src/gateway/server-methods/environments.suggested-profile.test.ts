@@ -28,7 +28,6 @@ vi.mock("../../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/io.js")>()),
   readConfigFileSnapshotForWrite: configWriteMocks.readConfigFileSnapshotForWrite,
 }));
-// Config validation and secret resolution have their own boundary suites.
 vi.mock("../../config/validation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/validation.js")>()),
   validateConfigObjectRawWithPlugins: (config: OpenClawConfig) => ({
@@ -112,7 +111,7 @@ beforeEach(() => {
         config: storedConfig,
         hash: storedHash,
         queueFollowUp: vi.fn(),
-        reply: replyWithBillingRouteWarnings(respond, [], undefined),
+        reply: replyWithBillingRouteWarnings(respond, []),
       };
     },
   );

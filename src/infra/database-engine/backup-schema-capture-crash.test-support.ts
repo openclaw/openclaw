@@ -16,7 +16,6 @@ type CaptureInput = {
 type CaptureGate = { namespace: string; backendPid: number };
 type CaptureMessage = CaptureGate | { error: string };
 
-/** Kill only the owned child after its real PostgreSQL query reaches the chosen commit boundary. */
 export async function crashCaptureAtCommit(input: CaptureInput, env: NodeJS.ProcessEnv) {
   const url = new URL(import.meta.url);
   const child = fork(url, ["--capture-commit-gate"], {
@@ -92,7 +91,6 @@ async function captureUntilCommit(input: CaptureInput) {
         if (commit && input.phase === "before") {
           await pause();
         }
-        // Execute every statement through the real client; only the acknowledgement is gated.
         const result: unknown = await Reflect.apply(query, client, args);
         if (commit && input.phase === "after") {
           await pause();
@@ -118,7 +116,6 @@ async function captureUntilCommit(input: CaptureInput) {
 }
 
 if (process.argv[2] === "--capture-commit-gate") {
-  // A lost test owner must not leave a child retaining a PostgreSQL transaction.
   process.once("disconnect", () => process.exit(1));
   process.once("message", (input: CaptureInput) => {
     void captureUntilCommit(input);

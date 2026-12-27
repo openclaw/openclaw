@@ -1,7 +1,6 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { InvalidArgumentError } from "commander";
 
-/** Commander option collector for repeatable string flags. */
 export function collectOption(value: string, previous: string[] = []): string[] {
   return [...previous, value];
 }

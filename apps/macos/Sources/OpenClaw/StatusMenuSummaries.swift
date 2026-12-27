@@ -148,7 +148,7 @@ final class StatusMenuSummaries: NSObject {
         self.configureSummary(
             item,
             title: String(localized: "Automations"),
-            symbol: "clock.badge.checkmark",
+            symbol: "clock",
             detail: detail)
 
         var entries = jobs.prefix(CronJobsSummary.previewLimit).map { job in

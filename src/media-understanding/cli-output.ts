@@ -14,9 +14,7 @@ function extractGeminiResponse(raw: string): string | null {
     try {
       const response = asOptionalRecord(JSON.parse(json))?.response;
       return typeof response === "string" ? response.trim() || null : null;
-    } catch {
-      // Malformed diagnostic noise is best effort; try the previous complete object.
-    }
+    } catch {}
   }
   return null;
 }
@@ -98,8 +96,6 @@ export async function resolveCliOutput(params: {
           ? resolveParakeetOutputPath(params.args, params.mediaPath)
           : null;
   if (fileOutput) {
-    // A known file-output contract is authoritative: falling back would expose
-    // progress/status stdout as user speech when transcription is empty or missing.
     return (await fs.readFile(fileOutput, "utf8").catch(ignoreMissingPath))?.trim() ?? "";
   }
 
@@ -129,9 +125,7 @@ export async function resolveCliOutput(params: {
             return text.trim();
           }
         }
-      } catch {
-        // Structured text is optional; CLI stdout can also contain non-JSON progress.
-      }
+      } catch {}
       return undefined;
     };
 

@@ -11,7 +11,6 @@ import { ToolAuthorizationError } from "./common.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import { captureSessionControlAuthority } from "./sessions-operator-authority.js";
 
-/** Bind one target incarnation; this never grants the caller Gateway access. */
 export async function prepareSessionControlTarget(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -21,8 +20,6 @@ export async function prepareSessionControlTarget(params: {
   operation: "archive" | "restore" | "stop" | "snooze";
   authority?: AdmittedRunOperatorAuthority;
 }) {
-  // Identity-only callers compose their own invocation guard. In particular, accepted
-  // continuations must acquire fresh authority instead of retaining a completed tool.
   const source = params.authority ? captureSessionControlAuthority(params.authority) : undefined;
   const gateway = getInProcessGatewayToolContext();
   const currentConfig = () =>
@@ -85,8 +82,6 @@ export async function prepareSessionControlTarget(params: {
           "Session controls require a current authenticated profile.",
         );
       }
-      // Direct active-run steering has no RPC writer to repeat session sharing policy.
-      // Use the same prepared-facts decision as Gateway mutations, never assignment as access.
       const denied = authorizePreparedSessionMutation(
         {
           cfg,
@@ -100,7 +95,6 @@ export async function prepareSessionControlTarget(params: {
         },
         currentFacts,
         {
-          // The role this turn was admitted with; a role change applies to the next turn.
           policy: source.authority.readCurrentRoleFacts?.().policy,
           aliases: new Set(profile.aliases),
         },
@@ -108,14 +102,11 @@ export async function prepareSessionControlTarget(params: {
       if (denied) {
         throw new ToolAuthorizationError("Session control access was revoked or denied.");
       }
-      // Sidebar snooze/wake requires ordinary write access, not archive's creator check.
       if (params.operation === "snooze" || source.allows("operator.admin")) {
         return;
       }
       const creatorId = sessionCreatorProfileId(current.createdActor);
       const assigneeId = current.owner?.actor.type === "human" ? current.owner.actor.id : undefined;
-      // Self-archive acknowledges before the Gateway write, so reject non-creators here too.
-      // Assignment permits stopping work, not changing the shared archive state.
       if (
         !(creatorId && profileIds.has(creatorId)) &&
         !(params.operation === "stop" && assigneeId && profileIds.has(assigneeId))
@@ -127,8 +118,6 @@ export async function prepareSessionControlTarget(params: {
     };
     const assertCurrent = composeSessionSourceAssertion([assertSourceCurrent, assertTargetCurrent]);
     assertCurrent();
-    // Consume committed owner publications even when no action is executing. A later
-    // reassignment must not revive a capture that lost its original target authority.
     unsubscribe = sessionChanges.subscribeFacts((change) => {
       if (
         "sessionKey" in change &&

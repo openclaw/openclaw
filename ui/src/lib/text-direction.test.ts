@@ -1,9 +1,7 @@
 // @vitest-environment node
-// Control UI tests cover text direction behavior.
 import { describe, expect, it } from "vitest";
 import { detectTextDirection } from "./text-direction.ts";
 
-// Bidi controls are invisible, so every case names the character it exercises.
 const CASES: [name: string, text: string | null, expected: "rtl" | "ltr"][] = [
   ["null", null, "ltr"],
   ["empty string", "", "ltr"],
@@ -27,9 +25,6 @@ const CASES: [name: string, text: string | null, expected: "rtl" | "ltr"][] = [
   ["BOM before latin", "\uFEFFHello", "ltr"],
   ["format characters only", "\uFEFF\u200D", "ltr"],
   ["ARABIC NUMBER SIGN before arabic-indic digit", "\u0600\u0663", "rtl"],
-  // No strong character anywhere: an Arabic number sign and an ASCII digit are both weak types,
-  // so first-strong finds nothing and the ltr default stands. Pinned so a future skip-class
-  // change has to be deliberate about it.
   ["ARABIC NUMBER SIGN before ascii digit", "\u06003", "ltr"],
 ];
 
@@ -38,8 +33,6 @@ describe("detectTextDirection", () => {
     expect(detectTextDirection(text)).toBe(expected);
   });
 
-  // Enumerated cases can only pin the characters someone thought of. This sweeps the whole
-  // Cf family so a skip class that silently stops covering part of it fails here.
   it("steps over every direction-neutral format character to reach the strong letter", () => {
     const HEBREW_LETTER = "\u05E9";
     const EXPLICIT_LTR = new Set(["\u200E", "\u202A", "\u202D", "\u2066"]);
@@ -52,7 +45,6 @@ describe("detectTextDirection", () => {
       if (!/\p{Cf}/u.test(char)) {
         continue;
       }
-      // A leading left-to-right override is meant to win; everything else must fall through.
       const expected = EXPLICIT_LTR.has(char) ? "ltr" : "rtl";
       const actual = detectTextDirection(char + HEBREW_LETTER);
       if (actual !== expected) {

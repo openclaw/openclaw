@@ -18,7 +18,6 @@ function createSecretRefSchema<const TSource extends string>(source: TSource, id
   return z.strictObject({ source: z.literal(source), provider: SecretRefProviderSchema, id });
 }
 
-/** Config-level secret reference schema shared by model/provider/plugin credential fields. */
 export const SecretRefSchema = z.discriminatedUnion("source", [
   createSecretRefSchema(
     "env",
@@ -53,5 +52,6 @@ export const SecretRefSchema = z.discriminatedUnion("source", [
   ),
 ]);
 
-/** Accepts either legacy inline secret strings or structured secret references. */
-export const SecretInputSchema = z.union([z.string(), SecretRefSchema]);
+export type ConfigSecretInputSchema = z.ZodUnion<readonly [z.ZodString, typeof SecretRefSchema]>;
+
+export const SecretInputSchema: ConfigSecretInputSchema = z.union([z.string(), SecretRefSchema]);

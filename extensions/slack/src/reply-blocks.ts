@@ -58,8 +58,6 @@ export function normalizeSlackReplyPayload(payload: ReplyPayload): ReplyPayload 
       ? { ...payload, channelData: { ...payload.channelData, slack: slackData } }
       : payload;
   }
-  // Core withholds alternative text during native rendering. Capture it after
-  // policy rewrites so the same Slack compiler can preserve authored literals.
   return {
     ...payload,
     channelData: {
@@ -77,7 +75,6 @@ export type SlackReplyDeliveryMessage = {
   textIsSlackPlainText?: true;
 };
 
-/** Project each segment only when the caller is ready to deliver it. */
 export function* iterateSlackReplyDeliveryMessages(params: {
   authoredTextPlacement: SlackAuthoredTextPlacement;
   segments: readonly SlackReplyBlockSegment[];
@@ -150,7 +147,6 @@ export type PreparedSlackReply = {
   resolvePreview: (text?: string) => SlackReplyRenderPlan;
 };
 
-/** One attempt owns its authored compilation; media captions retain a separate delivery policy. */
 export function prepareSlackReply(
   payload: ReplyPayload,
   options: SlackMarkdownOptions = {},
@@ -217,7 +213,6 @@ function projectSlackReplyRenderPlan(
             sourceText ? resolveAuthoredTextChunks() : [],
           )
         : message?.blocks;
-    // Previews use mrkdwn; escape literal block labels at that boundary.
     let renderedText = message?.blocks
       ? buildSlackCompleteBlocksFallbackText(message.blocks, { includeSelectOptions: true })
       : (message?.text ?? text ?? "");
@@ -267,7 +262,6 @@ export function hasSlackReplyStructuredContent(payload: ReplyPayload): boolean {
 }
 
 function literalSlackComparisonText(text: string): string | null {
-  // Literal Block Kit fields cannot represent mrkdwn emphasis or code.
   return /[*_~`]/u.test(text) ? null : escapeSlackMrkdwn(text);
 }
 
@@ -437,8 +431,6 @@ function resolvePresentationRenderOptions(
   const allOffsets = resolveSlackBlockOffsets(readAllNativeBlocks(segments), "controls");
   const messageOffsets =
     mode === "current" ? resolveSlackBlockOffsets(readLastBlockSegment(segments)) : {};
-  // Control ids span the logical reply, while chart/table limits reset for
-  // each Slack message. Sharing one offset would needlessly discard native data.
   return {
     ...messageOffsets,
     buttonIndexOffset: allOffsets.buttonIndexOffset,
@@ -467,12 +459,7 @@ function appendPresentationPart(
     }
   }
 
-  appendTextSegment(
-    segments,
-    // The caller sends fallback segments with mrkdwn disabled, so preserve
-    // authored tokens and command bytes instead of emitting visible entities.
-    renderMessagePresentationFallbackText({ presentation }),
-  );
+  appendTextSegment(segments, renderMessagePresentationFallbackText({ presentation }));
 }
 
 const SLACK_BUTTON_CONTROL_ACTION_IDS = Object.values(SLACK_BUTTON_ACTION_IDS);
@@ -549,7 +536,11 @@ function compileSlackReplyBlockSegments(
   if (presentation?.title) {
     appendPresentationPart(
       segments,
-      { title: presentation.title, blocks: [] },
+      {
+        title: presentation.title,
+        ...(presentation.titleUrl ? { titleUrl: presentation.titleUrl } : {}),
+        blocks: [],
+      },
       questionOptionIndices,
     );
   }
@@ -564,11 +555,10 @@ function compileSlackReplyBlockSegments(
         questionOptionIndices,
       })
     : [];
-  // Companions are independent of the presentation's alternative text.
-  // Preserve the authored continuation when no native presentation survives.
   if (
     textIsFallback &&
     payload.text?.trim() &&
+    !presentation?.titleUrl &&
     renderedPresentationBlocks.every(
       (block) =>
         ["header", "section", "context", "divider", "rich_text"].includes(block.type) &&
@@ -579,8 +569,6 @@ function compileSlackReplyBlockSegments(
     appendBlockSegment(segments, channelBlocks);
     appendTextSegment(segments, payload.text);
   }
-  // Compare final Slack rows, not source payloads: fallbacks and transport
-  // limits can prevent an apparent source mirror from rendering at all.
   appendBlockSegment(
     segments,
     subtractMirroredSlackControlRows({
@@ -591,10 +579,6 @@ function compileSlackReplyBlockSegments(
   return segments;
 }
 
-/**
- * Resolve reply content into transport-order segments. Each blocks segment is
- * one Slack message; text segments carry complete fallback content between it.
- */
 export function resolveSlackReplyBlockResolution(
   payload: ReplyPayload,
   options: SlackMarkdownOptions & {
@@ -624,8 +608,6 @@ export function resolveSlackReplyBlockResolution(
     ),
   });
   if (authoredTextPlacement === "outside-blocks" && !/[*_~`<[\]\\#>|]/u.test(authoredText ?? "")) {
-    // Plain fallbacks and chart/table summaries retain source list markers.
-    // Compare their exact bytes too, without treating literal markup as styling.
     authoredTextPlacement = resolveSlackAuthoredTextPlacement({
       text: authoredText,
       renderedTextFragments: segments.flatMap((segment) =>
@@ -640,8 +622,6 @@ export function resolveSlackReplyBlockResolution(
     });
   }
   if (options.materializeAuthoredText && authoredTextPlacement === "outside-blocks") {
-    // Decide from the final rendered content, then use the same packing owner
-    // to insert only missing prose after raw blocks and before the presentation.
     segments = compileSlackReplyBlockSegments(
       payload,
       [...channelBlocks, ...buildSlackAuthoredTextBlocks(chunks)],
@@ -652,7 +632,6 @@ export function resolveSlackReplyBlockResolution(
   return { authoredTextPlacement, segments };
 }
 
-/** Return the single-message native shape when no ordered text fallback is required. */
 export function resolveSlackReplyBlocks(payload: ReplyPayload): SlackBlock[] | undefined {
   const segments = compileSlackReplyBlockSegments(
     payload,

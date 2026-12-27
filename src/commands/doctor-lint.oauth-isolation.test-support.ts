@@ -1,7 +1,7 @@
-// Keep the OAuth source-lock fixture separate from the private-handle retirement matrix.
 import { expect, vi } from "vitest";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { resolveMcpOAuthAccessToken } from "../agents/mcp-oauth.js";
+import { saveMcpOAuthAccessTokenForTest } from "../agents/mcp-oauth.test-support.js";
 import type { HealthCheck } from "../flows/health-checks.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -11,10 +11,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
-import {
-  seedDoctorLintMcpToken,
-  snapshotDoctorLintSqliteFamily,
-} from "./doctor-lint.test-support.js";
+import { snapshotDoctorLintSqliteFamily } from "./doctor-lint.test-support.js";
 
 export async function verifyDoctorLintOAuthStateIsolation(
   runtime: RuntimeEnv,
@@ -23,13 +20,11 @@ export async function verifyDoctorLintOAuthStateIsolation(
   await withOpenClawTestState({ prefix: "doctor-lint-oauth-" }, async (state) => {
     await state.writeConfig({});
     const identity = operatorMcpOAuthIdentity("oauth-proof", "https://mcp.example.test/rpc");
-    await seedDoctorLintMcpToken(identity);
+    await saveMcpOAuthAccessTokenForTest(identity, "stored-inspection-token-not-real");
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
     const lock = openNodeSqliteDatabase(databasePath);
     try {
-      // Materialize the caller's WAL sidecars before measuring Doctor's effects.
-      // Windows byte-range locks prohibit raw snapshots during the transaction.
       lock.exec("BEGIN IMMEDIATE; ROLLBACK");
       const before = snapshotDoctorLintSqliteFamily(databasePath);
       lock.exec("BEGIN IMMEDIATE");

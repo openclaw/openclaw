@@ -94,7 +94,6 @@ export function consentAuthority(caller: RelayCaller, value: unknown): RelayGran
   };
 }
 
-/** Consent source metadata stays in the local grant store, outside display replies. */
 export function relayPrincipalForDisplay(
   principal: GatewayIngressPrincipal,
 ): Exclude<GatewayIngressPrincipal, { kind: "delegated-person" }> {

@@ -5,6 +5,7 @@ import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
   enqueueSessionEventMock: vi.fn((_text: string, _options: Record<string, unknown>) => ({
+    cancel: () => false,
     settled: Promise.resolve({ status: "completed" }),
   })),
 }));
@@ -89,7 +90,51 @@ describe("startAcpSpawnParentStreamRelay", () => {
     vi.useRealTimers();
   });
 
-  it("relays assistant progress and completion to the parent session", () => {
+  it.each([
+    ["completion", { phase: "end" }, "codex run completed in 2s.", "done"],
+    [
+      "cancellation",
+      { phase: "end", aborted: true, stopReason: "aborted" },
+      "codex run cancelled.",
+      "cancelled",
+    ],
+    [
+      "cancelled status",
+      { phase: "end", status: "cancelled", stopReason: "stop" },
+      "codex run cancelled.",
+      "cancelled",
+    ],
+    [
+      "timeout",
+      { phase: "end", aborted: true, status: "timeout", stopReason: "timeout" },
+      "codex run timed out.",
+      "timeout",
+    ],
+    ["failure", { phase: "error", error: "boom" }, "codex run failed: boom", "error"],
+    [
+      "cancelled failure",
+      {
+        phase: "error",
+        aborted: true,
+        stopReason: "restart",
+        error: "AcpRuntimeError [ACP_TURN_FAILED]: agent run aborted for restart",
+      },
+      "codex run failed: AcpRuntimeError [ACP_TURN_FAILED]: agent run aborted for restart",
+      "error",
+    ],
+    [
+      "manager timeout failure",
+      {
+        phase: "error",
+        aborted: true,
+        status: "timed_out",
+        stopReason: "timeout",
+        error: "AcpRuntimeError [ACP_TURN_FAILED]: ACP turn timed out after 30s.",
+      },
+      "codex run failed: AcpRuntimeError [ACP_TURN_FAILED]: ACP turn timed out after 30s.",
+      "error",
+    ],
+  ] as const)("relays progress and %s", (_name, terminal, notice, suffix) => {
     const deliveryContext = progressCommentaryDeliveryContext;
     const relay = createRelay({
       childSessionKey: "agent:codex:acp:child-1",
@@ -101,15 +146,15 @@ describe("startAcpSpawnParentStreamRelay", () => {
     relay.assistant(" from child");
     vi.advanceTimersByTime(2_500);
 
-    relay.end(3_100);
+    relay.emit("lifecycle", { startedAt: 1_000, endedAt: 3_100, ...terminal });
 
     expect(collectedTexts()).toEqual([
       "Started codex session agent:codex:acp:child-1. Streaming progress updates to parent session.",
       "codex: hello from child",
-      "codex run completed in 2s.",
+      notice,
     ]);
     expect(enqueueSessionEventMock.mock.calls.map(([, options]) => options)).toEqual(
-      ["start", "progress", "done"].map((phase) =>
+      ["start", "progress", suffix].map((phase) =>
         expect.objectContaining({
           contextKey: `acp-spawn:run:${phase}`,
           sessionKey: "agent:main:main",
@@ -120,6 +165,10 @@ describe("startAcpSpawnParentStreamRelay", () => {
         }),
       ),
     );
+
+    relay.assistant("late output");
+    vi.advanceTimersByTime(2_500);
+    expect(enqueueSessionEventMock).toHaveBeenCalledTimes(3);
   });
 
   it("remaps cron-run parent session keys while relaying stream events", () => {

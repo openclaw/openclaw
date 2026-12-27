@@ -126,7 +126,6 @@ suite.define(() => {
         };
         await prepareComposer();
 
-        // Files keeps the first two composers narrow; 600 uses the phone touch targets.
         for (const width of [1100, 1280, 560, 600, 900, 393, 320]) {
           if (width === 560) {
             await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
@@ -135,7 +134,6 @@ suite.define(() => {
           await page.setViewportSize({ width, height: 729 });
           await composer.locator("textarea").click();
           await page.mouse.move(0, 0);
-          // The permission label is whole beside its icon or absent, never clipped.
           await expect
             .poll(() => composer.locator(".chat-controls__permission-label").isVisible())
             .toBe(width === 600 || width === 900);
@@ -181,22 +179,28 @@ suite.define(() => {
                   ),
                 ]
                   .filter((node) => node.checkVisibility())
-                  .map((node) => node.getBoundingClientRect())
-                  .filter((rect) => rect.width > 0);
+                  .map((node) => ({
+                    name: node.getAttribute("aria-label") ?? node.className,
+                    rect: node.getBoundingClientRect(),
+                  }))
+                  .filter(({ rect }) => rect.width > 0);
                 const overlaps = (a: DOMRect, b: DOMRect) =>
                   Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
                   Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
                 return {
                   inside: controls.every(
-                    (rect) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
+                    ({ rect }) => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
                   ),
-                  separate: !controls.some((a, index) =>
-                    controls.slice(index + 1).some((b) => overlaps(a, b)),
+                  overlaps: controls.flatMap((a, index) =>
+                    controls
+                      .slice(index + 1)
+                      .filter((b) => overlaps(a.rect, b.rect))
+                      .map((b) => [a.name, b.name]),
                   ),
                 };
               }),
             )
-            .toEqual({ inside: true, separate: true });
+            .toEqual({ inside: true, overlaps: [] });
           const layout = await composer.evaluate((node) => {
             const ring = node.querySelector<HTMLElement>(".context-ring")!;
             const ringBox = ring.getBoundingClientRect();
@@ -219,8 +223,6 @@ suite.define(() => {
           expect(layout.gap).toBeGreaterThanOrEqual(0);
           expect(layout.gap).toBeLessThanOrEqual(8);
           expect(layout.centerOffset).toBeLessThanOrEqual(1);
-          // The third close reproduced the WebKit hang. Exercise every delay with
-          // both dismissal paths without reloading the document between presses.
           const delays =
             width === 560
               ? Array.from({ length: 10 }, (_, i) => [100, 0, 16, 32, 64][i % 5]!)
@@ -248,10 +250,8 @@ suite.define(() => {
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
               } else if (triggerSelector === "model" && width <= 640) {
-                // The phone sheet covers its trigger; tap its exposed backdrop instead.
                 await page.mouse.click(width / 2, 0);
                 await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
-                // An outside tap also collapses the phone composer; resume editing.
                 await composer.locator("textarea").click();
               } else {
                 await trigger.click();

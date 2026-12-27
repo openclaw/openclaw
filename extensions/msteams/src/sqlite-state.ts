@@ -9,7 +9,6 @@ export function resolveMSTeamsAccountStateNamespace(
   accountId?: string | null,
 ): string {
   const normalizedAccountId = normalizeAccountId(accountId);
-  // Default namespaces are also used by Doctor's legacy-state migration.
   if (normalizedAccountId === DEFAULT_ACCOUNT_ID) {
     return namespace;
   }
@@ -29,6 +28,5 @@ export async function withMSTeamsSqliteMutationLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const scopedMutationKey = path.join(getMSTeamsRuntime().state.resolveStateDir(), mutationKey);
-  // The Gateway owns plugin state; serialize local writers, not unsupported competing processes.
   return await sqliteMutationLocks.enqueue(scopedMutationKey, fn);
 }

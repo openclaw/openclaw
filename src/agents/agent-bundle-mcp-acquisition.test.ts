@@ -46,7 +46,6 @@ let manager: ReturnType<typeof getManager>;
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
   oauthRelease = createDeferred();
-  // The process singleton's lazy factory must not retain another test file's OAuth mock.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   scheduler = createTestGatewayScheduler();
   await setSessionMcpRuntimeScheduler(scheduler);

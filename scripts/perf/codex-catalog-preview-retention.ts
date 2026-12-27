@@ -1,14 +1,3 @@
-/**
- * Synthetic owner proof; run each sample in a fresh Node process on the benchmark host.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-preview-retention.ts --output /path/native
- * Add --mode restore for persisted admission; --distinct 6200 is the unique-preview control.
- * Run five alternating base/candidate samples per mode. --sample measures allocated bytes,
- * including collected objects; --gc separately observes untraced natural collections.
- * For a separate promotion pass, use Node --trace-gc-nvp plus --trace-markers;
- * sum promoted bytes between OWNER_WORK_START and OWNER_WORK_END, excluding fixture/forced GC.
- * --verify-shared asserts physical sharing, old-revision release, and detached source slices.
- * Forced-GC retention snapshots are not throughput or production GC measurements.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -106,7 +95,6 @@ function persisted(index: number, revision: number): StoredEntry {
   return { key: source.id, createdAt: 0, value };
 }
 
-// Prepare fixtures outside timing/allocation sampling. Consume and clear every source before capture.
 const nativeInputs: Array<Array<CodexThread | undefined>> = [];
 const storedInputs: StoredEntry[][] = [];
 for (let revision = 0; revision < revisions; revision++) {
@@ -126,7 +114,6 @@ function owner(state?: CodexCatalogState): CodexCatalogIndex {
     state,
     assertCurrent() {},
     readNative: async () => ({ rows: [] }),
-    // Only explicit owner operations are measured; there is no external app-server fixture.
     runBackground: async () => {},
   });
 }
@@ -309,7 +296,6 @@ try {
     cursor = page.nextCursor;
   } while (cursor);
   assert.equal(checked, rows);
-  // RegExpMatchInfo otherwise retains the sanitizer's last sliced input outside the catalog.
   assert(/^$/u.test(""));
   await collect();
   const heapAfter = process.memoryUsage().heapUsed;
@@ -318,7 +304,6 @@ try {
   index = undefined;
   await collect();
   const heapAfterClose = process.memoryUsage().heapUsed;
-  // Parsing happens after owner cleanup and heap accounting; it cannot affect capture or timing.
   const strings = inspectPreviewStrings(snapshot);
   const report = {
     mode: values.mode,
@@ -364,7 +349,6 @@ try {
   );
   assert.equal(strings.slicedPreviewCount, 0, "Resident previews must be detached");
   if (values["verify-shared"]) {
-    // Search indexing may retain separate lowercase strings with the same content.
     assert.equal(
       strings.residentCopies,
       distinct,

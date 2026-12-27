@@ -58,6 +58,7 @@ type SessionProgressHovercardProps = {
 };
 
 type SessionProgressHovercardMethods = {
+  readSessionLinkTitle: SessionLinkTitler["readTitle"];
   registerSessionTitleTarget: (
     target: HTMLElement,
     label: HTMLElement,
@@ -98,7 +99,6 @@ function createSessionProgressHovercard(
       ? scopedSessionArtifactKey(activeSession.sessionKey, activeSession.agentId)
       : null;
   }
-  // Hover/focus admission must be visible within the same event turn.
   let open = false;
   let delayed = true;
   let animateNextOpen = true;
@@ -137,7 +137,6 @@ function createSessionProgressHovercard(
       activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
       hovercard.pointerInside = true;
     };
-    // Rows and links crossed on the way to the open card must not take it over.
     if (target !== activeTarget && hovercard.deferPointerSwitch(event, target, enter)) {
       return;
     }
@@ -242,7 +241,16 @@ function createSessionProgressHovercard(
     const artifactKey = activeArtifactKey();
     const session = activeSession;
     if (target instanceof HTMLAnchorElement && target.dataset.sessionKey === sessionKey) {
-      void sessionLinkTitler.decorate(target);
+      const titleReady = sessionLinkTitler.decorate(target);
+      if (target.classList.contains("markdown-session-link--stored")) {
+        void titleReady
+          .then(() => {
+            if (activeTarget === target) {
+              showCurrent();
+            }
+          })
+          .catch(() => {});
+      }
     }
     if (
       session?.sessionKey !== sessionKey ||
@@ -263,7 +271,6 @@ function createSessionProgressHovercard(
       pullRequestStore.watch(watchOwner, [artifactKey], { foreground: true });
     }
     showCurrent();
-    // The projection receives both successful loads and failures; keep the last useful card.
     void progressCards?.load(session).catch(() => {});
   }
 
@@ -278,6 +285,9 @@ function createSessionProgressHovercard(
       return current;
     }
     const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const title = activeTarget.classList.contains("markdown-session-link--stored")
+      ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
+      : undefined;
     const pullRequests = pullRequestStore?.get(artifactKey);
     const currentProgressCard = progressCards?.get(session);
     if (currentProgressCard !== undefined) {
@@ -286,6 +296,7 @@ function createSessionProgressHovercard(
     const gateway = applicationGateway();
     const revision = JSON.stringify({
       gateway: gatewaySnapshotRevision,
+      title,
       progress: lastProgressCard?.revision ?? null,
       pullRequests: pullRequests
         ? {
@@ -338,6 +349,7 @@ function createSessionProgressHovercard(
     const currentContext = applicationContext();
     const input: SessionHovercardInput = {
       row: sidebarRow,
+      title,
       connected: gateway?.snapshot.phase === "connected",
       selfUserId: currentContext?.gateway.snapshot.selfUser?.id,
       avatarAuth: resolveControlUiAvatarAuth({
@@ -345,7 +357,6 @@ function createSessionProgressHovercard(
         settings: gateway?.connection,
         password: gateway?.connection.password,
       }),
-      // The card can outlive its row after navigation.
       personActivity: currentContext
         ? personActivityRouting(currentContext, () => close())
         : undefined,
@@ -385,8 +396,6 @@ function createSessionProgressHovercard(
 
   function showCurrent(): void {
     const next = readCurrent(true);
-    // Empty renders retire their portal; retain the revision so our trigger mutation
-    // cannot remount the same empty input in a MutationObserver loop.
     if (!next || renderedRevision === next.revision) {
       return;
     }
@@ -434,7 +443,6 @@ function createSessionProgressHovercard(
             const frame = read();
             pending = frame;
             renderedRevision = frame.revision;
-            // A second settle follows the Markdown islands' DOM-writing effects.
             onSettled(() => onSettled(commit));
             return { "aria-label": t("sessionHovercard.ariaLabel") };
           },
@@ -447,7 +455,6 @@ function createSessionProgressHovercard(
         );
       }, card),
     );
-    // An empty initial render can retire its portal before render() returns its disposer.
     if (!isCurrentCard()) {
       dispose?.();
     }
@@ -538,7 +545,7 @@ function createSessionProgressHovercard(
     <>
       <Show when={projection.read()} keyed>
         {(_frame) => {
-          onSettled(() => {
+          queueMicrotask(() => {
             if (open && hovercard.held && !hovercard.card) {
               showCurrent();
             }
@@ -556,9 +563,7 @@ function createSessionProgressHovercard(
               sessionLinkTitler.refresh();
             }
             projection.replaceSource(readSources());
-            // The title owner decorates retained Markdown links even when no card is open.
             const stopTitles = context?.sessions.subscribe(() => sessionLinkTitler.refresh());
-            // A retained global row can keep its DOM/key while its selected owner changes.
             const stopSelection = context?.agentSelection.subscribe(() => close());
             return () => {
               stopTitles?.();
@@ -573,7 +578,6 @@ function createSessionProgressHovercard(
           onSettled(() => {
             close();
             progressCards = sessionProgressCardsForGateway(gateway);
-            // Provider-lifetime custody keeps cached cards when the projection reconnects.
             const stopCache = progressCards.subscribe(() => {});
             projection.replaceSource(readSources());
             return () => {
@@ -612,6 +616,8 @@ export const SessionProgressHovercard = defineSolidBridge<
       lookupSidebarRow: { default: null, attribute: false },
     },
     methods: {
+      readSessionLinkTitle: (host, sessionKey, href) =>
+        sessionLinkTitlers.get(host)?.readTitle(sessionKey, href),
       registerSessionTitleTarget: (host, target, label, display) =>
         sessionLinkTitlers.get(host)?.register(target, label, display) ?? (() => {}),
     },

@@ -24,6 +24,7 @@ import * as sqliteRuntime from "./bun-sqlite-library.js";
 import { onInternalDiagnosticEvent, waitForDiagnosticEventsDrained } from "./diagnostic-events.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
+import * as hostMemory from "./host-memory.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
 import type { SqliteReadOnlyOperationCommand } from "./sqlite-readonly-operation-types.js";
 import { createSqliteReadOnlyWorkerPool } from "./sqlite-readonly-worker-pool.js";
@@ -127,8 +128,8 @@ function failingClosePool() {
   });
   const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
   return {
-    run: (command: SqliteReadOnlyOperationCommand = readCommand()) =>
-      pool.run(source, { ...readOptions(), mode: "operation", command }, launch),
+    run: (command: SqliteReadOnlyOperationCommand = readCommand(), requested = launch) =>
+      pool.run(source, { ...readOptions(), mode: "operation", command }, requested),
     async close() {
       for (const close of closeMocks) {
         close.mockRestore();
@@ -149,6 +150,55 @@ beforeAll(async () => {
   sourceDigest = digest(readFileSync(source));
   await read();
   child = lastChild();
+});
+
+it("rejects a read cancelled while its completed worker retires", async ({ signal }) => {
+  const capabilities = vi.spyOn(sqliteRuntime, "getSqliteRuntimeCapabilities").mockReturnValue({
+    ...sqliteRuntime.getSqliteRuntimeCapabilities(),
+    explicitSqliteCloseReleasesNativeResources: false,
+  });
+  const retiring = createDeferredCore();
+  const release = createDeferredCore();
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const closeMocks: Array<MockInstance<() => Promise<void>>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    const close = session.close.bind(session);
+    closeMocks.push(
+      vi.spyOn(session, "close").mockImplementation(async () => {
+        retiring.resolve();
+        await release.promise;
+        await close();
+      }),
+    );
+    return session;
+  });
+  const controller = new AbortController();
+  const reading = pool.run(
+    source,
+    { ...readOptions(), mode: "operation", command: readCommand(), signal: controller.signal },
+    captureSqliteReadOnlyWorkerLaunch(env, "canonical"),
+  );
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(retiring.promise, reading, "read settled before retirement"),
+      signal,
+    );
+    const failure = new Error("inspection cancelled during retirement");
+    controller.abort(failure);
+    release.resolve();
+    await expect(reading).rejects.toBe(failure);
+    await Promise.all(sessions.map((session) => session.closed));
+  } finally {
+    release.resolve();
+    await Promise.allSettled([reading]);
+    for (const close of closeMocks) {
+      close.mockRestore();
+    }
+    await Promise.all(sessions.map((session) => session.close()));
+    capabilities.mockRestore();
+  }
 });
 
 it("preserves off-thread reads, queued inputs, and cancellation ownership", async ({ signal }) => {
@@ -178,6 +228,7 @@ it("preserves off-thread reads, queued inputs, and cancellation ownership", asyn
   );
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   const transfer = pauseTransfer(child);
   const queuedAbort = new AbortController();
   const activeAbort = new AbortController();
@@ -239,6 +290,7 @@ it("preserves off-thread reads, queued inputs, and cancellation ownership", asyn
   } finally {
     stop();
     clock.mockRestore();
+    memoryPressure.mockRestore();
     queuedAbort.abort();
     activeAbort.abort();
     transfer.receiving.mockRestore();
@@ -312,6 +364,248 @@ it("closes a queued scope without waiting for an unrelated active transfer", asy
   await expect(active).resolves.toEqual(blocker);
 });
 
+it("runs a compatible read on free capacity instead of queueing behind an active read", async ({
+  signal,
+}) => {
+  await cleanupSnapshotOperations();
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  await runRead();
+  const activeChild = lastChild();
+  const transfer = pauseTransfer(activeChild);
+  const active = runRead();
+  const concurrent = runRead();
+  const release = await withinTest(
+    awaitGateBeforeSettlement(transfer.ready, active, "Active read did not reach transfer"),
+    signal,
+  );
+  try {
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([concurrent, blocked])).resolves.toEqual(blocker);
+    expect(lastChild()).not.toBe(activeChild);
+  } finally {
+    release();
+    transfer.receiving.mockRestore();
+    memoryPressure.mockRestore();
+    await Promise.allSettled([active, concurrent]);
+  }
+  await expect(active).resolves.toEqual(blocker);
+});
+
+it("prefers a live idle compatible reader over one whose idle retirement is closing", async ({
+  signal,
+}) => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const children: ChildProcess[] = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    children.push(lastChild());
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const firstTransfer = pauseTransfer(children[0]!);
+    const onFirst = readFromPool();
+    const releaseFirst = await withinTest(
+      awaitGateBeforeSettlement(firstTransfer.ready, onFirst, "First reader did not start"),
+      signal,
+    );
+    const secondTransfer = pauseTransfer(children[1]!);
+    const onSecond = readFromPool();
+    const releaseSecond = await withinTest(
+      awaitGateBeforeSettlement(secondTransfer.ready, onSecond, "Second reader did not start"),
+      signal,
+    );
+    releaseFirst();
+    await expect(onFirst).resolves.toEqual(expected);
+    firstTransfer.receiving.mockRestore();
+    const close = sessions[0]!.close.bind(sessions[0]);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    using closing = vi.spyOn(sessions[0]!, "close").mockImplementation(async () => {
+      await held;
+      await close();
+    });
+    channel("openclaw.memory.critical").publish(true);
+    await expect.poll(() => closing.mock.calls.length).toBe(1);
+    releaseSecond();
+    await expect(onSecond).resolves.toEqual(expected);
+    secondTransfer.receiving.mockRestore();
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([readFromPool(), blocked])).resolves.toEqual(expected);
+    expect(sessions).toHaveLength(2);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
+it("queues on a busy live compatible reader under pressure instead of replacing a closing one", async ({
+  signal,
+}) => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const children: ChildProcess[] = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    children.push(lastChild());
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const firstTransfer = pauseTransfer(children[0]!);
+    const onFirst = readFromPool();
+    const releaseFirst = await withinTest(
+      awaitGateBeforeSettlement(firstTransfer.ready, onFirst, "First reader did not start"),
+      signal,
+    );
+    const close = sessions[1]!.close.bind(sessions[1]);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    using closing = vi.spyOn(sessions[1]!, "close").mockImplementation(async () => {
+      await held;
+      await close();
+    });
+    channel("openclaw.memory.critical").publish(true);
+    await expect.poll(() => closing.mock.calls.length).toBe(1);
+    pressure.mockReturnValue(true);
+    const queued = readFromPool();
+    releaseFirst();
+    await expect(onFirst).resolves.toEqual(expected);
+    firstTransfer.receiving.mockRestore();
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([queued, blocked])).resolves.toEqual(expected);
+    expect(sessions).toHaveLength(2);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
+it("shares one replacement for compatible reads after pressure retires every reader", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const closings = sessions.map((session) => {
+      const close = session.close.bind(session);
+      return vi.spyOn(session, "close").mockImplementation(async () => {
+        await held;
+        await close();
+      });
+    });
+    channel("openclaw.memory.critical").publish(true);
+    await expect
+      .poll(() => closings.every((closing) => closing.mock.calls.length === 1))
+      .toBe(true);
+    pressure.mockReturnValue(true);
+    const reads = Promise.all([readFromPool(), readFromPool()]);
+    releaseClose();
+    await expect(reads).resolves.toEqual([expected, expected]);
+    expect(sessions).toHaveLength(3);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
+it("takes a released slot instead of waiting for a compatible reader still closing", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const close = sessions[0]!.close.bind(sessions[0]);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    using closing = vi.spyOn(sessions[0]!, "close").mockImplementation(async () => {
+      const closed = close();
+      await held;
+      await closed;
+    });
+    const secondClosed = vi.spyOn(sessions[1]!, "close");
+    channel("openclaw.memory.critical").publish(true);
+    await expect.poll(() => closing.mock.calls.length).toBe(1);
+    expect(sessions[0]!.isRetired()).toBe(true);
+    await expect.poll(() => secondClosed.mock.calls.length).toBe(1);
+    await secondClosed.mock.results[0]!.value;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([readFromPool(), blocked])).resolves.toEqual(expected);
+    expect(sessions).toHaveLength(3);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
 it("bounds concurrent incompatible launches to four live reader processes", async () => {
   await cleanupSnapshotOperations();
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -368,6 +662,26 @@ it("quarantines failed cleanup without poisoning healthy capacity or launching a
     expect(spawns.mock.calls.length - start).toBe(4);
   } finally {
     capabilities.mockRestore();
+    await pool.close();
+  }
+});
+
+it("admits an incompatible waiter on healthy capacity after a pressure retirement fails", async () => {
+  const pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+  const pool = failingClosePool();
+  const requested = captureSqliteReadOnlyWorkerLaunch(
+    { ...env, OPENCLAW_POOL_FIXTURE: "new" },
+    "canonical",
+  );
+  try {
+    const expected = await pool.run();
+    const replacement = expect(pool.run(readCommand(), requested)).rejects.toThrow(
+      "fixture native cleanup is unconfirmed",
+    );
+    const waiting = expect(pool.run()).resolves.toEqual(expected);
+    await Promise.all([replacement, waiting]);
+  } finally {
+    pressure.mockRestore();
     await pool.close();
   }
 });
@@ -503,7 +817,87 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+it.each([false, true])(
+  "reclaims an idle incompatible reader before growth only under pressure (%s)",
+  async (pressured) => {
+    const pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(pressured);
+    const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+    const events: string[] = [];
+    const readers = new Map<string | undefined, ChildProcess>();
+    const pool = createSqliteReadOnlyWorkerPool((launch) => {
+      const session = createScopedSqliteReadOnlyWorker(launch);
+      sessions.push(session);
+      events.push("spawn");
+      const readerProcess = lastChild();
+      const key = launch.env.OPENCLAW_POOL_FIXTURE;
+      if (!readers.has(key)) {
+        readers.set(key, readerProcess);
+      }
+      readerProcess.once("close", () => {
+        events.push("close");
+        if (readers.get(key) === readerProcess) {
+          readers.delete(key);
+        }
+      });
+      return session;
+    });
+    const readWith = (environment: NodeJS.ProcessEnv, signal?: AbortSignal) =>
+      pool.run(
+        source,
+        { ...readOptions(), mode: "operation", command: readCommand(), signal },
+        captureSqliteReadOnlyWorkerLaunch(environment, "canonical"),
+      );
+    const fullEnv = { ...env, OPENCLAW_POOL_FIXTURE: "caller-only" };
+    try {
+      await readWith(fullEnv);
+      await readWith(fullEnv);
+      expect(events).toEqual(["spawn"]);
+      expect(spawns.mock.calls.at(-1)?.at(-1)).toHaveProperty(
+        "env.OPENCLAW_POOL_FIXTURE",
+        "caller-only",
+      );
+      expect(pressure).not.toHaveBeenCalled();
+      const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+      await expect(Promise.all([readWith(env), readWith(env)])).resolves.toEqual([
+        expected,
+        expected,
+      ]);
+      expect(events).toEqual(pressured ? ["spawn", "close", "spawn"] : ["spawn", "spawn", "spawn"]);
+      expect(spawns.mock.calls.at(-1)?.at(-1)).not.toHaveProperty("env.OPENCLAW_POOL_FIXTURE");
+
+      events.length = 0;
+      const crossing = Promise.all([readWith(fullEnv), readWith(env)]);
+      const controller = new AbortController();
+      const cancelled = readWith({ ...env, OPENCLAW_POOL_FIXTURE: "cancelled" }, controller.signal);
+      controller.abort(new Error("read cancelled during retirement"));
+      await expect(cancelled).rejects.toThrow("read cancelled during retirement");
+      await expect(crossing).resolves.toEqual([expected, expected]);
+      expect(events).toEqual(pressured ? ["close", "spawn", "spawn"] : []);
+
+      const reader = readers.get(undefined)!;
+      const transfer = pauseTransfer(reader);
+      const activeRead = readWith(env);
+      const resume = await transfer.ready;
+      try {
+        await expect(readWith({ ...env, OPENCLAW_POOL_FIXTURE: "concurrent" })).resolves.toEqual(
+          expected,
+        );
+        expect(reader.exitCode).toBeNull();
+      } finally {
+        resume();
+        transfer.receiving.mockRestore();
+        await activeRead;
+      }
+    } finally {
+      pressure.mockRestore();
+      await Promise.all(sessions.map((session) => session.close()));
+    }
+  },
+);
+
 it("retires idle readers under memory pressure and reopens for later reads", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(true);
   const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
   const pool = createSqliteReadOnlyWorkerPool((launch) => {
     const session = createScopedSqliteReadOnlyWorker(launch);
@@ -519,7 +913,6 @@ it("retires idle readers under memory pressure and reopens for later reads", asy
     const first = lastChild();
     expect(first.exitCode).toBeNull();
     channel("openclaw.memory.critical").publish(true);
-    // Both callers select while native retirement is still joining the old slot.
     const successors = Promise.all([readFromPool(), readFromPool()]);
     await expect.poll(() => first.exitCode, { timeout: 5_000 }).toBe(0);
     await sessions[0]!.closed;
@@ -532,7 +925,82 @@ it("retires idle readers under memory pressure and reopens for later reads", asy
   }
 });
 
-it("releases startup metadata maintenance before admitting a Gateway", async () => {
+it.each([false, true])(
+  "admits a new reader when the first of two same-host pressure retirements finishes (cancel reservation: %s)",
+  async (cancelReservation) => {
+    using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+    pressure.mockReturnValue(false);
+    const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+    const pool = createSqliteReadOnlyWorkerPool((launch) => {
+      const session = createScopedSqliteReadOnlyWorker(launch);
+      sessions.push(session);
+      return session;
+    });
+    const readFor = (name: string, signal?: AbortSignal) =>
+      pool.run(
+        source,
+        { ...readOptions(), mode: "operation", command: readCommand(), signal },
+        captureSqliteReadOnlyWorkerLaunch({ ...env, OPENCLAW_POOL_FIXTURE: name }, "canonical"),
+      );
+    const release = createDeferredCore();
+    let admitted: ReturnType<typeof readFor> | undefined;
+    try {
+      const expected = await readFor("slow");
+      const slow = lastChild();
+      await readFor("fast");
+      const first = sessions[0]!;
+      const close = first.close.bind(first);
+      using held = vi.spyOn(first, "close");
+      held.mockImplementation(async () => {
+        await release.promise;
+        await close();
+      });
+      channel("openclaw.memory.critical").publish(true);
+      if (cancelReservation) {
+        await sessions[1]!.closed;
+        await nextTurn();
+        const controller = new AbortController();
+        const cancelled = readFor("cancelled", controller.signal);
+        admitted = readFor("new");
+        controller.abort(new Error("released slot reservation cancelled"));
+        await expect(cancelled).rejects.toThrow("released slot reservation cancelled");
+      } else {
+        admitted = readFor("new");
+        await sessions[1]!.closed;
+      }
+      await nextTurn();
+      expect(slow.exitCode).toBeNull();
+      expect(sessions).toHaveLength(3);
+      await expect(admitted).resolves.toEqual(expected);
+      const previous = lastChild();
+      const transfer = pauseTransfer(previous);
+      const active = readFor("new");
+      const resume = await transfer.ready;
+      try {
+        pressure.mockReturnValue(true);
+        admitted = readFor("next");
+        await nextTurn();
+        expect(previous.exitCode).toBeNull();
+        expect(sessions).toHaveLength(3);
+      } finally {
+        resume();
+        transfer.receiving.mockRestore();
+        await active;
+      }
+      await nextTurn();
+      expect(sessions[2]!.isRetired()).toBe(true);
+      await expect(admitted).resolves.toEqual(expected);
+      expect(previous.exitCode).toBe(0);
+      expect(slow.exitCode).toBeNull();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([admitted]);
+      await Promise.all(sessions.map((session) => session.close()));
+    }
+  },
+);
+
+it("declines an ownerless startup metadata read without blocking Gateway admission", async () => {
   const root = tempDirs.make("openclaw-startup-metadata-owner-");
   const stateEnv = {
     ...process.env,
@@ -562,7 +1030,7 @@ it("releases startup metadata maintenance before admitting a Gateway", async () 
           },
         ),
       ),
-    ).resolves.toMatchObject({ value: { ok: true } });
+    ).resolves.toBeUndefined();
 
     expect(brokerSpawn).toHaveBeenCalledTimes(1);
     const reader = brokerSpawn.mock.results[0]?.value;

@@ -1,5 +1,3 @@
-// Descendant-settle wake replaces an ended nested orchestrator run while
-// preserving lifecycle ownership.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
@@ -119,8 +117,6 @@ export async function runDescendantWake(params: {
     return false;
   }
 
-  // An accepted wake that loses lifecycle ownership must be terminated before
-  // it can mutate a replacement session owned by another run.
   const terminateUnownedWake = async () => {
     await terminateAcceptedCollectorRun({
       childSessionKey: params.childSessionKey,
@@ -147,8 +143,6 @@ export async function runDescendantWake(params: {
     nextRunId: wakeRunId,
     lifecycleGeneration: wakeLifecycleGeneration,
     preserveFrozenResultFallback: true,
-    // Persist the wake message as the replacement run's task so that any
-    // post-restart redispatch reconstructs the correct prompt.
     task: wakeMessage,
   });
   if (!replaced) {

@@ -268,7 +268,6 @@ describe("codex media understanding provider", () => {
   });
 
   it("clamps oversized image understanding turn timeouts", async () => {
-    // Freeze the clock: startup time is subtracted from the clamped deadline.
     vi.spyOn(performance, "now").mockReturnValue(1_000);
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const { provider } = createFakeClient();

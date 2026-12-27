@@ -1,12 +1,6 @@
 import net from "node:net";
 import { domainToASCII } from "node:url";
 
-/**
- * Canonical exact-host contract shared by per-secret destination bindings and the
- * egress-proxy config allowlists: lowercase ASCII/punycode, unbracketed IP literals,
- * no wildcard, scheme, path, or port. Throws with an operator-actionable message so
- * config validation and the secret store surface the same policy.
- */
 export function normalizeExactAllowedHost(raw: string): string {
   const trimmed = raw.trim().toLowerCase().replace(/\.+$/u, "");
   if (trimmed.includes("*")) {

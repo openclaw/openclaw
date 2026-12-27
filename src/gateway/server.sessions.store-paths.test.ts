@@ -91,13 +91,11 @@ test("nested state cleanup joins suite ACP reads", async () => {
         ) {
           held = true;
           entered.resolve();
-          // The suite continuation has not admitted its shared-state read yet.
           return release.promise.then(() => read(...args));
         }
         return read(...args);
       });
     restore.push(() => reads.mockRestore());
-    // Seed after interception so a cached ACP absence cannot bypass the held read.
     await writeSessionStore({
       entries: {
         "agent:main:nested-state-reader": sessionStoreEntry("nested-state-reader", {
@@ -189,7 +187,6 @@ test("sessions.list reads completed models from each physical agent store", asyn
   const projection = await createSessionRowProjection({
     cfg: (await getGatewayConfigModule()).getRuntimeConfig(),
   });
-  // A bad relative selector must stay inside the disposable fixture if it regresses.
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(stateDir);
   try {
     await vi.waitFor(() =>
@@ -258,7 +255,6 @@ test.runIf(process.platform !== "win32")(
 
 test("configured-only parent-owned stores keep lineage children without directory discovery", async () => {
   const { dir: stateDir } = await createSessionStoreDir();
-  // Keep the suite Gateway's registry; the absolute template isolates this case's stores.
   const storeTemplate = configureStores(stateDir, {
     ownership: "explicit",
     entries: { ops: {} },
@@ -295,7 +291,6 @@ test("configured-only parent-owned stores keep lineage children without director
 });
 
 test("resolves and patches main alias to default agent main key", async () => {
-  // Remove the shared server's bootstrap main before changing its canonical main key.
   await deleteSessionEntryLifecycle({
     agentId: "main",
     storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),

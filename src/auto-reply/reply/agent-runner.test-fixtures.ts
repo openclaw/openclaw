@@ -1,4 +1,3 @@
-// Shared fixtures for agent runner tests and temporary session files.
 import path from "node:path";
 import { onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -26,7 +25,6 @@ type FollowupRunFixture = Pick<FollowupRun, "prompt" | "summaryLine" | "enqueued
   };
 
 export function isModelRuntimeContextCarrier(message: { role: string; content: unknown }): boolean {
-  // OpenAI runtime notices use developer or user messages according to provider support.
   const text =
     extractTextFromChatContent(message.content, {
       joinWith: "\n",
@@ -40,8 +38,6 @@ export function isModelRuntimeContextCarrier(message: { role: string; content: u
 }
 
 export function installAgentRunnerMemoryFixture(flushPlanResolver: MemoryFlushPlanResolver): void {
-  // Default channel stubs fall back to real bundled message-tool artifacts during compaction.
-  // These local model fixtures own only the memory capability they register.
   setActivePluginRegistry(createEmptyPluginRegistry());
   registerMemoryCapability("memory-core", { flushPlanResolver });
 }

@@ -1,4 +1,5 @@
 import { createMemo, lazy } from "solid-js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
 import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -9,9 +10,10 @@ import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 import { DevicePoolIcon, EnvironmentDeviceIcon } from "./where-chip-icons.tsx";
 import type { resolveWhereChip } from "./where-chip.ts";
 
-const WherePickerContent = lazy(() => import("./where-picker-content.tsx"), {
-  export: "WherePickerContent",
-});
+const WherePickerContent = lazy(
+  () => retryControlUiImport(() => import("./where-picker-content.tsx")),
+  { export: "WherePickerContent" },
+);
 
 export type WhereChipProps = {
   params: NewSessionPlaceControlsOptions;

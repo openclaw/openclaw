@@ -20,7 +20,6 @@ export type PluginCohortArtifactIdentity = NonNullable<
 type PluginCohortPublishedArtifactIdentity =
   PluginCohortRecovery["artifacts"][number]["stagedIdentity"];
 
-/** Small metadata observations run in the index worker or the owning updater. */
 function observeArtifact<Manifest extends string | null>(
   packageDir: string,
   manifestSha256: (manifestPath: string) => Manifest,
@@ -40,7 +39,6 @@ function sha256File(file: string): string {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-/** A damaged prior install without package.json is still the exact state rollback restores. */
 export function readPluginCohortArtifactIdentity(packageDir: string): PluginCohortArtifactIdentity {
   return observeArtifact(packageDir, (manifestPath) => {
     try {
@@ -54,14 +52,12 @@ export function readPluginCohortArtifactIdentity(packageDir: string): PluginCoho
   });
 }
 
-/** Artifacts this update stages or publishes must be complete packages. */
 export function readPluginCohortPublishedArtifactIdentity(
   packageDir: string,
 ): PluginCohortPublishedArtifactIdentity {
   return observeArtifact(packageDir, sha256File);
 }
 
-/** A missing directory is a baseline; any other unreadable payload is still an error. */
 export function readPluginCohortArtifactPreimage(
   packageDir: string,
 ): PluginCohortArtifactIdentity | null {

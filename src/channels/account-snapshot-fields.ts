@@ -36,7 +36,6 @@ type CredentialSnapshotFields = Pick<
   CredentialStatusKey | (typeof CREDENTIAL_SOURCE_KEYS)[number]
 >;
 
-/** Redacts a plugin-provided base URL after status hooks have produced their final record. */
 export function redactChannelStatusSummaryBaseUrl<T>(summary: T): T {
   if (!isRecord(summary) || typeof summary.baseUrl !== "string" || !summary.baseUrl) {
     return summary;
@@ -107,12 +106,10 @@ function resolveConfiguredFromCredentialStatusKeys(
   return configured;
 }
 
-/** Status inspection must not redeem credentials to detect configured-but-unavailable accounts. */
 export function resolveConfiguredFromCredentialStatuses(account: unknown): boolean | undefined {
   return resolveConfiguredFromCredentialStatusKeys(account, CREDENTIAL_STATUS_KEYS, "any");
 }
 
-/** Infers configured state only from the credential status keys required by a channel. */
 export function resolveConfiguredFromRequiredCredentialStatuses(
   account: unknown,
   requiredKeys: CredentialStatusKey[],
@@ -120,7 +117,6 @@ export function resolveConfiguredFromRequiredCredentialStatuses(
   return resolveConfiguredFromCredentialStatusKeys(account, requiredKeys, "all");
 }
 
-/** Returns true when a credential exists but cannot be resolved at status-render time. */
 export function hasConfiguredUnavailableCredentialStatus(account: unknown): boolean {
   const record = isRecord(account) ? account : null;
   if (!record) {
@@ -131,7 +127,6 @@ export function hasConfiguredUnavailableCredentialStatus(account: unknown): bool
   );
 }
 
-/** Reads typed, redacted credential diagnostics from a resolved channel account. */
 export function getCredentialUnavailableDiagnostics(
   account: unknown,
 ): CredentialUnavailableDiagnostic[] {
@@ -153,7 +148,6 @@ export function getCredentialUnavailableDiagnostics(
   return diagnostics;
 }
 
-/** Returns true when account data contains a resolved credential value or available status. */
 export function hasResolvedCredentialValue(account: unknown): boolean {
   const record = isRecord(account) ? account : null;
   if (!record) {
@@ -166,14 +160,12 @@ export function hasResolvedCredentialValue(account: unknown): boolean {
   );
 }
 
-/** Projects credential source/status metadata while omitting raw credential values. */
 export function projectCredentialSnapshotFields(account: unknown): CredentialSnapshotFields {
   const record = isRecord(account) ? account : null;
   if (!record) {
     return {};
   }
   const snapshot: CredentialSnapshotFields = {};
-  // Only the explicit source/status allowlist crosses the credential boundary.
   for (const key of CREDENTIAL_SOURCE_KEYS) {
     setSnapshotField(snapshot, key, normalizeOptionalString(record[key]));
   }
@@ -183,7 +175,6 @@ export function projectCredentialSnapshotFields(account: unknown): CredentialSna
   return snapshot;
 }
 
-/** Explicitly allowlist status fields so new account fields cannot expose credentials. */
 export function projectSafeChannelAccountSnapshotFields(
   account: unknown,
 ): Partial<ChannelAccountSnapshot> {
@@ -246,7 +237,6 @@ export function projectSafeChannelAccountSnapshotFields(
   ) {
     snapshot.lifecycle = lifecycle;
   }
-  // False or absent ingress means unknown, never evidence that ingress is healthy.
   if (asBoolean(record.ingressUnavailable) === true) {
     snapshot.ingressUnavailable = true;
   }
@@ -261,7 +251,6 @@ export function projectSafeChannelAccountSnapshotFields(
   for (const key of ["baseUrl", "audience"] as const) {
     const value = normalizeOptionalString(record[key]);
     if (value) {
-      // Preserve diagnostics without allowing URL-embedded credentials to escape.
       snapshot[key] = stripUrlUserInfo(redactSensitiveUrlLikeString(value));
     }
   }

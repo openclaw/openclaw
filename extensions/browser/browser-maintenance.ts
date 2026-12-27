@@ -4,7 +4,6 @@ type CloseTrackedBrowserTabsParams = Parameters<typeof closeTrackedBrowserTabs>[
 
 export const supportsSessionEntryCurrent = true;
 
-/** Route lifecycle cleanup through the currently running Browser runtime when available. */
 export async function closeTrackedBrowserTabsForSessions(
   params: CloseTrackedBrowserTabsParams,
 ): Promise<number> {

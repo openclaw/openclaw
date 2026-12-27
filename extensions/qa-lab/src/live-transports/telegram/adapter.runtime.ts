@@ -15,6 +15,7 @@ import {
   requestTelegramPrivateAppTurn,
   resolveTelegramPrivateProductionBot,
 } from "./private-production.runtime.js";
+import { usesOnlyPrimaryTelegramFixture } from "./scenario-selection.js";
 import { buildTelegramQaConfig, waitForTelegramChannelRunning } from "./telegram-api.runtime.js";
 import { TelegramUserbotDriver, type TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 import {
@@ -99,6 +100,8 @@ export async function createTelegramQaTransportAdapter(
   const leasedRuntime = privateProduction
     ? undefined
     : await (async () => {
+        const primaryOnly =
+          options.scenarioIds?.length && options.scenarioIds.every(usesOnlyPrimaryTelegramFixture);
         const credentialLease = await acquireQaCredentialLease<TelegramRuntimeCredential>({
           kind: "telegram-test-userbot",
           source: options.credentialSource || "convex",
@@ -115,7 +118,14 @@ export async function createTelegramQaTransportAdapter(
           throw error;
         }
         return {
-          credential: credentialLease.payload,
+          credential: primaryOnly
+            ? {
+                ...credentialLease.payload,
+                participants: undefined,
+                forumGroupId: undefined,
+                forumTopicId: undefined,
+              }
+            : credentialLease.payload,
           credentialLease,
           heartbeat: startQaCredentialLeaseHeartbeat(credentialLease),
         };
@@ -440,7 +450,6 @@ export async function createTelegramQaTransportAdapter(
           : Number(
               forumTopicId ? (credential.forumGroupId ?? credential.groupId) : credential.groupId,
             );
-      // Shared rooms use one observer. TDLib IDs and local-app attestations share that route.
       const routeObserver = input.conversation.kind === "direct" ? observer : 0;
       const routeId = routeKey(routeObserver, chatId, forumTopicId);
       const previous = routes.get(routeId);
@@ -539,8 +548,6 @@ export async function createTelegramQaTransportAdapter(
             messageObserver,
           );
         }
-        // A shared-room reply can quote an ID in another user's private TDLib sequence.
-        // Preserve the reply without claiming a cross-account quote relationship.
         const readyReplies = deferredReplies;
         deferredReplies = [];
         for (const entry of readyReplies) {
@@ -554,7 +561,6 @@ export async function createTelegramQaTransportAdapter(
     resetTransport: async () => {
       resetting = true;
       try {
-        // Settle admitted observer writes before the transport clears its bus state.
         await Promise.all(pendingUpdates);
         ledger.reset();
         resetRoutes();
@@ -582,6 +588,7 @@ export async function createTelegramQaTransportAdapter(
           participantAliases: participants.map((participant) => participant.alias),
           forumTopicId: credential.forumTopicId,
         },
+        readTelegramBotApiMessageWrites: () => activeApiProxy?.messageWriteStatuses(),
         readTelegramMessages: (replyToId?: string) => {
           assertTransportHealthy();
           return ledger.readUpdates(replyToId);

@@ -88,7 +88,7 @@ async function fixture() {
     inputProvenance: { kind: "inter_session" as const, sourceTool: "subagent_settle" },
     allowModelOverride: false,
   };
-  return { target, opts, runId };
+  return { target, opts };
 }
 
 it.each(["sent", "failed"] as const)(
@@ -107,13 +107,10 @@ it.each(["sent", "failed"] as const)(
           threadId: "456",
         });
         expect(params.payloads).toEqual([
-          expect.objectContaining({ isError: true, text: expect.stringContaining("couldn't") }),
+          expect.objectContaining({ isError: true, text: "OpenClaw couldn’t finish this reply." }),
         ]);
         const payload = params.payloads?.[0];
         assert.isDefined(payload);
-        expect(payload.text).toBe(
-          "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-        );
         expect(getReplyPayloadMetadata(payload)).toMatchObject({
           deliverDespiteSourceReplySuppression: true,
         });
@@ -140,7 +137,7 @@ it.each(["sent", "failed"] as const)(
       to: "channel:123",
       accountId: "main",
       threadId: "456",
-      payloads: [expect.objectContaining({ text: expect.stringContaining("couldn't") })],
+      payloads: [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
     });
     const settled = compactionTestRuntime.loadSessionEntry(target);
     expect(settled).toMatchObject({
@@ -231,7 +228,7 @@ it.each([
     expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(thrown.length);
     expect(sendMock).toHaveBeenCalledOnce();
     expect(sendMock.mock.calls[0]?.[0].payloads).toEqual([
-      expect.objectContaining({ text: expect.stringContaining("couldn't") }),
+      expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." }),
     ]);
   },
 );
@@ -281,7 +278,6 @@ it.each([
   expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
 });
 
-// Private and in-session requesters get no command notice; their owner reads the rethrown error.
 it.each([
   ["before it started", false],
   ["after it started", undefined],

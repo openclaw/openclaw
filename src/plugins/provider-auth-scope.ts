@@ -29,7 +29,6 @@ export function pluginProviderAuthUnavailable(provider: string, reason: string):
   );
 }
 
-/** Static ownership survives absent/disabled executables in the selected metadata generation. */
 export function resolveProviderAuthScope(params: ProviderAuthScopeLookup): "agent" | "plugin" {
   const snapshot =
     params.pluginMetadataSnapshot ??
@@ -56,7 +55,6 @@ export function resolveProviderAuthScope(params: ProviderAuthScopeLookup): "agen
   return scope ?? "agent";
 }
 
-/** Plugin credentials are live instance-owned facts, never prepared/restored bearer cache entries. */
 export function resolvePluginOwnedProviderAuthWith(
   params: ProviderAuthScopeLookup & { profileId?: string; preferredProfile?: string },
   resolveProviderRuntimePlugin: (
@@ -122,13 +120,11 @@ export function resolvePluginOwnedProviderAuthWith(
     const resolved = hook({
       config: params.config,
       provider: params.provider,
-      // models.providers credentials belong to a different physical owner.
       providerConfig: undefined,
     });
     if (!resolved) {
       return undefined;
     }
-    // Read accessor-backed results within the exact invocation, then fence the complete read.
     const { apiKey, source, mode, expiresAt, nativeAuth } = resolved;
     return {
       apiKey,

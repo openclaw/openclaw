@@ -1,6 +1,6 @@
-// Gateway WebSocket coverage for correcting an unreadable schedule before it is saved.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, test } from "vitest";
+import { loadCronJobsStore } from "../cron/store.js";
 import {
   expectCronJobIdFromResponse,
   expectCronRows,
@@ -9,12 +9,13 @@ import { installGatewayTestHooks, rpcReq, startConnectedServerWithClient } from 
 
 installGatewayTestHooks({ scope: "suite" });
 
-test("explains how to correct an unreadable one-time schedule without changing saved jobs", async () => {
+test("validates and resolves one-time schedules before changing saved jobs", async () => {
   const { ws, server, envSnapshot } = await startConnectedServerWithClient();
   const request = (method: string, params: Record<string, unknown>) => rpcReq(ws, method, params);
   try {
     const job = {
       name: "one-time schedule",
+      agentId: "main",
       schedule: { kind: "every", everyMs: 60_000 },
       payload: { kind: "systemEvent", text: "synthetic schedule fixture" },
     };
@@ -53,9 +54,72 @@ test("explains how to correct an unreadable one-time schedule without changing s
         payload: { schedule: corrected },
       });
     }
+
+    await expectZonedSchedules(request);
   } finally {
     ws.close();
     await server.close();
     envSnapshot.restore();
   }
 });
+
+async function expectZonedSchedules(
+  request: (method: string, params: Record<string, unknown>) => ReturnType<typeof rpcReq>,
+) {
+  const year = new Date().getUTCFullYear() + 1;
+  const job = {
+    name: "local reminder",
+    agentId: "main",
+    payload: { kind: "systemEvent", text: "reminder" },
+  };
+  const created = await request("cron.add", {
+    ...job,
+    schedule: { kind: "at", at: `${year}-01-15T09:00`, tz: "Asia/Shanghai" },
+  });
+  const id = expectCronJobIdFromResponse(created);
+  const expectScheduled = async (response: typeof created, at: string) => {
+    const nextRunAtMs = Date.parse(at);
+    const schedule = { kind: "at", at };
+    for (const view of [response, await request("cron.get", { id })]) {
+      expect(view).toMatchObject({ ok: true, payload: { id, schedule, nextRunAtMs } });
+      expect(view.payload).not.toHaveProperty("schedule.tz");
+    }
+    const saved = (await loadCronJobsStore()).jobs.find((row) => row.id === id);
+    expect(saved?.schedule).toEqual(schedule);
+    expect(saved?.state.nextRunAtMs).toBe(nextRunAtMs);
+  };
+  await expectScheduled(created, `${year}-01-15T01:00:00.000Z`);
+
+  const updated = await request("cron.update", {
+    id,
+    patch: { schedule: { kind: "at", at: `${year}-07-15T09:00`, tz: "America/New_York" } },
+  });
+  await expectScheduled(updated, `${year}-07-15T13:00:00.000Z`);
+
+  const savedIds = async () =>
+    expectCronRows(await request("cron.list", { includeDisabled: true }), "jobs").map(
+      (row) => row.id,
+    );
+  const before = await savedIds();
+  for (const [at, tz, message] of [
+    [`${year}-01-15T09:00`, "Asia/Nowhere", /IANA timezone/],
+    ["2030-03-10T02:30", "America/New_York", /DST/],
+  ] as const) {
+    const schedule = { kind: "at", at, tz };
+    for (const response of [
+      await request("cron.add", { ...job, schedule }),
+      await request("cron.update", { id, patch: { schedule } }),
+    ]) {
+      expect(response).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: expect.stringMatching(message) },
+      });
+    }
+  }
+  expect((await request("cron.get", { id })).payload).toMatchObject({
+    schedule: { kind: "at", at: `${year}-07-15T13:00:00.000Z` },
+  });
+  const after = await savedIds();
+  expect(after).toHaveLength(before.length);
+  expect(new Set(after)).toEqual(new Set(before));
+}

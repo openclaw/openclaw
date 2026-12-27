@@ -49,7 +49,6 @@ function completed(): RetainedOperation<void> {
   return retained.operation;
 }
 
-/** The existing staging owner retains its child; this transport only moves its event loop. */
 function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSource) {
   const nativeResource = nativeSource.captureResource(
     resolveRuntimeProcessEntrypointUrl("sqliteReadOnlyNativeResource"),
@@ -126,7 +125,6 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
     }
     servicingRequests = true;
     try {
-      // A later caller must advance earlier custody through release of the shared slot.
       for (const request of activeRequests) {
         request.service();
       }
@@ -354,7 +352,6 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
   };
   nativeSource.retain(owner, async () => {
     admissionClosed = true;
-    // Snapshot reads can stop; token allocation and native cleanup still join normally.
     for (const preparation of preparations.values()) {
       preparation.abort();
     }

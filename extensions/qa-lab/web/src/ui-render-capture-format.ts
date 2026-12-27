@@ -251,9 +251,7 @@ export function renderCapturePayload(
         byteLength,
         looksStructured: true,
       };
-    } catch {
-      // fall through to plain text
-    }
+    } catch {}
   }
   return {
     body: `<pre class="report-pre capture-pre">${esc(redactCapturePayloadPreview(payload))}</pre>`,

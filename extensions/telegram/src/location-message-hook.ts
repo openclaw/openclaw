@@ -1,4 +1,3 @@
-// Telegram live-location edits bypass agent dispatch but still need the normal observation hook.
 import type { Message } from "grammy/types";
 import { formatLocationText } from "openclaw/plugin-sdk/channel-inbound";
 import {

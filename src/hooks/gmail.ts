@@ -30,7 +30,6 @@ export const GMAIL_INSECURE_TOKEN_ARGS_WARNING =
   "Run `openclaw doctor --repair` to upgrade an eligible Homebrew installation.";
 export type GmailTokenTransport = "env" | "legacy-argv";
 const DEFAULT_HOOKS_PATH = "/hooks";
-// OpenClaw handles inbound mail; override gog's narrower SPAM,TRASH default.
 const GMAIL_WATCH_EXCLUDED_LABELS = "SPAM,TRASH,DRAFT,SENT";
 const GMAIL_WATCH_SENSITIVE_FLAGS = new Set(["--token", "--hook-url", "--hook-token"]);
 
@@ -66,7 +65,6 @@ export type GmailHookRuntimeConfig = {
   };
 };
 
-/** Resolve the per-message body byte bound gog is provisioned with (`--max-bytes`). */
 export function resolveGmailHookMaxBytes(raw: number | undefined): number {
   return Math.floor(asPositiveFiniteNumber(raw) ?? DEFAULT_GMAIL_MAX_BYTES);
 }
@@ -88,8 +86,6 @@ export function normalizeHooksPath(raw?: string): string {
 
 export function normalizeServePath(raw?: string): string {
   const base = raw?.trim() || DEFAULT_GMAIL_SERVE_PATH;
-  // Tailscale funnel/serve strips the set-path prefix before proxying.
-  // To accept requests at /<path> externally, gog must listen on "/".
   if (base === "/") {
     return "/";
   }
@@ -161,7 +157,6 @@ export function resolveGmailHookRuntimeConfig(
   const tailscaleMode = overrides.tailscaleMode ?? gmail?.tailscale?.mode ?? "off";
   const tailscaleTarget =
     tailscaleMode !== "off" ? normalizeOptionalString(tailscaleTargetRaw) : undefined;
-  // Tailscale strips the public path before proxying, so listen on "/" when on.
   const servePath = normalizeServePath(
     tailscaleMode !== "off" && !tailscaleTarget ? "/" : normalizedServePathRaw,
   );

@@ -32,8 +32,6 @@ const dirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 const receipts = useStateReceipts();
 
-// Native hooks block their process thread. An unreferenced fixture worker flushes
-// the receipt independently; the durable marker still wins an operation-settlement race.
 function nativeEntryReceiptSource(marker: string): string {
   const source = `${fixtureReceiptClientSource(receipts.endpoint)}
 sendReceipt(${JSON.stringify(marker)}, "entered");
@@ -135,8 +133,6 @@ it.each([
       }
       marker = path.join(stagingRoot, "database.sqlite.partial");
       fs.writeFileSync(marker, "pending worker bytes");
-      // Model the runner's bounded pre-readiness result separately from the
-      // canonical cleanup promise that owns its late broker PID and close.
       retainCommandProcessCleanup(cleanup.promise);
       controller.abort(new Error("inspection canceled"));
       admitted.resolve();
@@ -286,8 +282,6 @@ it.for(["timeout", "cancel", "read-failure", "close-failure"] as const)(
     const sentinel = path.join(cache, "unrelated.txt");
     fs.writeFileSync(sentinel, "preserved");
     const preload = path.join(stateDir, "native-fault.cjs");
-    // Fault the real source connection inside the launched worker. A held
-    // exclusive writer exercises SQLite's blocking read, not a sleeping stand-in.
     fs.writeFileSync(
       preload,
       `
@@ -368,7 +362,6 @@ it.for(["timeout", "cancel", "read-failure", "close-failure"] as const)(
   },
 );
 
-// Inject metadata faults only in the child; the parent must remain able to cancel it.
 function writeMetadataFault(root: string, target: string, block: boolean): string {
   const preload = path.join(root, "metadata-fault.cjs");
   fs.writeFileSync(
@@ -475,7 +468,6 @@ it("cancels blocked sidecar metadata before candidate discovery and removes stag
   const inspection = readUpdateStateSchemaVersions({
     stateDir: root,
     config: {},
-    // No candidate worker exists: cancellation must happen during metadata inventory.
     root: path.join(root, "unavailable-candidate"),
     signal: controller.signal,
     env: workerEnv(preload),

@@ -71,16 +71,9 @@ export type StatusPluginHealthSnapshot = {
   runtimeToolQuarantines?: RuntimeToolQuarantineRecord[];
   compatibilityNotices?: PluginCompatibilityHealthNotice[];
   channelPluginFailures?: ChannelPluginFailureRecord[];
-  // Typed hooks the runtime registry refused. Runtime-only knowledge: the
-  // installed disk scan never attempts registration, so it cannot contribute
-  // here. Absent on compact/hand-built snapshots, where no section renders.
   blockedHooks?: BlockedPluginHookRecord[];
-  // Runtime-confirmed ids; disk discovery also labels enabled plugins "loaded".
-  // Absent snapshots fall back to the merged status filter.
   runtimeLoadedPluginIds?: string[];
-  // Eager startup-plan ids, excluding deferred channels. Drift needs both sets.
   shouldRunPluginIds?: string[];
-  // Configured embedding providers absent from a live registry imply FTS-only recall.
   unregisteredMemoryEmbeddingProviders?: Array<{
     configuredId: string;
     source: "provider" | "fallback";
@@ -95,8 +88,6 @@ export function dedupePluginDiagnostics(
   );
 }
 
-// The key ignores `source` so the same failure surfaced via loader diagnostics
-// and via channel resolution dedupes; callers list the preferred record first.
 export function dedupeChannelPluginFailures(
   failures: readonly ChannelPluginFailureRecord[],
 ): ChannelPluginFailureRecord[] {
@@ -117,8 +108,6 @@ export function mergeStatusPluginHealthSnapshots(
   }
   for (const plugin of runtimePlugins) {
     const existing = merged.get(plugin.id);
-    // Field-wise merge: runtime facts win, but a runtime record missing a
-    // field never erases what the installed scan knew.
     merged.set(plugin.id, {
       id: plugin.id,
       status: plugin.status ?? existing?.status,
@@ -147,16 +136,7 @@ export function mergeStatusPluginHealthSnapshots(
       [...(installed.compatibilityNotices ?? []), ...(runtime.compatibilityNotices ?? [])],
       (entry) => JSON.stringify([entry.pluginId, entry.severity, entry.code ?? "", entry.message]),
     ),
-    // Each entry is one refused registration, not one refused hook: a plugin may
-    // call `api.on()` for the same hook several times (distinct `registrationId`,
-    // priority or trigger eligibility) and every one of those handlers is dead.
-    // Concatenate like the quarantine lists above rather than deduping on
-    // plugin+hook+reason, which collapsed those repeats into a single row and made
-    // this the only consumer that under-counted them — compact status, `openclaw
-    // plugins inspect --runtime` and the startup summary all read the raw records.
     blockedHooks: [...(installed.blockedHooks ?? []), ...(runtime.blockedHooks ?? [])],
-    // Runtime-loaded provenance is a runtime-side fact; the installed disk scan
-    // cannot confirm it, so it never contributes here.
     runtimeLoadedPluginIds: runtime.runtimeLoadedPluginIds,
   };
 }
@@ -248,11 +228,9 @@ function byLocale(left: string, right: string): number {
 
 export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot): string {
   const statusLoaded = snapshot.plugins.filter((plugin) => plugin.status === "loaded");
-  // Runtime provenance overrides disk discovery's optimistic "loaded" status.
   const runtimeLoadedIds = snapshot.runtimeLoadedPluginIds;
   const runtimeLoaded = runtimeLoadedIds ? new Set(runtimeLoadedIds) : undefined;
   const loaded = (runtimeLoadedIds ?? statusLoaded.map((plugin) => plugin.id)).toSorted(byLocale);
-  // Do not report startup drift already explained by error/disabled sections.
   const explainedPluginIds = new Set(
     snapshot.plugins
       .filter((plugin) => plugin.status === "error" || plugin.status === "disabled")
@@ -270,8 +248,6 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
     ? statusLoaded
         .filter((plugin) => !runtimeLoaded.has(plugin.id))
         .map((plugin) => plugin.id)
-        // Drift ids are reported on their own line below; keep them out of the
-        // neutral "Installed (not active)" inventory so each id appears once.
         .filter((id) => !shouldRunNotLoadedSet.has(id))
         // oxlint-disable-next-line unicorn/no-array-sort -- filter created this private array.
         .sort(byLocale)
@@ -321,7 +297,6 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
     `Disabled: ${disabledPlugins.length}`,
   ];
 
-  // Keep full counts while bounding each detailed category to eight rendered rows.
   function appendSection<T>(
     label: string,
     entries: readonly T[],
@@ -333,7 +308,6 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
   }
 
   if (disabledPlugins.length > 0) {
-    // Disabled records store their reason on `error`; group ids to bound repeated reasons.
     const disabledByReason = new Map<string, string[]>();
     for (const plugin of disabledPlugins) {
       const reason = plugin.error ?? "disabled";
@@ -354,28 +328,23 @@ export function formatDetailedPluginHealth(snapshot: StatusPluginHealthSnapshot)
         .map(([reason, ids]) => `- ${reason}: ${ids.length} (${formatPluginList(ids, 8)})`),
     );
     if (reasonEntries.length > 8) {
-      // Unlike the per-plugin buckets, the count above tallies plugins, not
-      // reasons, so a reader cannot infer that reason lines were truncated.
       lines.push(`- +${reasonEntries.length - 8} more reasons`);
     }
   }
 
   if (installedNotActive.length > 0) {
-    // Configured-but-not-started plugins can be normal; keep this inventory neutral.
     lines.push(
       `Installed (not active): ${installedNotActive.length} (${formatPluginList(installedNotActive, 8)})`,
     );
   }
 
   if (shouldRunNotLoaded.length > 0) {
-    // Startup drift is diagnostic only and does not affect the compact error count.
     lines.push(
       `Configured to run but not loaded: ${shouldRunNotLoaded.length} (${formatPluginList(shouldRunNotLoaded, 8)})`,
     );
   }
 
   if (unregisteredMemoryProviders.length > 0) {
-    // Missing embeddings do not affect the compact plugin error count.
     const display = unregisteredMemoryProviders.map(
       (entry) => `${entry.configuredId} (memorySearch.${entry.source})`,
     );

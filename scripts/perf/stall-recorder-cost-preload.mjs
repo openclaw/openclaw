@@ -1,24 +1,9 @@
-// Isolated Gateway instrumentation only; never load in an operator Gateway.
-// Pass through transcript-broadcast-measure.ts --gateway-preload <wrapper.mjs>.
-// Wrapper: import "./stall-recorder-cost-preload.mjs?interval=25";
-// interval=0 disables native recorder starts; omit interval to observe production.
-// mode=inspector starts one experimental 10 ms inspector CPU profile before boot,
-// stopping at whole-soak:stop or watchdogMs (default 120000). Use a caller timeout
-// too: V8's inspector sample buffer is uncapped and its calls can block the timer.
-// Output: STALL_RECORDER_COST JSON each minute; inspector costs have separate phases.
-// total_allocated_bytes is V8 main-isolate allocation, not process native allocation.
-// Add &proof=1 only for a separate attribution run: inject scoped 300/1000 ms
-// crypto stalls 10/30 seconds after whole-soak starts. proof=interrupt injects
-// one unscoped 1200 ms JS spin after 5 seconds. Never gate latency on either.
-// proof=interrupt-periodic adds six such spins, 10 seconds apart, for a 60 s run.
 import { pbkdf2Sync } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { performance } from "node:perf_hooks";
 import v8 from "node:v8";
 import { isMainThread } from "node:worker_threads";
 
-// Isolated follow-up only: interrupts=measure|noop|off instruments the built
-// observer worker. Never wrap the main capture function: that changes its frames.
 const interruptMode = new URL(import.meta.url).searchParams.get("interrupts");
 if (interruptMode !== null) {
   if (!["measure", "noop", "off"].includes(interruptMode)) {
@@ -94,8 +79,9 @@ if (interruptMode !== null) {
         row.postAtMs = at;
         const beat = Atomics.load(heartbeat, 0);
         row.captureRequest = Number(
-          parameters?.expression ===
-            'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.()',
+          parameters?.expression?.startsWith(
+            'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(',
+          ) ?? false,
         );
         try {
           const result =
@@ -110,7 +96,9 @@ if (interruptMode !== null) {
           const snapshot = result.result?.value;
           row.captureMs = snapshot?.captureMs ?? null;
           row.dispatchMs = snapshot?.endedAt === undefined ? null : snapshot.endedAt - at;
-          row.sampleCount = snapshot?.stacks?.length ?? 0;
+          row.sampleCount =
+            snapshot?.stacks?.length ??
+            Number(row.captureRequest && snapshot?.windows?.length === 0);
           row.frameCount = snapshot?.stacks?.[0]?.frames?.length ?? 0;
           row.late = Number((row.dispatchMs ?? 0) > 100);
           row.exception = Number(Boolean(result.exceptionDetails));
@@ -219,8 +207,6 @@ if (isMainThread) {
   sample("startup");
   let stopInspector;
   if (mode === "inspector") {
-    // Node's --cpu-prof uses these same inspector commands. This is an experiment,
-    // not a production fallback; cold startup and profile extraction are separate.
     const { Session } = await import("node:inspector");
     const session = new Session();
     session.connect();

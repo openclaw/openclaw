@@ -1,4 +1,3 @@
-// A narrow browser-D transport relay. No Gateway key participates in device authentication.
 import { isDeepStrictEqual } from "node:util";
 import {
   DEVICE_MAIL_RELAY_TIMEOUT_MS,
@@ -9,13 +8,11 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
 
-/** Forwards authenticated D-signed bytes unchanged to configured Discovery, with no redirect. */
 export async function relayDeviceMail(params: {
   baseUrl: string;
   clawId: string;
   request: DeviceMailRequest;
   activeCertificates: SignedStatement<"OwnerDeviceCert">[];
-  /** Rechecked immediately before the request leaves: the caller and its certificate are still active. */
   stillAuthorized: () => Promise<boolean>;
   signal?: AbortSignal;
 }) {
@@ -45,7 +42,6 @@ export async function relayDeviceMail(params: {
   if (!verified.ok || verified.keyid !== r.certificate.body.device_pub) {
     throw new Error("request must be signed by this active owner device");
   }
-  // Only public certificate data supplements the existing device/account authentication.
   const headers = {
     authorization: `Bearer ${r.idToken}`,
     "openclaw-signature": r.signature,
@@ -55,7 +51,6 @@ export async function relayDeviceMail(params: {
     ),
     "content-type": "application/json",
   };
-  // Removal or turning the switch off during verification must stop the request here.
   if (!(await params.stillAuthorized()) || params.signal?.aborted) {
     throw new Error("the owner device is no longer active");
   }

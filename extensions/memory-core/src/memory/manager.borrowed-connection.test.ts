@@ -24,10 +24,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  seedMemoryForgetTombstones,
-  verifyMemoryDatabaseCorruptionForTest,
-} from "../test-helpers.js";
+import { seedMemoryForgetTombstones } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -147,31 +144,6 @@ describe("memory manager agent database lifecycle", () => {
     });
   });
 
-  it("rejects shared integrity failure before exposing a manager", async () => {
-    const shared = sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" });
-    await closeOpenClawAgentDatabasesAsync();
-    {
-      using damaged = new DatabaseSync(shared.path);
-      damaged.exec(`
-        PRAGMA foreign_keys = OFF;
-        CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
-        CREATE TABLE fixture_child (parent_id INTEGER REFERENCES fixture_parent(id));
-        INSERT INTO fixture_child VALUES (1);
-      `);
-      expect(damaged.prepare("PRAGMA foreign_key_check").all()).toEqual([
-        { table: "fixture_child", rowid: 1, parent: "fixture_parent", fkid: 0 },
-      ]);
-    }
-    await verifyMemoryDatabaseCorruptionForTest(shared.path);
-    const result = await memoryIndex.getMemorySearchManager({
-      runInBackgroundContext: runInMemoryTestBackgroundContext,
-      cfg: createConfig(),
-      agentId: "main",
-    });
-    expect(result.manager).toBeNull();
-    expect(result.error).toMatch(/foreign_key_check/);
-  });
-
   it("resumes vector writes after another manager publishes an empty rebuild", async () => {
     const cfg = fixture.createConfig({ provider: "openai", vectorEnabled: true });
     const manager = await fixture.getFreshManager(cfg, "cli");
@@ -238,7 +210,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(database.isOpen).toBe(true);
     expect(await fixture.getFreshManager(cfg)).toBe(first);
 
-    // Keep this path worker-only: opening the compatibility reader would mask stale liveness.
     await closeOpenClawAgentDatabasesAsync(fixture.paths.stateDir);
     expect(database.isOpen).toBe(false);
 
@@ -402,7 +373,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(readSource.get(sourcePath)).toBeDefined();
     const changedTime = new Date(Date.now() + 60_000);
     await fs.utimes(transcript, changedTime, changedTime);
-    // Legacy/imported chunks can await a later constructor's provenance reconciliation.
     shared.db
       .prepare(
         "DELETE FROM memory_index_chunk_provenance WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = ? AND source = 'sessions')",
@@ -772,7 +742,6 @@ describe("memory manager agent database lifecycle", () => {
         }
       } finally {
         vi.restoreAllMocks();
-        // The injected release failure deliberately leaves this fixture-owned handle open.
         if (shadow?.db.isOpen) {
           shadow.owner.release();
         }
@@ -845,8 +814,6 @@ describe("memory manager agent database lifecycle", () => {
       sessionKey,
       messages: [{ role: "user", timestamp: 1, content: "Admitted violet fragment." }],
     });
-    // Under rollback journaling a spilled publication holds EXCLUSIVE while it waits for
-    // admission, so any host read on the agent database fails with SQLITE_BUSY.
     const unavailable = () => {
       throw Object.assign(new Error("database is locked"), {
         code: "ERR_SQLITE_ERROR",

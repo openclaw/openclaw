@@ -65,6 +65,8 @@ const botThreadMentionHint = {
 
 export const BuzzConfigSchema = buildChannelConfigSchema(RawBuzzConfigSchema, {
   uiHints: {
+    authTag: { sensitive: true },
+    "accounts.*.authTag": { sensitive: true },
     "groups.*.requireMentionInBotThreads": botThreadMentionHint,
     "accounts.*.groups.*.requireMentionInBotThreads": botThreadMentionHint,
   },

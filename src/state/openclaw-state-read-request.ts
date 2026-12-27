@@ -1,16 +1,13 @@
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
 import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
 
-// Boot selections are frozen; offline porting can update its task-scoped holder.
 const engineSelectionBytes = new WeakMap<DatabaseEngineSelection, number>();
 
 // eslint-disable-next-line no-control-regex -- JSON escapes every C0 control character.
 const jsonEscapes = /["\\\u0000-\u001f\ud800-\udfff]/u;
 const nonPlainAscii = /[^\x20-\x21\x23-\x5b\x5d-\x7e]/;
 
-// Keep JSON's escaped-string charge without allocating the serialized string.
 function quotedStringBytes(value: string): number {
-  // Printable ASCII without quotes/backslashes needs neither UTF-8 nor escape accounting.
   if (!nonPlainAscii.test(value)) {
     return value.length + 2;
   }
@@ -25,7 +22,6 @@ function quotedStringBytes(value: string): number {
     } else if (code === 0x22 || code === 0x5c) {
       bytes++;
     } else if (code >= 0xd800 && code <= 0xdfff) {
-      // JSON escapes lone surrogates; UTF-8 byteLength counts a replacement character.
       bytes += 3;
     } else if (code > 0xffff) {
       index++;
@@ -34,9 +30,7 @@ function quotedStringBytes(value: string): number {
   return bytes;
 }
 
-// Account for the captured payload, not a second per-command schema. Object keys
-// and escaped strings deliberately overcharge the queue rather than omit new fields.
-function commandBytes(value: unknown): number {
+function estimateCapturedValueBytes(value: unknown): number {
   if (typeof value === "string") {
     return quotedStringBytes(value);
   }
@@ -52,7 +46,7 @@ function commandBytes(value: unknown): number {
   if (Array.isArray(value)) {
     let bytes = 0;
     for (const entry of value) {
-      bytes += 8 + commandBytes(entry);
+      bytes += 8 + estimateCapturedValueBytes(entry);
     }
     return bytes;
   }
@@ -61,7 +55,7 @@ function commandBytes(value: unknown): number {
   const record = value as Record<string, unknown>;
   for (const key in record) {
     if (Object.hasOwn(record, key)) {
-      bytes += Buffer.byteLength(key, "utf8") + 8 + commandBytes(record[key]);
+      bytes += Buffer.byteLength(key, "utf8") + 8 + estimateCapturedValueBytes(record[key]);
     }
   }
   return bytes;
@@ -75,7 +69,7 @@ export function requestBytes(request: OpenClawStateReadRequest): number {
   const selection = request.context.databaseEngineSelection;
   let selectionBytes = selection && engineSelectionBytes.get(selection);
   if (selectionBytes === undefined) {
-    selectionBytes = commandBytes(selection);
+    selectionBytes = estimateCapturedValueBytes(selection);
     if (selection && Object.isFrozen(selection)) {
       engineSelectionBytes.set(selection, selectionBytes);
     }
@@ -87,11 +81,10 @@ export function requestBytes(request: OpenClawStateReadRequest): number {
         Buffer.byteLength(key, "utf8") + pathBytes(request.context.environment[key]);
     }
   }
-  // Type-only commands have no caller payload. Extra fields always take the full walk.
   const bytes =
     Object.keys(request.command).length === 1
       ? 12 + quotedStringBytes(request.command.type)
-      : commandBytes(request.command);
+      : estimateCapturedValueBytes(request.command);
   return (
     bytes +
     selectionBytes +
@@ -101,6 +94,7 @@ export function requestBytes(request: OpenClawStateReadRequest): number {
     pathBytes(request.location) +
     pathBytes(request.expectedIdentity) +
     pathBytes(request.snapshotRoot) +
-    pathBytes(request.postgresSnapshot)
+    pathBytes(request.postgresSnapshot) +
+    (request.postgresTrace ? estimateCapturedValueBytes(request.postgresTrace) : 0)
   );
 }

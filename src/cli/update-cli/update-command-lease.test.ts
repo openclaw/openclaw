@@ -53,7 +53,6 @@ import {
 } from "./update-command-lease.test-harness.js";
 import type { PostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 
-// Register the shared mocks before any update entry point can capture its dependencies.
 await vi.hoisted(async () => {
   await import("./update-command-lease.test-harness.js");
 });
@@ -63,7 +62,6 @@ beforeEach(async () => {
     vi.spyOn(stateMetadata, "readUpdateStateDatabaseSizes").mockImplementation(
       (files, { signal }) => stateMetadata.readUpdateStateDatabaseSizesInProcess(files, signal),
     );
-    // Ordinary lease cases have no Gateway; restoration cases supply their managed service state.
     const readHealth = async ({
       port,
     }: {
@@ -462,9 +460,6 @@ describe("update orchestration lifecycle ownership", () => {
       void completed.promise.catch(() => {});
       const beforeDoctor = createDeferred();
       if (lane === "repair") {
-        // Enter with the old config, then release the foreign writer before the
-        // fixture's zero-retry Doctor acquisition. This still detects a parent
-        // retaining its own lease without racing the deliberately competing one.
         mocks.entrypoint.mockImplementationOnce(async () => {
           beforeDoctor.resolve();
           await completed.promise;

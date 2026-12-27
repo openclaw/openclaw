@@ -115,8 +115,6 @@ it.each([false, true])(
                   includeDisabled: true,
                 })
               ).jobs;
-            // The timer runs the authored occurrence and its one rearm. No manual run can
-            // compensate for a scheduler that never published or fired the new slot.
             await expect
               .poll(async () => (await jobs()).some((job) => job.id === id), { timeout: 45_000 })
               .toBe(false);
@@ -226,7 +224,6 @@ it.each(["chat", "schedule"] as const)(
             const output = input.input.find((item) => item.type === "function_call_output")?.output;
             expect(output).toContain("Command still running");
             if (!scheduled) {
-              // Make the wake pending before chat's terminal reply so it owns the next turn.
               await writeFile(releaseFile, "");
               const storePath = resolveSessionStorePathCore(
                 getRuntimeConfig().session?.store,
@@ -280,7 +277,6 @@ it.each(["chat", "schedule"] as const)(
             },
           });
           if (scheduled) {
-            // Exercise a persisted model-only schedule with no saved operator source.
             const store = await resolveCronJobsStorePathFromConfigAsync(getRuntimeConfig());
             await saveCronStore(store, { version: 1, jobs: [job] });
             expect(
