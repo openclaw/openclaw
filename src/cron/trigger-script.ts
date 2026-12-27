@@ -55,10 +55,14 @@ import { RuntimeChannelOwnerChangedError } from "../plugins/channel-registry-ado
 import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
 import {
   capturePluginLifecycleAuthority,
+  getPluginRegistryGatewayOwner,
   isPluginRegistryRecordSetAdmitting,
 } from "../plugins/registry-lifecycle.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeRegistryScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
@@ -546,7 +550,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           );
         } catch (error) {
           if (attempt < MAX_TRIGGER_PREPARATION_ATTEMPTS && isPluginReloadInterruption(error)) {
-            return await prepare(attempt + 1);
+            const admitted = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+            const current = admitted && getPluginRegistryGatewayOwner(admitted)?.current();
+            return await withPluginRuntimeRegistryScope(current, () => prepare(attempt + 1));
           }
           throw error;
         }

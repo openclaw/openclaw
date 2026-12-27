@@ -17,6 +17,7 @@ import {
   writePlugin,
 } from "../plugins/loader.test-fixtures.js";
 import { waitForPluginCacheRetirement } from "../plugins/plugin-cache.js";
+import { PluginInventoryRetiredError } from "../plugins/plugin-instance-error.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginRegistryOwner } from "../plugins/runtime.js";
@@ -130,24 +131,25 @@ async function executeProbe({ ctx }: HeadlessParams, condition = false) {
   } satisfies CodeModeHeadlessResult;
 }
 
+const loadGateway = async (cfg: OpenClawConfig) => {
+  const input = { config: cfg, workspaceDir: state.workspaceDir };
+  const metadata = loadPluginMetadataSnapshot(input);
+  setCurrentPluginMetadataSnapshot(metadata, { config: cfg });
+  const registry = await loadAndActivateRootPluginRegistry({
+    ...input,
+    manifestRegistry: metadata.manifestRegistry,
+    discovery: metadata.discovery,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+    preferBuiltPluginArtifacts: true,
+    cache: false,
+    throwOnLoadError: true,
+  });
+  prepareOwnedPluginLoadContext(input, process.env, registry, metadata, true);
+  return registry;
+};
+
 it("borrows the current Gateway plugins for detached conditions before and after reload", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance"] });
-  const loadGateway = async (cfg: OpenClawConfig) => {
-    const input = { config: cfg, workspaceDir: state.workspaceDir };
-    const metadata = loadPluginMetadataSnapshot(input);
-    setCurrentPluginMetadataSnapshot(metadata, { config: cfg });
-    const registry = await loadAndActivateRootPluginRegistry({
-      ...input,
-      manifestRegistry: metadata.manifestRegistry,
-      discovery: metadata.discovery,
-      runtimeOptions: { allowGatewaySubagentBinding: true },
-      preferBuiltPluginArtifacts: true,
-      cache: false,
-      throwOnLoadError: true,
-    });
-    prepareOwnedPluginLoadContext(input, process.env, registry, metadata, true);
-    return registry;
-  };
   const owner = createPluginRegistryOwner(await loadGateway(config), state.workspaceDir);
   const runScheduled = createScheduledGatewayRunner(undefined, () => owner.registry);
   const createRuntime = (cfg: OpenClawConfig) =>
@@ -187,6 +189,53 @@ it("borrows the current Gateway plugins for detached conditions before and after
     for (const nextRuntime of [runtime, createRuntime(nextConfig)]) {
       await expectGeneration(nextRuntime, 2);
     }
+  } finally {
+    await owner.close();
+  }
+});
+
+it("retries an interrupted preparation with the plugins the reload published", async () => {
+  const late = writePlugin({
+    id: "late-probe",
+    dir: state.path("late-plugin"),
+    filename: "index.cjs",
+    body: `module.exports = { id: "late-probe", register() {} };`,
+  });
+  const nextConfig: OpenClawConfig = {
+    ...config,
+    plugins: {
+      ...config.plugins,
+      allow: ["cold-probe", "late-probe"],
+      load: { paths: [...(config.plugins?.load?.paths ?? []), late.file] },
+      entries: { ...config.plugins?.entries, "late-probe": { enabled: true } },
+    },
+  };
+  setRuntimeConfigSnapshot(config, config);
+  const owner = createPluginRegistryOwner(await loadGateway(config), state.workspaceDir);
+  const runScheduled = createScheduledGatewayRunner(undefined, () => owner.registry);
+  const prepared: string[][] = [];
+  const runtime = createCronScriptRuntime({
+    loadPluginRegistry: async (input) => {
+      if (prepared.length === 0) {
+        prepared.push([]);
+        await runInDetachedAsyncContext(async () => owner.publish(await loadGateway(nextConfig)));
+        setRuntimeConfigSnapshot(nextConfig, nextConfig);
+        throw new PluginInventoryRetiredError();
+      }
+      const registry = await loadPreparedInboundPluginRegistry(input);
+      prepared.push(registry.plugins.map((plugin) => plugin.id));
+      return registry;
+    },
+    runHeadless: (params) => executeProbe(params),
+  });
+  try {
+    await expectPayload(
+      runInDetachedAsyncContext(() =>
+        runScheduled(() => runtime.executePayload(invocation("reloaded", "other"))),
+      ),
+      { calls: 1, agentId: "other" },
+    );
+    expect(prepared).toEqual([[], expect.arrayContaining(["cold-probe", "late-probe"])]);
   } finally {
     await owner.close();
   }
