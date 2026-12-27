@@ -6,6 +6,7 @@ import {
   captureSessionControllerSourceSettlement as settleSource,
   holdSessionControllerSourceWithdrawal,
   reserveSessionControllerSource,
+  submitSessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { enqueueFollowupRun } from "./enqueue.js";
 import { observe, queueFixture } from "./lifecycle.test-support.js";
@@ -195,6 +196,52 @@ it.each(
     await settleSource(followup.controllerInput!);
     await settleSource(input);
     expect(delivered.toSorted()).toEqual(runs);
+  },
+);
+
+it.each(
+  (
+    [
+      { dropPolicy: "new", older: [], survivors: [] },
+      { dropPolicy: "old", older: ["first", "second"], survivors: ["second"] },
+      { dropPolicy: "summarize", older: ["first", "second"], survivors: ["first", "second"] },
+    ] as const
+  ).flatMap(({ dropPolicy, older, survivors }) =>
+    (["accepted", "refused"] as const).map((removal) => ({
+      dropPolicy,
+      older,
+      survivors,
+      removal,
+    })),
+  ),
+)(
+  "keeps a $dropPolicy queue limit free of a message Stop is removing: $removal",
+  async ({ dropPolicy, older, survivors, removal }) => {
+    const runs = [...survivors, ...(removal === "refused" ? ["message"] : []), "later"];
+    const { delivered, drained } = recordDelivery(runs.length);
+    const cap = Math.max(1, older.length);
+    const settings = { ...queue.settings, mode: "followup" as const, cap, dropPolicy };
+    const add = (run: FollowupRun) =>
+      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, false);
+    for (const name of older) {
+      expect(add(source(name))).toBe(true);
+    }
+    const message = source("message");
+    const input = submitSessionControllerInput(queue.key, message, settings);
+    const { mailbox } = input;
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    expect(add(message)).toBe(true);
+    expect(add(source("later"))).toBe(true);
+    if (removal === "accepted") {
+      hold.commit(new Error("removed"));
+    } else {
+      hold.release();
+    }
+    mailbox.dispatchEnabled = true;
+    mailbox.wake();
+    await drained;
+    await settleSource(input);
+    expect(delivered.toSorted()).toEqual(runs.toSorted());
   },
 );
 
