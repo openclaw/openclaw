@@ -20,6 +20,33 @@ import {
 
 describe("managed MXC registry and cache ownership", () => {
   const fixture = useSandboxRegistryState("mxc-registry-retirement-");
+  it("preserves a reported cache failure alongside a failed post-retirement observation", async () => {
+    const cache = createPluginCache();
+    cache.retireRegistryLoads = async () => ({
+      cleanupCount: 1,
+      failures: [{ pluginId: "fixture", hookId: "fixture", error: new Error("fixture cleanup") }],
+    });
+    const diagnosticError = new Error("fixture post-retirement observation failed");
+    await expect(
+      withMxcFixtureGateway(
+        fixture.root,
+        path.join(fixture.root, "agent"),
+        cache,
+        {
+          async beforeRetirement() {},
+          async afterRetirement() {
+            throw diagnosticError;
+          },
+        },
+        async () => {},
+      ),
+    ).rejects.toMatchObject({
+      errors: [
+        new Error("Reviewer fixture plugin cache retirement failed for 1 resources."),
+        diagnosticError,
+      ],
+    });
+  });
   it("releases an actual case-cache borrower even if its pre-retirement observation fails", async () => {
     const cache = createPluginCache();
     using observer = observeFixtureClaimOwnership(fixture.root);

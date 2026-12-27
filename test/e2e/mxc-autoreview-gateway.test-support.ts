@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
 import { createConfig } from "../../src/agents/sandbox/context-custody.test-support.js";
+import { throwCollectedErrors } from "../../src/infra/error-graph-internal.js";
 import { retirePluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
 import type { PluginCache } from "../../src/plugins/plugin-cache.types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -73,10 +74,15 @@ export async function withMxcFixtureGateway(
   resources.defer(async () => {
     const result = await retirePluginCache(cache, undefined, { waitForSettlement: true });
     const failures = result.failures.length;
-    await observe.afterRetirement({ before, remaining: cache.instances.size, failures });
-    if (failures > 0) {
-      throw new Error(`Reviewer fixture plugin cache retirement failed for ${failures} resources.`);
+    const errors: unknown[] = failures
+      ? [new Error(`Reviewer fixture plugin cache retirement failed for ${failures} resources.`)]
+      : [];
+    try {
+      await observe.afterRetirement({ before, remaining: cache.instances.size, failures });
+    } catch (error) {
+      errors.push(error);
     }
+    throwCollectedErrors(errors, "MXC fixture cache retirement and observation failed.");
   });
   // A failed observation must still run cache retirement under this Gateway owner.
   resources.defer(async () => {

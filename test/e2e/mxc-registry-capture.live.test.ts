@@ -103,6 +103,7 @@ it.runIf(enabled)(
       {
         async beforeRetirement() {
           await observe("after registry release");
+          expect(getSandboxBackendFactory("mxc")).toBeNull();
         },
         async afterRetirement(summary) {
           await observe("after case cache retirement");
