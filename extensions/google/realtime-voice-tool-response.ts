@@ -20,8 +20,10 @@ export function buildGoogleLiveFunctionResponse(params: {
     response: wrapsResult ? { output: result } : result,
   };
   if (consult) {
+    const status = wrapsResult ? undefined : result.status;
     functionResponse.scheduling =
-      consult.interim && consult.spokeInCallingTurn && !wrapsResult && result.status === "working"
+      status === "already_delivered" ||
+      (status === "working" && consult.interim && consult.spokeInCallingTurn)
         ? FunctionResponseScheduling.SILENT
         : FunctionResponseScheduling.WHEN_IDLE;
     if (consult.interim) {

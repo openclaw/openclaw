@@ -69,6 +69,8 @@ async function connectBridge(
         { result: "The guest Wi-Fi is Blue Pelican." },
         { willContinue: true },
       ),
+    delivered: (callId: string) =>
+      void bridge.submitToolResult(callId, { status: "already_delivered" }),
     final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
   };
 }
@@ -134,6 +136,19 @@ describe("Google Live consult result scheduling", () => {
       ["consult-call", "SILENT", true],
       ["consult-call", "WHEN_IDLE", true],
     ]);
+  });
+
+  it.each([
+    ["without speech", []],
+    ["after a spoken filler", [SPEECH]],
+  ] as const)("keeps an already delivered call silent %s", async (_case, before) => {
+    const results = await connectBridge();
+    for (const serverContent of before) {
+      receive({ serverContent });
+    }
+    callConsult("follow-up");
+    results.delivered("follow-up");
+    expect(sentScheduling()).toEqual([["follow-up", "SILENT", undefined]]);
   });
 
   it("counts speech that follows the call in the same turn", async () => {
