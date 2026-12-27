@@ -37,6 +37,7 @@ import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrapp
 import {
   keepsConfiguredThinking,
   prepareCopiedClear,
+  reasoningResponseOptions,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
@@ -476,10 +477,7 @@ export function retainOpenAICompatibleReasoningOptions(
   payload: Record<string, unknown>,
   source: unknown = payload.reasoning,
 ) {
-  const options = { ...asOptionalRecord(source) };
-  delete options.enabled;
-  delete options.effort;
-  delete options.max_tokens;
+  const options = reasoningResponseOptions(asOptionalRecord(source));
   if (Object.keys(options).length) {
     payload.reasoning = options;
   } else {

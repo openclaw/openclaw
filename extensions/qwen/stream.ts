@@ -444,7 +444,11 @@ export function createQwenThinkingWrapper(
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
-      { preserveCopiedClear: true },
+      // Switch-only models must omit the scalar, even when a hook copied a null.
+      {
+        preserveCopiedClear:
+          selection.clearsEffort !== undefined || selection.prepareCopiedClear !== undefined,
+      },
     );
   };
 }

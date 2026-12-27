@@ -225,6 +225,7 @@ it.each(["retain", "first reset", "last reset", "plain patch"])(
             payload.reasoning_effort = "high";
             if (name === "first") {
               delete payload.enable_thinking;
+              delete payload.reasoning;
             }
           },
           (payload, restore) => {
@@ -240,7 +241,15 @@ it.each(["retain", "first reset", "last reset", "plain patch"])(
     const last = layer(createOpenAICompletionsTransportStreamFn(), "last");
     const stream = createOpenAICompletionsPayloadPolicyWrapper(
       layer(style === "plain patch" ? layer(last, "plain") : last, "first"),
-      [{ extra_body: { reasoning_effort: null, enable_thinking: true } }],
+      [
+        {
+          extra_body: {
+            reasoning_effort: null,
+            enable_thinking: true,
+            reasoning: { exclude: true },
+          },
+        },
+      ],
     );
     const { send } = captureCompletion(model, "high");
     for (const deep of [false, true]) {
@@ -251,6 +260,7 @@ it.each(["retain", "first reset", "last reset", "plain patch"])(
       });
       expect(wire).toHaveProperty("reasoning_effort", style === "retain" ? null : "high");
       expect(wire).not.toHaveProperty("enable_thinking");
+      expect(wire).not.toHaveProperty("reasoning");
       expect(edits).toEqual(
         style === "first reset" || style === "plain patch" ? ["first"] : ["first", "last"],
       );
@@ -457,18 +467,20 @@ it("validates edits to a shared thinking object like edits to a deep copy", asyn
   expect(configured.thinking.type).toBe("enabled");
 });
 
-it("does not write to unrelated read-only fields when validating a copied clear", async () => {
+it("leaves unrelated getters unread until a copied request is serialized", async () => {
+  let reads = 0;
   const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
   const sent = await send((body) => {
     assert(body && typeof body === "object");
     return {
       ...body,
       get note() {
-        return "kept";
+        return String(++reads);
       },
     };
   });
-  expect(sent).toMatchObject({ note: "kept", reasoning_effort: null });
+  expect(sent).toMatchObject({ note: "1", reasoning_effort: null });
+  expect(reads).toBe(1);
 });
 
 it.each([
@@ -651,6 +663,73 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each([
+  ["qwen3.6-flash", "high"],
+  ["qwen3.6-plus", "off"],
+  ["qwen3.7-max", "high"],
+  ["qwen3.7-plus", "off"],
+] as const)("omits a copied scalar on switch-only %s at %s", async (id, level) => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id,
+    provider: "qwen",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+  });
+  const stream = configuredTransport(model, level, { extra_body: clearEffort });
+  const { send } = captureCompletion(model, level);
+  for (const deep of [false, true]) {
+    const copy = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      expect(body).toHaveProperty("reasoning_effort", null);
+      return deep ? Promise.resolve(structuredClone(body)) : { ...body };
+    });
+    expect(copy).toHaveProperty("enable_thinking", level === "high");
+    expect(copy).not.toHaveProperty("reasoning_effort");
+  }
+});
+
+it.each([
+  ["xiaomi", "mimo-v2.5"],
+  ["zai", "glm-5.2"],
+] as const)(
+  "preserves response edits before validating a copied %s switch",
+  async (providerId, id) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://proxy.example.invalid/v1",
+      reasoning: true,
+      compat: { thinkingFormat: "together", supportedReasoningEfforts: ["high"] },
+    });
+    const reasoning = { enabled: true, exclude: true };
+    const stream = configuredTransport(model, "high", {
+      extra_body: { ...clearEffort, reasoning },
+    });
+    const { send } = captureCompletion(model, "high");
+    for (const style of ["shallow", "deep", "partial", "controls"]) {
+      const result = await send(stream, (source) => {
+        assert(source && typeof source === "object" && "reasoning" in source);
+        const body = style === "shallow" ? { ...source } : structuredClone(source);
+        const options = body.reasoning;
+        assert(options && typeof options === "object");
+        Object.assign(options, { exclude: false });
+        if (style === "partial") {
+          Reflect.deleteProperty(options, "enabled");
+        } else if (style === "controls") {
+          Object.assign(options, { enabled: false, effort: "max", max_tokens: 1024 });
+        }
+        return body;
+      });
+      expect(result).toHaveProperty("reasoning", { enabled: true, exclude: style === "partial" });
+      expect(result).toHaveProperty("reasoning_effort", null);
+      expect(await send(stream)).toHaveProperty("reasoning", { enabled: true, exclude: true });
+      expect(reasoning).toEqual({ enabled: true, exclude: true });
+    }
+  },
+);
 
 it.each([
   ["qwen", "qwen4-max", "extra_body", "high"],

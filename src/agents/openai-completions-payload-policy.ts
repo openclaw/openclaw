@@ -2,6 +2,7 @@ import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
+  reasoningResponseOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -73,6 +74,7 @@ function captureCopiedEdits(
   const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
   const input = asOptionalRecord(merged.chat_template_kwargs);
   const returnedThinking = asOptionalRecord(merged.thinking);
+  const returnedReasoning = asOptionalRecord(merged.reasoning);
 
   // Capture the returned fields before reapplying extra_body. Prepare their
   // detached edits once, before a provider validates the merged request.
@@ -94,6 +96,18 @@ function captureCopiedEdits(
       const edited = { ...returnedThinking };
       thinking.set(edited, saved);
       merged.thinking = edited;
+    }
+    const reasoning = asOptionalRecord(original.reasoning);
+    const configuredReasoning = asOptionalRecord(body.reasoning);
+    if (
+      reasoning &&
+      configuredReasoning &&
+      returnedReasoning &&
+      merged.reasoning === reasoning &&
+      reasoning !== returnedReasoning &&
+      retainsConfiguredKeys(configuredReasoning, returnedReasoning)
+    ) {
+      merged.reasoning = { ...reasoning, ...reasoningResponseOptions(returnedReasoning) };
     }
     const prior = asOptionalRecord(original.chat_template_kwargs);
     const mergedTemplate = asOptionalRecord(merged.chat_template_kwargs);

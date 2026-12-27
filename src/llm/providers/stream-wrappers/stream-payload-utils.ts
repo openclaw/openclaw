@@ -68,24 +68,37 @@ export function keepsConfiguredThinking(
   );
 }
 
-// Commit validation without moving restored fields to the end of a cached
-// prompt or changing the identity of the object returned by the hook.
-function applyValidatedPayload(
+// Response options can travel with detached edits. The provider decides
+// whether its format supports the switch, tier and token budget.
+export function reasoningResponseOptions(source: Record<string, unknown> | undefined) {
+  const options = { ...source };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
+  return options;
+}
+
+// Keep the scalar in its original key position for prompt caches. Copy
+// descriptors so a provider patch does not read unrelated lazy hook fields.
+function patchCopiedPayload(
   target: Record<string, unknown>,
-  validated: Record<string, unknown>,
-  before: Record<string, unknown>,
-): void {
-  for (const key of Object.keys(before)) {
-    if (!Object.hasOwn(validated, key)) {
+  patchPayload: (payload: Record<string, unknown>) => void,
+) {
+  const draft = Object.create(
+    Object.getPrototypeOf(target),
+    Object.getOwnPropertyDescriptors(target),
+  ) as Record<string, unknown>;
+  patchPayload(draft);
+  const updates = Object.getOwnPropertyDescriptors(draft);
+  // The provider may delete a whole reasoning object. Only the retained
+  // scalar survives the patch, and reconciliation can still reset it.
+  for (const key of Object.keys(target)) {
+    if (key !== "reasoning_effort" && !Object.hasOwn(updates, key)) {
       delete target[key];
     }
   }
-  // A hook can supply getter-only properties. Only commit provider changes.
-  for (const [key, value] of Object.entries(validated)) {
-    if (!Object.hasOwn(before, key) || !Object.is(before[key], value)) {
-      target[key] = value;
-    }
-  }
+  delete updates.reasoning_effort;
+  Object.defineProperties(target, updates);
 }
 
 export function streamWithPayloadPatch(
@@ -113,12 +126,7 @@ export function streamWithPayloadPatch(
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
             if (edited && prepareCopiedClear(replacement, patchOptions)) {
-              const before = { ...replacement };
-              const validated = { ...before };
-              patchPayload(validated);
-              // Carry only the scalar. A provider can reject the whole reasoning object.
-              validated.reasoning_effort = null;
-              applyValidatedPayload(replacement, validated, before);
+              patchCopiedPayload(replacement, patchPayload);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
               patchPayload(replacement);
