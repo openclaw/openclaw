@@ -740,6 +740,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ? (lists ??= namedJsonLists(source, constants, checker))(name)
       : undefined;
   const deadlineField = /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u;
+  const replacements = new Map<ts.Identifier, ts.BinaryExpression[]>();
   function resolveObjectInitializer(binding: ts.Identifier) {
     const seen = new Set<string>();
     let value: ts.Expression = binding;
@@ -747,12 +748,23 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       const initial = constants.get(value.text);
       if (!initial) {
         const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
-        return declaration &&
-          ts.isParameterDeclaration(declaration) &&
-          declaration.name &&
-          ts.isIdentifier(declaration.name)
-          ? declaration.name
-          : undefined;
+        if (
+          !declaration ||
+          (!ts.isParameterDeclaration(declaration) && !ts.isBindingElement(declaration)) ||
+          !declaration.name ||
+          !ts.isIdentifier(declaration.name)
+        ) {
+          return undefined;
+        }
+        const latest = replacements
+          .get(declaration.name)
+          ?.findLast(
+            (write) =>
+              write.end < value.pos &&
+              write.parent.parent.pos <= value.pos &&
+              write.parent.parent.end >= value.end,
+          );
+        return latest?.right ?? declaration.name;
       }
       if (seen.has(value.text)) {
         return undefined;
@@ -799,6 +811,27 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       return;
     }
     const target = unwrapExpression(node.left);
+    if (ts.isIdentifier(target)) {
+      const declaration = checker.getSymbolAtLocation(target)?.valueDeclaration?.resolve();
+      if (
+        declaration &&
+        (ts.isParameterDeclaration(declaration) || ts.isBindingElement(declaration)) &&
+        declaration.name &&
+        ts.isIdentifier(declaration.name)
+      ) {
+        const previous = replacements.get(declaration.name) ?? [];
+        previous.push(node);
+        replacements.set(declaration.name, previous);
+        for (const [key, writes] of state.get(declaration.name) ?? []) {
+          for (const write of writes) {
+            if (write) {
+              uncertainWrites.set(write, key);
+            }
+          }
+        }
+      }
+      return;
+    }
     if (
       (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) ||
       !ts.isIdentifier(target.expression)
@@ -1060,7 +1093,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
   }
   function collectRequestObjects(node: ts.Node): boolean {
     if (ts.isBlock(node) || ts.isSourceFile(node)) {
-      return node.statements.every(collectRequestObjects);
+      let reachable = true;
+      for (const statement of node.statements) {
+        if (ts.isFunctionDeclaration(statement)) {
+          collectRequestObjects(statement);
+        } else if (reachable) {
+          reachable = collectRequestObjects(statement);
+        }
+      }
+      return reachable;
     }
     if (ts.isIfStatement(node)) {
       collectRequestObjects(node.expression);
@@ -1089,7 +1130,15 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         }
       });
       const continues = collectRequestObjects(node.statement);
-      state = continues ? joinWrites(before, before, state) : before;
+      const condition = ts.isForStatement(node)
+        ? node.condition
+        : ts.isWhileStatement(node)
+          ? node.expression
+          : node;
+      const optional = condition && condition.kind !== ts.SyntaxKind.TrueKeyword;
+      if (optional) {
+        state = continues ? joinWrites(before, before, state) : before;
+      }
       return true;
     }
     const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
@@ -1103,7 +1152,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       state = outer;
     }
     if (
-      state.size &&
+      (state.size || replacements.size) &&
       ts.isIdentifier(node) &&
       (constants.has(node.text) ||
         [...state.keys()].some((key) => ts.isIdentifier(key) && key.text === node.text))

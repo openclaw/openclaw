@@ -28,6 +28,36 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "hoisted",
+      "function run(){return send();function send(){return axios.get(url,{timeout:5000});}}",
+      true,
+    ],
+    [
+      "ts",
+      "same-parameter",
+      "function run(input){ const payload=input; payload.timeout=5000;input={timeout:cfg.timeout};return axios.post(url,payload,input);}",
+      false,
+    ],
+    [
+      "ts",
+      "alias-destructured",
+      "function send({options}) { const opts=options; opts.timeout=5000;return axios.get(url,opts);}",
+      true,
+    ],
+    [
+      "ts",
+      "required-loop",
+      "const opts={timeout:5000};for(;;){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
+      false,
+    ],
+    [
+      "ts",
+      "while-true",
+      "const opts={timeout:5000};while(true){opts.timeout=cfg.timeout;if(ready())break;} axios.get(url,opts);",
+      false,
+    ],
+    [
+      "ts",
       "early-response",
       "function report(){const opts={}; if(!url){opts.timeout=5000;return Response.json(opts)} return axios.get(url,opts)}",
       null,
