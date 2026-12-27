@@ -939,15 +939,18 @@ it.each([
 });
 
 it.each([
-  ["qwen", "qwen4-max", "high", highOnly],
-  ["qwen-token-plan", "qwen3.8-max", "high", {}],
-  ["qwen-token-plan", "qwen3.8-max", "high", highOnly],
-  ["xiaomi", "mimo-v2.5", "off", highOnly],
-  ["deepseek", "deepseek-v4-pro", "high", highOnly],
-  ["zai", "glm-5.2", "off", highOnly],
+  ["qwen", "qwen4-max", "high", highOnly, clearEffort],
+  ["qwen", "qwen4-max", "high", highOnly, { ...clearEffort, enable_thinking: true }],
+  ["qwen", "qwen4-max", "high", highOnly, { enable_thinking: true, ...clearEffort }],
+  ["qwen-token-plan", "qwen3.8-max", "high", {}, clearEffort],
+  ["qwen-token-plan", "qwen3.8-max", "high", highOnly, clearEffort],
+  ["xiaomi", "mimo-v2.5", "off", highOnly, clearEffort],
+  ["xiaomi", "mimo-v2.5", "high", highOnly, { thinking: { type: "enabled" }, ...clearEffort }],
+  ["deepseek", "deepseek-v4-pro", "high", highOnly, clearEffort],
+  ["zai", "glm-5.2", "off", highOnly, clearEffort],
 ] as const)(
-  "matches an ordinary copy when the %s switch setter changes the effort",
-  async (providerId, id, level, compat) => {
+  "matches an ordinary copy when the %s switch setter changes the effort (case %#)",
+  async (providerId, id, level, compat, body) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
       provider: providerId,
@@ -956,7 +959,7 @@ it.each([
       reasoning: true,
       compat,
     });
-    const stream = configuredTransport(model, level, { extra_body: clearEffort });
+    const stream = configuredTransport(model, level, { extra_body: body });
     const { send } = captureCompletion(model, level);
     const ordinary = await send(stream, (input) => {
       assert(input && typeof input === "object");
@@ -969,7 +972,7 @@ it.each([
       const sent = await send(stream, (input) => {
         assert(input && typeof input === "object");
         const copy: Record<string, unknown> = { ...input };
-        let active = copy[key];
+        let active = structuredClone(copy[key]);
         Object.defineProperty(copy, key, {
           configurable: true,
           enumerable: true,

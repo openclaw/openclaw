@@ -156,6 +156,12 @@ function createCopiedClearPolicy(
       const original = controls.get(payload);
       if (original) {
         controls.delete(payload);
+        if (copies.has(payload)) {
+          // Apply the clear last on the replacement. A later switch setter
+          // could otherwise change the effort before provider validation.
+          delete original.body.reasoning_effort;
+          original.body.reasoning_effort = null;
+        }
         return original;
       }
       // A returned copy can become the input of a later payload hook.

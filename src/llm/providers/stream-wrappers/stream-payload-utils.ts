@@ -42,8 +42,13 @@ export function prepareCopiedClear(
     return false;
   }
   const prepare = clear.prepare;
-  delete clear.prepare;
-  prepare?.();
+  if (prepare) {
+    delete clear.prepare;
+    prepare();
+    // Restoring detached controls can also run a switch setter. Preserve
+    // the clear here, before the provider decides whether to omit it.
+    payload.reasoning_effort = null;
+  }
   return true;
 }
 
