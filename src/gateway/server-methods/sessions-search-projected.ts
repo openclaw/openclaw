@@ -20,6 +20,7 @@ import {
   getSessionRowProjection,
   requireSessionRowProjection,
 } from "../session-row-projection-access.js";
+import type { SelectionRow } from "../session-row-selection-facts.js";
 import { deriveSessionTitle } from "../session-utils-core.js";
 import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
 import {
@@ -65,10 +66,9 @@ export async function searchProjectedSessionTranscripts(params: {
     const { entries } = withAgentRosterFactsBatch(prepared.cfg, () =>
       filterSessionEntries(filters),
     );
-    type SelectedRow = NonNullable<ReturnType<typeof prepared.getTarget>>;
     const stores = new Map<
       string,
-      { target: SessionStoreTarget; rows: Map<string, SelectedRow> }
+      { target: SessionStoreTarget; rows: Map<string, SelectionRow> }
     >();
     for (const [key] of entries) {
       const row = prepared.getTarget(key);
@@ -77,7 +77,7 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       const store = stores.get(row.storeTarget.storePath) ?? {
         target: row.storeTarget,
-        rows: new Map<string, SelectedRow>(),
+        rows: new Map<string, SelectionRow>(),
       };
       store.rows.set(row.key, row);
       stores.set(row.storeTarget.storePath, store);
@@ -149,15 +149,14 @@ export async function searchProjectedSessionTranscripts(params: {
         pages.every(({ path, page }) => {
           const { rows, target } = selected.stores.get(path)!;
           const next = current.stores.get(path);
+          const sameRow = (row: SelectionRow, live: SelectionRow | undefined) =>
+            live?.generation === row.generation && live.storeTarget.agentId === target.agentId;
           const missing = new Set<string>();
           for (const [key, row] of rows) {
             const live = next?.rows.get(key);
             if (!live) {
               missing.add(key);
-            } else if (
-              live.generation !== row.generation ||
-              live.storeTarget.agentId !== target.agentId
-            ) {
+            } else if (!sameRow(row, live)) {
               return false;
             }
           }
@@ -173,12 +172,7 @@ export async function searchProjectedSessionTranscripts(params: {
             return false;
           }
           const archived = select(deviceFilter, missing).stores.get(path);
-          return (
-            archived?.target.agentId === target.agentId &&
-            [...missing].every(
-              (key) => archived.rows.get(key)?.generation === rows.get(key)!.generation,
-            )
-          );
+          return [...missing].every((key) => sameRow(rows.get(key)!, archived?.rows.get(key)));
         });
       if (projection.needsSelectionPreparation(selection)) {
         await projection.prepareSelection(selection);
