@@ -240,8 +240,7 @@ export async function requestA2aPeer(
   let requestId = randomUUID();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const useLegacy = protocolVersion === "0.3";
-    const canRetryProtocol =
-      pin === undefined && attempt === 0 && (!useLegacy || discovery === "unknown");
+    const canRetryProtocol = pin === undefined && attempt === 0 && !useLegacy;
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "A2A-Version": protocolVersion,
@@ -335,7 +334,7 @@ export async function requestA2aPeer(
 
       if (parsed.data.error) {
         if (canRetryProtocol && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
-          protocolVersion = useLegacy ? "1.0" : "0.3";
+          protocolVersion = "0.3";
           if (params.method === "SendMessage") {
             requestId = randomUUID();
           }

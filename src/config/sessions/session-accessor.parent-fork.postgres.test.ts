@@ -10,6 +10,7 @@ import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import {
   forkSessionEntryFromParentTargetWithPatch,
+  forkSessionTranscriptFromParent,
   prepareSessionForkTranscript,
 } from "./session-accessor.sqlite-parent-session.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
@@ -29,6 +30,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => 
       customType: "openclaw.code-mode-store",
       data: { set: { text: "before\u0000after" }, delete: [], networkContent: {} },
     };
+    const bookmark = { type: "label", targetId: "kept", label: "before\u0000after" };
     const message = (id: string, parentId: string) => ({
       type: "message",
       id,
@@ -52,6 +54,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => 
             saved,
             message("retired", "saved"),
             message("kept", "retired"),
+            { ...bookmark, id: "mark", parentId: "kept" },
             {
               type: "compaction",
               id: "cut",
@@ -86,6 +89,15 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => 
     assert(fork.status === "prepared");
     const copied = [{ id: "model" }, saved, { id: "kept" }, { id: "cut" }];
     expect(fork.events.slice(1)).toMatchObject(copied);
+    const thread = await forkSessionTranscriptFromParent({
+      agentId: "main",
+      parentEntry: { sessionId, updatedAt: 1 },
+      parentSessionKey: sessionKey,
+      sessionKey: `${sessionKey}-thread`,
+      storePath,
+      contextOnly: true,
+    });
+    assert(thread.status === "created");
     const childKey = `${sessionKey}-helper`;
     const helper = await forkSessionEntryFromParentTargetWithPatch({
       agentId: "main",
@@ -96,12 +108,16 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model context copies", () => 
       fallbackEntry: { sessionId: "", updatedAt: 1 },
     });
     assert(helper.status === "forked");
-    const events = admit(() =>
-      runOpenClawAgentWriteTransaction(
-        (writer) => loadTranscriptEventsFromDatabase(writer, helper.fork.sessionId),
-        { agentId: "main" },
-      ),
+    const load = (childId: string) =>
+      admit(() =>
+        runOpenClawAgentWriteTransaction(
+          (writer) => loadTranscriptEventsFromDatabase(writer, childId).slice(1),
+          { agentId: "main" },
+        ),
+      );
+    expect(load(helper.fork.sessionId)).toMatchObject(copied);
+    expect(load(thread.transcript.sessionId)).toEqual(
+      expect.arrayContaining([expect.objectContaining(saved), expect.objectContaining(bookmark)]),
     );
-    expect(events.slice(1)).toMatchObject(copied);
   });
 });

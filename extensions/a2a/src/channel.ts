@@ -12,6 +12,7 @@ import {
   defineChannelMessageAdapter,
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isTrustedProxyAddress } from "openclaw/plugin-sdk/core";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as writeJsonResponse } from "openclaw/plugin-sdk/http-response-runtime";
@@ -257,7 +258,6 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
     gateway: {
       startAccount: async (ctx) => {
         const { account } = ctx;
-        const config = ctx.cfg;
         if (!account.configured) {
           throw new Error(`A2A channel is not configured for account "${account.accountId}"`);
         }
@@ -271,6 +271,8 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         });
 
         const runtime = getA2aChannelRuntime();
+        // SAFETY: config.current() returns the Gateway's published host-validated config.
+        const currentConfig = () => runtime.config.current() as OpenClawConfig;
         const a2aConfig = account.config;
         const version = runtime.version;
         // SAFETY: Gateway injects its full runtime despite the narrowed public contract.
@@ -280,6 +282,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         const unregisterRoutes: Array<() => void> = [];
         function createAgentCard(request: IncomingMessage) {
           const exposed = a2aConfig.exposeAgents;
+          const config = currentConfig();
           const agentIds = listAgentIds(config).filter(
             (agentId) => !exposed?.length || exposed.includes(agentId),
           );
@@ -288,7 +291,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             "OpenClaw";
           let advertisedOrigin = a2aConfig.advertisedUrl;
           if (advertisedOrigin == null) {
-            const trustedProxies = runtime.config.current().gateway?.trustedProxies;
+            const trustedProxies = config.gateway?.trustedProxies;
             advertisedOrigin = resolveRequestOrigin(
               request,
               trustedProxies ? [...trustedProxies] : undefined,
@@ -423,7 +426,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
                   void runDetachedWebhookWork(async () => {
                     await dispatchA2aInbound({
                       account,
-                      config,
+                      config: currentConfig(),
                       channelRuntime,
                       store,
                       taskId: task.id,

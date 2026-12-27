@@ -73,6 +73,7 @@ public struct OpenClawChatView: View {
     @State private var fullMessageRequest: ChatFullMessageReaderRequest?
     @State private var reactionPickerMessage: OpenClawChatMessage?
     #if os(iOS)
+    @Environment(\.openClawChatArtifactStage) private var artifactStage
     @State private var completedMarkdown = ChatCompletedMarkdownCache()
     @State private var selectedText: ChatMessageActionText?
     @State private var focusAfterTextSelection = false
@@ -211,7 +212,10 @@ public struct OpenClawChatView: View {
             speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
         #if os(iOS)
-        .modifier(ChatBlockReaderPresenter())
+        .modifier(ChatBlockReaderPresenter(
+            stage: self.artifactStage,
+            viewModel: self.viewModel,
+            includesThinking: self.displayOptions.contains(.reasoning)))
         #endif
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
@@ -387,6 +391,14 @@ extension OpenClawChatView {
         #endif
         #if os(iOS)
         .environment(\.chatWidgetPages, self.widgetPages)
+        .environment(\.chatArtifactStage, self.artifactStage)
+        .onChange(of: self.inlineWidgetScope) { _, _ in self.artifactStage?.close() }
+        .onChange(of: self.viewModel.appliedTranscriptCuts) { _, _ in self.artifactStage?.close() }
+        .onChange(of: self.browserUnavailableReason) { _, reason in
+            guard reason != nil else { return }
+            self.artifactStage?.closeWidget()
+            self.widgetPages.removeAll()
+        }
         .onChange(
             of: self.isOnScreen && self.browserUnavailableReason == nil ? self.inlineWidgetScope : nil,
             initial: true) { _, scope in self.widgetPages.scope = scope }
@@ -918,6 +930,10 @@ extension OpenClawChatView {
             #else
             if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
             self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
+            #endif
+        } else if phase == .idle {
+            #if os(iOS)
+            self.scroll.readingPosition.touchEnded()
             #endif
         }
     }

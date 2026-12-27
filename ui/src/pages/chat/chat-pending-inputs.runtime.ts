@@ -30,6 +30,7 @@ import {
   reconcileQueuedInputs,
   recordPendingInputUpdate,
   requestPendingInputPage,
+  setQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type {
   ChatPendingInputAction,
@@ -276,7 +277,7 @@ function mergePendingInputs(
     displayPage,
     receipts,
     undefined,
-    true,
+    "delta",
   );
   const unchanged = !page && queuedInputs.length === previous.length;
   const selected = view?.page;
@@ -308,7 +309,7 @@ function mergePendingInputs(
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
     );
     view.queueBefore = page?.nextBefore ?? view.queueBefore;
-    view.queuedInputs = queuedInputs;
+    setQueuedInputs(view, queuedInputs, page, "delta");
   }
   publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
 }
@@ -426,7 +427,7 @@ function settleCancelledChips(
   );
   const removed = view.queuedInputs.length - kept.length;
   if (removed) {
-    view.queuedInputs = kept;
+    setQueuedInputs(view, kept);
     view.queuedCount = Math.max(kept.length, view.queuedCount - removed);
   }
 }
@@ -553,13 +554,14 @@ export async function fetchPendingInputPage(
     const { receipts } = update;
     const page = reconcilePendingInputPage(state, update.page, receipts, inputRunIds);
     if (view.queuedInputs === queuedAtRequest) {
-      view.queuedInputs = reconcileQueuedInputs(
+      const queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,
         page,
         receipts,
         inputRunIds,
       );
+      setQueuedInputs(view, queuedInputs, page, request.before);
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {
