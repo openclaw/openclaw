@@ -521,6 +521,10 @@ describe("models list published transport", () => {
   it.each([
     [{ json: true, plain: true }, expect.stringContaining("Choose either --json or --plain")],
     [{ provider: "Example Provider", json: true }, expect.stringContaining("Invalid provider")],
+    [{ provider: "", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ provider: "   ", json: true }, expect.stringContaining("--provider must not be blank")],
+    [{ agent: "", json: true }, expect.stringContaining("--agent must not be blank")],
+    [{ agent: "   ", json: true }, expect.stringContaining("--agent must not be blank")],
   ] as const)("rejects invalid options %j before reading a catalog", async (options, error) => {
     await expect(list(options)).rejects.toMatchObject({ name: "ExpectedCliError", message: error });
     expect(gateway.callGateway).not.toHaveBeenCalled();

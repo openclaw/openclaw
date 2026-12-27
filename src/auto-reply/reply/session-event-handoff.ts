@@ -406,7 +406,7 @@ export function enqueueSessionEventForHost(
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
-          idempotencyKey: `restart-resume:${runId}`,
+          idempotencyKey: `main-session-restart-recovery:restart-resume:${runId}`,
         })
         .catch(() => log.warn("Could not deliver restart progress notice"));
       stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
@@ -853,10 +853,9 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          execSourceRunId:
-            options.source === "exec" && options.execResultStored !== undefined
-              ? options.sourceRunId
-              : undefined,
+          ...(options.source === "exec" && options.execResultStored !== undefined
+            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
