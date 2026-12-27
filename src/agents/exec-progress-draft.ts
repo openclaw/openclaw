@@ -19,7 +19,7 @@ type LiveDraft = {
 
 export type ExecWakeProgress = {
   carry: () => boolean;
-  leave: (outcome?: "failed") => void;
+  leave: (outcome?: "answered" | "failed") => void;
 };
 
 const UNCONFIRMED_RESULT_TEXT =
@@ -120,7 +120,9 @@ export function joinExecWakeProgress(
       joined = false;
       stopActivity();
       live.wakes--;
-      live.unanswered = outcome === "failed";
+      if (outcome) {
+        live.unanswered = outcome === "failed";
+      }
       settle(live);
     },
   };

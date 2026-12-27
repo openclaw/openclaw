@@ -16,6 +16,7 @@ import {
 import type { SlackDispatchSetup } from "./dispatch-setup.js";
 
 const RETAINED_EDIT_INTERVAL_MS = 3_000;
+const ENDED_WAIT_TEXT = "No longer waiting";
 
 type RetainedDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgressDraft"]>>[0];
 type RetainedMessage = NonNullable<
@@ -92,10 +93,10 @@ export function createSlackRetainedProgress(params: {
     updateOnLineChange: true,
     initialSnapshot: params.initialSnapshot,
     update: async (text, { snapshot }) => {
+      latest = { text, snapshot };
       if (retired) {
         return false;
       }
-      latest = { text, snapshot };
       loop.update(latest);
       return true;
     },
@@ -105,11 +106,11 @@ export function createSlackRetainedProgress(params: {
   const enqueue = (work: () => Promise<unknown>) => {
     queue = (queue ?? Promise.resolve()).then(work).catch(report);
   };
-  const end = (settleMessage: () => Promise<unknown>) =>
+  const end = (settleMessage: () => Promise<unknown>) => {
+    retired = true;
+    loop.stop();
     enqueue(async () => {
       compositor.cancel();
-      retired = true;
-      loop.stop();
       try {
         await loop.waitForInFlight();
         await settleMessage();
@@ -117,6 +118,7 @@ export function createSlackRetainedProgress(params: {
         message.release();
       }
     });
+  };
   return {
     push: (item) => {
       queue ??= compositor.start();
@@ -125,9 +127,9 @@ export function createSlackRetainedProgress(params: {
     retire: () =>
       end(async () => {
         if (!params.compact) {
-          await editCard(latest, "success", "Finished");
+          await editCard(latest, "success", ENDED_WAIT_TEXT);
         } else if (!(await message.remove())) {
-          await message.edit({ text: "Finished." });
+          await message.edit({ text: ENDED_WAIT_TEXT });
         }
       }),
     fail: (text) =>

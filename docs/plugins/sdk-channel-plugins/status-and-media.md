@@ -104,14 +104,14 @@ schema or serialize the callbacks.
 
 ## Keep a progress card open
 
-When a turn waits for subagents or media generation, the reply context can include
+When a turn waits for subagents, background commands or media generation, the reply context can include
 `info.adoptProgressDraft(draft)`. Use it to keep the visible progress card instead of sending a new message:
 
 1. Flush the current draft, recheck `assertPlatformSendAuthorized`, and confirm the platform accepted the
    card.
 2. Pass a draft with two synchronous methods: `push(item)` updates the card, and `retire()` deletes it.
    Add an optional `fail(text)` for replies that may not have reached the user: replace the card's text
-   with `text` and leave the card visible. Without `fail`, the card stays as last updated.
+   with `text` and leave the card visible. Without `fail`, the card gets a last failed row through `push` and stays visible.
 3. If the result is `true`, detach your stream without deleting the message. Otherwise deliver the reply
    normally.
 

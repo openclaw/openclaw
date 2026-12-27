@@ -670,7 +670,11 @@ export function createSlackProgressRuntime(runtimeParams: {
       initialSnapshot: withCommentaryNotes(progressDraft.getSnapshot()),
     });
     if (!adopt(retainedDraft)) {
-      retainedDraft.retire();
+      try {
+        await retained.remove();
+      } finally {
+        retained.release();
+      }
       return false;
     }
     progressDraft.cancel();

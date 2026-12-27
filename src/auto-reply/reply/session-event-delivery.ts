@@ -66,7 +66,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
-  onDelivered?: () => void;
+  onAnswerConfirmed?: (confirmed: boolean) => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
@@ -118,7 +118,7 @@ export function createSessionEventReplyDelivery(params: {
           !metadata.pendingFinalDeliveryCompletion
         ) {
           params.assertEffectCurrent();
-          params.onDelivered?.();
+          params.onAnswerConfirmed?.(true);
         }
         return;
       }
@@ -182,9 +182,10 @@ export function createSessionEventReplyDelivery(params: {
       state.delivered ||= result.delivered;
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
-        state.answerConfirmed = state.answerConfirmed !== false && confirmed;
-        if (confirmed) {
-          params.onDelivered?.();
+        const priorPartsConfirmed = state.answerConfirmed;
+        state.answerConfirmed = priorPartsConfirmed !== false && confirmed;
+        if (state.answerConfirmed !== (priorPartsConfirmed ?? false)) {
+          params.onAnswerConfirmed?.(state.answerConfirmed);
         }
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;

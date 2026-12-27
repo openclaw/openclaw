@@ -96,7 +96,7 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
-import { adoptExecProgressDraft } from "./exec-progress-draft.js";
+import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -1616,6 +1616,18 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
   expect(wait.draft.retire).not.toHaveBeenCalled();
   await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
   await wait.exit("second");
+  await wait.settled();
+});
+
+test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
+  const wait = await startYieldedWait("sibling", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  joinExecWakeProgress(wait.runId, "first-wake")?.leave("failed");
+  joinExecWakeProgress(wait.runId, "second-wake")?.leave();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.draft.fail).toHaveBeenCalledOnce();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await wait.exit("only");
   await wait.settled();
 });
 

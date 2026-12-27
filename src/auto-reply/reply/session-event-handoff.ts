@@ -557,7 +557,12 @@ export function enqueueSessionEventForHost(
       }
       const { status } = terminal;
       const answerUnconfirmed = status === "completed" && delivery.answerConfirmed === false;
-      waitProgress?.leave(status === "failed" || answerUnconfirmed ? "failed" : undefined);
+      const answered =
+        delivery.answerConfirmed === true ||
+        sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+      waitProgress?.leave(
+        status === "failed" || answerUnconfirmed ? "failed" : answered ? "answered" : undefined,
+      );
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -637,7 +642,8 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
-    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
+    onAnswerConfirmed: (confirmed) =>
+      setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, !confirmed),
   });
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (

@@ -512,11 +512,13 @@ it.each([
   (style === "compact" ? message.remove : message.edit).mockRejectedValueOnce(
     new Error("message_not_found"),
   );
+  draft?.push(waitRow("running", "Last update"));
   draft?.retire();
   await vi.advanceTimersByTimeAsync(3_000);
   expect(message.remove).toHaveBeenCalledTimes(style === "compact" ? 1 : 0);
   expect(message.release).toHaveBeenCalledOnce();
   const edits = message.edit.mock.calls.length;
+  expect(edits).toBe(style === "compact" ? settled : settled + 1);
   expect(JSON.stringify(message.edit.mock.calls)).not.toContain("next-turn");
   draft?.push(waitRow("running", "Too late"));
   await vi.advanceTimersByTimeAsync(3_000);
@@ -545,7 +547,7 @@ it("finishes a compact card that a reply turned into a thread", async () => {
   message.remove.mockResolvedValueOnce(false);
   draft?.retire();
   await vi.waitFor(() => expect(message.release).toHaveBeenCalledOnce());
-  expect(message.edit.mock.calls).toEqual([[{ text: "Finished." }]]);
+  expect(message.edit.mock.calls).toEqual([[{ text: "No longer waiting" }]]);
 });
 
 it.each([
@@ -571,8 +573,6 @@ it.each([
     ),
   ];
   expect(answers.filter((text) => text?.includes("Waiting for the test run."))).toHaveLength(1);
-  const finishesCard = params.native && !closeRejected;
-  expect(message.edit).toHaveBeenCalledTimes(finishesCard ? 1 : 0);
-  expect(JSON.stringify(message.edit.mock.calls)).not.toContain("Waiting for results");
-  expect(message.remove).toHaveBeenCalledTimes(params.native ? 0 : 1);
+  expect(message.edit).not.toHaveBeenCalled();
+  expect(message.remove).toHaveBeenCalledTimes(closeRejected ? 0 : 1);
 });
