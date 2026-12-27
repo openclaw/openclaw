@@ -23,6 +23,14 @@ const mockChannelPlugins = vi.hoisted(() => [
 ]);
 const mockPluginRegistryIds = vi.hoisted(() => ["anthropic", "discord", "some-plugin"]);
 const mockPackage = vi.hoisted(() => ({ rootDir: "", linkedRoot: "" }));
+const mockManifests = vi.hoisted(() => [] as { id: string; kind: string | string[] }[]);
+
+// mock-isolation: Provide manifest kinds for the fixture registry without live discovery.
+vi.mock("../plugins/manifest-registry-installed.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/manifest-registry-installed.js")>()),
+  loadPluginManifestRegistryForInstalledIndex: () => ({ plugins: mockManifests, diagnostics: [] }),
+}));
+
 const mockPluginTools = vi.hoisted(() => ({ names: ["some_plugin_tool"] as string[] | undefined }));
 
 const readInstalledPackageVersionMock = vi.hoisted(() =>
@@ -140,6 +148,7 @@ describe("security audit install metadata findings", () => {
   afterEach(async () => {
     mockPackage.rootDir = "";
     mockPackage.linkedRoot = "";
+    mockManifests.length = 0;
     await closeOpenClawStateDatabaseAsync();
   });
 
@@ -231,6 +240,47 @@ describe("security audit install metadata findings", () => {
       stateDir,
     );
     expect(denied.some((finding) => finding.checkId === checkId)).toBe(false);
+  });
+
+  it("keeps disabled memory plugins in static scans but excludes their tools", async () => {
+    const stateDir = await makeTmpDir("memory-off");
+    const root = await makeTmpDir("linked-memory-off");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    mockManifests.push({ id: "some-plugin", kind: "memory" });
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const cfg = {
+      plugins: { allow: ["some-plugin"], slots: { memory: "none" } },
+      tools: { allow: ["some_plugin_tool"] },
+    };
+    const checkId = "plugins.tools_reachable_permissive_policy";
+    const trust = await runInstallMetadataAudit(cfg, stateDir);
+    expect(trust.map((item) => item.checkId)).not.toContain(checkId);
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain("some-plugin");
+    mockManifests[0].kind = ["memory", "context-engine"];
+    expect(
+      requireInstallFinding(await runInstallMetadataAudit(cfg, stateDir), checkId).detail,
+    ).toContain("some-plugin");
+  });
+
+  it("reports both undiscovered allowlist IDs regardless of shared root record order", async () => {
+    const root = await makeTmpDir("shared-invalid");
+    await fs.writeFile(path.join(root, "openclaw.plugin.json"), "{");
+    const allow = ["first", "second"];
+    for (const ids of [allow, allow.toReversed()]) {
+      const stateDir = await makeTmpDir("shared-order");
+      await writePluginIndexInstallRecords(
+        stateDir,
+        Object.fromEntries(ids.map((id) => [id, { source: "path", sourcePath: root }])),
+      );
+      const findings = await runInstallMetadataAudit({ plugins: { allow } }, stateDir);
+      expect(requireInstallFinding(findings, "plugins.allow_phantom_entries").detail).toContain(
+        "first, second",
+      );
+    }
   });
 
   it("checks reachability through a legacy allowlist ID", async () => {

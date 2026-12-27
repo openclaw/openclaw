@@ -21,8 +21,11 @@ import {
 } from "../plugins/config-normalization-shared.js";
 import {
   resolveEffectivePluginActivationState,
+  resolveMemorySlotDecision,
   withContextEngineOwner,
 } from "../plugins/config-state.js";
+import { loadPluginManifestRegistryForInstalledIndex } from "../plugins/manifest-registry-installed.js";
+import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
@@ -112,6 +115,7 @@ function resolveEnabledExtensionPluginIds(params: {
   cfg: OpenClawConfig;
   pluginDirs: string[];
   pluginIndex: PluginRegistrySnapshot;
+  manifestRegistry: PluginManifestRegistry;
   indexedExtensions: ReadonlyMap<string, PluginRegistryRecord>;
   normalizePluginId: NormalizePluginId;
 }): string[] {
@@ -120,6 +124,8 @@ function resolveEnabledExtensionPluginIds(params: {
     params.pluginIndex.plugins,
     params.normalizePluginId,
   );
+  const kinds = new Map(params.manifestRegistry.plugins.map((record) => [record.id, record.kind]));
+  let selectedMemoryPluginId: string | null = null;
   const enabled: string[] = [];
   for (const id of params.pluginDirs) {
     const normalizedId = normalizeOptionalLowercaseString(id);
@@ -135,9 +141,25 @@ function resolveEnabledExtensionPluginIds(params: {
       config,
       rootConfig: params.cfg,
     });
-    if (activation.enabled) {
-      enabled.push(normalizedId);
+    if (!activation.enabled) {
+      continue;
     }
+    if (plugin) {
+      const decision = resolveMemorySlotDecision({
+        origin: plugin.origin,
+        id: plugin.pluginId,
+        kind: kinds.get(plugin.pluginId),
+        slot: config.slots.memory,
+        selectedId: selectedMemoryPluginId,
+      });
+      if (!decision.enabled) {
+        continue;
+      }
+      if (decision.selected) {
+        selectedMemoryPluginId = plugin.pluginId;
+      }
+    }
+    enabled.push(normalizedId);
   }
   return enabled;
 }
@@ -224,7 +246,11 @@ export async function collectPluginsTrustFindings(params: {
       config: params.cfg,
       stateDir: params.stateDir,
     });
-    const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex);
+    const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
+      index: pluginIndex,
+      includeDisabled: true,
+    });
+    const normalizePluginId = createPluginRegistryIdNormalizer(pluginIndex, { manifestRegistry });
 
     // A package can contribute several separately allowlisted runtime entries.
     const indexedExtensions = new Map<string, PluginRegistryRecord>();
@@ -244,22 +270,21 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
     const toolCandidates = new Set<string>();
-    const installedPluginIds = new Set<string>();
     for (const [root, entry] of roots) {
       const runtimeIds = idsByRoot.get(root);
       // A recorded root can outlive discovery. Keep it in inventory and static scans,
       // but only infer a plugin from its directory name for legacy, unrecorded extensions.
       if (!runtimeIds && entry.recorded) {
-        installedPluginIds.add(entry.id.toLowerCase());
+        // An install owner is not a runtime ID, even when multiple records share the root.
         continue;
       }
       for (const id of runtimeIds ?? [entry.id]) {
-        installedPluginIds.add(id.toLowerCase());
         toolCandidates.add(id);
       }
     }
 
     if (allowConfigured) {
+      const installedPluginIds = new Set(Array.from(toolCandidates, (id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -336,6 +361,7 @@ export async function collectPluginsTrustFindings(params: {
       cfg: params.cfg,
       pluginDirs: [...toolCandidates],
       pluginIndex,
+      manifestRegistry,
       indexedExtensions,
       normalizePluginId,
     });
