@@ -646,14 +646,26 @@ async function exportedTiming(disabled = false) {
 const crossSlotOrders = (["text", "reasoning", "tool"] as const).flatMap((seed) =>
   (["text", "reasoning", "tool"] as const).flatMap((live) =>
     [true, false].flatMap((seedFirst) =>
-      [true, false].map((tied) => ({ seed, live, seedFirst, tied })),
+      [true, false].map((tied) => ({ seed, live, seedFirst, tied, toolCase: undefined })),
     ),
   ),
 );
 
-it.each(crossSlotOrders)(
-  "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied)",
-  async ({ seed, live, seedFirst, tied }) => {
+const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
+  (["retained", "replaced", "revised", "partial", "no live", "structured"] as const)
+    .filter((mode) => mode !== "structured" || boundary === "terminal")
+    .map((mode) => ({
+      seed: "tool" as const,
+      live: "text" as const,
+      seedFirst: true,
+      tied: false,
+      toolCase: { boundary, mode },
+    })),
+);
+
+it.each([...crossSlotOrders, ...toolSettlement])(
+  "independent live $live with $seed seed (seed first=$seedFirst, tied=$tied) $toolCase",
+  async ({ seed, live, seedFirst, tied, toolCase }) => {
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -694,6 +706,64 @@ it.each(crossSlotOrders)(
     const liveIndex = seedFirst ? 2 : 1;
     const finished = [hidden, ...(seedFirst ? [seeded, streamed] : [streamed, seeded])];
     async function* events() {
+      if (toolCase) {
+        const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
+        const opening = toolCase.mode === "partial" ? '{"q":"fi' : '{"q":"draft"}';
+        const completed = {
+          ...tool,
+          arguments:
+            toolCase.mode === "retained"
+              ? opening
+              : toolCase.mode === "structured"
+                ? { q: "final" }
+                : '{"q":"final"}',
+        };
+        now = start + 20;
+        yield {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { ...tool, arguments: opening },
+        };
+        if (toolCase.mode === "revised") {
+          now = start + 40;
+          yield {
+            type: "response.function_call_arguments.done",
+            output_index: 0,
+            item_id: "seed",
+            arguments: completed.arguments,
+          };
+        }
+        if (toolCase.mode !== "no live") {
+          now = start + 60;
+          yield {
+            type: "response.output_item.added",
+            output_index: 1,
+            item: item("text", "live", ""),
+          };
+          yield {
+            type: "response.output_text.delta",
+            output_index: 1,
+            content_index: 0,
+            item_id: "live",
+            delta: "ready",
+          };
+          yield { type: "response.output_item.done", output_index: 1, item: streamed };
+        }
+        if (toolCase.boundary === "item") {
+          now = start + 90;
+          yield { type: "response.output_item.done", output_index: 0, item: completed };
+        }
+        now = start + 100;
+        yield {
+          type: "response.completed",
+          response: {
+            id: "resp",
+            status: "completed",
+            output: toolCase.mode === "no live" ? [completed] : [completed, streamed],
+          },
+        };
+        return;
+      }
       now = start + 20;
       yield {
         type: "response.output_item.added",
@@ -755,7 +825,7 @@ it.each(crossSlotOrders)(
       return source;
     };
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: produce, output: [erase] }),
+      wrapStreamFnTextTransforms({ streamFn: produce, output: toolCase ? [] : [erase] }),
       {
         runId: "slots",
         provider: model.provider,
@@ -766,9 +836,36 @@ it.each(crossSlotOrders)(
       },
     );
     const stream = await invoke(model, { messages: [] });
-    for await (const _ of stream) {
+    const accepted = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
+      }
     }
     const reply = await stream.result();
+    if (toolCase) {
+      const args = { q: toolCase.mode === "retained" ? "draft" : "final" };
+      expect(accepted).toEqual([args]);
+      expect(reply.stopReason).toBe("toolUse");
+      expect(reply.content).toMatchObject([
+        { type: "toolCall", name: "read", arguments: args },
+        ...(toolCase.mode === "no live" ? [] : [{ type: "text", text: "ready" }]),
+      ]);
+      const bound =
+        toolCase.mode === "no live"
+          ? toolCase.boundary === "item"
+            ? 90
+            : 100
+          : toolCase.mode === "revised"
+            ? 40
+            : 20;
+      expect(await exportedTiming()).toEqual(
+        toolCase.mode === "replaced" || toolCase.mode === "structured"
+          ? { first: 60, generation: 40, bound: undefined }
+          : { first: undefined, generation: undefined, bound },
+      );
+      return;
+    }
     const rendered = (kind: typeof seed, value: string) =>
       kind === "text"
         ? { type: "text", text: value }

@@ -120,6 +120,7 @@ export async function processResponsesStream<TApi extends Api>(
   type StreamingToolCallBlock = ToolCall & { partialJson: string };
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
+    timingSource?: CompletedToolCall;
     readonly providerName: string;
     contentIndex: number;
     previewSchedule: ToolArgumentPreviewSchedule;
@@ -256,6 +257,7 @@ export async function processResponsesStream<TApi extends Api>(
     outputIndex: number | undefined,
     streamingToolCall: StreamingToolCallState | undefined,
     validated: Pick<ToolCall, "name" | "arguments" | "argumentsSignature">,
+    acceptedArguments: unknown,
   ): void => {
     const identity = {
       type: item.type,
@@ -270,6 +272,15 @@ export async function processResponsesStream<TApi extends Api>(
       return;
     }
     if (streamingToolCall) {
+      if (streamingToolCall.timingSource) {
+        outputs.completeSnapshot(
+          streamingToolCall.timingSource,
+          identity,
+          typeof acceptedArguments === "string"
+            ? acceptedArguments
+            : JSON.stringify(validated.arguments),
+        );
+      }
       streamingToolCalls.forget(streamingToolCall);
       for (const slot of outputSlots.values()) {
         if (slot.type === "toolCall" && slot.toolCall === streamingToolCall) {
@@ -318,7 +329,9 @@ export async function processResponsesStream<TApi extends Api>(
       if (state) {
         recovered.push(state);
       }
-      prepared.set(outputIndex, () => finalizeToolCall(item, outputIndex, state, validated));
+      prepared.set(outputIndex, () =>
+        finalizeToolCall(item, outputIndex, state, validated, item.arguments),
+      );
     }
     if (!streamingToolCalls.hasExactlyActive(recovered)) {
       throw new Error("Responses stream completed with unresolved tool calls");
@@ -430,8 +443,6 @@ export async function processResponsesStream<TApi extends Api>(
               }
             }
           }
-        } else if (item.type === "function_call" && item.arguments) {
-          outputs.observeSnapshot();
         }
         if (item.type !== "message") {
           lastTextBlock = null;
@@ -449,6 +460,7 @@ export async function processResponsesStream<TApi extends Api>(
           const contentIndex = output.content.length;
           const toolCallState: StreamingToolCallState = {
             block: toolCallBlock,
+            timingSource: options?.requestObservation ? item : undefined,
             providerName: toolCallBlock.name,
             contentIndex,
             argumentStreamReliable: true,
@@ -457,6 +469,7 @@ export async function processResponsesStream<TApi extends Api>(
             ...readResponsesToolCallItemIdentity(item),
           };
           streamingToolCalls.register(event, toolCallState);
+          outputs.observeToolArguments(toolCallState.timingSource, item.arguments);
           if (readResponsesOutputIndex(event) !== undefined) {
             outputSlots.register(event, { type: "toolCall", toolCall: toolCallState });
           }
@@ -578,6 +591,7 @@ export async function processResponsesStream<TApi extends Api>(
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
             toolCall.block.partialJson = doneArguments;
+            outputs.observeToolArguments(toolCall.timingSource, doneArguments);
             toolCall.block.arguments = parseStreamingJson(toolCall.block.partialJson);
             toolCall.argumentStreamReliable = true;
             toolCall.argumentsStreamed = true;
@@ -765,7 +779,13 @@ export async function processResponsesStream<TApi extends Api>(
             continue;
           }
 
-          finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
+          finalizeToolCall(
+            item,
+            readResponsesOutputIndex(event),
+            streamingToolCall,
+            validated,
+            parsedStreamedArguments ? streamedArguments : completedArguments || streamedArguments,
+          );
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         const terminalAt = Date.now();

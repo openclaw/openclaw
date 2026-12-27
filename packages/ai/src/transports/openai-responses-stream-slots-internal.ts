@@ -70,6 +70,7 @@ type Snapshot = {
   compactable?: boolean;
   projected?: true;
   previewAt?: number | null;
+  toolArguments?: boolean;
 };
 
 function sourcePart(value: unknown, index: number): SnapshotPart {
@@ -265,6 +266,11 @@ export function createResponsesOutputTracker(
       candidates = undefined;
     }
     if (options?.requestObservation) {
+      if (next?.toolArguments && !next.confirmed) {
+        options.requestObservation.snapshotOrdinal = undefined;
+        options.requestObservation.snapshot = undefined;
+        return;
+      }
       options.requestObservation.snapshotOrdinal = ordinal;
       options.requestObservation.snapshot = next && {
         kind: next.kind,
@@ -399,6 +405,11 @@ export function createResponsesOutputTracker(
         }
       }
     },
+    observeToolArguments(item: ResponsesOutputIdentityItem | undefined, value: unknown) {
+      if (item && typeof value === "string" && value.trim()) {
+        this.observeSnapshot(item, { text: value, index: 0, refusal: false });
+      }
+    },
     observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, compactable = false) {
       if (
         !options?.requestObservation ||
@@ -412,6 +423,7 @@ export function createResponsesOutputTracker(
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
         confirmed: !item,
+        toolArguments: item?.type === "function_call",
         projected: item?.type === "message" && options?.projectSnapshotText ? true : undefined,
         part,
         compactable,
@@ -441,12 +453,12 @@ export function createResponsesOutputTracker(
       }
       byItem.delete(item);
       const sameMessage = sameIdentity(item.id, completed.id);
-      const reasoning = typeof content === "string";
-      const parts = reasoning
+      const scalar = typeof content === "string";
+      const parts = scalar
         ? [{ text: content, index: 0, refusal: false }]
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, string> | undefined;
-      const project = reasoning ? undefined : options?.projectSnapshotText;
+      const project = scalar ? undefined : options?.projectSnapshotText;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -471,7 +483,12 @@ export function createResponsesOutputTracker(
           trimmed ??= recoverTrimmedSeeds(entries, project);
           retained = trimmed.get(seed) ?? retained;
         }
-        if (indexed ? !part.text.includes(retained) : part.text !== retained) {
+        const survives = candidate.toolArguments
+          ? sameIdentity(item.call_id, completed.call_id) && part.text.startsWith(retained)
+          : indexed
+            ? part.text.includes(retained)
+            : part.text === retained;
+        if (!survives) {
           candidates.delete(candidate);
           continue;
         }
