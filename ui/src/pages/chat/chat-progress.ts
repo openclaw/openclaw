@@ -147,6 +147,14 @@ export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   );
 }
 
+export function isChatQueueShelfItem(item: ChatQueueItem): boolean {
+  return (
+    item.sendState !== "submitting" &&
+    item.sendState !== "sending" &&
+    !shouldRenderQueuedSendInThread(item)
+  );
+}
+
 export function resolveWorkingProgress(
   sessionKey: string,
   runId: string | null,

@@ -111,7 +111,7 @@ async function duringAdmission(
 }
 
 async function expectPayload(
-  host: ReturnType<typeof makeChatHost>,
+  host: Parameters<typeof prepareOutboxPayload>[0],
   item: Parameters<typeof prepareOutboxPayload>[1] | undefined,
   dataUrls: string[],
 ) {
@@ -1413,6 +1413,78 @@ function mountedAdmissionFixture() {
   };
   return { original, elsewhere, send, context, mountPage, visit };
 }
+
+it.each(["saving", "admitted before repaint", "displayed"] as const)(
+  "clears only the displayed paused rows when the file follow-up is %s",
+  async (when) => {
+    const { original, mountPage, visit, send } = mountedAdmissionFixture();
+    const { pane, state } = await visit(mountPage(original), original);
+    state.chatRunId = "active-run";
+    state.handleChatDraftChange("Text first");
+    expect(await handleSendChat(state, undefined, { followUpMode: "queue" })).toBe(true);
+    const textId = expectDefined(state.chatQueue[0], "queued text").id;
+    const displayed = () =>
+      [...pane.querySelectorAll<HTMLElement>("[data-chat-queue-item]")].map(
+        (row) => row.dataset.chatQueueItem,
+      );
+    const clear = () =>
+      expectDefined(
+        pane.querySelector<HTMLButtonElement>('button[aria-label="Clear paused messages"]'),
+        "Clear paused",
+      );
+    const clearText = () => {
+      expect(displayed()).toEqual([textId]);
+      clear().click();
+    };
+    const attachment = createStagedAttachment("file-follow-up");
+    state.chatAttachments = [attachment];
+    state.handleChatDraftChange("File second");
+    const gate = holdPayloadWrite();
+    const submission = handleSendChat(state, undefined, {
+      followUpMode: "queue",
+      onOutboxAdmitted: () => {
+        if (when === "admitted before repaint") {
+          expect(state.chatQueue.map((item) => item.text)).toEqual(["Text first", "File second"]);
+          clearText();
+        }
+      },
+    });
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await submission;
+    });
+    await enteredBeforeSettling(gate.entered.promise, submission);
+    await state.handleAbortChat({ scope: "session", preserveDraft: true });
+    state.chatRunId = null;
+    await vi.waitFor(clear);
+    expect(displayed()).toEqual([textId]);
+    expect(parkedChatQueueRows(state)?.size).toBe(2);
+    if (when === "saving") {
+      clearText();
+      expect(state.chatQueue).toEqual([]);
+      expect(parkedChatQueueRows(state)?.size).toBe(1);
+    }
+    gate.release.resolve();
+    expect(await submission).toBe(true);
+    await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+    const rows = listStoredChatOutboxes(state).flatMap(({ queue }) => queue);
+    const file = expectDefined(
+      rows.find((item) => item.text === "File second"),
+      "stored file",
+    );
+    expect(file.sendAttempts).toBe(0);
+    await expectPayload(state, file, ["data:application/pdf;base64,JVBERi0xLjQK"]);
+    const ids = when === "displayed" ? [textId, file.id] : [file.id];
+    expect(rows.map((row) => row.id)).toEqual(ids);
+    expect(parkedChatQueueRows(state)).toEqual(new Set(ids));
+    await vi.waitFor(() => expect(displayed()).toEqual(ids));
+    clear().click();
+    await vi.waitFor(() => expect(displayed()).toEqual([]));
+    expect(parkedChatQueueRows(state)).toBeUndefined();
+    expect(listStoredChatOutboxes(state)).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 const waitingDrafts = [
   {

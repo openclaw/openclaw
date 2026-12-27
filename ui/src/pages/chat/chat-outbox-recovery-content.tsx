@@ -1,6 +1,7 @@
 import { createMemo, For } from "solid-js";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerChatOutboxRecoveryEnglish } from "../../i18n/locales/en-chat-outbox-recovery.ts";
+import { loadDurableComposerStore } from "../../lib/chat/composer-draft-store.ts";
 import type { discardChatOutboxRecovery } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import {
   parseStoredChatOutboxScope,
@@ -14,8 +15,8 @@ import type {
   RecoveryEntry,
   RecoveryHost,
   RecoveryMutation,
-  RecoveryMutationContext,
 } from "./chat-outbox-recovery-contract.ts";
+import type { RecoveryActions } from "./chat-outbox-recovery.tsx";
 
 registerEnglishCatalog(registerChatOutboxRecoveryEnglish);
 
@@ -24,15 +25,71 @@ type RecoveryContentProps = {
   host: RecoveryHost | undefined;
   busy: boolean;
   canRecover: boolean;
-  onChange: (
-    entry: RecoveryEntry,
-    operation: "restore" | "discard",
-    executeMutation: RecoveryMutation,
-  ) => Promise<void>;
+  actions: RecoveryActions;
 };
 
-function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<RecoveryMutation> {
-  const { entry, operation, host, owner, isCurrent, setError, loadDraftStore } = context;
+async function changeRecovery(
+  pane: RecoveryActions,
+  entry: RecoveryEntry,
+  operation: "restore" | "discard",
+) {
+  const { host, identity } = pane.props;
+  const currentView = () =>
+    pane.isConnected() && pane.props.host === host && pane.props.identity === identity;
+  try {
+    const result = await pane.commit(function* (target, owner) {
+      const { client, connectionEpoch, currentSessionId } = target;
+      const restoring = operation === "restore";
+      const isCurrent = () =>
+        currentView() &&
+        target === host &&
+        target.client === client &&
+        target.connectionEpoch === connectionEpoch &&
+        JSON.stringify(pane.readOwner()) === JSON.stringify(owner) &&
+        (!restoring ||
+          (target.currentSessionId === currentSessionId &&
+            !target.chatMessage &&
+            !target.chatGoalDraftMode &&
+            !target.chatReplyTarget &&
+            !target.chatAttachments.length &&
+            !target.chatQueue.length));
+      try {
+        return yield* executeRecoveryMutation(
+          entry,
+          operation,
+          target,
+          owner,
+          isCurrent,
+          pane.setError,
+        );
+      } catch {
+        if (pane.isActive() && (restoring || isCurrent())) {
+          pane.setError(t("chat.outboxRecoveryStorageFailed"));
+        }
+        return undefined;
+      }
+    });
+    if (result && currentView()) {
+      if (result === "restored") {
+        pane.props.onRestored?.();
+      }
+      await pane.refresh();
+    }
+  } catch {
+    if (currentView()) {
+      pane.setError(t("chat.outboxRecoveryStorageFailed"));
+    }
+  }
+}
+
+function* executeRecoveryMutation(
+  entry: RecoveryEntry,
+  operation: "restore" | "discard",
+  host: RecoveryHost,
+  owner: Parameters<RecoveryMutation>[1],
+  isCurrent: () => boolean,
+  setError: (error: string) => void,
+): ReturnType<RecoveryMutation> {
   const restoring = operation === "restore";
   if (!restoring) {
     const confirmed: boolean = yield Promise.resolve().then(() =>
@@ -60,7 +117,8 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
       }
       result = discardChatOutboxRecovery(host, entry, isCurrent);
     } else {
-      const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
+      const store: Awaited<ReturnType<typeof loadDurableComposerStore>> =
+        yield loadDurableComposerStore();
       const discarded: Awaited<ReturnType<typeof store.discardDurableComposerRecovery>> =
         yield store.discardDurableComposerRecovery(owner, entry, isCurrent);
       result = discarded.status;
@@ -96,7 +154,8 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
     return undefined;
   }
   const durableScope = { ...owner, scopeKey: `chat:v3:${destination.storeSessionKey}` };
-  const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
+  const store: Awaited<ReturnType<typeof loadDurableComposerStore>> =
+    yield loadDurableComposerStore();
   const before: Awaited<ReturnType<typeof store.readDurableComposerDraft>> =
     yield store.readDurableComposerDraft(durableScope);
   if (before.status === "storage-failed") {
@@ -228,7 +287,7 @@ function RecoveryRow(props: {
   host: RecoveryHost | undefined;
   busy: boolean;
   canRecover: boolean;
-  onChange: RecoveryContentProps["onChange"];
+  actions: RecoveryActions;
 }) {
   const view = createMemo(() => {
     const entry = props.entry;
@@ -280,14 +339,14 @@ function RecoveryRow(props: {
         <button
           class="btn btn--sm"
           disabled={props.busy || !props.canRecover}
-          onClick={() => void props.onChange(props.entry, "restore", executeRecoveryMutation)}
+          onClick={() => void changeRecovery(props.actions, props.entry, "restore")}
         >
           {t("chat.outboxRecoveryRestore")}
         </button>
         <button
           class="btn btn--sm"
           disabled={props.busy || !props.canRecover}
-          onClick={() => void props.onChange(props.entry, "discard", executeRecoveryMutation)}
+          onClick={() => void changeRecovery(props.actions, props.entry, "discard")}
         >
           {t("chat.outboxRecoveryDelete")}
         </button>
@@ -307,7 +366,7 @@ export function ChatOutboxRecoveryContent(props: RecoveryContentProps) {
           host={props.host}
           busy={props.busy}
           canRecover={props.canRecover}
-          onChange={props.onChange}
+          actions={props.actions}
         />
       )}
     </For>

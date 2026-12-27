@@ -211,6 +211,10 @@ const catalog = {
       waitingReloadBlocked: "Keep this tab open while your messages are being saved.",
       memoryOnlyReloadBlocked:
         "This pending message is only saved in this tab. Keep it open until the message is sent, or copy it before discarding and reloading.",
+      memoryOnlySwitchBack:
+        "Keep this tab open. Switch back to the original account to review your pending message.",
+      memoryOnlyReconnect:
+        "Keep this tab open. Reconnect to the original account to review your pending message.",
       memoryOnlyReview: "Review pending input",
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",

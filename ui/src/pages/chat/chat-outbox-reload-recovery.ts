@@ -1,3 +1,4 @@
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
@@ -27,13 +28,14 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
   let binding: ChatOutboxReloadBinding | undefined;
   let active: { controller: AbortController; current: () => boolean } | undefined;
   let disposed = false;
-  const ownerIsCurrent = (gateway: ApplicationGateway) =>
-    Boolean(gateway.snapshot.client) &&
-    outboxOwnerKey({
+  const ownerIsCurrent = (gateway: ApplicationGateway) => {
+    const host = {
       client: gateway.snapshot.client,
       connected: gateway.snapshot.phase === "connected",
       settings: gateway.connection,
-    }) === options.ownerKey();
+    };
+    return readOfflineStorageScope(host) ? outboxOwnerKey(host) === options.ownerKey() : undefined;
+  };
   const changed = () => {
     if (options.inputs.size && binding) {
       void Promise.all([preloadPrivateComposerRecovery(), loadPrivateDraftReview()]).catch(
@@ -61,7 +63,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       binding?.gateway === gateway &&
       gateway.snapshot.client === client &&
       gateway.connection === connection &&
-      ownerIsCurrent(gateway) &&
+      ownerIsCurrent(gateway) === true &&
       options.inputs.get(item.id) === entry &&
       entry.item === item;
     active = { controller, current };
@@ -89,20 +91,29 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
   };
   const unregister = registerControlUiReloadGuard(
     () => options.inputs.size === 0 && !options.hasWaitingInput?.(),
-    () =>
+    () => {
+      const hasInput = options.inputs.size > 0;
+      const owner = hasInput && binding ? ownerIsCurrent(binding.gateway) : undefined;
       showToast({
         severity: "error",
-        message: options.inputs.size
-          ? t("chat.queue.memoryOnlyReloadBlocked")
-          : t("chat.queue.waitingReloadBlocked"),
-        ...(options.inputs.size && binding && ownerIsCurrent(binding.gateway)
+        message: t(
+          !hasInput
+            ? "chat.queue.waitingReloadBlocked"
+            : owner
+              ? "chat.queue.memoryOnlyReloadBlocked"
+              : owner === false
+                ? "chat.queue.memoryOnlySwitchBack"
+                : "chat.queue.memoryOnlyReconnect",
+        ),
+        ...(owner
           ? {
               actionPrimary: true,
               actionLabel: t("chat.queue.memoryOnlyReview"),
               onAction: () => void review(),
             }
           : {}),
-      }),
+      });
+    },
   );
   return {
     changed,

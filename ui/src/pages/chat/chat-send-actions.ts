@@ -26,7 +26,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
-import { isQueuedSendInlineState } from "./chat-progress.ts";
+import { isChatQueueShelfItem, isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { forgetParkedChatQueueItem } from "./chat-queue-parked.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
@@ -132,31 +132,39 @@ export function resumeChatQueue(host: ChatHost): void {
   void flushChatQueueForEvent(host);
 }
 
-export function clearChatQueue(host: ChatHost): void {
-  const parked = parkedChatQueueRows(host);
-  if (!parked?.size) {
+export function clearChatQueue(host: ChatHost, displayedIds?: readonly string[]): void {
+  if (!parkedChatQueueRows(host)?.size) {
     return;
   }
-  const owner = chatOutboxOwner(host);
-  for (const item of owner.admissions.waitingRows()) {
-    if (!item.sessionKey || !item.sendRunId || !parked.has(item.id)) {
-      continue;
-    }
-    const scope = { sessionKey: item.sessionKey, agentId: item.agentId };
-    if (
-      chatOutboxItemMatchesPane(host, scope, item) &&
-      !owner.retainedQueueIds(host, scope).has(item.id)
-    ) {
-      owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, item.sendRunId);
-      forgetParkedChatQueueItem(owner.ownerGatewayKey, scope, item.id);
+  if (!displayedIds) {
+    const owner = chatOutboxOwner(host);
+    for (const item of owner.admissions.waitingRows()) {
+      if (!item.sessionKey || !item.sendRunId || !parkedChatQueueRows(host)?.has(item.id)) {
+        continue;
+      }
+      const scope = { sessionKey: item.sessionKey, agentId: item.agentId };
+      if (
+        chatOutboxItemMatchesPane(host, scope, item) &&
+        !owner.retainedQueueIds(host, scope).has(item.id)
+      ) {
+        owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, item.sendRunId);
+        forgetParkedChatQueueItem(owner.ownerGatewayKey, scope, item.id);
+      }
     }
   }
-  for (const item of host.chatQueue) {
+  for (const id of displayedIds ?? host.chatQueue.map((item) => item.id)) {
+    if (!parkedChatQueueRows(host)?.has(id) || isQueuedMessageBeingEdited(host, id)) {
+      continue;
+    }
+    const current = locateVisibleQueuedMessage(host, id);
     if (
-      parked.has(item.id) &&
-      !isQueuedSendInlineState(item) &&
-      !isQueuedMessageBeingEdited(host, item.id) &&
-      removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
+      current &&
+      (displayedIds
+        ? isChatQueueShelfItem(current.item) &&
+          !current.item.sendAttempts &&
+          current.item.sendState !== "executing-command"
+        : !isQueuedSendInlineState(current.item)) &&
+      removeQueuedMessage(host, id, { discard: true }) === "rejected"
     ) {
       setChatError(host, chatOfflineQueueStorageError());
     }

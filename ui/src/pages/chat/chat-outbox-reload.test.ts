@@ -92,6 +92,68 @@ it("retains memory-only pending input across automatic reloads after its pane an
   expect(reload).toHaveBeenCalledOnce();
 });
 
+it("explains how to review memory-only input after an account switch without revealing it", async () => {
+  const host = makeChatHost({ requestHandlers: {} });
+  const client = host.client!;
+  const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("original-account");
+  const events = createApplicationGateway(
+    createApplicationGatewaySnapshot({ client, phase: "connected" }),
+  );
+  host.settings.gatewayUrl = events.gateway.connection.gatewayUrl;
+  host.outboxRecovery = { gateway: events.gateway, retainedAttachmentIds: () => new Set() };
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const row = owner.keep(
+    host,
+    { sessionKey: host.sessionKey },
+    {
+      id: "unsent-row",
+      text: "Private draft text",
+      createdAt: 1,
+    },
+    true,
+  );
+  const warning = () => {
+    vi.mocked(showToast).mockClear();
+    expect(canReloadControlUiDocument(true)).toBe(false);
+    return vi.mocked(showToast).mock.lastCall?.[0];
+  };
+  const original = warning();
+  expect(original?.actionLabel).toBe("Review pending input");
+  const review = vi.mocked(reviewPrivateComposerDraft);
+  const previous = review.mock.calls.length;
+  account.mockReturnValue("different-account");
+  events.publish({ ...events.gateway.snapshot });
+  expect(warning()).toEqual({
+    severity: "error",
+    message:
+      "Keep this tab open. Switch back to the original account to review your pending message.",
+  });
+  original?.onAction?.();
+  await vi.dynamicImportSettled();
+  expect(review).toHaveBeenCalledTimes(previous);
+  expect(owner.hasVolatile(host, row.id)).toBe(true);
+  events.publish({ ...events.gateway.snapshot, client: null, phase: "offline" });
+  expect(warning()).toEqual({
+    severity: "error",
+    message:
+      "Keep this tab open. Reconnect to the original account to review your pending message.",
+  });
+  account.mockReturnValue("original-account");
+  events.publish({ ...events.gateway.snapshot, client });
+  const offline = warning();
+  expect(offline?.actionLabel).toBe("Review pending input");
+  review.mockResolvedValueOnce(false);
+  offline?.onAction?.();
+  await vi.dynamicImportSettled();
+  expect(review).toHaveBeenCalledTimes(previous + 1);
+  expect(review.mock.lastCall?.[0].text).toBe(row.text);
+  expect(owner.hasVolatile(host, row.id)).toBe(true);
+  expect(removeQueuedMessage(host, row.id, { discard: true })).toBe("removed");
+  expect(canReloadControlUiDocument()).toBe(true);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
 it("reviews retired-pane custody without discarding a changed row, an edit, or another account", async () => {
   const host = makeChatHost({ requestHandlers: {} });
   let account = "review-original-account";

@@ -15,17 +15,8 @@ export type RecoveryHost = Parameters<typeof captureChatOutboxRecoveryDestinatio
     sessionsResult?: SessionsListResult | null;
   };
 
-export type RecoveryMutationContext = {
-  entry: RecoveryEntry;
-  operation: "restore" | "discard";
-  host: RecoveryHost;
-  owner: { gatewayOwner: string; recoveryScope: string };
-  isCurrent: () => boolean;
-  setError: (error: string) => void;
-  loadDraftStore: () => Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-};
-
 // Solid resumes each yield with its promise result, so retain Generator's input default.
 export type RecoveryMutation = (
-  context: RecoveryMutationContext,
+  host: RecoveryHost,
+  owner: { gatewayOwner: string; recoveryScope: string },
 ) => Generator<Promise<unknown>, "restored" | "discarded" | undefined>;

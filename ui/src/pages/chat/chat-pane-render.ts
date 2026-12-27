@@ -706,7 +706,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
       onQueueResume: () => resumeChatQueue(state),
       providerPaused,
-      onQueueClear: () => clearChatQueue(state),
+      onQueueClear: (ids) => clearChatQueue(state, ids),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
         !pendingControls.canSteerNow || !runActive || providerPaused
