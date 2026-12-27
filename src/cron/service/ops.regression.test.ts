@@ -599,25 +599,43 @@ it.each([false, true])(
 it.each([
   {
     label: "natural slot",
+    cron: false,
     quietOffsetMs: 30 * 60_000,
     forceOffsetMs: 59 * 60_000 + 50_000,
     nextOffsetMs: 60 * 60_000,
   },
   {
     label: "trigger floor",
+    cron: false,
+    quietOffsetMs: 59 * 60_000 + 50_000,
+    forceOffsetMs: 59 * 60_000 + 55_000,
+    nextOffsetMs: 60 * 60_000 + 20_000,
+  },
+  {
+    label: "cron natural slot",
+    cron: true,
+    quietOffsetMs: 30 * 60_000,
+    forceOffsetMs: 59 * 60_000 + 50_000,
+    nextOffsetMs: 60 * 60_000,
+  },
+  {
+    label: "cron trigger floor",
+    cron: true,
     quietOffsetMs: 59 * 60_000 + 50_000,
     forceOffsetMs: 59 * 60_000 + 55_000,
     nextOffsetMs: 60 * 60_000 + 20_000,
   },
 ])(
   "keeps the $label after quiet due advances and Run Now crosses the hour",
-  async ({ quietOffsetMs, forceOffsetMs, nextOffsetMs }) => {
+  async ({ cron, quietOffsetMs, forceOffsetMs, nextOffsetMs }) => {
     const anchorMs = Date.parse("2026-03-02T09:00:00Z");
     const endedAt = anchorMs + 60 * 60_000 + 10_000;
     let now = anchorMs;
     let quietDue = false;
-    const job = recurringJob(`quiet-due-${quietOffsetMs}`, anchorMs, {
-      schedule: { kind: "every", everyMs: 60 * 60_000, anchorMs },
+    const job = recurringJob(`quiet-due-${cron ? "cron-" : ""}${quietOffsetMs}`, anchorMs, {
+      schedule: cron
+        ? { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 }
+        : { kind: "every", everyMs: 60 * 60_000, anchorMs },
       trigger: { script: "return { fire: true }" },
       delivery: { mode: "none" },
     });

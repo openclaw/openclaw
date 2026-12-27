@@ -55,6 +55,7 @@ import {
   holdsFailureNotificationForRetry,
   resolveTransientCronRetryDecision,
 } from "./timer-trigger.js";
+import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 type CronScheduleOwnership = "current" | "stale";
 type CronTriggerOwnership = "current" | "stale";
@@ -130,6 +131,7 @@ export function applyJobResult(
     nextRunAtMs: job.state.nextRunAtMs,
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
+    pendingTriggerInterval: hasPendingCronTriggerInterval(job, result.startedAt),
   };
   const oneShotOccurrenceAtMs =
     opts.scheduleMode === "preserve"
@@ -549,6 +551,17 @@ export function applyJobResult(
         job.pacing === undefined
           ? computeNaturalNext(true, Math.min(result.endedAt, nextRunAtMs - 1))
           : undefined;
+      const triggerNaturalNext =
+        naturalNext !== undefined &&
+        job.schedule.kind === "cron" &&
+        previousScheduleState.pendingTriggerInterval &&
+        nextRunAtMs !== undefined
+          ? computeNaturalNext(true, nextRunAtMs - resolveCronTriggerMinIntervalMs())
+          : undefined;
+      const pendingNaturalTriggerSlot =
+        triggerNaturalNext !== undefined &&
+        nextRunAtMs !== undefined &&
+        triggerNaturalNext <= nextRunAtMs;
       const earlyRetry =
         nextRunAtMs !== undefined &&
         naturalNext !== undefined &&
@@ -566,7 +579,7 @@ export function applyJobResult(
           opts.scheduledRetry ||
           (!job.trigger && priorRunFailed) ||
           (lastRunAtMs !== undefined && nextRunAtMs > lastRunAtMs + job.schedule.everyMs));
-      if (naturalNext !== undefined && (earlyRetry || lateRetry)) {
+      if (naturalNext !== undefined && !pendingNaturalTriggerSlot && (earlyRetry || lateRetry)) {
         const recoveredNext = computeNaturalNext(true);
         job.state.nextRunAtMs =
           recoveredNext !== undefined && job.trigger
