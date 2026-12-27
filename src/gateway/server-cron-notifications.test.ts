@@ -222,7 +222,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       resolveCronAgent: () => ({ agentId: "main", cfg: {} }),
     });
     await waitForFast(() => expect(mocks.commitCronConversationResult).toHaveBeenCalledOnce());
-    const text = mocks.commitCronConversationResult.mock.calls[0]?.[0].payloads[0]?.text;
+    const notice = mocks.commitCronConversationResult.mock.calls[0]?.[0];
+    expect(notice?.idempotencyKey).toBe(`cron-failure-alert:prestart:cron:${job.id}:${runAtMs}`);
+    const text = notice?.payloads[0]?.text;
     expect(text).toMatch(/trigger.*may have made changes.*automation history/is);
     expect(text).not.toMatch(/did not start|run (it )?again|run now/i);
   });
