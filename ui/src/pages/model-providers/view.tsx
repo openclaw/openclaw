@@ -202,10 +202,17 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
-  const cardQuery = createMemo(() => canonicalModelAuthProviderId(props.providerQuery ?? ""));
   const accessQuery = createMemo(() => {
-    const provider = props.providerQuery;
-    return props.renderCatalog && provider && connected().has(provider) ? provider : cardQuery();
+    const provider = normalizeProviderId(props.providerQuery ?? "");
+    const fallback = canonicalModelAuthProviderId(provider);
+    if (!props.renderCatalog || provider === fallback) {
+      return fallback;
+    }
+    return props.cards.some((card) =>
+      providerIdentities(card).some((id) => normalizeProviderId(id) === provider),
+    )
+      ? provider
+      : fallback;
   });
   const providerSetUp = () => props.cards.some(isProviderUsable);
   // Keep section order stable while provider details reload.

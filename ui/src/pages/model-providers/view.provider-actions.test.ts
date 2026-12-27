@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { createComponent, createSignal, flush } from "solid-js";
+import { createComponent, createSignal, flush, merge } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -304,7 +304,8 @@ it.each([false, true])(
         authProviders: [id],
         apiKeyProviders: [id],
       })),
-      renderCatalog: (catalog) => createComponent(ProviderCatalog, catalog),
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, merge(catalog, { renderLocal: () => undefined })),
     });
     const container = mount(initial);
     const catalog = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
@@ -332,9 +333,33 @@ it.each([false, true])(
     expect(container.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(
       edited ? 2 : 1,
     );
-    expect(container.querySelector('[data-models-catalog-provider="minimax-cn"]')).not.toBeNull();
+    const regionalAction = () =>
+      container
+        .querySelector('[data-models-catalog-provider="minimax-cn"] button')
+        ?.textContent?.trim();
+    expect(regionalAction()).toBe("Manage");
     expect(pull.isConnected).toBe(true);
     expect(catalog.compareDocumentPosition(pull) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    mount(
+      {
+        ...loaded,
+        cards: [
+          {
+            ...shared,
+            credentialProviderIds: ["minimax", "minimax-cn"],
+            rejectedKeyProviders: ["minimax-cn"],
+          },
+        ],
+      },
+      container,
+    );
+    expect(accounts.value).toBe(edited ? "mini" : "minimax-cn");
+    expect(catalog.value).toBe(edited ? "mini" : "minimax-cn");
+    expect(container.querySelectorAll("[data-models-catalog-provider]")).toHaveLength(
+      edited ? 2 : 1,
+    );
+    expect(regionalAction()).toBe("Connect");
   },
 );
 
