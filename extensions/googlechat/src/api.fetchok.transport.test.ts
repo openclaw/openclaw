@@ -2,7 +2,12 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
-import { deleteGoogleChatMessage, GoogleChatApiError } from "./api.js";
+import {
+  deleteGoogleChatMessage,
+  GoogleChatApiError,
+  sendGoogleChatMessage,
+  uploadGoogleChatAttachment,
+} from "./api.js";
 
 const proofToken = "googlechat-transport-test-token";
 
@@ -150,6 +155,67 @@ describe("Google Chat real guarded transport", () => {
       expect(outcome).toBeInstanceOf(GoogleChatApiError);
       expect(outcome).toMatchObject({ status: 404 });
       expect(loopback.releases).toEqual([{ bodyIsNull: false, bodyUsed: true }]);
+    });
+  });
+
+  it("uploads raw attachment bytes and sends a message referencing the returned token", async () => {
+    let captured = Buffer.alloc(0);
+    let contentType = "";
+    let messageBody: unknown;
+    const bytes = Buffer.from([0, 1, 2, 255, 13, 10]);
+    const server = createServer((request, response) => {
+      const isUpload = request.url?.startsWith("/upload/");
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        if (isUpload) {
+          captured = Buffer.concat(chunks);
+          contentType = request.headers["content-type"] ?? "";
+          response.end(
+            JSON.stringify({ attachmentDataRef: { attachmentUploadToken: "upload-token" } }),
+          );
+        } else {
+          messageBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          response.end(JSON.stringify({ name: "spaces/AAA/messages/file" }));
+        }
+      });
+    });
+    const handoff = vi.fn();
+    await withTransportServer(server, async () => {
+      const attachment = await uploadGoogleChatAttachment({
+        account,
+        space: "spaces/AAA",
+        fileName: "proof.bin",
+        contentType: "application/octet-stream",
+        buffer: bytes,
+        assertDirectAdapterHandoff: handoff,
+      });
+      const onPlatformSendDispatch = vi.fn(async () => {});
+      await expect(
+        sendGoogleChatMessage({
+          account,
+          space: "spaces/AAA",
+          thread: "spaces/AAA/threads/thread",
+          attachments: [attachment],
+          onPlatformSendDispatch,
+        }),
+      ).resolves.toMatchObject({ messageName: "spaces/AAA/messages/file" });
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
+      expect(messageBody).toEqual({
+        attachment: [{ attachmentDataRef: { attachmentUploadToken: "upload-token" } }],
+        thread: { name: "spaces/AAA/threads/thread" },
+      });
+      expect(contentType).toMatch(/^multipart\/related; boundary=/);
+      expect(captured.toString("utf8")).toContain('{"filename":"proof.bin"}');
+      expect(captured.includes(bytes)).toBe(true);
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auditContext: "googlechat.api.upload",
+          url: "https://chat.googleapis.com/upload/v1/spaces/AAA/attachments:upload?uploadType=multipart",
+        }),
+      );
+      expect(handoff).toHaveBeenCalled();
     });
   });
 
