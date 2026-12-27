@@ -7,6 +7,7 @@ import {
   holdSessionControllerSourceWithdrawal,
   reserveSessionControllerSource,
 } from "../../../sessions/session-controller.mailbox.js";
+import { enqueueFollowupRun } from "./enqueue.js";
 import { observe, queueFixture } from "./lifecycle.test-support.js";
 import { getExistingFollowupQueue } from "./state.js";
 import type { FollowupRun } from "./types.js";
@@ -69,8 +70,10 @@ it.each([true, false])(
   },
 );
 
-it("retains the same early source and refuses a withdrawal-held steer", async () => {
+it("queues a withdrawal-held steer on the same early source without injecting it", async () => {
   const run = source("early source", "early");
+  const retry = source("front retry");
+  const { delivered, drained } = recordDelivery(2);
   const input = reserveSessionControllerSource(queue.key, {
     policy: queue.settings,
     protocolRunId: " exact ",
@@ -79,13 +82,121 @@ it("retains the same early source and refuses a withdrawal-held steer", async ()
   const hold = holdSessionControllerSourceWithdrawal(input);
   expect(queue.reserve(run)).toBeUndefined();
   expect(input.injection).toBeUndefined();
+  expect(input.injectionOrder.resolved).toBe(true);
+  expect(delivered).toEqual([]);
+  expect(
+    enqueueFollowupRun(queue.key, retry, queue.settings, "none", queue.runFollowup, true, {
+      position: "front",
+    }),
+  ).toBe(true);
   hold.release();
-  const reservation = await queue.admit(run);
+  await drained;
+  expect(delivered).toEqual([retry.prompt, run.prompt]);
   expect(run.controllerInput).toBe(input);
   expect(input.protocolRunId).toBe(" exact ");
-  reservation.consume("consumed");
   await settleSource(input);
 });
+
+it.each([
+  { removal: "refused", runs: ["older", "newer"] },
+  { removal: "accepted", runs: ["older"] },
+])(
+  "keeps the waiting message when removal of a newer one is $removal",
+  async ({ removal, runs }) => {
+    const older = source("older");
+    const newer = source("newer");
+    const { delivered, drained } = recordDelivery(runs.length);
+    const settings = {
+      ...queue.settings,
+      mode: "followup" as const,
+      cap: 1,
+      dropPolicy: "old" as const,
+    };
+    const add = (run: FollowupRun, wake: boolean) =>
+      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
+    expect(add(older, false)).toBe(true);
+    const input = reserveSessionControllerSource(queue.key, {
+      target: older.controllerInput!.mailbox.owner.target,
+      policy: settings,
+    });
+    bindSessionControllerSource(input, newer);
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    expect(add(newer, true)).toBe(true);
+    if (removal === "accepted") {
+      hold.commit(new Error("removed"));
+    } else {
+      hold.release();
+    }
+    await drained;
+    await settleSource(older.controllerInput!);
+    await settleSource(input);
+    expect(delivered).toEqual(runs);
+  },
+);
+
+it.each([
+  { dropPolicy: "old", outcome: ["older queue-cap-old", "newer ran"] },
+  { dropPolicy: "new", outcome: ["newer queue-cap-new", "older ran"] },
+] as const)("keeps the $dropPolicy queue limit without Stop", async ({ dropPolicy, outcome }) => {
+  const outcomes: string[] = [];
+  queue.runFollowup = async (run) => {
+    outcomes.push(`${run.prompt} ran`);
+  };
+  const settings = { ...queue.settings, mode: "followup" as const, cap: 1, dropPolicy };
+  const [older, newer] = ["older", "newer"].map((name) => {
+    const run = source(name);
+    run.onQueueDisposition = (reason) => void outcomes.push(`${name} ${reason}`);
+    return run;
+  }) as [FollowupRun, FollowupRun];
+  const add = (run: FollowupRun, wake: boolean) =>
+    enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
+  expect(add(older, false)).toBe(true);
+  const { mailbox } = older.controllerInput!;
+  expect(add(newer, false)).toBe(dropPolicy === "old");
+  mailbox.dispatchEnabled = true;
+  mailbox.wake();
+  await vi.waitFor(() => expect(outcomes).toHaveLength(2));
+  await settleSource((dropPolicy === "old" ? newer : older).controllerInput!);
+  expect(outcomes).toEqual(outcome);
+});
+
+it.each(
+  (["goalContinuation", "planFollowup"] as const).flatMap((kind) => [
+    { kind, removal: "accepted", runs: ["follow-up"] },
+    { kind, removal: "refused", runs: ["follow-up", "message"] },
+  ]),
+)(
+  "keeps a waiting $kind while Stop removes a newer message: $removal",
+  async ({ kind, removal, runs }) => {
+    const followup = source("follow-up");
+    Object.assign(followup, { [kind]: { id: "waiting" } });
+    const message = source("message");
+    const { delivered, drained } = recordDelivery(runs.length);
+    const settings = { ...queue.settings, mode: "followup" as const };
+    const add = (run: FollowupRun, wake: boolean) =>
+      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
+    expect(add(followup, false)).toBe(true);
+    const input = reserveSessionControllerSource(queue.key, {
+      target: followup.controllerInput!.mailbox.owner.target,
+      policy: settings,
+    });
+    bindSessionControllerSource(input, message);
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    expect(add(message, false)).toBe(true);
+    if (removal === "accepted") {
+      hold.commit(new Error("removed"));
+    } else {
+      hold.release();
+    }
+    const { mailbox } = followup.controllerInput!;
+    mailbox.dispatchEnabled = true;
+    mailbox.wake();
+    await drained;
+    await settleSource(followup.controllerInput!);
+    await settleSource(input);
+    expect(delivered.toSorted()).toEqual(runs);
+  },
+);
 
 it("joins asynchronous source cleanup after native settlement and cancellation", async () => {
   const run = source("accepted source", "accepted");

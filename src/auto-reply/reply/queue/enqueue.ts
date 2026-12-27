@@ -117,7 +117,6 @@ export function enqueueFollowupRun(
   if (
     input.phase === "consumed" ||
     input.claim ||
-    input.withdrawalHolds ||
     input.retirementRequested ||
     input.abortSignal.aborted
   ) {
@@ -132,12 +131,14 @@ export function enqueueFollowupRun(
       return false;
     }
     const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
-    const supersededGoals = isAutomatic(run)
-      ? []
-      : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
+    const supersededGoals =
+      isAutomatic(run) || input.withdrawalHolds
+        ? []
+        : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
+    const skipOverflow = deferOverflow || input.withdrawalHolds > 0;
     if (
-      !deferOverflow &&
+      !skipOverflow &&
       queue.dropPolicy === "new" &&
       queue.cap > 0 &&
       countPendingQueueItems(queue.items, queue.inFlight) - supersededGoals.length >= queue.cap &&
@@ -165,7 +166,7 @@ export function enqueueFollowupRun(
     for (const goal of superseded) {
       completeFollowupRunLifecycle(goal);
     }
-    if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
+    if (!skipOverflow && !applyFollowupQueueOverflow(queue, run)) {
       return false;
     }
     const front =
@@ -485,8 +486,11 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    settleSessionControllerSourceInjectionOrder(input, false);
     retainQueuedHistory(run);
-    reapplyDeferredOverflow(queue);
+    if (!input.withdrawalHolds) {
+      reapplyDeferredOverflow(queue);
+    }
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;
