@@ -395,6 +395,27 @@ describe("worker workspace reconciliation recovery", () => {
     ).rejects.toThrow("workspace changed while cloud recovery was pending: kept.txt");
   });
 
+  it("finishes the undo when the shorter file is in a folder the save added", async () => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "kept/base.txt": "base" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "kept/base.txt": "base",
+      "new/inner/added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "new", "inner", "added.bin"), "own edit");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.access(path.join(local, "new"))).rejects.toThrow();
+    const preserved = (await fs.readdir(local)).find((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await expectWorkspaceFiles(local, { "kept/base.txt": "base" });
+  });
+
   it.each(["before", "after"])("keeps a file shortened %s the save writes it", async (moment) => {
     await gitInit(local);
     await writeWorkspaceFiles(local, { "b.txt": "old b" });

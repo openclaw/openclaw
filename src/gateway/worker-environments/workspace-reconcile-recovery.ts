@@ -725,10 +725,23 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
     const workspaceRoot = await openFsSafeRoot(root, {
       assertBeforeMutation: params.assertCurrent,
     });
+    const baseDirectories = new Set(journal.baseDirectories ?? []);
+    for (const entry of journal.baseEntries) {
+      for (const ancestor of workspacePathAncestors(entry.path)) {
+        baseDirectories.add(ancestor);
+      }
+    }
     for (const entryPath of cutOffAdditions) {
-      await workspaceRoot.move(entryPath, `${entryPath}.openclaw-cut-off-${Date.now()}`, {
-        overwrite: false,
-      });
+      const addedAncestor = [...workspacePathAncestors(entryPath)].find(
+        (ancestor) => !baseDirectories.has(ancestor),
+      );
+      const backupDirectory = path.posix.dirname(addedAncestor ?? entryPath);
+      const backupName = `${path.posix.basename(entryPath)}.openclaw-cut-off-${Date.now()}`;
+      await workspaceRoot.move(
+        entryPath,
+        backupDirectory === "." ? backupName : `${backupDirectory}/${backupName}`,
+        { overwrite: false },
+      );
     }
   }
   await restoreWorkspaceJournalDirectories(recovery);
