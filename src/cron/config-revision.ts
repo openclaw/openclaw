@@ -27,11 +27,6 @@ export function resolveCronJobConfigRevision(job: CronStoredJob): string {
   return hashCronJobDefinition(configRevisionDefinition(projected));
 }
 
-export function resolveCronCreatorRevision(job: CronStoredJob): string {
-  const { operatorSource: _source, sourceConversation: _conversation, ...definition } = job;
-  return resolveCronJobConfigRevision({ ...definition, enabled: true });
-}
-
 export type CronJobConfigRevisionResult = string | Error;
 
 export function captureCronJobConfigRevision(job: CronStoredJob): CronJobConfigRevisionResult {

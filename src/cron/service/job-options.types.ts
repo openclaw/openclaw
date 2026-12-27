@@ -28,7 +28,6 @@ export type CronAddOptions = {
   onPlanRejected?: () => void;
   systemOwned?: boolean;
   createdActor?: SessionCreatedActor;
-  agentSessionKey?: string;
   scheduledToolPolicy?: CronScheduledToolPolicy;
   toolsAllowProvenance?: CronToolsAllowProvenance;
   toolsAllowExecTarget?: CronToolsAllowExecTarget;

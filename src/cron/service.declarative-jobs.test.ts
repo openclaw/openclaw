@@ -2,7 +2,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
-import { cronJobReadView } from "./job-read-view.js";
 import { toPublicCronJob } from "./public-job.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
@@ -126,33 +125,6 @@ it("keeps an existing create-only declaration byte-for-byte without granting vis
     id: first.id,
   });
   expect((await loadCronStore(storePath)).jobs).toEqual([before]);
-});
-
-it("blocks cleanup while ownership is offered and after transfer", async () => {
-  const { cron, storePath } = await setup();
-  const { job } = await add(cron, declaration(), { agentSessionKey: "agent:ops:main" });
-  expect(cronJobReadView(job).createdByAgent).toBe(true);
-  await cron.update(job.id, { enabled: false }, { offerOwnerProfileId: "recipient" });
-  const offered = await storedJob(storePath);
-  expect(offered.pendingOwnerProfileId).toBe("recipient");
-  expect(cronJobReadView(offered).createdByAgent).toBeUndefined();
-  await cron.update(job.id, { ownerProfileId: "recipient" });
-  const transferred = await storedJob(storePath);
-  expect(transferred.pendingOwnerProfileId).toBeUndefined();
-  expect(cronJobReadView(transferred).createdByAgent).toBeUndefined();
-});
-
-it("cannot renew cleanup on a changed declaration unless the original definition is restored", async () => {
-  const { cron, storePath } = await setup();
-  const agent = { agentSessionKey: "agent:ops:main" };
-  const created = await add(cron, declaration(), agent);
-  const eligible = async () => cronJobReadView(await storedJob(storePath)).createdByAgent;
-  expect(await eligible()).toBe(true);
-  expectUpdate(await add(cron, declaration({ displayName: "Operator edit" })), created.id);
-  await add(cron, declaration({ displayName: "Agent edit" }), agent);
-  expect(await eligible()).toBeUndefined();
-  await add(cron, declaration());
-  expect(await eligible()).toBe(true);
 });
 
 it("creates, no-ops, and converges in place while preserving state and enablement", async () => {

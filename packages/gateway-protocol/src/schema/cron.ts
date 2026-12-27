@@ -504,7 +504,6 @@ const CronJobResultSchema = closedObject({
   pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
-  createdByAgent: Type.Optional(Type.Literal(true)),
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
   ),
@@ -689,6 +688,7 @@ export const CronUpdateParamsSchema = cronIdOrJobIdParams({
 });
 
 export const CronRemoveParamsSchema = cronIdOrJobIdParams({
+  agentCreatedOnly: Type.Optional(Type.Literal(true)),
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });
 

@@ -244,7 +244,6 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
-  delete initialState.agentCreatedRevision;
   delete initialState.review;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
@@ -510,7 +509,6 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
-    delete statePatch.agentCreatedRevision;
     delete statePatch.review;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;

@@ -6,7 +6,7 @@ import {
 } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
-import { resolveCronCreatorRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
@@ -178,7 +178,6 @@ export function planCronJobMutation(
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
     const options = mutation.options;
-    const { agentSessionKey } = options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
@@ -651,16 +650,6 @@ export function planCronJobMutation(
     ) {
       const { offer: _staleOffer, ...review } = nextJob.state.review;
       nextJob.state.review = review;
-    }
-    if (
-      agentSessionKey &&
-      agentSessionKey === nextJob.owner?.sessionKey &&
-      (!previousJob ||
-        (!changedOwner &&
-          agentSessionKey === previousJob.owner?.sessionKey &&
-          previousJob.state.agentCreatedRevision === resolveCronCreatorRevision(previousJob)))
-    ) {
-      nextJob.state.agentCreatedRevision = resolveCronCreatorRevision(nextJob);
     }
     plan.created = !previousJob;
     plan.updated =

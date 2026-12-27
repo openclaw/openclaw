@@ -307,8 +307,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       onApprovalCommitted: execPolicy?.onApprovalCommitted,
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
-          agentSessionKey:
-            commandCreation.creation || keepDeclarationFor ? undefined : callerScope?.sessionKey,
           streamExecApproval,
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {

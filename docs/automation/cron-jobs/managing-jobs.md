@@ -99,10 +99,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
-- Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
-- When the host reports a background command finishing (even without output), a still-running silent command, a CLI agent timing out without output, or a verified subagent completion, the agent can remove only account-scoped schedules it created in that conversation. Its own edits there, restarts, pauses, resumes, and automatic status updates preserve this permission. A pending ownership offer blocks removal. After a transfer, a direct human edit, or an edit from another conversation, removal is blocked unless the exact earlier definition is restored.
-- Schedules stored before this change have no creator mark. They load and run as before but stay protected from this cleanup, as do plain reminders, plugin commands, and required template schedules.
-- Older versions run marked schedules as before. If a schedule is edited there, the agent can no longer delete it.
+- Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page. When background work finishes, the agent can still remove automations it created in that conversation, even if someone else started the work.
 
 ### When plans change
 

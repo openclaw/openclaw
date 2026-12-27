@@ -123,11 +123,7 @@ describe("cron protocol validators", () => {
 
   it("reports optional viewer management rights only in job responses", () => {
     expect(Value.Check(CronJobSchema, jobWithState())).toBe(true);
-    expect(Value.Check(CronJobSchema, { ...jobWithState(), createdByAgent: true })).toBe(true);
     expect(Value.Check(CronJobSchema, { ...jobWithState(), canManage: false })).toBe(true);
-    const state = { agentCreatedRevision: "internal" };
-    checkAdd({ state }).toBe(false);
-    checkUpdate({ state }).toBe(false);
     checkAdd({ canManage: true }).toBe(false);
     checkUpdate({ canManage: true }).toBe(false);
   });
@@ -202,7 +198,6 @@ describe("cron protocol validators", () => {
   it.each([
     [{}, true],
     [{ scheduledToolPolicy }, false],
-    [{ createdByAgent: true }, false],
     [{ failureAlert }, false],
     [{ failureAlert: null }, false],
     [{ sessionTarget: "current", payload: agentPayload }, true],
@@ -250,7 +245,6 @@ describe("cron protocol validators", () => {
   });
   it.each([
     [{ scheduledToolPolicy }, false],
-    [{ createdByAgent: true }, false],
     [{ failureAlert }, true],
     [{ failureAlert: null }, true],
     [{ sessionTarget: "session:project-alpha" }, true],

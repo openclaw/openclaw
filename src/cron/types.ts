@@ -295,7 +295,6 @@ export type CronJobState = Omit<
   admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
     activeHoursEligibleAtMs?: number;
   };
-  agentCreatedRevision?: string;
   startupCatchupAtMs?: number;
   restartRetryConsumed?: true | { sessionId: string };
   restartResume?: {
@@ -440,7 +439,6 @@ export type CronStoreFile = {
 type CronJobStateInput = Partial<
   Omit<
     CronJobState,
-    | "agentCreatedRevision"
     | "lastMeaningfulResult"
     | "review"
     | "autoDisabled"

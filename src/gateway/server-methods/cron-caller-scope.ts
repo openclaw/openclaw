@@ -1,5 +1,8 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import {
+  sessionCreatorProfileId,
+  sessionIsolationProfileId,
+} from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveCronJobEffectiveAgentId,
@@ -139,6 +142,7 @@ export function resolveCronMutationCommitGuard(
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
     allowPersonalRun?: boolean;
+    agentCreatedOnly?: boolean;
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
@@ -213,6 +217,15 @@ export function resolveCronMutationCommitGuard(
       ) {
         throw new TypeError(`unknown cron job id: ${jobScope.jobId}`);
       }
+    }
+    if (
+      jobScope?.agentCreatedOnly &&
+      !cronJobCreatedByCaller(context.cron.getJob(jobScope.jobId), readCronCallerScope(client))
+    ) {
+      throw new TypeError(
+        "On this turn you can remove only automations you created in this conversation. " +
+          "Ask the owner to remove this one, here or on the Automations page.",
+      );
     }
     if (requesterGrant) {
       if (consumedRequester) {
@@ -448,6 +461,21 @@ export function cronTrustedJobOwnedByCaller(
     (ownerAccountId
       ? normalizeAccountId(ownerAccountId) === callerScope.accountId
       : !options.requireAccount)
+  );
+}
+
+function cronJobCreatedByCaller(job?: CronStoredJob, callerScope?: CronCallerScope): boolean {
+  const actor = job?.createdActor;
+  return (
+    job !== undefined &&
+    callerScope !== undefined &&
+    // Only an agent's own cron.add stores an agent actor or a delegation.
+    (actor?.type === "agent" || actor?.delegatedBy !== undefined) &&
+    !job.pluginCommand &&
+    cronTrustedJobOwnedByCaller(job, callerScope, { requireAccount: true }) &&
+    // An offered or completed transfer hands the job to somebody else.
+    !job.pendingOwnerProfileId &&
+    job.ownerProfileId === (sessionCreatorProfileId(actor) ?? sessionIsolationProfileId(actor))
   );
 }
 

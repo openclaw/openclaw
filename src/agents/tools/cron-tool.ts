@@ -418,6 +418,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               const removed = await callGateway("cron.remove", gatewayOpts, {
                 id,
                 ...(target ? { expectedConfigRevision: target.configRevision } : {}),
+                ...(params.agentCreatedOnly === true ? { agentCreatedOnly: true } : {}),
               });
               if (isRecord(removed) && removed.removed === true) {
                 await noticeChat(target?.job, id, "deleted");

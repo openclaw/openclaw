@@ -10,7 +10,7 @@ import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferre
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
 import { filterToolsByMessageProvider } from "../agents/agent-tools.message-provider-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
-import { turnNotices, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
+import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import { isDelegatedCliSession } from "../agents/command/attempt-sandbox-cli-admission.js";
@@ -84,6 +84,7 @@ import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligi
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
+import { isExecCompletionInputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillEnv } from "../skills/runtime/env-overrides.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -824,7 +825,9 @@ export async function resolveGatewayScopedTools(
           ? completeTools(filterGatewayToolPolicies(params.cfg, undefined, "session"))
           : undefined,
         ownerOnlyDenied: new Set(ownerOnlyGatewayDeny),
-        ...turnNotices(params, completionHandoff),
+        hostSystemTurn: isHostSystemTurn(params),
+        completionTurn:
+          completionHandoff || isExecCompletionInputProvenance(params.inputProvenance),
       })
     : { tools: turnTools, exportedTools: turnTools };
   const inheritableTools = exportedTools.filter(
