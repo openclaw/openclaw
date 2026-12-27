@@ -531,15 +531,17 @@ describe("createBundleMcpToolRuntime", () => {
   ])(
     "checks the referenced enum and dialect-specific length limit for $dialect",
     ({ dialect, table, enforceLimit }) => {
+      const metadata = { title: "Language", description: "Use the billing locale", default: "en" };
       const inputSchema = {
         type: "object",
         ...(dialect ? { $schema: dialect } : {}),
         [table]: { Locale: { type: "string", enum: ["en", "zh", "en-US"] } },
-        properties: { language: { $ref: `#/${table}/Locale`, maxLength: 2 } },
+        properties: { language: { $ref: `#/${table}/Locale`, ...metadata, maxLength: 2 } },
         required: ["language"],
       };
       const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
       const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
+      expect(tool.parameters).toMatchObject({ properties: { language: metadata } });
       const validate = (language: string) =>
         validateToolArguments(tool, {
           type: "toolCall",

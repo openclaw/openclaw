@@ -25,6 +25,7 @@ import {
 } from "./tool-schema-normalization-cache.js";
 import { normalizeToolSchema } from "./tool-schema-normalization.js";
 import {
+  assertInSeparateScope,
   setOwnSchemaProperty,
   inlineLocalToolSchemaRefs,
   intersectToolSchemas,
@@ -432,26 +433,30 @@ function normalizeToolParameterSchemaForPolicy(
     }
   }
 
-  // Declaring a branch field on a closed object must not admit names that
-  // no original pattern matches. Leave pattern matching to the validator.
-  if (base.additionalProperties === false && isSchemaRecord(base.patternProperties)) {
+  // A new declaration exempts the field from additionalProperties. Let the
+  // validator check the original names and patterns when such a field occurs.
+  if (
+    (base.additionalProperties === false || isSchemaRecord(base.additionalProperties)) &&
+    isSchemaRecord(base.patternProperties) &&
+    Object.keys(base.patternProperties).length > 0
+  ) {
     const added = [...propertyAlternatives.keys()].filter(
       (key) => !Object.hasOwn(rootProperties, key),
     );
-    const patterns = Object.keys(base.patternProperties);
-    if (added.length && patterns.length) {
-      const names = Object.keys(rootProperties);
-      const allowed = {
-        anyOf: [
-          ...(names.length ? [{ enum: names }] : []),
-          ...patterns.map((pattern) => ({ pattern })),
-        ],
-      };
-      root.propertyNames = isSchemaRecord(base.propertyNames)
-        ? intersectToolSchemas(base.propertyNames, allowed)
-        : base.propertyNames === false
-          ? false
-          : allowed;
+    if (added.length) {
+      const names = (map: Record<string, unknown>) =>
+        Object.fromEntries(Object.keys(map).map((key) => [key, true]));
+      Object.assign(
+        root,
+        assertInSeparateScope(
+          {
+            properties: names(rootProperties),
+            patternProperties: names(base.patternProperties),
+            additionalProperties: base.additionalProperties,
+          },
+          base.not,
+        ),
+      );
       for (const key of added) {
         setOwnSchemaProperty(rootProperties, key, true);
       }

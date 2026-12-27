@@ -291,29 +291,6 @@ function exposeEvaluatedFields(schema: Record<string, unknown>): Record<string, 
   return { ...visible, unevaluatedProperties };
 }
 
-function isolateReferencedProperties(
-  schema: Record<string, unknown>,
-  siblings: Record<string, unknown>,
-) {
-  // Without other applicators only the local property maps can evaluate names.
-  // Keep that boundary even when a provider removes the sibling allOf.
-  if (
-    "unevaluatedProperties" in schema &&
-    "properties" in siblings &&
-    Object.keys(schema).every(
-      (key) =>
-        key === "properties" ||
-        key === "patternProperties" ||
-        key === "unevaluatedProperties" ||
-        (!SCHEMA_MAP_KEYS.has(key) && !SCHEMA_NESTED_KEYS.has(key)),
-    )
-  ) {
-    const { unevaluatedProperties, ...rest } = schema;
-    return { ...rest, additionalProperties: unevaluatedProperties };
-  }
-  return schema;
-}
-
 function isScopeKeyword(key: string): boolean {
   return (
     SCHEMA_MAP_KEYS.has(key) ||
@@ -321,6 +298,14 @@ function isScopeKeyword(key: string): boolean {
     key === "minContains" ||
     key === "maxContains"
   );
+}
+
+// A failed subschema contributes no evaluated names or items. Negating the
+// failure tests the original constraint without sharing its evaluation scope.
+// Preserve any rule already forbidden at this level.
+export function assertInSeparateScope(schema: Record<string, unknown>, forbidden?: unknown) {
+  const failure = { not: schema };
+  return { not: forbidden === undefined ? failure : { anyOf: [forbidden, failure] } };
 }
 
 export function intersectToolSchemas(
@@ -333,7 +318,7 @@ export function intersectToolSchemas(
       ? applyOpenApiNullable(reference)
       : reference;
   const siblings = constraints.nullable === true ? applyOpenApiNullable(constraints) : constraints;
-  const target = isolateReferencedProperties(exposeEvaluatedFields(normalized), siblings);
+  const target = exposeEvaluatedFields(normalized);
   const flat = flattenRefSiblings(target, siblings);
   if (flat) {
     return flat;
@@ -341,25 +326,15 @@ export function intersectToolSchemas(
 
   const result = { ...target };
   const inner = { ...siblings };
-  if (hasUnevaluatedKeyword(target)) {
-    // Keep each name evaluated in its original scope, with the actual property
-    // schema visible only once for llama.cpp and providers that omit allOf.
-    const scope: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(target)) {
-      if (key === "properties" && isSchemaRecord(value)) {
-        scope.properties = Object.fromEntries(Object.keys(value).map((name) => [name, true]));
-      } else if (isScopeKeyword(key)) {
-        scope[key] = value;
-        delete result[key];
-      }
-    }
-    result.allOf = [scope];
-  }
   // Counts and scalar assertions do not depend on which branch evaluates a
   // property. Keep compatible constraints from either side outside allOf.
   for (const [key, value] of Object.entries(inner)) {
     if (key === "unevaluatedProperties" || key === "unevaluatedItems") {
-      result[key] = value;
+      // If the target already evaluates every name or item, the corresponding
+      // rule beside the reference never sees any left over.
+      if (!Object.hasOwn(target, key)) {
+        result[key] = value;
+      }
     } else {
       if (isScopeKeyword(key)) {
         continue;
@@ -374,7 +349,10 @@ export function intersectToolSchemas(
     delete inner[key];
   }
   if (Object.keys(inner).length > 0) {
-    result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), inner];
+    // Keep the target visible if a provider drops allOf. A sibling must
+    // not open a closed target simply by evaluating an extra name or item.
+    const assertion = hasUnevaluatedKeyword(target) ? assertInSeparateScope(inner) : inner;
+    result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), assertion];
   }
   copySchemaMeta(target, result);
   copySchemaMeta(siblings, result);
@@ -443,7 +421,14 @@ function inlineLocalSchemaRefsWithDefs(
       depth + 1,
       budgeted,
     );
-    if (state.legacyRefs || Object.keys(obj).length === 1) {
+    if (Object.keys(obj).length === 1) {
+      return inlined;
+    }
+    if (state.legacyRefs) {
+      // Legacy references ignore assertions but still supply tool help.
+      if (isSchemaRecord(inlined)) {
+        copySchemaMeta(obj, inlined);
+      }
       return inlined;
     }
     if (isSchemaRecord(inlined)) {

@@ -275,6 +275,30 @@ it("keeps the closed set of names when a pattern admits a union field", () => {
   }
 });
 
+it("keeps the additional property type on unmatched union fields alongside a pattern", () => {
+  for (const key of ["city", "other"]) {
+    const parameters = normalize(
+      {
+        type: "object",
+        patternProperties: { "^ci": { type: "string" } },
+        additionalProperties: { type: "number" },
+        if: { not: { required: ["count"] } },
+        else: { required: ["total"] },
+        not: { required: ["forbidden"] },
+        anyOf: ["Paris", "Oslo"].map((value) => required({ [key]: { const: value } })),
+      },
+      { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+    );
+    const validator = Compile(parameters);
+    expect(validator.Check({ [key]: "Oslo" })).toBe(key === "city");
+    expect(validator.Check({ [key]: "Oslo", count: 1, total: 2 })).toBe(key === "city");
+    expect(validator.Check({ [key]: "Oslo", count: 1 })).toBe(false);
+    expect(validator.Check({ [key]: "Oslo", forbidden: 1 })).toBe(false);
+    expect(validator.Check({ [key]: "London" })).toBe(false);
+    expect(validator.Check({ [key]: "Oslo", total: "two" })).toBe(false);
+  }
+});
+
 it("does not expand a referenced enum with the alternatives of a root union", () => {
   const parameters = normalize({
     ...reference("place"),
@@ -338,6 +362,35 @@ it("projects referenced allOf fields before applying the OpenAI compatibility fi
   expect(validate(parameters, { weather })).toEqual({ weather });
   expect(() => validate(parameters, { weather: { city: "Oslo" } })).toThrow();
   expect(() => validate(parameters, { weather: { ...weather, other: true } })).toThrow();
+});
+
+it.each([
+  { name: "open sibling", extra: {}, sibling: { unevaluatedProperties: true } },
+  {
+    name: "nested alternatives",
+    extra: { anyOf: [{ required: ["city"] }, { required: ["country"] }] },
+    sibling: { properties: { unit: { type: "string" } } },
+  },
+])("keeps a closed target with $name before and after filtering allOf", ({ extra, sibling }) => {
+  const place = {
+    ...object({ city: { type: "string" }, country: { type: "string" } }),
+    ...extra,
+    unevaluatedProperties: false,
+  };
+  const schema = {
+    ...required({ weather: { ...reference("place"), ...sibling } }),
+    $defs: { place },
+  };
+  for (const unsupportedToolSchemaKeywords of [[], ["allOf"]]) {
+    const validator = Compile(
+      normalize(schema, { modelCompat: { unsupportedToolSchemaKeywords } }),
+    );
+    expect(validator.Check({ weather: { city: "Oslo" } })).toBe(true);
+    expect(validator.Check({ weather: { country: "Norway" } })).toBe(true);
+    expect(validator.Check({ weather: {} })).toBe(!("anyOf" in extra));
+    expect(validator.Check({ weather: { city: "Oslo", extra: true } })).toBe(false);
+    expect(validator.Check({ weather: { city: "Oslo", unit: "C" } })).toBe(false);
+  }
 });
 
 it("keeps unevaluatedProperties scoped to the definition that declared it", () => {
