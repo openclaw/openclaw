@@ -8,8 +8,12 @@ type PositionedMarkdownNode = {
   children?: PositionedMarkdownNode[];
 };
 
+function hasMarkdownLinkOpener(markdown: string): boolean {
+  return markdown.includes("[") || markdown.includes("<");
+}
+
 export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
-  if (!markdown.includes("[") && !markdown.includes("<")) {
+  if (!hasMarkdownLinkOpener(markdown)) {
     return [];
   }
   const spans: Array<[number, number]> = [];
@@ -51,7 +55,7 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
   end: number;
   destination: string;
 }> {
-  if (!/file:|sandbox:\//i.test(markdown)) {
+  if (!/file:|sandbox:\//i.test(markdown) || !hasMarkdownLinkOpener(markdown)) {
     return [];
   }
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
