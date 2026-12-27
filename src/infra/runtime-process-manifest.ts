@@ -108,6 +108,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "agents/harness/native-hook-relay-client.worker",
     ),
     computerHost: runtimeProcessEntrypoint("gateway/desktop/computer.worker"),
+    macGatewayArchive: runtimeProcessEntrypoint("gateway/desktop/mac-gateway-archive.worker"),
     imageProcessor: runtimeProcessEntrypoint("media/image-processor.worker"),
     fileToolPlanning: runtimeProcessEntrypoint("agents/sessions/tools/file-tool-planning.worker"),
     fileToolRead: runtimeProcessEntrypoint("agents/sessions/tools/read-file.worker"),

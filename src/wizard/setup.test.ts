@@ -1093,7 +1093,8 @@ describe("runSetupWizard", () => {
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce("fix")
       .mockResolvedValueOnce("fix")
-      .mockResolvedValueOnce("continue") as unknown as WizardPrompter["select"];
+      .mockResolvedValueOnce("continue")
+      .mockResolvedValueOnce("skip") as unknown as WizardPrompter["select"];
     const prompter = buildWizardPrompter({ confirm: vi.fn(async () => true), select });
 
     try {
@@ -1105,7 +1106,13 @@ describe("runSetupWizard", () => {
       expectSavedSetupCredential(verifiedConfig(2), agentDir, "test-retry-still-invalid-key");
       const secondRetry = expectDefined(applyAuthChoice.mock.calls[2]?.[0], "expected call");
       expect(secondRetry.config.models?.providers?.openai?.apiKey).toBe("test-original-key");
-      expect(select).toHaveBeenCalledTimes(4);
+      expect(select).toHaveBeenCalledTimes(5);
+      expect(select).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          message: "Allow OpenClaw to see and control this computer?",
+          initialValue: "skip",
+        }),
+      );
       expect(
         persistedWizardConfigs().some((config) =>
           keys.some((key) => config.models?.providers?.openai?.apiKey === key),

@@ -395,7 +395,7 @@ async function runGuidedOnboardingFlow(
   let persistedConfig = persistedSnapshot.valid
     ? (persistedSnapshot.sourceConfig ?? persistedSnapshot.config)
     : acknowledgedConfig;
-  const importMemories = async () => {
+  const importMemories = async (agentId = handoffAgentId) => {
     const runMemoryImport =
       deps.runSetupMemoryImportStep ??
       (await import("../wizard/setup.memory-import.js")).runSetupMemoryImportStep;
@@ -403,7 +403,7 @@ async function runGuidedOnboardingFlow(
       config: persistedConfig,
       prompter,
       runtime,
-      ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
+      ...(agentId ? { agentId } : {}),
     });
   };
   if (!custodianMode) {
@@ -611,10 +611,12 @@ async function runGuidedOnboardingFlow(
     ).nextConfig;
   }
   const { resolveConfiguredSetupModelForAgent } = await import("../agents/utility-model.js");
+  const selectedAgentId =
+    handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId;
   const setupOnly =
     resolveConfiguredSetupModelForAgent({
       cfg: persistedConfig,
-      agentId: handoffAgentId ?? resolveSystemAgentOnboardingTarget(persistedConfig).agentId,
+      agentId: selectedAgentId,
     })?.modelTarget === "utility";
   if (setupOnly) {
     await prompter.note(
@@ -623,7 +625,7 @@ async function runGuidedOnboardingFlow(
     );
   }
   if (wantsDiscovery && !quickstart && !setupOnly) {
-    await importMemories();
+    await importMemories(selectedAgentId);
     const { setupAppRecommendations } = await import("../wizard/setup.app-recommendations.js");
     const recommendationOutcome = await setupAppRecommendations({
       config: persistedConfig,
@@ -643,6 +645,15 @@ async function runGuidedOnboardingFlow(
       ).nextConfig;
     }
     await recommendationOutcome.commitResult();
+  }
+  if (!alreadyConfigured && !opts.nonInteractive && opts.mode !== "remote") {
+    const { setupGatewayDesktop } = await import("../wizard/setup.desktop.js");
+    persistedConfig = await setupGatewayDesktop({
+      config: persistedConfig,
+      configPath: snapshot.path,
+      agentId: selectedAgentId,
+      prompter,
+    });
   }
   const hatchWorkspace = handoffAgentId
     ? agentWorkspace

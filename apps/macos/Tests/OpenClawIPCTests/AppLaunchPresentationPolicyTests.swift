@@ -1,9 +1,25 @@
 import AppKit
 import CryptoKit
+import OpenClawIPC
 import Testing
 @testable import OpenClaw
 
 struct AppLaunchRuntimePlanTests {
+    @Test func `gateway desktop cannot activate the ordinary application`() {
+        let status = OpenClawProcessEntrypoint.run(
+            arguments: ["OpenClaw", "--gateway-desktop-host", "check"],
+            launchApplication: { Issue.record("Unexpected application launch") })
+        #expect(status == 2)
+    }
+
+    @Test func `gateway desktop requests only the next missing grant`() {
+        #expect(GatewayDesktopHost.missing([:]) == .accessibility)
+        #expect(GatewayDesktopHost.missing([.screenRecording: true]) == .accessibility)
+        #expect(GatewayDesktopHost.missing([.accessibility: true]) == .screenRecording)
+        #expect(GatewayDesktopHost.missing([.accessibility: true, .screenRecording: true]) == .eventPosting)
+        #expect(GatewayDesktopHost.missing([.accessibility: true, .screenRecording: true, .eventPosting: true]) == nil)
+    }
+
     @Test(arguments: [
         ["OpenClaw"],
         ["OpenClaw", "--no-activate"],

@@ -16,6 +16,7 @@ export class ComputerHostFinalizationError extends Error {
 }
 
 const inputSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("check") }),
   z.strictObject({ type: z.literal("start"), pluginIds: z.array(z.string().min(1)).min(1) }),
   z.strictObject({
     type: z.literal("invoke"),
@@ -29,6 +30,11 @@ const inputSchema = z.discriminatedUnion("type", [
 ]);
 
 const outputSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("checked"),
+    verified: z.literal(true),
+    computerUse: z.unknown(),
+  }),
   z.strictObject({ type: z.literal("ready"), computerUse: z.unknown() }),
   z.strictObject({ type: z.literal("result"), id: z.string(), payload: z.string() }),
   z.strictObject({ type: z.literal("error"), id: z.string().optional(), message: z.string() }),

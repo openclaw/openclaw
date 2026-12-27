@@ -15,6 +15,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "macGatewayArchive": {
+    "verification": {
+      "owner": "src/gateway/desktop/mac-gateway-archive.ts",
+      "start": "lazy",
+      "retire": "Join the single verification worker after success, failure, cancellation or timeout, before extraction or staging cleanup.",
+      "memory": { "scope": "process-rss", "expectedMiB": 1664 }
+    }
+  },
   "containerEnvFileResource": {
     "stagedEnvironment": {
       "owner": "src/infra/container-env-file-staging.ts",

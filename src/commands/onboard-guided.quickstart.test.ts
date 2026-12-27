@@ -103,6 +103,12 @@ describe("runGuidedOnboarding quick start", () => {
       runtime,
       firstRunChat: true,
     });
+    expect(prompter.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Allow OpenClaw to see and control this computer?",
+        initialValue: "skip",
+      }),
+    );
     expect(promptAuthChoiceGrouped).toHaveBeenCalledOnce();
     expect(restoreTerminalState.mock.invocationCallOrder[0]).toBeLessThan(
       deps.runForegroundGateway.mock.invocationCallOrder[0]!,
@@ -261,8 +267,10 @@ describe("runGuidedOnboarding quick start", () => {
       false,
       "one",
       "full",
+      "skip",
     ]);
     const selects = vi.mocked(prompter.select).mock.invocationCallOrder;
+    expect(selects[4]).toBeGreaterThan(vi.mocked(deps.applySetup).mock.invocationCallOrder[0]!);
     expect(prompter.text).not.toHaveBeenCalled();
     expect(selects[3]).toBeLessThan(promptAuthChoiceGrouped.mock.invocationCallOrder[0]!);
     expect(promptAuthChoiceGrouped.mock.invocationCallOrder[0]).toBeLessThan(

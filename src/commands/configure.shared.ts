@@ -36,6 +36,7 @@ export const CONFIGURE_SECTION_OPTIONS = [
   { value: "memory", label: "Memory search", hint: "Choose and verify embeddings" },
   { value: "web", label: "Web tools", hint: "Configure web search (Perplexity/Brave) + fetch" },
   { value: "gateway", label: "Gateway", hint: "Port, bind, auth, tailscale" },
+  { value: "desktop", label: "Gateway desktop", hint: "Allow, test or turn off computer control" },
   {
     value: "daemon",
     label: "Daemon",

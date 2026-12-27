@@ -18,6 +18,7 @@ import {
 vi.mock("../infra/container-environment.js", () => ({ isContainerEnvironment: vi.fn() }));
 
 const { configureCommandFromSectionsArg } = await import("./configure.commands.js");
+const { createTestConfigSnapshot } = await import("./test-runtime-config-helpers.js");
 
 const written = () => mocks.writeConfigFile.mock.calls.at(-1)![0];
 const configureWeb = () => runConfigureWizard({ sections: ["web"] });
@@ -221,6 +222,88 @@ describe("runConfigureWizard", () => {
       expect(mocks.runMemorySetupFlow).toHaveBeenCalledOnce();
       expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       expect(mocks.clackOutro).toHaveBeenCalledWith("No configuration changes selected.");
+    },
+  );
+
+  it.each([false, true])(
+    "reports only other edits on an approved desktop retest (memory changed: %s)",
+    async (changed) => {
+      const config: OpenClawConfig = {
+        gateway: { mode: "local" },
+        agents: { defaults: { model: "openai/gpt-6-astra" } },
+        desktop: { computer: "123e4567-e89b-42d3-a456-426614174000" },
+        plugins: { entries: { "cua-computer": { enabled: true } } },
+      };
+      setupBaseWizardState(config);
+      const current = changed ? { ...config, tools: { deny: ["exec"] } } : config;
+      if (changed) {
+        mocks.runMemorySetupFlow.mockResolvedValueOnce(current);
+      }
+      const shared = await import("../wizard/setup.shared.js");
+      const consent = await import("../gateway/desktop/computer-consent.js");
+      const computer = await import("../gateway/desktop/computer-process.js");
+      using authority = vi.spyOn(shared, "readSetupConfigAuthority").mockResolvedValue({
+        snapshot: createTestConfigSnapshot(structuredClone(current)),
+        assertCurrent: vi.fn(),
+      });
+      using binding = vi.spyOn(consent, "computerBinding").mockResolvedValue("fixture");
+      using approved = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+      const { computerCapabilities } = await import("../gateway/desktop/computer.test-support.js");
+      using check = vi
+        .spyOn(computer, "checkNativeGatewayDesktop")
+        .mockResolvedValue(
+          computerCapabilities({ id: "cua-computer", label: "Test", generation: "checked" }),
+        );
+      mocks.createClackPrompter().select.mockResolvedValueOnce("test");
+      await configureCommandFromSectionsArg(changed ? ["memory", "desktop"] : ["desktop"]);
+      expect(authority).toHaveBeenCalledOnce();
+      expect(binding).toHaveBeenCalledOnce();
+      expect(approved).toHaveBeenCalledWith(config.desktop?.computer, expect.any(String));
+      expect(check).toHaveBeenCalledOnce();
+      expect(mocks.writeConfigFile).toHaveBeenCalledTimes(changed ? 1 : 0);
+      if (changed) {
+        expect(written()).toMatchObject(current);
+      }
+      expect(mocks.clackOutro).toHaveBeenCalledWith(
+        changed ? "Configuration updated." : "No configuration changes selected.",
+      );
+    },
+  );
+
+  it("offers desktop setup without changing settings or installing a service on skip", async () => {
+    setupBaseWizardState({ gateway: { mode: "local" } });
+    const prompter = mocks.createClackPrompter();
+    prompter.select.mockResolvedValueOnce("skip");
+    await configureCommandFromSectionsArg(["desktop"]);
+    expect(prompter.select).toHaveBeenCalledWith(expect.objectContaining({ initialValue: "skip" }));
+    expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(mocks.maybeInstallDaemon).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "uses the selected agent for desktop policy (earlier section: %s)",
+    async (earlier) => {
+      agentConfig({
+        gateway: { mode: "local" },
+        agents: {
+          ownership: "explicit",
+          entries: { alpha: {}, beta: { tools: { deny: ["computer"] } } },
+        },
+      });
+      queueWizardPrompts({ select: ["beta"], confirm: [] });
+      const prompter = mocks.createClackPrompter();
+      prompter.select.mockResolvedValueOnce("allow");
+      await runConfigureWizard({ sections: earlier ? ["memory", "desktop"] : ["desktop"] });
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringContaining("tool policy excludes computer"),
+        expect.any(String),
+      );
+      expect(
+        mocks.clackSelect.mock.calls.filter(
+          ([p]) => p.message === "Which agent do you want to configure?",
+        ),
+      ).toHaveLength(1);
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
     },
   );
 

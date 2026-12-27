@@ -5,6 +5,7 @@ import {
 } from "../../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
+import { matchesComputerProviderGeneration } from "../../node-host/computer-command.js";
 import {
   ensureNodeHostPluginRegistry,
   invokeRegisteredNodeHostCommand,
@@ -18,6 +19,8 @@ import {
   type ComputerHostExecutionClose,
   type ComputerHostOutput,
 } from "./computer-protocol.js";
+import { resolveBundledDesktopProvider } from "./computer-provider.js";
+import { resolveGatewayComputerTarget } from "./computer-target.js";
 
 async function runComputerHost(): Promise<void> {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -27,6 +30,8 @@ async function runComputerHost(): Promise<void> {
   const write = (message: ComputerHostOutput) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   const log = (message: string) => process.stderr.write(`${message}\n`);
+  const check = new AbortController();
+  let checkOnly = false;
   let startup: Promise<void> | undefined;
   let stopWatching: ReturnType<typeof watchRegisteredNodeHostCommandAvailability> | undefined;
   let stopping: Promise<void> | undefined;
@@ -36,6 +41,7 @@ async function runComputerHost(): Promise<void> {
       return stopping;
     }
     stopping = completion.promise;
+    check.abort();
     if (!execution) {
       for (const request of requests.values()) {
         request.abort(new Error("Computer host is stopping"));
@@ -89,21 +95,47 @@ async function runComputerHost(): Promise<void> {
       requests.get(message.id)?.abort(new Error("Computer invocation cancelled"));
       return;
     }
-    if (message.type === "start") {
+    if (message.type === "start" || message.type === "check") {
       if (startup) {
         stopAfterError(new Error("Computer host was already started"));
         return;
       }
-      const pluginIds = message.pluginIds;
+      checkOnly = message.type === "check";
+      const pluginIds = message.type === "start" ? message.pluginIds : ["cua-computer"];
       startup = (async () => {
         const { selectStandaloneProcessDatabaseEngine } =
           await import("../../commands/config-preflight-snapshot.js");
-        await selectStandaloneProcessDatabaseEngine();
-        const config = await captureRuntimeConfigAsyncReader()();
+        try {
+          await selectStandaloneProcessDatabaseEngine();
+        } catch {
+          throw new Error(
+            "COMPUTER_DRIVER_UNAVAILABLE: The desktop helper could not load the configured database. Check that this Gateway profile can resolve its database settings outside the Gateway process, then retry.",
+          );
+        }
+        let config = await captureRuntimeConfigAsyncReader()();
+        if (checkOnly) {
+          const { enablePluginInConfig } = await import("../../plugins/enable.js");
+          const trial = enablePluginInConfig(config, "cua-computer");
+          if (!trial.enabled || config.gateway?.mode === "remote") {
+            throw new Error("Desktop setup is not allowed by this Gateway");
+          }
+          config = trial.config;
+        }
+        const interactive =
+          checkOnly || resolveGatewayComputerTarget(config).startsWith("interactive:");
+        const metadataSnapshot = interactive
+          ? await resolveBundledDesktopProvider(config)
+          : undefined;
+        if (interactive && !metadataSnapshot) {
+          throw new Error(
+            "COMPUTER_DRIVER_UNAVAILABLE: Desktop setup requires the bundled cua-computer provider.",
+          );
+        }
         const context = { config, env: process.env };
         await ensureNodeHostPluginRegistry({
           ...context,
           onlyPluginIds: pluginIds,
+          metadataSnapshot,
           commandAllowlist: new Set(["screen.snapshot", "computer.act"]),
           logger: { info: log, warn: log, error: log, debug: log },
         });
@@ -122,13 +154,68 @@ async function runComputerHost(): Promise<void> {
             stopAfterError(new Error("COMPUTER_DRIVER_UNAVAILABLE: the desktop provider closed"));
           }
         });
+        if (checkOnly) {
+          const { checkGatewayComputerReadiness } = await import("./computer-readiness.js");
+          const computerUse = declaration.computerUse;
+          const result = await checkGatewayComputerReadiness({
+            signal: check.signal,
+            assertCurrent: () => check.signal.throwIfAborted(),
+            env: process.env,
+            computer: {
+              status: async () => {
+                const current = listRegisteredNodeHostCapsAndCommands(context);
+                return {
+                  configured: current.commands.includes("computer.act"),
+                  available:
+                    current.commands.includes("screen.snapshot") &&
+                    matchesComputerProviderGeneration(
+                      current.computerUse,
+                      computerUse.provider.generation,
+                    ),
+                  computerUse: current.computerUse,
+                };
+              },
+              invoke: async (request) => {
+                const { command, params, signal, generation } = request;
+                if (
+                  !matchesComputerProviderGeneration(computerUse, generation) ||
+                  (command !== "computer.act" && command !== "screen.snapshot")
+                ) {
+                  throw new Error("Desktop provider changed");
+                }
+                const closing = command === "computer.act" && params.action === "__close_execution";
+                if (!closing) {
+                  request.assertCurrent();
+                }
+                const payload = await invokeRegisteredNodeHostCommand(
+                  command,
+                  JSON.stringify(params),
+                  undefined,
+                  {
+                    signal,
+                    sendNodeEvent: async () => {
+                      throw new Error("Desktop checks do not publish node events");
+                    },
+                  },
+                );
+                return payload === null ? null : JSON.parse(payload);
+              },
+            },
+          });
+          check.signal.throwIfAborted();
+          if (!result.ready) {
+            throw new Error(`DESKTOP_CHECK_FAILED:${result.step}`);
+          }
+          write({ type: "checked", verified: true, computerUse });
+          return;
+        }
         write({ type: "ready", computerUse: declaration.computerUse });
       })();
       void startup.catch(stopAfterError);
       return;
     }
     const request = message;
-    if (!startup || requests.has(request.id)) {
+    if (checkOnly || !startup || requests.has(request.id)) {
       stopAfterError(new Error("Computer host request is not admitted"));
       return;
     }

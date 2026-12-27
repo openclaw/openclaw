@@ -527,6 +527,21 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         didConfigureGateway = true;
       },
       channels: configureChannelsSection,
+      desktop: async () => {
+        const { setupGatewayDesktop } = await import("../wizard/setup.desktop.js");
+        const updated = await setupGatewayDesktop({
+          config: nextConfig,
+          configPath: snapshot.path,
+          manage: true,
+          resolveAgentId: async () => (await resolveSetupTarget()).agentId,
+          prompter,
+        });
+        if (updated !== nextConfig) {
+          didPersistConfig ||= updated.desktop?.computer !== nextConfig.desktop?.computer;
+          nextConfig = updated;
+          mergeBaseConfig = structuredClone(updated);
+        }
+      },
       plugins: async () => {
         const { configurePluginConfig } = await import("../wizard/setup.plugin-config.js");
         nextConfig = await configurePluginConfig({
@@ -564,6 +579,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       },
     } satisfies Record<WizardSection, () => Promise<void>>;
 
+    const afterSave: WizardSection[] = ["desktop", "daemon", "health"];
     if (selectedSections) {
       if (selectedSections.length === 0) {
         outro("No configuration changes selected.");
@@ -571,7 +587,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       }
 
       for (const { value: section } of CONFIGURE_SECTION_OPTIONS) {
-        if (section === "daemon" || section === "health" || !selectedSections.includes(section)) {
+        if (afterSave.includes(section) || !selectedSections.includes(section)) {
           continue;
         }
         const before = nextConfig;
@@ -581,7 +597,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
 
       await persistPendingConfig();
 
-      for (const section of ["daemon", "health"] as const) {
+      for (const section of afterSave) {
         if (selectedSections.includes(section)) {
           await sectionActions[section]();
         }
@@ -605,15 +621,15 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           break;
         }
         ranSection = true;
-        if (choice === "daemon" || choice === "health") {
+        if (afterSave.includes(choice)) {
           await persistPendingConfig();
+          await sectionActions[choice]();
+          continue;
         }
         const before = nextConfig;
         await sectionActions[choice]();
-        if (choice !== "daemon" && choice !== "health") {
-          hasPendingConfig ||= choice !== "memory" || nextConfig !== before;
-          await persistPendingConfig();
-        }
+        hasPendingConfig ||= choice !== "memory" || nextConfig !== before;
+        await persistPendingConfig();
       }
 
       if (!ranSection) {

@@ -6,6 +6,7 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
+import { createTestConfigSnapshot } from "./test-runtime-config-helpers.js";
 
 const launchTuiCli = vi.hoisted(() => vi.fn(async (_opts: unknown) => undefined));
 vi.mock("../tui/tui-launch.js", () => ({ launchTuiCli }));
@@ -56,6 +57,57 @@ describe("runGuidedOnboarding", () => {
   });
 
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each(["allow", "skip"])(
+    "uses the configured system agent for guided desktop %s",
+    async (choice) => {
+      const config: OpenClawConfig = {
+        agents: {
+          ownership: "explicit",
+          defaults: { workspace: "/tmp/work", systemAgent: { agentId: "coordinator" } },
+          entries: {
+            helper: {},
+            coordinator: { workspace: "/tmp/work", tools: { deny: ["computer"] } },
+          },
+        },
+      };
+      localOnboarding.persisted.config = config;
+      const snapshot = {
+        ...createTestConfigSnapshot(config),
+        sourceConfigBeforeMigrations: config,
+        issues: [],
+      };
+      readConfigFileSnapshot.mockResolvedValueOnce(snapshot);
+      const shared = await import("../wizard/setup.shared.js");
+      using authority = vi.spyOn(shared, "readSetupConfigAuthority").mockResolvedValue({
+        snapshot: createTestConfigSnapshot(config),
+        assertCurrent: vi.fn(),
+      });
+      const prompter = createWizardPrompter(
+        { confirm: acceptGatewayService() },
+        { defaultSelect: choice },
+      );
+      const deps = setupDeps({ prompter });
+      await runGuidedOnboarding(
+        { acceptRisk: true, skipUi: true, workspace: "/tmp/work" },
+        makeRuntime(),
+        deps,
+      );
+      expect(authority).toHaveBeenCalledTimes(choice === "allow" ? 1 : 0);
+      expect(deps.runSetupMemoryImportStep).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "coordinator" }),
+      );
+      expect(prompter.select).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Allow OpenClaw to see and control this computer?" }),
+      );
+      if (choice === "allow") {
+        expect(prompter.note).toHaveBeenCalledWith(
+          expect.stringContaining("tool policy excludes computer"),
+          expect.any(String),
+        );
+      }
+    },
+  );
 
   it.each([true, false])(
     "opens the saved welcome without a bootstrap send (direct TUI: %s)",

@@ -46,6 +46,7 @@ export async function ensureNodeHostPluginRegistry(params: {
   env?: NodeJS.ProcessEnv;
   commandAllowlist?: ReadonlySet<string>;
   onlyPluginIds?: string[];
+  metadataSnapshot?: import("../plugins/plugin-metadata-snapshot.types.js").PluginMetadataSnapshot;
   logger?: PluginLogger;
 }): Promise<void> {
   const registry = (await loadPluginRegistryLoaderModule()).loadPluginRegistryHandle({
@@ -53,6 +54,7 @@ export async function ensureNodeHostPluginRegistry(params: {
     activationSourceConfig: params.config,
     env: params.env,
     onlyPluginIds: params.onlyPluginIds,
+    metadataSnapshot: params.metadataSnapshot,
     logger: params.logger,
   });
   await prepareActivePluginRegistryShutdown();

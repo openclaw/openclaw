@@ -134,6 +134,11 @@ export function waitForLegacyTrialSettlement(buildId: string, signal: AbortSigna
   return racePromiseWithAbortSignal(observer.legacyTrialSettlement.promise, signal);
 }
 
+export function isGatewayInstallationSettled() {
+  const observer = installationState.observer;
+  return !observer || (observer.legacyTrialChecked === true && !observer.replacement);
+}
+
 export function getGatewayInstallationReplacement(): GatewayInstallationReplacement | undefined {
   return installationState.observer?.replacement;
 }

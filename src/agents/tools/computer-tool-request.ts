@@ -12,6 +12,7 @@ import {
   COMPUTER_STALE_OBSERVATION,
   COMPUTER_USE_V2_ACTION_NAMES,
 } from "../../plugins/computer-use-contract.js";
+import { ComputerActParamsSchema } from "../../plugins/computer-use-schemas.js";
 import { validateComputerActParams } from "../../plugins/computer-use-validators.generated.js";
 import { isStringOption } from "../../utils/string-readers.js";
 import { readFiniteNumberParam, readPositiveIntegerParam, readToolStringParam } from "./common.js";
@@ -65,6 +66,18 @@ export function computerActionNeedsFrame(
     !readToolStringParam(input, "elementRef") &&
     (COORDINATE_REQUIRED_ACTIONS.has(action) ||
       (COORDINATE_OPTIONAL_ACTIONS.has(action) && Array.isArray(input.coordinate)))
+  );
+}
+
+export function canStartComputerExecution(action: ComputerUseV2ActionName): boolean {
+  return (
+    LOCAL_ACTIONS.has(action) ||
+    (!computerActionNeedsFrame(action, {}) &&
+      ComputerActParamsSchema.anyOf.some(
+        (variant) =>
+          variant.properties.action.enum.some((name) => name === action) &&
+          !variant.required?.some((key) => key === "observationId"),
+      ))
   );
 }
 

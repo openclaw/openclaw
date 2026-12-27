@@ -83,6 +83,60 @@ describe.skipIf(process.platform === "win32")("cloud-worker app packaging identi
     );
   }
 
+  it("stages a self-contained Gateway helper only inside the standard Mac release", () => {
+    const root = tempDirs.make("openclaw-mac-desktop-");
+    const app = path.join(root, "OpenClaw.app");
+    const contents = path.join(app, "Contents");
+    const helper = path.join(contents, "Helpers/OpenClawGatewayDesktop.app/Contents");
+    const plist = readFileSync("apps/macos/Sources/OpenClaw/Resources/Info.plist", "utf8");
+    writeFiles(contents, {
+      "Info.plist": plist,
+      "MacOS/OpenClaw": "fixture",
+      "Resources/cua-driver": "driver",
+      "Resources/OpenClaw.icns": "icon",
+      "Frameworks/test.dylib": "dependency",
+      "Resources/runtime/bin/bun": "excluded",
+    });
+    writeExecutable(
+      path.join(root, "scripts/codesign-mac-app.sh"),
+      '#!/bin/bash\nset -eu\ntest -f "$1/Contents/Info.plist"\n',
+    );
+    const block = script.slice(
+      script.indexOf('if [[ "$BUILD_CONFIG" == release && "$SIGNING_VARIANT" == standard'),
+      script.indexOf('echo "🔎 Verifying app native dependency closure"'),
+    );
+    for (const [build, variant, bundle] of [
+      ["debug", "standard", "ai.openclaw.mac"],
+      ["release", "elevation-host", "ai.openclaw.mac"],
+      ["release", "standard", "ai.openclaw.cloud-worker"],
+      ["release", "standard", "ai.openclaw.mac"],
+    ] as const) {
+      const result = runShell(
+        `set -euo pipefail
+ROOT_DIR="$1"; APP_ROOT="$2"; BUILD_CONFIG="$3"; SIGNING_VARIANT="$4"; BUNDLE_ID="$5"
+node() { test -f "$2/Contents/MacOS/OpenClaw"; }
+codesign() { test "$1" = --verify; }
+${block}`,
+        [root, app, build, variant, bundle],
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(helper)).toBe(
+        build === "release" && variant === "standard" && bundle === "ai.openclaw.mac",
+      );
+    }
+    const metadata = read(helper, "Info.plist");
+    expect(metadata).toContain("ai.openclaw.gateway-desktop");
+    expect(metadata).not.toMatch(/CFBundleURLTypes|SUFeedURL|NSCameraUsageDescription/);
+    expect(read(helper, "Resources/cua-driver")).toBe("driver");
+    expect(read(helper, "Frameworks/test.dylib")).toBe("dependency");
+    expect(existsSync(path.join(helper, "Resources/runtime"))).toBe(false);
+    expect(read(contents, "Info.plist")).toBe(plist);
+  });
+
+  it("does not package the Gateway helper as a standalone app", () => {
+    expect(resolveVariant({ BUNDLE_ID: "ai.openclaw.gateway-desktop" }).status).toBe(1);
+  });
+
   it.each([false, true])(
     "keeps the cloud variant %s separate from the ordinary output",
     (cloud) => {

@@ -41,7 +41,9 @@ export async function writeConfigMachineStateAsync(
   key: string,
   value: unknown,
   options: OpenClawStateDatabaseOptions = {},
+  authority?: { signal: AbortSignal; assertCurrent: () => void },
 ): Promise<number> {
+  authority?.assertCurrent();
   const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
   const stateKey = normalizeConfigMachineStateKey(key);
   const context = captureOpenClawStateWorkerContext(options);
@@ -49,7 +51,7 @@ export async function writeConfigMachineStateAsync(
     context,
     (scope) => scope.execute({ type: "machineState.write", input: { key: stateKey, value } }),
     stateKey === "authProfiles.store"
-      ? { createAdmission: createAuthProfileCredentialWriteAdmission(context) }
-      : undefined,
+      ? { ...authority, createAdmission: createAuthProfileCredentialWriteAdmission(context) }
+      : authority,
   );
 }

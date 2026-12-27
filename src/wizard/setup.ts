@@ -23,6 +23,7 @@ import {
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveUserPath } from "../utils.js";
+import { desktopPrompter } from "./desktop-prompter.js";
 import { t } from "./i18n/index.js";
 import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
 import type { WizardPrompter } from "./prompts.js";
@@ -755,6 +756,16 @@ async function runSetupWizardOnce(
   nextConfig = committed.nextConfig;
   onboardingTarget = resolveOnboardingSetupTarget(nextConfig);
   await commitAppRecommendationResult?.();
+  if (!opts.nonInteractive && !usedImportFlow && !baseConfig.wizard?.lastRunAt) {
+    const { setupGatewayDesktop } = await import("./setup.desktop.js");
+    nextConfig = await setupGatewayDesktop({
+      config: nextConfig,
+      configPath: snapshot.path,
+      prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
+      agentId: onboardingTarget.agentId,
+      scope: opts.desktopSetupScope,
+    });
+  }
   const toolProfileLine = describeSetupToolProfile(nextConfig, onboardingTarget.agentId);
   if (toolProfileLine) {
     await prompter.note(toolProfileLine, "Tool profile");

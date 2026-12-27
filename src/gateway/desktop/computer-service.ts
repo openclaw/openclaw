@@ -6,6 +6,8 @@ import { isComputerObservationAction } from "../../agents/tools/computer-tool-sh
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runAbortableTimeout } from "../../node-host/with-timeout.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   parseComputerUseCapabilityDescriptor,
   type ComputerUseCapabilityDescriptor,
@@ -15,13 +17,17 @@ import type {
   PluginRegistry,
 } from "../../plugins/registry-types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import { computerRunOwner } from "./computer-owner.js";
+import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import {
   ComputerHostFinalizationError,
   type ComputerHostExecutionClose,
 } from "./computer-protocol.js";
+import { isBundledDesktopProvider } from "./computer-provider.js";
+import { resolveGatewayComputerTarget } from "./computer-target.js";
 import type { HostDesktopService } from "./host-source.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
 
@@ -43,7 +49,9 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
-  desktopTarget: "native" | "managed";
+  desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
+  consentCurrent?: () => Promise<boolean>;
+  assertLogin?: (signal?: AbortSignal) => Promise<void>;
   prepared: Promise<ComputerUseCapabilityDescriptor>;
   computerUse?: ComputerUseCapabilityDescriptor;
   process?: ComputerHostProcess;
@@ -67,8 +75,17 @@ export function createGatewayComputerService(options: {
   hostDesktopService?: HostDesktopService;
 }) {
   let current: HostRuntime | undefined;
+  const admissions = new Map<string, Promise<void>>();
+  const reload = Symbol("provider reload");
   let stopped = false;
   let paused = false;
+  let provisioning:
+    | {
+        controller: AbortController;
+        target: HostRuntime["desktopTarget"];
+        provider: PluginNodeHostCommandRegistration;
+      }
+    | undefined;
   let declaration:
     | {
         command: PluginNodeHostCommandRegistration["command"];
@@ -92,9 +109,45 @@ export function createGatewayComputerService(options: {
       );
     });
   };
-  const configuredDesktopTarget = (): HostRuntime["desktopTarget"] => {
-    const desktop = options.getConfig().desktop?.host;
-    return desktop?.enabled && desktop.managed && desktop.port === undefined ? "managed" : "native";
+  const configuredDesktopTarget = () => resolveGatewayComputerTarget(options.getConfig());
+  const assertInteractive = (
+    provider: PluginNodeHostCommandRegistration,
+    target: HostRuntime["desktopTarget"],
+  ) => {
+    assertAvailable();
+    if (
+      configuredProvider()?.command !== provider.command ||
+      configuredDesktopTarget() !== target ||
+      process.env.OPENCLAW_CUA_DRIVER_ENDPOINT ||
+      !isBundledDesktopProvider(
+        options.getPluginRegistry().plugins.find((plugin) => plugin.id === provider.pluginId),
+      )
+    ) {
+      throw new Error("The selected desktop requires the bundled local computer provider.");
+    }
+  };
+  let recoveryCommand: Promise<string> | undefined;
+  const desktopSetupCommand = () =>
+    (recoveryCommand ??= import("../../daemon/durable-service-entrypoint.js").then(
+      ({ formatUserCliCommand }) => formatUserCliCommand("configure --section desktop"),
+    ));
+  const requireConsent = async (consentCurrent?: () => Promise<boolean>) => {
+    if (!(await consentCurrent?.())) {
+      throw new Error(
+        `Run ${await desktopSetupCommand()} on this Gateway computer to confirm access.`,
+      );
+    }
+  };
+  const verifyInteractive = async (
+    provider: PluginNodeHostCommandRegistration,
+    target: HostRuntime["desktopTarget"],
+  ) => {
+    assertInteractive(provider, target);
+    const { captureComputerConsent } = await import("./computer-consent.js");
+    const consentCurrent = await captureComputerConsent(target.slice("interactive:".length));
+    await requireConsent(consentCurrent);
+    assertInteractive(provider, target);
+    return consentCurrent;
   };
   const assertRuntime = (runtime: HostRuntime) => {
     if (
@@ -150,6 +203,25 @@ export function createGatewayComputerService(options: {
       log.warn(error.message);
     }
   };
+  const checkRuntimeAccess = async (runtime: HostRuntime, probe: boolean, signal?: AbortSignal) => {
+    try {
+      await requireConsent(runtime.consentCurrent);
+      if (probe && runtime.assertLogin) {
+        signal?.throwIfAborted();
+        await runtime.assertLogin(signal);
+      }
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) {
+        throw error;
+      }
+      if (probe) {
+        await retireForShutdown(runtime);
+      } else {
+        retireInBackground(runtime);
+      }
+      throw error;
+    }
+  };
   const retireInBackground = (runtime: HostRuntime) => {
     void retireForShutdown(runtime).catch(() => {
       log.warn("Computer cleanup failed; retaining its desktop owner for recovery");
@@ -191,7 +263,7 @@ export function createGatewayComputerService(options: {
       await retire(current);
       return await prepare();
     }
-    if (!provider) {
+    if (!provider || configuredDesktopTarget() === "off") {
       return undefined;
     }
     const prepared = createDeferredCore<ComputerUseCapabilityDescriptor>();
@@ -213,10 +285,18 @@ export function createGatewayComputerService(options: {
         });
         env = runtime.desktop.env;
       }
+      const interactive = runtime.desktopTarget.startsWith("interactive:");
+      if (interactive) {
+        runtime.consentCurrent = await verifyInteractive(provider, runtime.desktopTarget);
+      }
       assertRuntime(runtime);
       runtime.process = startComputerHostProcess({
         env,
         pluginIds: [provider.pluginId],
+        native: interactive,
+        onLoginBound: (check) => {
+          runtime.assertLogin = check;
+        },
         assertCurrent: () => assertRuntime(runtime),
       });
       const computerUse = await runtime.process.ready;
@@ -237,9 +317,68 @@ export function createGatewayComputerService(options: {
   };
 
   return {
+    async provisionDesktop(signal: AbortSignal) {
+      const target = configuredDesktopTarget();
+      const provider = configuredProvider();
+      if (
+        process.platform !== "darwin" ||
+        !target.startsWith("interactive:") ||
+        provisioning ||
+        stopped
+      ) {
+        return;
+      }
+      if (paused) {
+        return "retry" as const;
+      }
+      if (!provider) {
+        return;
+      }
+      const controller = new AbortController();
+      provisioning = { controller, target, provider };
+      const lifetime = AbortSignal.any([controller.signal, signal]);
+      const assertCurrent = () => {
+        lifetime.throwIfAborted();
+        assertInteractive(provider, target);
+      };
+      try {
+        const consentCurrent = await verifyInteractive(provider, target);
+        const { provisionMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
+        assertCurrent();
+        return await provisionMacGatewayDesktop({
+          setupConfirmed: true,
+          requireConsent: () => requireConsent(consentCurrent),
+          signal: lifetime,
+          assertCurrent,
+        });
+      } catch (error) {
+        if (
+          lifetime.reason === reload &&
+          !stopped &&
+          !signal.aborted &&
+          configuredDesktopTarget() === target
+        ) {
+          return "retry" as const;
+        }
+        throw error;
+      } finally {
+        provisioning = undefined;
+      }
+    },
     async reconcileRuntimePolicy() {
+      if (
+        provisioning &&
+        (provisioning.target !== configuredDesktopTarget() ||
+          provisioning.provider.command !== configuredProvider()?.command)
+      ) {
+        provisioning.controller.abort();
+      }
       const runtime = current;
-      if (runtime && runtime.desktopTarget !== configuredDesktopTarget()) {
+      if (
+        runtime &&
+        (runtime.desktopTarget !== configuredDesktopTarget() ||
+          configuredProvider()?.command !== runtime.provider.command)
+      ) {
         await retireForShutdown(runtime);
       }
     },
@@ -251,6 +390,7 @@ export function createGatewayComputerService(options: {
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
         paused = true;
+        provisioning?.controller.abort(reload);
       }
       return {
         drain: async () => {
@@ -271,8 +411,11 @@ export function createGatewayComputerService(options: {
         assertAvailable();
         const runtime = probe ? await prepare() : current;
         if (runtime) {
+          if (runtime.consentCurrent && runtime.computerUse) {
+            await checkRuntimeAccess(runtime, probe);
+          }
           assertRuntime(runtime);
-          if (runtime.computerUse) {
+          if (runtime.computerUse && (probe || !runtime.assertLogin)) {
             return { configured: true, available: true, computerUse: runtime.computerUse };
           }
         }
@@ -280,7 +423,15 @@ export function createGatewayComputerService(options: {
         result.error = error instanceof Error ? error.message : String(error);
       }
       const provider = configuredProvider();
-      result.configured = provider !== undefined;
+      if (configuredDesktopTarget() === "off") {
+        return {
+          configured: true,
+          available: false,
+          error: `Gateway desktop control is off. Run ${await desktopSetupCommand()} on the Gateway computer to enable it.`,
+        };
+      }
+      result.configured =
+        provider !== undefined || options.getConfig().desktop?.computer !== undefined;
       try {
         if (provider) {
           const config = options.getConfig();
@@ -369,29 +520,22 @@ export function createGatewayComputerService(options: {
       ) {
         throw new Error("COMPUTER_STALE_OBSERVATION: refresh the Gateway computer before acting");
       }
-      assertRuntime(runtime);
-      request.assertCurrent();
-      request.signal?.throwIfAborted();
-      request.ownerSignal?.throwIfAborted();
-      if (isTakeControl) {
-        if (!options.hostDesktopService) {
-          throw new Error("Gateway host desktop takeover is unavailable");
-        }
-        options.hostDesktopService.assertAvailable();
-        options.hostDesktopService.takeControl(
-          JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
-        );
-        return { ok: true };
-      }
       const isInput =
         input.operation === "act" &&
         !isComputerObservationAction(
           input.params.action,
           input.params.action === "browser_dialog" ? input.params.dialogAction : undefined,
         );
-      if (isInput) {
-        options.hostDesktopService?.assertComputerInputAllowed();
-      }
+      const assertCurrent = () => {
+        assertRuntime(runtime);
+        request.assertCurrent();
+        request.signal?.throwIfAborted();
+        request.ownerSignal?.throwIfAborted();
+        if (isInput) {
+          options.hostDesktopService?.assertComputerInputAllowed();
+        }
+      };
+      assertCurrent();
       const onOwnerClosed = () => retireInBackground(runtime);
       const execution = (runtime.execution ??= {
         owner: request.owner,
@@ -416,30 +560,74 @@ export function createGatewayComputerService(options: {
         throw new Error("Computer request already settled; observe before issuing a new action");
       }
       clearTimeout(runtime.idleTimer);
-      const result = child.invoke({
-        command: request.command,
-        params: { ...input.params, executionId: execution.physicalId },
-        signal: request.signal,
-        timeoutMs: request.timeoutMs,
-        assertCurrent: () => {
-          assertRuntime(runtime);
-          request.assertCurrent();
-          if (isInput) {
-            options.hostDesktopService?.assertComputerInputAllowed();
+      let dispatched = false;
+      const dispatch = async (timeoutMs?: number) => {
+        if (isTakeControl) {
+          if (!options.hostDesktopService) {
+            throw new Error("Gateway host desktop takeover is unavailable");
           }
-        },
-      });
+          options.hostDesktopService.assertAvailable();
+          options.hostDesktopService.takeControl(
+            JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
+          );
+          return { ok: true };
+        }
+        dispatched = true;
+        return child.invoke({
+          command: request.command,
+          params: { ...input.params, executionId: execution.physicalId },
+          signal: request.signal,
+          timeoutMs,
+          assertCurrent,
+        });
+      };
+      const timeoutMs = request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS;
+      const admit = (timeoutSignal?: AbortSignal) => {
+        const deadline = monotonicDeadlineAfter(timeoutMs);
+        return enqueueKeyedTask({
+          tails: admissions,
+          key: execution.physicalId,
+          signal: request.signal,
+          task: async () => {
+            timeoutSignal?.throwIfAborted();
+            assertCurrent();
+            const signal =
+              request.signal && timeoutSignal
+                ? AbortSignal.any([request.signal, timeoutSignal])
+                : (request.signal ?? timeoutSignal);
+            await checkRuntimeAccess(runtime, true, signal);
+            assertCurrent();
+            timeoutSignal?.throwIfAborted();
+            const remaining = Math.ceil(remainingMonotonicMs(deadline));
+            if (remaining <= 0) {
+              throw new Error("Gateway computer invocation timed out");
+            }
+            return { response: dispatch(remaining) };
+          },
+        });
+      };
+      const result = runtime.consentCurrent
+        ? runAbortableTimeout(admit, timeoutMs, "Gateway computer invocation").then(
+            ({ response }) => response,
+          )
+        : dispatch(request.timeoutMs);
       execution.requests.set(request.idempotencyKey, { input: signature, result });
       try {
         return await result;
       } finally {
         execution.requests.delete(request.idempotencyKey);
-        execution.settled.add(request.idempotencyKey);
+        if (dispatched) {
+          execution.settled.add(request.idempotencyKey);
+        } else if (!runtime.closed && !execution.requests.size && !execution.settled.size) {
+          execution.releaseOwner();
+          runtime.execution = undefined;
+        }
         scheduleIdle(runtime);
       }
     },
     async close() {
       stopped = true;
+      provisioning?.controller.abort();
       if (current) {
         await retireForShutdown(current);
       }

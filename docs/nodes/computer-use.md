@@ -32,15 +32,23 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Requirements
 
-- A vision-capable agent model.
-- Tool policy that exposes `computer`. The `coding` profile excludes it; see [Authorization](#authorization).
-- **macOS:** **Allow Computer Control** enabled (the default), with **Accessibility** and **Screen Recording** granted to OpenClaw. Full control also needs [mouse and keyboard control](/platforms/mac/permissions#separate-computer-control-grants). Development builds without the CUA driver show **driver not bundled**.
+- An allowed agent model that accepts images and supports tools.
+- Tool policy that permits at least one available `computer` action. Gateway `take_control` requires `desktop.host.enabled`. The `coding` profile excludes it; see [Authorization](#authorization).
+- **Paired Mac:** **Allow Computer Control** enabled (the default), with **Accessibility** and **Screen Recording** granted to OpenClaw. Full control also needs [mouse and keyboard control](/platforms/mac/permissions#separate-computer-control-grants). Development builds without the CUA driver show **driver not bundled**.
 - **Windows/Linux:** the bundled `cua-computer` plugin enabled on Windows x64/ARM64 or glibc-based Linux x64/ARM64, in the intended desktop session. You do not need a separate `cua-driver`, daemon, or MCP server.
 - **Paired node:** connected, advertising both `computer.act` and `screen.snapshot`, with the pairing update approved on the Gateway.
 
 ## Gateway desktop
 
-Enable `cua-computer` on the Gateway host and check its files:
+During interactive local onboarding, choose **Allow and test** to let agents with the `computer` tool see and control the signed-in desktop on the named Gateway computer, not the device running your browser. Screenshots can include private information. **Skip for now** leaves access unchanged.
+
+Stay at that computer to approve OS permissions. On a Mac, grant **OpenClaw Gateway Desktop** full **Accessibility** access, mouse and keyboard control (Event Posting), and **Screen & System Audio Recording** (**Screen Recording** on older macOS versions). Permissions for the paired **OpenClaw.app** do not apply to this helper.
+
+The test must see a temporary window, click a field, enter text and read it back. On X11 the check uses accessibility text entry, not keyboard events. It needs Python 3 with ctypes, GTK 3 and the desktop session's AT-SPI accessibility service; Python GI is not required. Losing focus stops the test. Wayland is unavailable until the driver can verify the portal grant. If it fails, follow the prompt and retry, or finish setup without it. To try again or turn access off, run `openclaw configure --section desktop` on the Gateway computer. Turning it off revokes the local approval and keeps the Gateway desktop off. It leaves OS permissions, cloud computer policy and paired nodes alone.
+
+OpenClaw remembers approval on this Gateway computer and profile across restarts, sign-ins and updates. Copying the configuration does not transfer approval. If you enabled the plugin manually, your current routing stays in place until you choose **Allow and test**. Older versions do not understand `desktop.computer`. Before downgrading, turn off desktop control, then restore your pre-setup configuration. Removing the field alone restores manual routing if the provider is enabled.
+
+To enable the provider manually and check its files without testing desktop control:
 
 ```bash
 openclaw plugins enable cua-computer
@@ -160,7 +168,7 @@ For node implementers: descriptors declare `contractVersion: 2`. Invalid descrip
 
 ## Authorization
 
-1. Enable the provider: on macOS, **Dashboard → Settings → This Mac → Capabilities → Allow Computer Control**, with permissions under **This Mac → Permissions**. On Windows/Linux, follow the [setup above](#experimental-sdk-setup).
+1. For the [Gateway desktop](#gateway-desktop), choose **Allow and test**. For a paired Mac, enable **Dashboard → Settings → This Mac → Capabilities → Allow Computer Control**, with permissions under **This Mac → Permissions**. On Windows/Linux, follow the [setup above](#experimental-sdk-setup).
 2. For a node, approve the pairing update on the Gateway.
 3. Expose the tool. Local onboarding selects the Full [tool profile](/gateway/config-tools/tool-policy#tool-profiles) when none is configured. For an explicit `coding` profile:
 
@@ -233,6 +241,8 @@ For a dedicated Mac, enable [**Keep computer awake**](/platforms/mac/permissions
 <a id="macos-permission-troubleshooting" />
 
 ### macOS permissions
+
+For **OpenClaw Gateway Desktop**, follow the [Gateway desktop](#gateway-desktop) prompts on the Gateway Mac. The steps below apply to the paired Mac app.
 
 **Dashboard → Settings → This Mac → Permissions** shows **Mouse and keyboard control** when Accessibility is granted but input access is missing or limited. Screen capture can work while input is denied.
 

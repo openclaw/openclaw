@@ -31,6 +31,7 @@ type OnboardDynamicProviderOptions = {
 };
 
 export type OnboardOptions = OnboardDynamicProviderOptions & {
+  desktopSetupScope?: import("../wizard/setup.desktop.js").DesktopSetupScope;
   mode?: OnboardMode;
   flow?: OnboardFlow;
   classic?: boolean;

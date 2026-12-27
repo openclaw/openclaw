@@ -33,6 +33,9 @@ if [[ "$CLOUD_WORKER_HOST" == "1" ]]; then
     exit 1
   fi
   BUNDLE_ID=ai.openclaw.cloud-worker
+elif [[ "${BUNDLE_ID:-}" == ai.openclaw.gateway-desktop ]]; then
+  echo "ERROR: The Gateway desktop helper is packaged inside the standard Mac app." >&2
+  exit 1
 elif [[ "${BUNDLE_ID:-}" == ai.openclaw.cloud-worker ]]; then
   echo "ERROR: Use OPENCLAW_MAC_CLOUD_WORKER_HOST=1 to build the cloud worker app." >&2
   exit 1
@@ -589,6 +592,32 @@ done
 if [[ "$SKIP_MLX_TTS" != "1" && ! -f "$APP_ROOT/Contents/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]]; then
   echo "ERROR: Required MLX shaders not found at $APP_ROOT/Contents/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" >&2
   exit 1
+fi
+
+if [[ "$BUILD_CONFIG" == release && "$SIGNING_VARIANT" == standard && "${BUNDLE_ID:-}" == ai.openclaw.mac ]]; then
+  desktop_app="$APP_ROOT/Contents/Helpers/OpenClawGatewayDesktop.app"
+  desktop_plist="$desktop_app/Contents/Info.plist"
+  mkdir -p "$desktop_app/Contents/MacOS" "$desktop_app/Contents/Resources"
+  cp "$APP_ROOT/Contents/MacOS/OpenClaw" "$desktop_app/Contents/MacOS/"
+  cp -R "$APP_ROOT/Contents/Frameworks" "$desktop_app/Contents/"
+  cp "$APP_ROOT/Contents/Resources/"{cua-driver,OpenClaw.icns} "$desktop_app/Contents/Resources/"
+  /usr/bin/python3 - "$APP_ROOT/Contents/Info.plist" "$desktop_plist" <<'PY'
+import plistlib, sys
+
+with open(sys.argv[1], "rb") as source:
+    app = plistlib.load(source)
+keys = ("CFBundleDevelopmentRegion", "CFBundleExecutable", "CFBundleInfoDictionaryVersion",
+        "CFBundlePackageType", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleIconFile",
+        "LSMinimumSystemVersion", "LSUIElement", "NSScreenCaptureDescription", "OpenClawGitCommit")
+helper = {key: app[key] for key in keys}
+helper.update(CFBundleIdentifier="ai.openclaw.gateway-desktop", CFBundleName="OpenClaw Gateway Desktop",
+              CFBundleDisplayName="OpenClaw Gateway Desktop")
+with open(sys.argv[2], "xb") as target:
+    plistlib.dump(helper, target)
+PY
+  node "$ROOT_DIR/scripts/lib/mac-runtime-portability.mjs" "$desktop_app"
+  "$ROOT_DIR/scripts/codesign-mac-app.sh" "$desktop_app"
+  codesign --verify --deep --strict "$desktop_app"
 fi
 
 running_packaged_app_pids() {

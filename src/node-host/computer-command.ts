@@ -14,6 +14,13 @@ export type NodeWorkerComputer = {
   capabilities(): ComputerUseCapabilityDescriptor | undefined;
 };
 
+export function matchesComputerProviderGeneration(
+  capabilities: ComputerUseCapabilityDescriptor | undefined,
+  expected: string,
+): boolean {
+  return capabilities?.provider.generation === expected;
+}
+
 export async function invokeNodeWorkerComputerCommand(params: {
   paramsJSON?: string | null;
   computer: NodeWorkerComputer;
@@ -35,7 +42,7 @@ export async function invokeNodeWorkerComputerCommand(params: {
   }
   if (
     input.operation !== "close" &&
-    capabilities?.provider.generation !== input.providerGeneration
+    !matchesComputerProviderGeneration(capabilities, input.providerGeneration)
   ) {
     throw new Error(
       `${COMPUTER_CONTRACT_MISMATCH}: worker computer provider changed; prepare a new execution`,

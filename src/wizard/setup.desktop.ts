@@ -1,0 +1,477 @@
+import { hostname } from "node:os";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
+import { resolveIsConfigReadOnly } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import { hasManagedComputerOverride } from "../gateway/desktop/computer-target.js";
+import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-contract.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import type { WizardPrompter } from "./prompts.js";
+import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
+
+const provider = "cua-computer";
+
+export type DesktopSetupScope = { signal: AbortSignal; assertCurrent: () => void };
+const checkGuidance = new Map([
+  ["provider", "Check that the bundled computer provider is installed and available."],
+  ["unsupported", "The driver cannot target the test field safely. Update OpenClaw and retry."],
+  [
+    "window",
+    "Unlock the desktop and keep the test window visible. On Linux install Python 3 with ctypes and GTK 3, and enable the desktop session's AT-SPI accessibility service.",
+  ],
+  [
+    "capture",
+    "Allow screen capture and accessibility access to the test window. When you retry, keep the test window visible on the primary display. On Linux check the desktop session’s AT-SPI accessibility service.",
+  ],
+  ["click", "Allow pointer input and keep the test window active."],
+  ["focus", "The test field did not receive focus. Keep the desktop unlocked and retry."],
+  ["type", "Check text input and accessibility permissions and retry."],
+  [
+    "readback",
+    "OpenClaw could not verify the entered text. Keep the test window active and retry.",
+  ],
+  ["cleanup", "The test did not close cleanly. Close the test window before retrying."],
+  ["timeout", "The test timed out. Unlock the desktop and retry."],
+  ["cancelled", "The test was interrupted. Check the desktop session and retry."],
+]);
+
+async function gatewayAllowsComputer(
+  config: OpenClawConfig,
+  checked?: ComputerUseCapabilityDescriptor,
+) {
+  if (!config.tools?.gatewayPolicy) {
+    return true;
+  }
+  const { applyGatewayToolPolicy, isGatewayToolAllowedWithoutAction } =
+    await import("../agents/gateway-tool-policy.js");
+  if (isGatewayToolAllowedWithoutAction("computer", config)) {
+    return false;
+  }
+  const { availableComputerActions, createComputerToolSchema } =
+    await import("../agents/tools/computer-tool-schema.js");
+  const actions = checked
+    ? availableComputerActions(checked.actions, true)
+    : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
+  const { canStartComputerExecution } = await import("../agents/tools/computer-tool-request.js");
+  const starters = actions.filter(canStartComputerExecution);
+  if (!starters.length) {
+    return false;
+  }
+  const parameters = createComputerToolSchema(
+    starters,
+    "paired",
+    config.desktop?.host?.enabled === true,
+  );
+  return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
+}
+
+async function resolveDesktopModel(cfg: OpenClawConfig, agentId: string) {
+  const { resolveDefaultModelForAgent } = await import("../agents/model-selection-config.js");
+  const primary = resolveDefaultModelForAgent({ cfg, agentId });
+  if (!primary) {
+    return { issue: terminalText`No model is configured for ${agentId}.` };
+  }
+  const { resolveAgentWorkspaceDir } = await import("../agents/agent-scope.js");
+  const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
+  const { loadManifestModelCatalog } = await import("../agents/model-catalog.js");
+  const { createModelVisibilityPolicy, RUNTIME_MODEL_VISIBILITY_NORMALIZATION } =
+    await import("../agents/model-visibility-policy.js");
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    defaultProvider: primary.provider,
+    defaultModel: primary,
+    catalog: loadManifestModelCatalog({ config: cfg, workspaceDir }),
+    ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+  });
+  const { ToolAuthorizationError } = await import("../agents/tool-input-error.js");
+  let model;
+  try {
+    model = visibility.resolveSelection({ ...primary, routeResolution: "resolved" });
+  } catch (error) {
+    if (!(error instanceof ToolAuthorizationError)) {
+      throw error;
+    }
+  }
+  if (!model) {
+    return {
+      issue: terminalText`The model for ${agentId} is blocked by modelPolicy.allow and no allowed fallback was selected.`,
+    };
+  }
+  const { resolveStaticToolInventoryRuntimeModelContext } =
+    await import("../agents/tools-effective-inventory.js");
+  const { runtimeModel } = resolveStaticToolInventoryRuntimeModelContext({
+    cfg,
+    agentId,
+    workspaceDir,
+    modelProvider: model.provider,
+    modelId: model.model,
+  });
+  const { findModelInCatalog, modelSupportsInput } =
+    await import("../agents/model-catalog-lookup.js");
+  const { supportsModelTools } = await import("../agents/model-tool-support.js");
+  const capabilities =
+    runtimeModel ?? findModelInCatalog(visibility.catalog, model.provider, model.model);
+  const selected = terminalText`${agentId}’s model (${model.provider}/${model.model})`;
+  if (!capabilities || !modelSupportsInput(capabilities, "image")) {
+    return {
+      model,
+      issue: capabilities?.input
+        ? `${selected} does not support image input.`
+        : `OpenClaw could not verify image input for ${selected}.`,
+    };
+  }
+  return {
+    model,
+    issue: !supportsModelTools(capabilities) ? `${selected} does not support tools.` : undefined,
+  };
+}
+
+async function readDesktopTarget(
+  configPath: string,
+  config: OpenClawConfig,
+  scope?: DesktopSetupScope,
+) {
+  const { snapshot, assertCurrent } = await readSetupConfigAuthority();
+  const current = snapshot.sourceConfig;
+  if (
+    !snapshot.valid ||
+    snapshot.path !== configPath ||
+    current.gateway?.mode === "remote" ||
+    current.plugins?.entries?.[provider]?.enabled !==
+      config.plugins?.entries?.[provider]?.enabled ||
+    current.desktop?.computer !== config.desktop?.computer ||
+    hasManagedComputerOverride(current) !== hasManagedComputerOverride(config)
+  ) {
+    return undefined;
+  }
+  const signal = scope?.signal ?? getAsyncWorkSignal() ?? new AbortController().signal;
+  const assertSetupCurrent = () => {
+    signal.throwIfAborted();
+    scope?.assertCurrent();
+  };
+  const effects: DesktopSetupScope = {
+    signal,
+    assertCurrent() {
+      assertSetupCurrent();
+      assertCurrent();
+    },
+  };
+  return {
+    current,
+    effects,
+    save: async (next: OpenClawConfig, binding: string | null, cleanupOnly = false) => {
+      const { saveComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+      const saved = await saveComputerConsent(
+        configPath,
+        binding,
+        { signal, assertCurrent: assertSetupCurrent },
+        async (computer, beforeCommit) => {
+          effects.assertCurrent();
+          if (computer === "off" && cleanupOnly) {
+            await beforeCommit?.();
+            return current;
+          }
+          const committed = await writeWizardConfigFile(
+            { ...next, desktop: { ...current.desktop, computer } },
+            {
+              baseSnapshot: snapshot,
+              mergeBase: current,
+              allowConfigSizeDrop: false,
+              writeOptions: { assertConfigPathForWrite: assertSetupCurrent, beforeCommit },
+            },
+          );
+          return committed.nextConfig;
+        },
+      );
+      assertSetupCurrent();
+      return saved;
+    },
+  };
+}
+
+export async function setupGatewayDesktop(params: {
+  config: OpenClawConfig;
+  configPath: string;
+  prompter: WizardPrompter;
+  agentId?: string;
+  resolveAgentId?: () => Promise<string>;
+  manage?: boolean;
+  scope?: DesktopSetupScope;
+}): Promise<OpenClawConfig> {
+  const { config, prompter, manage, scope } = params;
+  const enabled = config.plugins?.entries?.[provider]?.enabled;
+  const selection = config.desktop?.computer;
+  const host = terminalText`${hostname()}`;
+  const title = `Gateway desktop: ${host}`;
+  const resume = await formatUserCliCommand("configure --section desktop");
+  if (config.gateway?.mode === "remote") {
+    if (manage) {
+      await prompter.note(
+        `Run ${resume} on the computer that runs the Gateway, not this client.`,
+        "Remote Gateway",
+      );
+    }
+    return config;
+  }
+  if (!manage && (enabled !== undefined || selection)) {
+    return config;
+  }
+  const managed = hasManagedComputerOverride(config);
+  const managedOnly = managed && (!selection || selection === "off");
+  let retryOff = false;
+  if (manage && (selection === "off" || (!selection && (managed || enabled !== true)))) {
+    const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+    retryOff = await hasStoredComputerConsent(params.configPath);
+  }
+  if (managedOnly) {
+    if (manage) {
+      await prompter.note(
+        "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
+        title,
+      );
+    }
+    if (!retryOff) {
+      return config;
+    }
+  } else {
+    await prompter.note(
+      [
+        `Agents with the computer tool can see private content on ${host}, open apps, click and type, even from chat on another device.`,
+        "OpenClaw starts a helper when needed. Stay at that computer to approve permissions and let OpenClaw click and enter text in a temporary test window.",
+        `To retry or turn this off later, run ${resume} on ${host}.`,
+      ].join("\n"),
+      title,
+    );
+  }
+  const managing = enabled && selection !== "off";
+  const canTurnOff =
+    retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
+  const offOption = {
+    value: "off",
+    label: retryOff
+      ? "Finish clearing the previous desktop approval"
+      : "Turn off Gateway desktop control",
+  };
+  const choice = await prompter.select({
+    message: managedOnly
+      ? "Clear the previous approval for this computer’s signed-in desktop?"
+      : managing
+        ? "How should this Gateway use the signed-in desktop?"
+        : "Allow OpenClaw to see and control this computer?",
+    initialValue: "skip",
+    options: managedOnly
+      ? [{ value: "skip", label: "Keep current settings" }, offOption]
+      : managing
+        ? [
+            { value: "skip", label: "Keep current settings" },
+            { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
+            offOption,
+          ]
+        : [
+            { value: "skip", label: "Skip for now" },
+            { value: "allow", label: `Allow and test on ${host}` },
+            ...(canTurnOff ? [offOption] : []),
+          ],
+  });
+  const off = choice === "off" && canTurnOff;
+  if (!off && (managedOnly || choice !== (managing ? "test" : "allow"))) {
+    return config;
+  }
+  const target = await readDesktopTarget(params.configPath, config, scope);
+  if (!target) {
+    await prompter.note(`Gateway settings changed. Review them and run ${resume} again.`, title);
+    return config;
+  }
+  const { current, effects, save } = target;
+  if (off) {
+    const saved = await save(current, null, retryOff);
+    if (managedOnly) {
+      await prompter.note(
+        "Cleared the previous local approval. The managed desktop is unchanged.",
+        title,
+      );
+      return saved;
+    }
+    await prompter.note(
+      [
+        retryOff
+          ? "Cleared the previous desktop approval. Gateway desktop control remains Off."
+          : "Saved Gateway desktop control as Off.",
+        saved.gateway?.reload?.mode === "off"
+          ? "Automatic reload is off. Restart the Gateway to stop desktop control."
+          : "A running Gateway may still have access until it reloads these settings.",
+        "Cloud and paired computers are unchanged. OS permissions are unchanged.",
+      ].join(" "),
+      title,
+    );
+    return saved;
+  }
+  if (hasManagedComputerOverride(current) || process.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
+    await prompter.note(
+      "A managed desktop or manual driver endpoint is selected. Remove that override before testing the signed-in desktop.",
+      title,
+    );
+    return config;
+  }
+  const { computerBinding, hasComputerConsent } =
+    await import("../gateway/desktop/computer-consent.js");
+  const { enablePluginInConfig } = await import("../plugins/enable.js");
+  const plugin = enablePluginInConfig(current, provider);
+  if (!plugin.enabled) {
+    await prompter.note(
+      `Desktop control: ${plugin.reason}. Review the Gateway plugin policy.`,
+      title,
+    );
+    return config;
+  }
+  const { resolveEffectiveToolPolicy } = await import("../agents/agent-tools.policy.js");
+  const { isToolAllowedByPolicies } = await import("../agents/tool-policy-match.js");
+  const { mergeAlsoAllowPolicy, resolveToolProfilePolicy } =
+    await import("../agents/tool-policy.js");
+  const { resolveSessionAgentId } = await import("../agents/agent-scope.js");
+  const agentId = resolveSessionAgentId({
+    config: current,
+    agentId: params.agentId ?? (await params.resolveAgentId?.()),
+  });
+  const { resolveCanonicalMainSessionKey } = await import("../config/sessions/main-session-key.js");
+  const { resolveSandboxRuntimeStatusAsync } = await import("../agents/sandbox/runtime-status.js");
+  const sessionKey = resolveCanonicalMainSessionKey({
+    agentId,
+    mainKey: current.session?.mainKey,
+    sessionScope: current.session?.scope,
+  });
+  const sandbox = await resolveSandboxRuntimeStatusAsync({ cfg: current, agentId, sessionKey });
+  const { model, issue: modelIssue } = await resolveDesktopModel(current, agentId);
+  const policyDenied =
+    "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.";
+  const policy = resolveEffectiveToolPolicy({
+    config: current,
+    agentId,
+    modelProvider: model?.provider,
+    modelId: model?.model,
+  });
+  if (
+    !isToolAllowedByPolicies("computer", [
+      policy.globalPolicy,
+      policy.globalProviderPolicy,
+      policy.agentPolicy,
+      policy.agentProviderPolicy,
+      sandbox.sandboxed ? sandbox.toolPolicy : undefined,
+      mergeAlsoAllowPolicy(resolveToolProfilePolicy(policy.profile), policy.profileAlsoAllow),
+      mergeAlsoAllowPolicy(
+        resolveToolProfilePolicy(policy.providerProfile),
+        policy.providerProfileAlsoAllow,
+      ),
+    ]) ||
+    !(await gatewayAllowsComputer(current))
+  ) {
+    await prompter.note(policyDenied, title);
+    return config;
+  }
+  if (modelIssue) {
+    const configure = await formatUserCliCommand("configure --section model");
+    await prompter.note(
+      `${modelIssue} The computer tool needs to see screenshots. Run ${configure} to choose a model that accepts images and supports tools for this agent, then retry with ${resume}. No desktop settings changed.`,
+      title,
+    );
+    return config;
+  }
+  const { resolveBundledDesktopProvider } = await import("../gateway/desktop/computer-provider.js");
+  const isApproved = () =>
+    managing && selection && hasComputerConsent(selection, params.configPath);
+  for (;;) {
+    if (resolveIsConfigReadOnly() && !(await isApproved())) {
+      assertConfigWriteAllowedInCurrentMode({ configPath: params.configPath });
+    }
+    if (!(await resolveBundledDesktopProvider(plugin.config))) {
+      await prompter.note(
+        "Desktop setup requires the bundled cua-computer provider. Check plugin load paths and installed overrides before retrying.",
+        title,
+      );
+      return config;
+    }
+
+    const progress = prompter.progress(`Checking desktop access on ${host}…`);
+    let failure: string | undefined;
+    let checked: ComputerUseCapabilityDescriptor | undefined;
+    let binding: string | null = null;
+    try {
+      effects.assertCurrent();
+      binding = await computerBinding();
+      if (!binding) {
+        throw new Error(
+          "COMPUTER_DRIVER_UNAVAILABLE: Could not verify this computer and account. Sign in locally and retry.",
+        );
+      }
+      const { checkNativeGatewayDesktop } = await import("../gateway/desktop/computer-process.js");
+      effects.assertCurrent();
+      checked = await checkNativeGatewayDesktop({
+        ...effects,
+        update: (step) => progress.update(terminalText`${host}: ${step}`),
+      });
+    } catch (error) {
+      effects.assertCurrent();
+      const message = error instanceof Error ? error.message : "";
+      const step = /^DESKTOP_CHECK_FAILED:([a-z]+)$/u.exec(message)?.[1];
+      failure =
+        (step && checkGuidance.get(step)) ||
+        (message.startsWith("COMPUTER_DRIVER_UNAVAILABLE: ") &&
+          terminalText`${message.slice("COMPUTER_DRIVER_UNAVAILABLE: ".length)}`) ||
+        (process.platform === "darwin"
+          ? "Check the signed OpenClaw Gateway Desktop helper, Accessibility and Screen Recording on this Mac."
+          : "Could not run the desktop test. Check the OpenClaw installation and sign in to the graphical desktop.");
+    } finally {
+      progress.stop();
+    }
+    effects.assertCurrent();
+    if (!failure && binding && checked) {
+      if (!(await gatewayAllowsComputer(current, checked))) {
+        await prompter.note(
+          terminalText`No supported computer action is available for the selected agent to start. Ask the Gateway administrator to review permitted actions in tools.gatewayPolicy. Retry with ${resume}. No new OpenClaw approval was saved. Any OS permissions you granted still apply.`,
+          title,
+        );
+        return config;
+      }
+      effects.assertCurrent();
+      const confirmed = await isApproved();
+      effects.assertCurrent();
+      const saved = confirmed ? current : await save(plugin.config, binding);
+      await prompter.note(
+        [
+          `Desktop test passed on ${host}.`,
+          process.platform === "linux"
+            ? "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
+            : undefined,
+          confirmed
+            ? undefined
+            : saved.gateway?.reload?.mode === "off"
+              ? "Automatic reload is off. Restart the Gateway if it’s already running."
+              : "If the Gateway is already running, wait for it to apply the new settings.",
+          "Ask an agent with vision and the computer tool to use the Gateway desktop.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        title,
+      );
+      return saved;
+    }
+    await prompter.note(
+      `${failure}\n${enabled ? "Existing settings are unchanged." : "Desktop control was not enabled."}`,
+      title,
+    );
+    if (
+      (await prompter.select({
+        message: `Retry on ${host}?`,
+        initialValue: "skip",
+        options: [
+          { value: "skip", label: "Finish without another test" },
+          { value: "retry", label: "Retry" },
+        ],
+      })) !== "retry"
+    ) {
+      return config;
+    }
+  }
+}

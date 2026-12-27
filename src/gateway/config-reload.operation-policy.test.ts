@@ -58,6 +58,7 @@ describe("Gateway operation policy reload", () => {
     "worktreeMaxCount",
     "worktreeAcceleration",
     "desktop.host.enabled",
+    "desktop.computer",
     "cloudWorkers.desktop",
     "security.audit.suppressions",
     "security.installPolicy",
