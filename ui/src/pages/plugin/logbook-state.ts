@@ -155,7 +155,7 @@ export function createLogbook(
       }
       setError(null);
     } catch (error) {
-      if (opts?.silent && !current.connected) {
+      if (opts?.silent && current.connected === false) {
         refreshWhenConnected();
       } else if (client === current && generation === loadGeneration) {
         setError(formatUiError(error));
@@ -194,7 +194,7 @@ export function createLogbook(
     if (!client) {
       return Promise.resolve();
     }
-    if (!client.connected) {
+    if (client.connected === false) {
       refreshWhenConnected();
       return Promise.resolve();
     }

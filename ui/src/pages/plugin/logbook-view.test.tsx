@@ -395,6 +395,40 @@ describe("Logbook request ownership", () => {
     },
   );
 
+  it("keeps the shown day through a disconnected return and refreshes once the connection is back", async () => {
+    const show = mockDocumentVisibility("visible");
+    let connected = true;
+    let title = "Before sleep";
+    const request = vi.fn(async (method: string) => {
+      if (!connected) {
+        throw new Error("gateway not connected");
+      }
+      return dayResponse(method, "2026-07-04", title);
+    });
+    const client = logbookClient(request);
+    Object.defineProperty(client, "connected", { get: () => connected });
+    const model = createRoot((dispose) => {
+      disposals.push(dispose);
+      return createLogbook(client);
+    });
+    flush();
+    await model.load();
+    expect(model.state.timeline?.cards[0]?.title).toBe("Before sleep");
+
+    show("hidden");
+    connected = false;
+    title = "After sleep";
+    show("visible");
+    await advance();
+    expect(model.state.error).toBeNull();
+    expect(model.state.timeline?.cards[0]?.title).toBe("Before sleep");
+
+    connected = true;
+    await advance(1_000);
+    expect(model.state.error).toBeNull();
+    expect(model.state.timeline?.cards[0]?.title).toBe("After sleep");
+  });
+
   it("keeps a failed status load admitted until its timeline settles", async () => {
     const pending = createDeferred<ReturnType<typeof logbookTimeline>>();
     let historical = false;
