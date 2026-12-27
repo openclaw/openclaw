@@ -2,7 +2,6 @@ import { t } from "../i18n/index.ts";
 import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { subscribeDocumentVisibility } from "../lib/reactive/platform.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import { measureCodeBlockWidthOverflow } from "./markdown-code-blocks.ts";
 import { MarkdownCodeHighlights } from "./markdown-code-highlight.ts";
 import { enhanceMarkdownTables, releaseMarkdownTables } from "./markdown-tables.ts";
@@ -46,16 +45,14 @@ export class MarkdownBlocks {
       entries.map(({ target }) => target.closest<HTMLElement>(".code-block-wrapper")),
     );
     for (const wrapper of wrappers) {
-      if (wrapper && !isMarkdownBlockParked(wrapper)) {
+      if (wrapper) {
         this.#pendingWidths.add(wrapper);
       }
     }
     if (this.#pendingWidths.size) {
       scheduleLayout(this.#pendingWidths, () => {
         const updates = [...this.#pendingWidths].map((wrapper) =>
-          this.#root.contains(wrapper) && !isMarkdownBlockParked(wrapper)
-            ? measureCodeBlockWidthOverflow(wrapper)
-            : undefined,
+          this.#root.contains(wrapper) ? measureCodeBlockWidthOverflow(wrapper) : undefined,
         );
         this.#pendingWidths.clear();
         return () => updates.forEach((update) => update?.());
@@ -78,14 +75,6 @@ export class MarkdownBlocks {
       }
       if (record.type === "attributes" && target instanceof HTMLElement) {
         this.#collectBlocks(target);
-        if (isMarkdownBlockParked(target)) {
-          for (const node of this.#observedNodes) {
-            if (target.contains(node)) {
-              this.#observedNodes.delete(node);
-              this.#resizeObserver.unobserve(node);
-            }
-          }
-        }
       }
       for (const node of record.addedNodes) {
         if (node instanceof HTMLElement) {
@@ -167,7 +156,7 @@ export class MarkdownBlocks {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["data-prepared-row", "data-preparing-row", "data-chat-streaming"],
+        attributeFilter: ["data-chat-streaming"],
       });
       this.#observing = true;
     }
@@ -175,7 +164,7 @@ export class MarkdownBlocks {
     this.#flushFileLinks(root);
     for (const wrapper of this.#pendingBlocks) {
       this.#pendingBlocks.delete(wrapper);
-      if (!root.contains(wrapper) || isMarkdownBlockParked(wrapper)) {
+      if (!root.contains(wrapper)) {
         continue;
       }
       if (wrapper.matches(".markdown-mermaid")) {

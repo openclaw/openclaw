@@ -713,8 +713,7 @@ export function buildInboundUserContext(
         const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
         return { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
       };
-      const initialEdit =
-        pendingGroupHistory?.retainQueuedRows && target.retainedEntry ? readEdit() : undefined;
+      const initialEdit = pendingGroupHistory?.retainQueuedRows ? readEdit() : undefined;
       initialReplyEdit = initialEdit;
       replyTarget = {
         entry: target.entry,

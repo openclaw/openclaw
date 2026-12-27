@@ -35,7 +35,7 @@ extension OpenClawChatViewModel {
             Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
-                self.invalidateModelChoices()
+                self.invalidateModelChoices(awaitingRefresh: true)
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
@@ -83,7 +83,17 @@ extension OpenClawChatViewModel {
         self.invalidateSessionMetadataReadiness()
         self.syncSessionReactions(refreshMetadata: true)
         self.cancelHistoryInvalidationRefresh()
-        self.invalidateModelChoices()
+        #if os(iOS)
+        let keepsSavedModelName = self.showsSavedModelName
+        #endif
+        self.invalidateModelChoices(awaitingRefresh: true)
+        #if os(iOS)
+        if keepsSavedModelName, let key = self.modelCatalogCacheKey, let saved = ChatModelCatalogCache.load(key) {
+            self.modelChoices = saved
+            self.isAwaitingModelCatalog = false
+            self.restoreSavedModelName()
+        }
+        #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
         switch evt {
@@ -788,6 +798,16 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: ChatPayloadDecoding.trimmedNonEmptyString(chat.runId))
     }
 
+    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
+    func runStarted(_ run: String) -> Bool {
+        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
+        let state = self.liveRunStateStorage[run]
+        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+            self.streamingAssistantRunID == run ||
+            self.turnToolCallsById.values.contains { $0.runID == run } ||
+            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
+    }
+
     #if os(iOS)
     private static func isTimeout(_ reason: String?) -> Bool {
         reason == "timeout" || reason == "timed_out"
@@ -852,16 +872,6 @@ extension OpenClawChatViewModel {
             return
         }
         self.appendTerminalReply(message, runId: run)
-    }
-
-    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
-    private func runStarted(_ run: String) -> Bool {
-        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
-        let state = self.liveRunStateStorage[run]
-        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
-            self.streamingAssistantRunID == run ||
-            self.turnToolCallsById.values.contains { $0.runID == run } ||
-            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
     private func savedText(of run: String) -> [String]? {

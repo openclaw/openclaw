@@ -85,17 +85,13 @@ graphql_push_to_fork() {
 
       local tree_entry
       tree_entry=$(pr_git ls-tree HEAD -- "$fpath")
-      if [ -z "$tree_entry" ]; then
+      if [ -z "$tree_entry" ] || [[ "$tree_entry" == *$'\n'* ]]; then
         echo "GraphQL push could not resolve path in HEAD tree: $fpath" >&2
         return 1
       fi
 
-      local file_mode
-      file_mode=$(printf '%s\n' "$tree_entry" | awk '{print $1}')
-      local file_type
-      file_type=$(printf '%s\n' "$tree_entry" | awk '{print $2}')
-      local file_oid
-      file_oid=$(printf '%s\n' "$tree_entry" | awk '{print $3}')
+      local file_mode file_type file_oid
+      IFS=$' \t' read -r file_mode file_type file_oid _ <<< "$tree_entry" || return 1
 
       if [ "$file_type" != "blob" ] || [ "$file_mode" = "160000" ]; then
         echo "GraphQL push only supports blob files; refusing $fpath (mode=$file_mode type=$file_type)" >&2
