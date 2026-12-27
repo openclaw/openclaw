@@ -46,6 +46,7 @@ export async function readPluginSkillBundle(params: {
   rootPath: string;
   name: string;
   entryPath?: string;
+  instructionOnly?: boolean;
   rejectHardlinks: boolean;
   path?: string;
 }): Promise<PluginsSkillsReadResult> {
@@ -65,7 +66,7 @@ export async function readPluginSkillBundle(params: {
     directories: [],
     inventoryComplete: true,
   };
-  if (entryPath !== "SKILL.md") {
+  if (params.instructionOnly) {
     if (selectedPath !== entryPath) {
       throw new Error("Plugin skill file not found.");
     }

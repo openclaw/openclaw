@@ -124,7 +124,7 @@ export type SkillSnapshot = {
   prompt: string;
   skills: Array<{
     name: string;
-    source?: Pick<Skill, "filePath" | "fileHost"> & Partial<Pick<Skill, "source">>;
+    source?: Pick<Skill, "filePath" | "fileHost" | "resourceScope">;
     gatewayFilePath?: string;
     skillKey?: string;
     primaryEnv?: string;

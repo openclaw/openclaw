@@ -248,6 +248,7 @@ export function loadSkillRootRecords(
         return null;
       }
       record.skill.discoveryRoot = discoveryRoot;
+      record.skill.resourceScope = candidate.resourceScope;
     }
     return record;
   };

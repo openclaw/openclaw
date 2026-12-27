@@ -38,6 +38,7 @@ export type CandidateSkillDir = {
   name: string;
   skillFileStat?: fs.Stats;
   fileName?: string;
+  resourceScope?: "file";
   outsideCandidateLimit?: boolean;
 };
 
@@ -691,6 +692,7 @@ export function discoverSkillCandidates(
           skillDirRealPath: path.dirname(rootRealPath),
           name: path.basename(rootDir, path.extname(rootDir)),
           fileName: path.basename(rootDir),
+          resourceScope: "file",
         },
       ],
       rootIsSkill: true,
@@ -719,6 +721,7 @@ export function discoverSkillCandidates(
       skillDirRealPath: rootRealPath,
       name: path.basename(entry.name, path.extname(entry.name)),
       fileName: entry.name,
+      resourceScope: "file",
     });
   }
   if (markdown.truncated || markdown.entries.length > maxCandidates) {

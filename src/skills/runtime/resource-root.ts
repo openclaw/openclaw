@@ -21,11 +21,11 @@ export type SkillReadRoot = Readonly<{
 }>;
 export type SkillReadPath = SkillReadRoot & { readonly relativePath: string };
 
-export function isStandaloneSkill(skill: Pick<Skill, "filePath" | "source">): boolean {
+export function isStandaloneSkill(skill: Pick<Skill, "filePath" | "resourceScope">): boolean {
   const fileName = typeof skill.filePath === "string" ? path.basename(skill.filePath.trim()) : "";
   return (
     Boolean(fileName) &&
-    ((skill.source === "openclaw-extra" && fileName !== "SKILL.md") ||
+    (skill.resourceScope === "file" ||
       !CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === fileName))
   );
 }

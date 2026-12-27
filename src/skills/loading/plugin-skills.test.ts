@@ -211,6 +211,8 @@ describe("resolvePluginSkillRoots", () => {
         "agents/tester.MD": "name: test-reviewer\ndescription: Review tests",
         "agents/wrapped/SKILL.md": "name: wrapped-agent\ndescription: Wrapped agent",
         "extra/special.md": "name: special\ndescription: Special review",
+        "declared/SKILL.md": "name: declared-file\ndescription: Single instruction",
+        "declared/unselected.md": "name: unselected\ndescription: Unselected sibling",
         "nested-agents/SKILL.md":
           "name: root-agent" + (validRoot ? "\ndescription: Root instructions" : ""),
         "nested-agents/skills/SKILL.md": "name: nested-agent\ndescription: Nested instructions",
@@ -236,7 +238,10 @@ describe("resolvePluginSkillRoots", () => {
       );
       await fs.writeFile(
         path.join(f.p, ".claude-plugin/plugin.json"),
-        JSON.stringify({ name: "helper", agents: ["extra/special.md", "nested-agents"] }),
+        JSON.stringify({
+          name: "helper",
+          agents: ["extra/special.md", "nested-agents", "declared/SKILL.md"],
+        }),
       );
       if (hardlinked) {
         await fs.link(
@@ -261,6 +266,7 @@ describe("resolvePluginSkillRoots", () => {
       register(plugin);
       const expected = [
         "code-reviewer",
+        "declared-file",
         "native",
         ...(validRoot ? [] : ["nested-agent"]),
         "nested-helper",
@@ -283,6 +289,7 @@ describe("resolvePluginSkillRoots", () => {
       ).toEqual(expected);
       for (const [name, file] of [
         ["code-reviewer", "agents/reviewer.md"],
+        ["declared-file", "declared/SKILL.md"],
         ["native", "skills/native/SKILL.md"],
       ] as const) {
         const preview = await readPluginSkill(plugin, name);
@@ -293,6 +300,9 @@ describe("resolvePluginSkillRoots", () => {
           content: await fs.readFile(path.join(f.p, file), "utf8"),
         });
       }
+      await expect(
+        readPluginSkill(plugin, "declared-file", { path: "unselected.md" }),
+      ).rejects.toThrow("Plugin skill file not found");
     },
   );
   it("keeps package targets stable across config changes while publishing live selection", async () => {

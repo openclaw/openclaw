@@ -46,7 +46,7 @@ export function buildSkillSnapshotProjection(input: SkillSnapshotProjectionInput
       source: {
         filePath: entry.skill.filePath,
         fileHost: resolveSkillFileHost(entry.skill),
-        ...(isStandaloneSkill(entry.skill) ? { source: entry.skill.source } : {}),
+        ...(isStandaloneSkill(entry.skill) ? { resourceScope: "file" as const } : {}),
       },
       gatewayFilePath:
         resolveSkillFileHost(entry.skill) === "gateway" ? entry.skill.filePath : undefined,

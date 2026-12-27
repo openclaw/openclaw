@@ -19,6 +19,7 @@ import {
 } from "../library/selection.js";
 import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
 import { syncSkillsFilesystem } from "../runtime/refresh.js";
+import { isStandaloneSkill } from "../runtime/resource-root.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
 import { resolveSkillKey } from "../skill-key.js";
@@ -266,6 +267,7 @@ export async function syncWorkspaceSkills(params: {
       plans.flatMap((plan) => {
         const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;
         return destination &&
+          !isStandaloneSkill(plan.entry.skill) &&
           previousManifest?.skillRootsFingerprint === skillRootsFingerprint &&
           previousManifest.destinations[plan.identity] === destination &&
           previousManifest.skillsVersion === skillsVersion &&
@@ -353,6 +355,7 @@ export async function syncWorkspaceSkills(params: {
           preservedDestinations.has(path.basename(destinationPath)) ||
           (foldedDestinationCounts.get(path.basename(destinationPath).toLowerCase()) ?? 0) > 1 ||
           pin ||
+          isStandaloneSkill(entry.skill) ||
           entry.skill.source === "openclaw-library"
         ) {
           continue;
@@ -444,6 +447,28 @@ export async function syncWorkspaceSkills(params: {
               destination: destinationPath,
               files: libraryFiles,
             });
+          } else if (isStandaloneSkill(entry.skill)) {
+            phases.mark("attempt.setup.sandbox.layout.skills_sync.instruction_read");
+            const { readSkillResourceFiles } = await import("../runtime/resources.js");
+            const files = await readSkillResourceFiles(entry.skill, { allowMissingRoot: false });
+            const instructions = files?.length === 1 ? files[0] : undefined;
+            if (!instructions) {
+              throw new Error("Skill instructions are unavailable.");
+            }
+            assertCurrent?.();
+            if (incrementalDestinations.has(path.basename(destinationPath))) {
+              await filesystem({
+                operation: "remove",
+                target,
+                relativePath: path.basename(destinationPath),
+              });
+            }
+            await filesystem({
+              operation: "library",
+              target,
+              destination: destinationPath,
+              files: [{ ...instructions, path: "SKILL.md" }],
+            });
           } else {
             const syncSourceDir = entry.syncSourceDir ?? entry.skill.baseDir;
             phases.mark("attempt.setup.sandbox.layout.skills_sync.copy_tree");
@@ -467,7 +492,7 @@ export async function syncWorkspaceSkills(params: {
             destinationPath,
             entry.skill.name,
             message,
-            batchFallbackPlanIndices.has(planIndex),
+            batchFallbackPlanIndices.has(planIndex) || isStandaloneSkill(entry.skill),
           );
           continue;
         }
@@ -485,7 +510,9 @@ export async function syncWorkspaceSkills(params: {
       ({ destinationPath, entry }, index) => ({
         readPath: path.join(
           destinationPath,
-          path.relative(entry.skill.baseDir, entry.skill.filePath),
+          isStandaloneSkill(entry.skill)
+            ? "SKILL.md"
+            : path.relative(entry.skill.baseDir, entry.skill.filePath),
         ),
         sourceFilePath: entry.skill.filePath,
         skillFile: resolvedSkillFiles[index] ?? entry.skill.filePath,
