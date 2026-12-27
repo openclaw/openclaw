@@ -11,6 +11,7 @@ import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { buildProbeCandidateMap, selectProbeModel } from "../commands/models/list.probe.models.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import { parseModelPolicyWildcardRef } from "../config/model-policy-ref.js";
 import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -326,7 +327,7 @@ function configuredSetupModelRefs(cfg: OpenClawConfig, agentId: string, provider
     .filter(([id]) => normalizeProviderId(id) === provider)
     .flatMap(([, entry]) => (entry.models ?? []).map((model) => `${provider}/${model.id}`));
   const allowed = Object.keys(cfg.agents?.defaults?.models ?? {}).filter(
-    (ref) => !ref.endsWith("/*"),
+    (ref) => !parseModelPolicyWildcardRef(ref),
   );
   const primary = splitTrailingAuthProfile(resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "");
   return [primary.model, ...declared, ...allowed];

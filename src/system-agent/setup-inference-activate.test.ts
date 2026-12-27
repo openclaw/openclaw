@@ -1233,7 +1233,7 @@ async function savedKeySetup(
   return setup;
 }
 
-const withoutExplicitModel = { modelRef: undefined } as unknown as { modelRef: string };
+const withoutExplicitModel = { modelRef: undefined };
 
 describe("saved key with no stored or fixed starter model", () => {
   afterEach(async () => {
@@ -1269,6 +1269,19 @@ describe("saved key with no stored or fixed starter model", () => {
     expect(result).toMatchObject({ ok: true, modelRef: "openai/docker.io/ai/qwen4:latest" });
     expect(server.bearers).toEqual([bearer(credential.key)]);
     expect(setup.run).toHaveBeenCalledOnce();
+  });
+
+  it("lists models when only a prefix wildcard is configured", async () => {
+    const setup = await savedKeySetup();
+    assert(setup.config.agents?.defaults);
+    setup.config.agents.defaults.models = { "openai/qwen*": {} };
+    await fs.writeFile(setup.configPath, JSON.stringify(setup.config));
+    const server = await startServer({ [bearer(credential.key)]: models("qwen4") });
+    catalogFrom(setup, server.url);
+
+    const result = await setup.activate(SAVED_KIND, true, withoutExplicitModel);
+
+    expect(result).toMatchObject({ ok: true, modelRef: "openai/qwen4" });
   });
 
   it("prefers a configured model and never lists", async () => {
