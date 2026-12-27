@@ -1968,7 +1968,7 @@ private fun ChatMessageList(
       transcript = transcriptAnchor,
     )
   val toolBridge = remember(fullMessageOwner, selectionGeneration, session?.sessionId, gatewayOffline) { if (gatewayOffline) null else LiveToolActivityBridge() }
-  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge?.update(history.toolScope, pendingToolCalls).orEmpty() }
+  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls, activeRunCount) { toolBridge?.update(history.toolScope, pendingToolCalls, activeRunCount).orEmpty() }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
@@ -1979,6 +1979,7 @@ private fun ChatMessageList(
         .buildTimeline(
           pendingRunCount = activeRunCount,
           pendingToolCalls = presentedTools,
+          parallelToolRuns = toolBridge?.hadParallelRuns == true,
           streamingAssistantText = streamingAssistantText,
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
@@ -2915,7 +2916,7 @@ private fun ToolActivityDisclosure(
         (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
           val tool = entry.activity
           val toolKey = entry.identity
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationKey() ?: toolKey
           key(rowKey) {
             val live = item.liveTools[toolKey]
             ToolActivityItem(

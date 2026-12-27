@@ -264,12 +264,38 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, one, two), group.tools.map { group.liveTools[it.identity] })
   }
 
-  @Test fun ownerlessInvocationCannotClaimTheOnlyVisibleParallelResult() {
+  @Test fun ownerlessInvocationCannotClaimTheOnlyVisibleParallelResult() = assertParallelResult("other", retire = false)
+
+  @Test fun legacyResultCannotClaimAnOwnerlessParallelCommand() = assertParallelResult(null, retire = false)
+
+  @Test fun retiringAParallelRunDoesNotRevealAnOwnerForItsResult() = assertParallelResult("other", retire = true)
+
+  private fun assertParallelResult(
+    run: String?,
+    retire: Boolean,
+  ) {
     val invocation = ChatToolActivity("exec", "exec", "command: printf one", null, false)
     val command = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = invocation)), 1)
-    val live = second.copy(runId = "other", result = "two", isComplete = true)
-    val group = timeline(listOf(user, command), listOf(live), runs = 2).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val live = second.copy(runId = run, presentationId = "${run.orEmpty()}:exec", result = "two", isComplete = true, isError = true)
+    val bridge = LiveToolActivityBridge()
+    val history = prepareChatHistory(listOf(user, command), "main", "main")
+
+    fun frame(
+      runs: Int,
+      calls: List<ChatPendingToolCall>,
+    ): ChatTimelineItem.ToolActivity {
+      val tools = bridge.update(history.toolScope, calls, runs)
+      return history
+        .buildTimeline(runs, tools, null, parallelToolRuns = bridge.hadParallelRuns)
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+    }
+
+    val parallel = frame(2, listOf(live))
+    val group = if (retire) frame(1, emptyList()) else parallel
     assertEquals(listOf("printf one" to null, null to "two"), group.tools.map { completedCommandText(it.activity) to it.activity.result })
+    assertEquals(listOf(false, true), group.tools.map { it.activity.isError })
     assertEquals(listOf(null, live), group.tools.map { group.liveTools[it.identity] })
   }
 

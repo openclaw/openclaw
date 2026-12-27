@@ -9,15 +9,20 @@ import ai.openclaw.app.chat.unwrapToolCallForDisplay
 internal class LiveToolActivityBridge {
   private var scope: String? = null
   private val calls = linkedMapOf<Pair<String, String?>, ChatPendingToolCall>()
+  var hadParallelRuns = false
+    private set
 
   fun update(
     toolScope: String,
     live: List<ChatPendingToolCall>,
+    activeRunCount: Int = 0,
   ): List<ChatPendingToolCall> {
     if (scope != toolScope) {
       calls.clear()
+      hadParallelRuns = false
       scope = toolScope
     }
+    if (activeRunCount > 1) hadParallelRuns = true
     val current = live.associateBy { it.presentationKey() }
     // A terminal event can precede the history response. Keep the row, but never keep
     // claiming that a retired call is running. The next turn/session invalidates it.
@@ -35,13 +40,13 @@ internal class LiveToolActivityBridge {
   }
 }
 
-private fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (presentationId ?: "${runId.orEmpty()}:$toolCallId") to toolCallId
+internal fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
 
 /** Merge only presentation, after completed-work selection; do not rewrite transcript data. */
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
-  activeRunCount: Int,
+  parallelToolRuns: Boolean,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -61,11 +66,11 @@ internal fun PreparedChatHistory.projectToolActivity(
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
 
   fun ChatPendingToolCall.historyScope() = runId?.let(toolScopesByRun::get) ?: toolScope
-  val claimCounts = if (activeRunCount <= 1 && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
+  val claimCounts = if (!parallelToolRuns && live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.historyScope()
-    val uniqueClaim = activeRunCount <= 1 && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
-    val qualifiedKey = "${call.runId.orEmpty()}:${call.toolCallId}"
+    val uniqueClaim = !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val qualifiedKey = call.runId?.let { "$it:${call.toolCallId}" }
     val matches =
       durable.filter { it.toolScope == scope }.flatMap { group ->
         group.tools.mapNotNull { entry ->
