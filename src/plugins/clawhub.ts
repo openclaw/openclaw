@@ -72,6 +72,7 @@ import {
   type PluginInstallLogger,
 } from "./clawhub-presentation.js";
 import { prepareClawHubInstalledRetention } from "./clawhub-retained-install.js";
+import { resolvePrereleaseChannel } from "./install-npm-metadata.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type { PluginInstallArtifactCallbacks } from "./install-types.js";
@@ -527,16 +528,19 @@ async function resolveCompatibleCodePluginUpdate(
     runtimeVersion: string;
     expectedIntegrity?: string | null;
     acceptCodePluginUpdate?: (version: string) => boolean;
+    channelSelectedTag?: "beta";
     logger?: PluginInstallLogger;
   },
 ): Promise<({ ok: true } & ClawHubInstallArtifactDecision) | undefined> {
   const { latest, runtimeVersion, acceptCodePluginUpdate } = params;
   const pkg = params.detail.package;
   const { pluginApiRange, minGatewayVersion } = latest.compatibility ?? {};
+  const requestedTag = params.requestedVersion?.toLowerCase();
+  const channelSelected = Boolean(requestedTag && requestedTag === params.channelSelectedTag);
   if (
     pkg?.family !== "code-plugin" ||
     !acceptCodePluginUpdate ||
-    (params.requestedVersion && params.requestedVersion.toLowerCase() !== "latest") ||
+    (requestedTag && requestedTag !== "latest" && !channelSelected) ||
     params.expectedIntegrity ||
     !normalizeOpenClawVersionBase(runtimeVersion) ||
     (pluginApiRange && !isValidPluginApiRange(pluginApiRange)) ||
@@ -563,7 +567,8 @@ async function resolveCompatibleCodePluginUpdate(
       .filter(
         (version) =>
           isExactSemverVersion(version) &&
-          !isPrereleaseSemverVersion(version) &&
+          (!isPrereleaseSemverVersion(version) ||
+            (channelSelected && resolvePrereleaseChannel(version) === "beta")) &&
           comparePackageUpdateVersions(version, latest.version) < 0 &&
           acceptCodePluginUpdate(version),
       )
@@ -619,6 +624,7 @@ export async function installPluginFromClawHub(
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
       acceptCodePluginUpdate?: (version: string) => boolean;
+      channelSelectedTag?: "beta";
       clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
@@ -719,6 +725,7 @@ export async function installPluginFromClawHub(
         runtimeVersion,
         expectedIntegrity,
         acceptCodePluginUpdate: params.acceptCodePluginUpdate,
+        channelSelectedTag: params.channelSelectedTag,
         logger: params.logger,
       });
       if (!compatibleUpdate) {
