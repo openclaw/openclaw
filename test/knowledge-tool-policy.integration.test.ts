@@ -2044,8 +2044,8 @@ async function conversationHarness() {
             limit: messages.length,
             ...args,
           }),
-        finish: (lessons: unknown[]) =>
-          call("knowledge_finish_conversation", { sessionKey: source.key, through: 1003, lessons }),
+        finish: (lessons: unknown[], through = 1003) =>
+          call("knowledge_finish_conversation", { sessionKey: source.key, through, lessons }),
       };
     },
   };
@@ -2277,19 +2277,33 @@ it.each(["crossed confirmation", "standalone correction"])(
   },
 );
 
-it("retains the proposal with a short confirmation in a new successor", async () => {
+it("retains a checkpointed proposal when the user confirms in a later window", async () => {
   const s = await conversationHarness();
   const proposal = "Shall we move delivery from May 15 to May 22?";
+  const earlier = "Keep delivery on May 15.";
   s.messages.splice(
     0,
     s.messages.length,
+    { role: "user", timestamp: 999, content: earlier },
     { role: "assistant", timestamp: 1001, content: proposal },
-    { role: "user", timestamp: 1003, content: "yes", provenance: { kind: "external_user" } },
   );
+  const pending = await s.open("pending-proposal");
+  await pending.plan();
+  await pending.history();
+  expect(await pending.finish([], 1001)).toMatchObject({ state: "published" });
+  s.messages.push({
+    role: "user",
+    timestamp: 1003,
+    content: "yes",
+    provenance: { kind: "external_user" },
+  });
+  s.source.updatedAt += 1;
   const run = await s.open("short-confirmation");
   await run.plan();
   await run.history({ offset: 0, limit: 1 });
-  await run.history({ offset: 1, limit: 1 });
+  await run.history({ offset: 1, limit: 2 });
+  await expect(run.finish([{ ...s.lesson(), excerpt: earlier }])).rejects.toThrow();
+  await s.unchanged();
   const receipt = (await run.finish([{ ...s.lesson(), excerpt: proposal + "\n\nyes" }])) as {
     items: { key: string; id: string }[];
   };

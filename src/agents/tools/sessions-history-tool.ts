@@ -28,6 +28,7 @@ import { boundedJsonUtf8Bytes, jsonUtf8Bytes } from "../../infra/json-utf8-bytes
 import { getCommandLaneSnapshot } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
@@ -74,6 +75,7 @@ import {
 } from "./sessions-helpers.js";
 import { projectActivityHistory } from "./sessions-history-activity-view.js";
 import { SESSIONS_HISTORY_MAX_BYTES } from "./sessions-history-limits.js";
+import { isQuotableUserMessage } from "./user-message-excerpt.js";
 
 const MAX_SCAN_PAGES = 8;
 const MAX_SCAN_SOURCE_LIMIT = 256;
@@ -125,6 +127,12 @@ const SessionsHistoryOutputSchema = Type.Union([
       sessionKey: Type.String(),
       view: SessionsHistoryToolSchema.properties.view,
       messages: Type.Array(Type.Unknown()),
+      contextMessages: Type.Optional(
+        Type.Array(Type.Unknown(), {
+          description:
+            "Earlier messages for interpreting new replies, not new lessons or authority.",
+        }),
+      ),
       truncated: Type.Boolean(),
       droppedMessages: Type.Boolean(),
       contentTruncated: Type.Boolean(),
@@ -820,6 +828,38 @@ export function createSessionsHistoryTool(opts?: {
               visible.map((message) =>
                 sanitizeHistoryMessage(message, { maxChars, conversationOnly }),
               );
+            let contextMessages: unknown[] | undefined;
+            if (conversationOnly && after !== undefined) {
+              const shown = new Set(visible);
+              const older = messages.filter((message) => {
+                const row = asOptionalRecord(message);
+                return (
+                  typeof row?.timestamp === "number" &&
+                  row.timestamp <= after &&
+                  (row.role === "user" || row.role === "assistant") &&
+                  !shown.has(message)
+                );
+              });
+              const boundary = older.findLastIndex((message) => {
+                const row = asOptionalRecord(message);
+                const text = extractTextFromChatContent(row?.content, { normalizeText: (s) => s });
+                return (
+                  row?.role === "user" &&
+                  typeof row.timestamp === "number" &&
+                  text !== null &&
+                  isQuotableUserMessage(
+                    { ...row, role: "user", content: text, timestamp: row.timestamp },
+                    "conversation-history",
+                  )
+                );
+              });
+              const context = older
+                .slice(Math.max(0, boundary))
+                .map((message) => sanitizeHistoryMessage(message, { maxChars, conversationOnly }));
+              if (context.length && context.every((item) => !item.truncated)) {
+                contextMessages = context.map((item) => item.message);
+              }
+            }
             const pending =
               !view && page.pendingInputs ? boundPendingInputs(page.pendingInputs) : undefined;
             const contentTruncated =
@@ -847,6 +887,7 @@ export function createSessionsHistoryTool(opts?: {
               sessionKey: displayKey,
               ...(view ? { view } : {}),
               messages: sanitized.map((item) => item.message),
+              ...(contextMessages ? { contextMessages } : {}),
               truncated: droppedMessages || contentTruncated,
               droppedMessages,
               contentTruncated,
@@ -878,7 +919,14 @@ export function createSessionsHistoryTool(opts?: {
               }
               return jsonResult(read ? Object.assign(read, payload) : payload);
             };
-            const bytes = measureHistoryPayload(payload, view === "files");
+            let bytes = measureHistoryPayload(payload, view === "files");
+            if (
+              payload.contextMessages &&
+              (bytes > SESSIONS_HISTORY_MAX_BYTES || !pageBudget.fits(payload))
+            ) {
+              delete payload.contextMessages;
+              bytes = measureHistoryPayload(payload, view === "files");
+            }
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               bytes <= SESSIONS_HISTORY_MAX_BYTES &&

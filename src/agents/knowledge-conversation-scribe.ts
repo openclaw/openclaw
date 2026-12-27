@@ -23,7 +23,7 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: { user: boolean; text: string }[][];
+  sources?: { user: boolean; newer: boolean; text: string }[][];
 };
 
 const saveOnlyRetirement =
@@ -350,27 +350,32 @@ export class ConversationScribeWork {
       if (window.complete && !window.hasMessages) {
         window.state = "empty";
       }
-      const sources: { user: boolean; text: string }[] = [];
-      for (const message of data.messages) {
-        const row = asOptionalRecord(message);
-        const stamp = row?.timestamp;
-        if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
-          window.through = Math.max(stamp, window.through ?? 0);
-          if (
-            stamp > (window.cursor?.through ?? -1) &&
-            (row?.role === "user" || row?.role === "assistant")
-          ) {
-            const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
-            if (text) {
-              sources.push({
-                user:
-                  row.role === "user" &&
-                  isQuotableUserMessage(
-                    { ...row, role: "user", content: text, timestamp: stamp },
-                    "conversation-history",
-                  ),
-                text,
-              });
+      const sources: { user: boolean; newer: boolean; text: string }[] = [];
+      for (const [messages, context] of [
+        [Array.isArray(data.contextMessages) ? data.contextMessages : [], true],
+        [data.messages, false],
+      ] as const) {
+        for (const message of messages) {
+          const row = asOptionalRecord(message);
+          const stamp = row?.timestamp;
+          if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
+            if (!context) {
+              window.through = Math.max(stamp, window.through ?? 0);
+            }
+            if (row?.role === "user" || row?.role === "assistant") {
+              const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
+              if (text) {
+                sources.push({
+                  newer: !context && stamp > (window.cursor?.through ?? -1),
+                  user:
+                    row.role === "user" &&
+                    isQuotableUserMessage(
+                      { ...row, role: "user", content: text, timestamp: stamp },
+                      "conversation-history",
+                    ),
+                  text,
+                });
+              }
             }
           }
         }
@@ -587,7 +592,7 @@ export class ConversationScribeWork {
           if (!direct && !hasExactUserMessageExcerpt(context, excerpt.slice(0, -suffix.length))) {
             return [];
           }
-          return [{ user: message.user, exchange: context + suffix }];
+          return [{ user: message.user && message.newer, exchange: context + suffix }];
         }),
       );
       if (matches.some((entries) => entries.length === 0)) {
