@@ -177,7 +177,7 @@ async function handleSessionFilesRead(
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
           {
-            client: options.client,
+            administrator: authority.administrator,
             deviceActivity: request.kind === "list",
             observeSpan: timing?.observeSpan,
           },
@@ -480,13 +480,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
     validateSessionsFilesStatParams,
     handleSessionFilesStat,
   ),
-  "sessions.files.set": async ({
-    params,
-    respond,
-    context,
-    client,
-    sessionMutationAuthorization,
-  }) => {
+  "sessions.files.set": async (options) => {
+    const { params, respond, context, sessionMutationAuthorization } = options;
     if (!assertValidParams(params, validateSessionsFilesSetParams, "sessions.files.set", respond)) {
       return;
     }
@@ -500,6 +495,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
     if (!agentId) {
       return;
     }
+    const authority = readGatewayRequestMutationAuthority(options);
     return withSessionFileRoot(
       { ...params, agentId, getRuntimeConfig: context.getRuntimeConfig },
       context.getRuntimeConfig(),
@@ -514,6 +510,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
         const source = loaded.source;
         const authorize = () => {
           assertSourceCurrent();
+          authority.assertCurrent();
           sessionMutationAuthorization?.assertCurrent();
           if (
             (params.expectedSource !== undefined ||
@@ -531,7 +528,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           }
         };
         authorize();
-        await loaded.fileWorkspace?.prepareFiles?.(authorize, client);
+        await loaded.fileWorkspace?.prepareFiles?.(authorize, authority.administrator);
         using repository = await resolveRepositoryWorkspaceAccess(loaded, context, authorize);
         if (repository?.kind === "stored") {
           throw new Error("Start this cloud session before editing its repository files.");
@@ -697,7 +694,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             return;
           }
           const command = resolveOpenPathCommand(workspaceRoot);
-          await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, options.client);
+          await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, authority.administrator);
           assertCurrent();
           try {
             await execOpenPath(command);

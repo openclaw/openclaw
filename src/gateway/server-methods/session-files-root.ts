@@ -21,7 +21,7 @@ import {
   type SessionWorkspaceAccess,
 } from "./session-repository-workspace-access.js";
 import { loadSessionTouchedFiles } from "./session-touched-files.js";
-import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
 import { resolveFileRoot, type LoadedSessionFiles } from "./workspace-files.js";
 
 async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntryId?: string) {
@@ -140,7 +140,7 @@ export async function loadSessionFiles(
   filePath?: string,
   options: {
     touchedFiles?: boolean;
-    client?: GatewayClient | null;
+    administrator?: boolean;
     deviceActivity?: boolean;
     observeSpan?: (name: string) => (() => void) | undefined;
   } = {},
@@ -206,7 +206,7 @@ export async function loadSessionFiles(
   await loaded.fileWorkspace?.prepareFiles?.(() => {
     assertSourceCurrent();
     assertReaderCurrent();
-  }, options.client);
+  }, options.administrator);
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
     fileRoot: loaded.fileRoot,

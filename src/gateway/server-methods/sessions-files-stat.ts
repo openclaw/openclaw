@@ -109,7 +109,7 @@ export async function handleSessionFilesStat(
             assertSourceCurrent,
             assertReaderCurrent,
             undefined,
-            { client: options.client, touchedFiles },
+            { administrator: authority.administrator, touchedFiles },
           );
           repository = loaded.repository;
           assertCurrent();

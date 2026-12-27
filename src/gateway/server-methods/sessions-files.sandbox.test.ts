@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { execEmptySandboxContainerInventory } from "../../agents/sandbox/container-engine.inventory.test-support.js";
 import * as engine from "../../agents/sandbox/container-engine.js";
@@ -113,12 +114,18 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         operation: "list" | "get" | "download" | "assets" | "diff",
         params: Record<string, unknown> = {},
         client = owner,
+        onHandlerStart?: () => void,
       ) => {
         const method = operation === "diff" ? "sessions.diff" : `sessions.files.${operation}`;
         const { request: pending, respond } = startExactAuthorizationRequest(
           method,
           { sessionKey: key, ...params },
-          { client, context, extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers } },
+          {
+            client,
+            context,
+            onHandlerStart,
+            extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers },
+          },
         );
         await pending;
         return respond.mock.calls.map(([ok, payload, error]) => ({ ok, payload, error }));
@@ -168,9 +175,37 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           message: expect.stringContaining(recovery),
         });
         vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
+        await expect(
+          request(
+            "list",
+            {},
+            {
+              ...admin,
+              internal: {
+                ...admin.internal,
+                operatorRunAuthority: createTestOperatorAuthority({
+                  profileId: admin.authenticatedUserProfile!.profileId,
+                  scopes: ["operator.sessions.write"],
+                  readCurrentRoleFacts: () => ({ assignedRole: "write" }),
+                }),
+              },
+            },
+          ),
+        ).rejects.toThrow("Ask a Gateway administrator to open Files for recovery details.");
+        vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
         await expect(request("list")).rejects.toThrow(
           "Ask a Gateway administrator to open Files for recovery details.",
         );
+        vi.mocked(engine.execContainer).mockRejectedValueOnce(new Error(recovery));
+        try {
+          await expect(
+            request("list", {}, owner, () => {
+              owner.connect.scopes = ["operator.admin"];
+            }),
+          ).rejects.toThrow("Ask a Gateway administrator to open Files for recovery details.");
+        } finally {
+          owner.connect.scopes = ["operator.sessions.write"];
+        }
         const cold = await ok("list");
         expect(cold.root).toBe(layout.workspaceDir);
         expect(cold.browser).toBeUndefined();

@@ -143,7 +143,7 @@ export async function prepareMcpAppHostFile(
       throw new Error("File is outside the session workspace");
     }
     const browserPath = path.relative(rootDir, resolved);
-    await session.prepareFiles?.(assertCurrent, options.client);
+    await session.prepareFiles?.(assertCurrent, authority.administrator);
     const result = await readWorkspaceFile(rootDir, browserPath, {
       assertCurrent,
     });

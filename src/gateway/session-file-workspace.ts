@@ -11,13 +11,11 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js"
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { GatewayClient } from "./server-methods/types.js";
 import {
   SessionFileWorkspaceChangedError,
   SessionMutationAuthorizationChangedError,
   sessionMutationForbiddenError,
 } from "./session-mutation-authorization-error.js";
-import { isGatewayAdmin } from "./session-sharing-policy.js";
 import {
   isUnscopedSessionHostWorkspace,
   resolveSessionWorkspaceRoots,
@@ -180,8 +178,7 @@ export async function prepareSessionFileWorkspace(
     sandboxWorkspace,
     historical,
     prepareFiles: localSandbox
-      ? async (assertCurrent: () => void, client?: GatewayClient | null) => {
-          const administrative = isGatewayAdmin(client ?? null);
+      ? async (assertCurrent: () => void, administrator = false) => {
           try {
             const { prepareSandboxWorkspaceAdmission } =
               await import("../agents/sandbox/registry-lifecycle.js");
@@ -215,7 +212,7 @@ export async function prepareSessionFileWorkspace(
               throw error;
             }
             assertCurrent();
-            if (administrative) {
+            if (administrator) {
               throw toSandboxProvisioningError(error, selected.sandbox.backend);
             }
           }

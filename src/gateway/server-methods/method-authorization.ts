@@ -89,7 +89,12 @@ export function authorizeGatewayMethod(
   params: unknown,
   methodRegistry: GatewayMethodRegistryView,
   context: GatewayRequestContext,
-): { error: ErrorShape | null; sessionScope?: SessionOperatorScope; participationRequired?: true } {
+): {
+  error: ErrorShape | null;
+  administrator?: true;
+  sessionScope?: SessionOperatorScope;
+  participationRequired?: true;
+} {
   if (
     client?.internal?.publicationTransport ||
     client?.connect.scopes?.some(isPublicationTransportScope)
@@ -171,7 +176,12 @@ export function authorizeGatewayMethod(
     return { error: gatewayStartupUnavailableError(method) };
   }
   if (scopes.includes(ADMIN_SCOPE)) {
-    return { error: null };
+    return {
+      error: null,
+      ...(client.internal?.operatorRunAuthority?.grant.owner === false
+        ? {}
+        : { administrator: true }),
+    };
   }
   const registeredScope = methodRegistry.getScope(method);
   if (registeredScope === APPROVALS_SCOPE && isHostPluginApprovalCall(method, client)) {
