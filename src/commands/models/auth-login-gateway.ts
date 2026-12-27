@@ -50,24 +50,25 @@ export async function readGatewayLoginParams(
   if (!snapshot.valid) {
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
-  const choices = resolveManifestDeclaredProviderAuthChoices({
-    config: snapshot.runtimeConfig,
-    includeUntrustedWorkspacePlugins: false,
-    includeWorkspacePlugins: false,
-  }).filter(
-    (choice) =>
-      isProviderCliLoginChoiceStartable(choice) &&
-      (provider === undefined || choice.providerId === provider) &&
-      (!method || matchesProviderLoginMethod(choice, method)),
-  );
+  const loginChoices = (config = snapshot.runtimeConfig) =>
+    resolveManifestDeclaredProviderAuthChoices({
+      config,
+      includeUntrustedWorkspacePlugins: false,
+      includeWorkspacePlugins: false,
+    }).filter(
+      (choice) =>
+        isProviderCliLoginChoiceStartable(choice) &&
+        (provider === undefined || choice.providerId === provider) &&
+        (!method || matchesProviderLoginMethod(choice, method)),
+    );
+  const choices = loginChoices();
   if (!choices.length) {
     const blockedHint = provider
       ? resolveAllowlistBlockedProviderHint({
           provider,
           config: snapshot.runtimeConfig,
           workspaceDir: "",
-          method,
-          mode: "gateway",
+          canSignInWith: (config) => loginChoices(config).length > 0,
         })
       : undefined;
     throw new Error(

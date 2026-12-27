@@ -115,25 +115,20 @@ it("maps normalized API-key method and agent to the exact plugin choice", async 
   expect(prompts.select).not.toHaveBeenCalled();
 });
 
-it("names the allowlist blocker when gateway preflight finds no declared choice", async () => {
-  vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([]);
-  vi.mocked(resolveAllowlistBlockedProviderHint).mockReturnValueOnce(
-    'Provider "github-copilot" is installed but blocked by `plugins.allow`. Add "copilot" to `plugins.allow` to enable sign-in.',
+it("names the allowlist blocker only when the retry would pass preflight", async () => {
+  vi.mocked(resolveAllowlistBlockedProviderHint).mockImplementation(({ config, canSignInWith }) =>
+    canSignInWith?.(config) ? "blocked by plugins.allow" : undefined,
   );
-  await expect(
-    readGatewayLoginParams(
-      { provider: "github-copilot", method: "device" },
+  const signIn = (method: string) => {
+    vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([]);
+    return readGatewayLoginParams(
+      { provider: "openai", method },
       "login",
       new AbortController().signal,
-    ),
-  ).rejects.toThrow(/installed but blocked by `plugins\.allow`/);
-  expect(resolveAllowlistBlockedProviderHint).toHaveBeenCalledWith({
-    provider: "github-copilot",
-    config: expect.any(Object),
-    workspaceDir: "",
-    method: "device",
-    mode: "gateway",
-  });
+    );
+  };
+  await expect(signIn("api-key")).rejects.toThrow("blocked by plugins.allow");
+  await expect(signIn("no-such-method")).rejects.toThrow("No Gateway-compatible login");
 });
 
 it("offers searchable sign-in choices in label order across plugin discovery groups", async () => {
