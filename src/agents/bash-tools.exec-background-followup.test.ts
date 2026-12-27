@@ -1568,6 +1568,8 @@ test.for([
   });
   expect(getReplyPayloadMetadata(payload)?.progressContinuation?.adopt(wait.draft)).toBe(true);
   expect(childOwner.adopt).toHaveBeenCalledTimes(expectsCompletionMessage ? 1 : 0);
+  expect(wait.draft.push).toHaveBeenCalled();
+  expect(wait.draft.push.mock.contexts.every((receiver) => receiver === wait.draft)).toBe(true);
   childOwner.adopt.mock.calls[0]?.[1].retire();
   expect(wait.draft.retire).not.toHaveBeenCalled();
   await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
@@ -1618,6 +1620,44 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
   await wait.exit("second");
   await wait.settled();
 });
+
+test.for([
+  { sends: "the answer", sourceReplyDeliveryState: "delivered" as const, ending: "retire" },
+  { sends: "nothing", sourceReplyDeliveryState: "missing" as const, ending: "fail" },
+] as const)(
+  "after an undelivered result, a message tool that sends $sends ends the card with $ending",
+  async ({ sends, sourceReplyDeliveryState, ending }, { signal }) => {
+    const name = `tool-${ending}`;
+    const wait = await startYieldedWait(name, ["first", "second"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    wait.finalRoute.mockResolvedValueOnce({ ok: true, delivered: false });
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "First finished." }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "First finished." },
+        },
+      };
+    });
+    await wait.exit("first");
+    await completion(signal);
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [],
+        meta: { durationMs: 1 },
+        ...(sends === "the answer" ? { didSendViaMessagingTool: true } : {}),
+        sourceReplyDeliveryState,
+      };
+    });
+    await wait.exit("second");
+    await wait.settled();
+    await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
+    expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
+  },
+);
 
 test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
   const wait = await startYieldedWait("sibling", ["only"], signal);

@@ -78,7 +78,7 @@ function shareProgressDraft(
     }
   };
   const shared: ProgressContinuationDraft = {
-    push: draft.push,
+    push: (item) => draft.push(item),
     retire: release,
     fail: (text) => {
       failure ??= text;

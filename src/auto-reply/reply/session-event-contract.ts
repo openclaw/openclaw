@@ -8,6 +8,7 @@ import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
+import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -259,7 +260,13 @@ export type SessionEventExecution = {
   onTerminal: (
     runId: string,
     outcome: "completed" | "failed" | "aborted",
-    deliveryEvidence?: {
+    deliveryEvidence?: Pick<
+      EmbeddedAgentRunResult,
+      | "didDeliverSourceReplyViaMessageTool"
+      | "messagingToolSourceReplyPayloads"
+      | "sourceReplyDelivered"
+      | "sourceReplyDeliveryState"
+    > & {
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

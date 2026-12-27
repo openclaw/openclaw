@@ -672,6 +672,8 @@ export function createSlackProgressRuntime(runtimeParams: {
     if (!adopt(retainedDraft)) {
       try {
         await retained.remove();
+      } catch (error) {
+        logVerbose(`slack: declined progress cleanup failed (${formatSlackError(error)})`);
       } finally {
         retained.release();
       }

@@ -443,12 +443,18 @@ type ProgressDraft = Parameters<NonNullable<ReplyDispatchRuntimeInfo["adoptProgr
 async function dispatchWait(params: {
   native: boolean;
   progress: Record<string, unknown>;
+  removeRejected?: boolean;
   accept?: boolean;
 }) {
   const stream = createDraftStreamStub();
   const message = {
     edit: vi.fn<RetainedSlackMessage["edit"]>(async () => {}),
-    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => true),
+    remove: vi.fn<RetainedSlackMessage["remove"]>(async () => {
+      if (params.removeRejected) {
+        throw new Error("message_not_found");
+      }
+      return true;
+    }),
     release: vi.fn<RetainedSlackMessage["release"]>(),
   };
   stream.retainMessage.mockReturnValue(message);
@@ -553,6 +559,12 @@ it("finishes a compact card that a reply turned into a thread", async () => {
 it.each([
   { reason: "no wait takes the card", native: true, progress: { nativeTaskCards: true } },
   { reason: "no wait takes the compact draft", native: false, progress: { style: "compact" } },
+  {
+    reason: "Slack cannot delete the declined card",
+    native: false,
+    progress: { style: "compact" },
+    removeRejected: true,
+  },
   {
     reason: "Slack rejects the native close",
     native: true,

@@ -7,6 +7,7 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
@@ -248,6 +249,7 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
+  let answeredByMessageTool = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -559,6 +561,7 @@ export function enqueueSessionEventForHost(
       const answerUnconfirmed = status === "completed" && delivery.answerConfirmed === false;
       const answered =
         delivery.answerConfirmed === true ||
+        answeredByMessageTool ||
         sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
       waitProgress?.leave(
         status === "failed" || answerUnconfirmed ? "failed" : answered ? "answered" : undefined,
@@ -988,6 +991,12 @@ export function enqueueSessionEventForHost(
             if (options.source === "exec" && options.resumesRunId) {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }
+            answeredByMessageTool =
+              outcome === "completed" &&
+              deliveryEvidence !== undefined &&
+              !deliveryEvidence.meta?.yielded &&
+              !deliveryEvidence.meta?.continuationPending &&
+              hasCompletedSourceReplyDeliveryEvidence(deliveryEvidence);
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({
