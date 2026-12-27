@@ -98,6 +98,13 @@ export function getThreadBindingsRuntime() {
   return getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime ?? getDiscordRuntime();
 }
 
+export function markThreadBindingPersistenceUnavailable(): void {
+  const owner = THREAD_BINDINGS_STATE.ownerRuntime;
+  if (!owner || (getOptionalDiscordRuntime() ?? owner) === owner) {
+    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+  }
+}
+
 export function openThreadBindingsStore() {
   return getThreadBindingsRuntime().state.openSyncKeyedStore<ThreadBindingRecord>({
     namespace: THREAD_BINDINGS_NAMESPACE,
@@ -356,7 +363,7 @@ export function ensureBindingsLoaded() {
   try {
     entries = openThreadBindingsStore().entries();
   } catch {
-    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+    markThreadBindingPersistenceUnavailable();
     return;
   }
   restoreBindings(entries);
@@ -369,7 +376,7 @@ async function loadBindingsAsync() {
   } catch {
     if (!THREAD_BINDINGS_STATE.loadedBindings) {
       beginBindingsLoad();
-      THREAD_BINDINGS_STATE.persistenceAvailable = false;
+      markThreadBindingPersistenceUnavailable();
       logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
     }
     return;

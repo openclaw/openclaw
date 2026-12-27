@@ -4,7 +4,8 @@ import { createThreadBindingManager } from "./thread-bindings.manager.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
 const runtimes = vi.hoisted(() => ({ current: undefined as unknown }));
-vi.mock("../runtime.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime.js")>()),
   getDiscordRuntime: () => runtimes.current,
   getOptionalDiscordRuntime: () => runtimes.current,
 }));
@@ -61,5 +62,19 @@ it("persists thread bindings again after a refused old owner is replaced", async
   }));
   const successor = await create();
   successor.touchThreadSync({ threadId: "thread-1", at: 300 });
+  expect(update).toHaveBeenCalledWith("work:thread-1", expect.any(Function));
+});
+
+it("keeps the current owner's persistence when a replaced owner's write is refused", async () => {
+  const update = vi.fn(() => true);
+  const current = runtime(() => ({ entries: () => [], register() {}, delete: () => true, update }));
+  runtimes.current = current;
+  const manager = await create();
+  runtimes.current = runtime(() => {
+    throw new Error('Plugin "discord" runtime is no longer active.');
+  });
+  manager.touchThreadSync({ threadId: "thread-1", at: 200 });
+  runtimes.current = current;
+  manager.touchThreadSync({ threadId: "thread-1", at: 300 });
   expect(update).toHaveBeenCalledWith("work:thread-1", expect.any(Function));
 });
