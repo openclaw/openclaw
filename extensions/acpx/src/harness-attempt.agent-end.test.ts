@@ -3689,7 +3689,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   const generationExhausted =
     "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
   const quotedCode =
-    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota";
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Example: RESOURCE_EXHAUSTED (code 429): quota: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota";
   const wrappedInvalidArgument =
     "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
   it.each([
@@ -3797,7 +3797,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       };
     }),
-    ...[" RESOURCE", "_EXHAUSTED", " (code 429)", " 429)", ": quota"].map((start) => {
+    ...[" RESOURCE", "_EXHAUSTED", " (code 429)", " 429)", ": quota", "uota"].map((start) => {
       const at = quotedCode.lastIndexOf(start);
       return {
         name: `before "${start}" in a code quoted in a wrapped HTTP 400`,
@@ -4013,6 +4013,20 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(assistantTexts).toEqual([reply]);
   });
 
+  it.each([
+    "Unsupported identifier <final>NO_REPLY</final>",
+    "Upstream: INVALID_ARGUMENT (code 400): bad input",
+  ])("keeps a wrapped error's own message whole: %s", async (message) => {
+    const notice = `agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): ${message}: INVALID_ARGUMENT (code 400): ${message}`;
+    for (const chunks of [[`⚠ ${notice}`], [`⚠ ${notice}`, "\n\nNO_REPLY"]]) {
+      const { terminal, partials } = await runMessage(chunks);
+      expect(terminal).toMatchObject({ kind: "failed", error: { status: 400 } });
+      const error = (terminal as { error: Error }).error;
+      expect(`${error.message} ${(error.cause as Error | undefined)?.message}`).toContain(message);
+      expect(partials).not.toContain("⚠");
+    }
+  });
+
   it.each(["IGNORE_NO_REPLY", "NO_REPLY", "<think>"])(
     "keeps %s at the end of an error's own message",
     async (word) => {
@@ -4182,7 +4196,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: [{ text: `⚠ ${quotedCode}` }, { text }],
     })),
     {
-      name: "a sentence follows a warning whose copies differ",
+      name: "a sentence follows a warning that stops inside its first copy",
       chunks: [
         { text: `⚠ ${quotedCode.slice(0, quotedCode.indexOf(" RESOURCE"))}` },
         { text: "The tests pass." },
@@ -4229,6 +4243,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it.each([
     `Antigravity printed this:\n⚠ ${generationExhausted}\nTry another model.`,
+    `Antigravity printed this:\n⚠ ${wrappedInvalidArgument.replace(/Request[^:]*$/, "something else.")}`,
     `Antigravity printed "⚠ ${generationExhausted}"`,
     `Antigravity printed "⚠ ${wrappedInvalidArgument}"`,
     "Check this first:\n⚠ agent executor error: is how Antigravity starts these lines.",
