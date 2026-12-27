@@ -294,7 +294,7 @@ export class SandboxFsPathGuard {
     physical: string,
     signal?: AbortSignal,
   ) {
-    const projections = new Set<string>([physical]);
+    const projections = new Set<string>([physical, ...paths]);
     for (let cursor = identity; ; cursor = path.dirname(cursor)) {
       const relative = path.relative(cursor, identity).split(path.sep);
       for (const mount of this.mountsByContainer) {
@@ -319,7 +319,7 @@ export class SandboxFsPathGuard {
         "  else",
         "    parent=${candidate%/*}",
         '    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
-        '    [ -x "${parent:-/}" ] || exit 1',
+        '    [ -f "${parent:-/}" ] || { [ -d "${parent:-/}" ] && [ -x "${parent:-/}" ]; } || exit 1',
         "    printf n",
         "  fi",
         "done",
@@ -331,6 +331,8 @@ export class SandboxFsPathGuard {
       throw new Error("Cannot verify directory identity");
     }
 
+    // The live guest, not the current host pathname, owns the mounted view.
+    paths.clear();
     for (const [index, candidate] of candidates.entries()) {
       if (matches[index] === "y") {
         paths.add(candidate);

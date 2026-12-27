@@ -100,6 +100,11 @@ function directoryFailure(message: string, filePath: string): Error {
       "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
     );
   }
+  if (message === "Cannot verify directory identity") {
+    return new Error(
+      `Cannot verify directory identity: ${filePath}. Choose another directory or ask the operator to check the mounts.`,
+    );
+  }
   if (message === "Invalid UTF-8 directory identity") {
     return new Error(
       `Invalid UTF-8 directory identity: ${filePath}. Choose a directory with a valid UTF-8 name.`,

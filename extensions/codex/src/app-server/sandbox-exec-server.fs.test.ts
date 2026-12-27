@@ -328,6 +328,47 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
   });
 
+  it("allows the parent but keeps descendant glob denials decisive", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async ({ filePath }) => filePath,
+    });
+    const sandbox = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("project_roots"), access: "read" },
+        { path: globPath("/workspace/reports/**"), access: "deny" },
+        { path: { type: "path", path: uri("reports/week") }, access: "read" },
+      ],
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).resolves.toEqual({
+      entries: [],
+    });
+    for (const name of ["reports/", "reports/week"]) {
+      await expect(fileRpc(socket, "readDirectory", name, { sandbox })).rejects.toThrow(
+        "denied read access",
+      );
+    }
+    expect(runShellCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps mount verification guidance on the requested directory", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw new Error("Cannot verify directory identity");
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toMatchObject({
+      message:
+        "Cannot verify directory identity: /workspace/public. Choose another directory or ask the operator to check the mounts.",
+    });
+  });
+
   it("keeps a path-free identity-key refusal", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {

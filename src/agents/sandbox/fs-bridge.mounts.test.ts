@@ -116,12 +116,19 @@ describe("sandbox effective filesystem mounts", () => {
         const docs = path.join(source, "docs");
         const guest = path.join(source, "guest");
         const missing = path.join(source, "missing-host");
+        const file = path.join(source, "ordinary-file");
+        const decoy = path.join(source, "decoy");
+        await fs.writeFile(file, "plain", { mode: 0o644 });
+        await fs.mkdir(path.join(decoy, "docs"), { recursive: true });
         await fs.mkdir(docs);
         let uncertain = false;
         const guard = new SandboxFsPathGuard({
           mountsByContainer: [
             { hostRoot: source, containerRoot: source, source: "workspace", writable: true },
             { hostRoot: missing, containerRoot: guest, source: "bind", writable: false },
+            { hostRoot: file, containerRoot: file, source: "bind", writable: false },
+            // The host projects docs under decoy; the guest sees a different directory there.
+            { hostRoot: source, containerRoot: decoy, source: "bind", writable: false },
           ],
           runCommand: async (script, options) => {
             if (uncertain && script.includes(" -ef ")) {

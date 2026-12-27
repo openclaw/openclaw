@@ -181,11 +181,13 @@ function matchingFsAccess(
         : entry.matcher(target) ||
           (directory &&
             target !== "/" &&
-            (directory === "slash" || entry.access === "none" || entry.pattern.endsWith("/")) &&
+            (directory === "slash" || entry.pattern.endsWith("/")) &&
             entry.matcher(target + "/"));
     if (!matches) {
       continue;
     }
+    // Do not synthesize a trailing slash for a descendant-only glob: it
+    // would turn a denial of children into a denial of their parent.
     // Matching deny globs apply to the target itself. Their literal prefix is
     // only the fixed directory before the first wildcard, so it cannot be
     // compared meaningfully against path entries: treat a match as decisive so
