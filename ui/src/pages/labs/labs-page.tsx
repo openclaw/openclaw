@@ -31,7 +31,6 @@ import {
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { isRetryableGatewayReadError } from "../../lib/gateway-errors.ts";
-import type { PluginMutationResult } from "../../lib/plugins/index.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -50,7 +49,7 @@ class EmbeddingSetupError extends Error {
   }
 }
 
-const pendingEmbeddingStop = new WeakMap<GatewayBrowserClient, string>();
+const enabledEmbeddingRevision = new WeakMap<GatewayBrowserClient, string>();
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
   const method = "onnx.embeddings.status";
@@ -159,10 +158,7 @@ export function LabsPage() {
     const work = (async () => {
       try {
         if (featureId === "localEmbeddings" && value === true) {
-          const client = gateway.snapshot.client;
-          if (!client) {
-            throw new Error(t("labsPage.saveFailed"));
-          }
+          const { client } = scope;
           const connection = gatewayPresentationScope(gateway);
           const sameConnection = () =>
             context.gateway === gateway &&
@@ -170,42 +166,13 @@ export function LabsPage() {
             gateway.snapshot.client === client &&
             gateway.snapshot.phase === "connected" &&
             gatewayPresentationScope(gateway) === connection;
-          const { loadPluginCatalog, runPluginConfigMutation, setPluginEnabled } =
-            await import("../../lib/plugins/index.ts");
+          const { ensureOnnx } = await import("./ensure-onnx.ts");
+          const failure = await ensureOnnx(runtimeConfig, client, sameConnection);
           if (!sameConnection()) {
             return;
           }
-          const { plugins } = await loadPluginCatalog(client);
-          if (!sameConnection()) {
-            return;
-          }
-          const onnx = plugins.find((plugin) => plugin.id === "onnx");
-          if (!onnx?.installed || !onnx.enabled) {
-            const { value: result, refreshError } = await runPluginConfigMutation(
-              runtimeConfig,
-              client,
-              (current) =>
-                onnx?.installed
-                  ? setPluginEnabled(current, "onnx", true)
-                  : current.request<PluginMutationResult>("plugins.install", {
-                      source: "official",
-                      pluginId: "onnx",
-                      enable: true,
-                    }),
-              { canDispatch: sameConnection },
-            );
-            if (!sameConnection()) {
-              return;
-            }
-            if (result.restartRequired) {
-              throw new EmbeddingSetupError("restart");
-            }
-            if (!result.plugin.enabled) {
-              throw new EmbeddingSetupError("unavailable");
-            }
-            if (refreshError) {
-              throw new EmbeddingSetupError("refresh");
-            }
+          if (failure) {
+            throw new EmbeddingSetupError(failure);
           }
           const status = await readEmbeddingStatus(client);
           if (!sameConnection()) {
@@ -216,12 +183,6 @@ export function LabsPage() {
           }
           if (status === null) {
             throw new EmbeddingSetupError("unavailable");
-          }
-        }
-        if (featureId === "localEmbeddings" && value === false) {
-          const revision = runtimeConfig.state.configSnapshot?.appliedConfigHash;
-          if (revision) {
-            pendingEmbeddingStop.set(scope.client, revision);
           }
         }
         let reported = false;
@@ -294,7 +255,7 @@ export function LabsPage() {
     const { configNeedsApply, configApplyPromptHeld } = config.read().state;
     return configNeedsApply && !configApplyPromptHeld;
   });
-  function EmbeddingStatus(props: { mode: "enabled" | "disabling" }) {
+  function EmbeddingStatus(props: { mode: "enabled" | "disabling"; feature: LabFeature }) {
     const [serviceState, setServiceState] = createSignal<string>();
     const status = createMemo(() => {
       const state = serviceState();
@@ -313,6 +274,26 @@ export function LabsPage() {
         ? state
         : "unavailable";
     });
+    onSettled(() => {
+      const scope = page.capture();
+      if (!scope || props.mode !== "enabled") {
+        return undefined;
+      }
+      const rememberApplied = () => {
+        const { configNeedsApply, configSnapshot } = config.read().state;
+        const revision = configSnapshot?.appliedConfigHash;
+        if (
+          revision &&
+          !configNeedsApply &&
+          page.isCurrent(scope) &&
+          resolveLabFeatureState(editableConfig(), props.feature).enabled
+        ) {
+          enabledEmbeddingRevision.set(scope.client, revision);
+        }
+      };
+      rememberApplied();
+      return config.subscribe(rememberApplied);
+    });
     let pending = false;
     async function refresh() {
       const scope = page.capture();
@@ -320,11 +301,14 @@ export function LabsPage() {
         return;
       }
       pending = true;
+      const revision = context.runtimeConfig.state.configSnapshot?.appliedConfigHash;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
       if (page.isCurrent(scope) && response !== undefined) {
-        if (!response || response.state === "off") {
-          pendingEmbeddingStop.delete(scope.client);
+        if (response && response.state !== "off" && revision) {
+          enabledEmbeddingRevision.set(scope.client, revision);
+        } else if (props.mode === "disabling") {
+          enabledEmbeddingRevision.delete(scope.client);
         }
         setServiceState(response?.state ?? "unavailable");
       }
@@ -372,11 +356,6 @@ export function LabsPage() {
         ? current.value
         : featureState().enabled;
     };
-    const wasEnabled = createMemo(
-      (previous = false): boolean =>
-        props.feature.id === "localEmbeddings" &&
-        (featureState().enabled || (previous && config.read().state.configNeedsApply)),
-    );
     const embeddingMode = createMemo<"saving" | "enabled" | "disabling" | null>(() => {
       if (props.feature.id !== "localEmbeddings") {
         return null;
@@ -384,7 +363,6 @@ export function LabsPage() {
       if (checked() !== featureState().enabled) {
         return checked() ? "saving" : null;
       }
-      const active = wasEnabled();
       if (checked()) {
         return "enabled";
       }
@@ -392,8 +370,7 @@ export function LabsPage() {
         return null;
       }
       const revision = config.read().state.configSnapshot?.appliedConfigHash;
-      return active ||
-        (revision && page.client && pendingEmbeddingStop.get(page.client) === revision)
+      return revision && page.client && enabledEmbeddingRevision.get(page.client) === revision
         ? "disabling"
         : null;
     });
@@ -404,7 +381,7 @@ export function LabsPage() {
       }
       epoch();
       generation();
-      return <EmbeddingStatus mode={mode} />;
+      return <EmbeddingStatus mode={mode} feature={props.feature} />;
     });
     return (
       <>

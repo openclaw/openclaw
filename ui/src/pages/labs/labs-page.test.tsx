@@ -264,7 +264,7 @@ describe("LabsPage", () => {
     },
   );
 
-  it("pauses while the saved setting requires Apply and waits through delayed startup", async () => {
+  it.each(["Labs", "another session"])("keeps Apply after a stop from %s", async (source) => {
     const request = vi
       .fn()
       .mockResolvedValueOnce({ state: "off" })
@@ -288,9 +288,13 @@ describe("LabsPage", () => {
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
       runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+      runtimeConfig.notify();
+      flush();
       request.mockRejectedValue(statusTimeout());
-      changeToggle(labToggle(page, "Local embeddings"), false);
-      await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
+      if (source === "Labs") {
+        changeToggle(labToggle(page, "Local embeddings"), false);
+        await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
+      }
       runtimeConfig.state.configSnapshot = {
         hash: "off",
         appliedConfigHash: "running",
