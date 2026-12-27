@@ -40,6 +40,7 @@ export type DoctorConfigPreflightResult = {
   snapshot: ConfigFileSnapshot;
   baseConfig: OpenClawConfig;
   warnings?: string[];
+  updateNotices?: string[];
   rosterMigrationSource?: OpenClawConfig;
   rosterMigrationOwnerId?: string;
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
