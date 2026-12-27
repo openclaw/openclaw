@@ -61,9 +61,12 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           if (opts.code !== undefined || opts.issuer !== undefined) {
             fail("With a running Gateway, use --callback-url <url> instead of --code/--issuer.");
           }
+          if (opts.callbackUrl?.trim() === "") {
+            fail("--callback-url is empty. Pass the complete redirect address from your browser.");
+          }
           const result = await requestOwner<McpAuthLoginLinkResult>("mcp.authLogin", {
             serverName: name,
-            ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
+            ...(opts.callbackUrl === undefined ? {} : { callbackUrl: opts.callbackUrl }),
           });
           if (result.status === "redirect") {
             defaultRuntime.log(
@@ -153,7 +156,7 @@ async function loginMcpServer(
   },
 ): Promise<void> {
   const { name, config, server, code, issuer, owner, fail } = params;
-  if (issuer !== undefined && !code) {
+  if (issuer !== undefined && code === undefined) {
     return fail("--issuer requires --code from the same OAuth callback.");
   }
   if (asRecord(server.oauth)?.identity === "per-requester") {
@@ -177,7 +180,7 @@ async function loginMcpServer(
     owner.assertCurrent();
     return resolved;
   };
-  if (code) {
+  if (code !== undefined) {
     owner.assertCurrent();
     await completeMcpOAuthAuthorization(
       identity,

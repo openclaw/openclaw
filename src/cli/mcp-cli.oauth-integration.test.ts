@@ -437,6 +437,14 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
     );
     expect(log).toHaveBeenCalledWith("https://accounts.example.com/authorize?state=fixture-state");
     expect(log).toHaveBeenCalledWith(expect.stringContaining("--callback-url <url>"));
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    for (const blank of ["", " "]) {
+      await expect(run("login", "fixture", "--callback-url", blank)).rejects.toMatchObject({
+        code: 1,
+      });
+      expect(error).toHaveBeenLastCalledWith(expect.stringContaining("--callback-url is empty"));
+    }
+    expect(request).toHaveBeenCalledOnce();
     const callbackUrl =
       "http://127.0.0.1:18789/oauth/mcp/callback?code=fixture&state=fixture-state";
     await run("login", "fixture", "--callback-url", callbackUrl);
@@ -1397,33 +1405,50 @@ it.each(["env", "exec"] as const)(
   },
 );
 
-it.each(["env", "exec"] as const)(
-  "keeps this terminal's sign-in usable while its %s app secret is missing",
-  async (source) => {
-    await withRegisteredOfflineSignIn(source, async (offline) => {
-      const { fixture, server, storeKey, cli, setSecret, refusal, signInUrl } = offline;
-      const { issuer, tokenRequests } = fixture;
-      const redirectUrl = `${issuer}/occupied`;
-      await cli.set({ ...server, oauth: { ...server.oauth, redirectUrl } });
-      await cli.run("login", "fixture");
-      await fetch(await signInUrl(), { redirect: "manual" });
-      const pending = await readMcpOAuthStore(storeKey);
-      const command = [...offlineCode, "--issuer", issuer];
+const missingCode = "Missing MCP OAuth authorization code";
 
-      await setSecret(false);
-      expect(await refusal(...command)).toContain(
-        source === "env" ? missingSecret : "Check the saved app secret, then try again.",
-      );
-      expect(tokenRequests).toEqual([]);
-      expect(await readMcpOAuthStore(storeKey)).toEqual(pending);
+const ownSignIn = { code: "fixture-code", withIssuer: true, secretSet: false, reads: 0 };
+const missingCodeRow = { source: "exec", secretSet: true, refusal: missingCode } as const;
 
-      await setSecret(true);
-      await cli.run(...command);
-      expect(tokenRequests).toHaveLength(1);
-      expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
-    });
+it.each([
+  { ...ownSignIn, state: "a missing env app secret", source: "env", refusal: missingSecret },
+  {
+    ...ownSignIn,
+    state: "a missing exec app secret",
+    source: "exec",
+    refusal: "Check the saved app secret, then try again.",
+    reads: 1,
   },
-);
+  { ...ownSignIn, ...missingCodeRow, state: "an empty code", code: "", withIssuer: false },
+  { ...ownSignIn, ...missingCodeRow, state: "an empty code with --issuer", code: "" },
+  { ...ownSignIn, ...missingCodeRow, state: "a blank code", code: " ", withIssuer: false },
+  { ...ownSignIn, ...missingCodeRow, state: "a blank code with --issuer", code: " " },
+] as const)("keeps this terminal's sign-in usable after $state", async (row) => {
+  await withRegisteredOfflineSignIn(row.source, async (offline) => {
+    const { fixture, server, storeKey, cli, setSecret, secretReads, refusal, signInUrl } = offline;
+    const { issuer, requests, tokenRequests } = fixture;
+    const redirectUrl = `${issuer}/occupied`;
+    await cli.set({ ...server, oauth: { ...server.oauth, redirectUrl } });
+    await cli.run("login", "fixture");
+    await fetch(await signInUrl(), { redirect: "manual" });
+    const pending = await readMcpOAuthStore(storeKey);
+    const readsToStart = await secretReads();
+    const requestsToStart = [...requests];
+
+    await setSecret(row.secretSet);
+    const issuerArgs = row.withIssuer ? ["--issuer", issuer] : [];
+    const refused = await refusal("login", "fixture", "--code", row.code, ...issuerArgs);
+    expect(refused).toContain(row.refusal);
+    expect(await secretReads()).toBe(readsToStart + row.reads);
+    expect(requests).toEqual(requestsToStart);
+    expect(await readMcpOAuthStore(storeKey)).toEqual(pending);
+
+    await setSecret(true);
+    await cli.run(...offlineCode, "--issuer", issuer);
+    expect(tokenRequests).toHaveLength(1);
+    expect((await readMcpOAuthStore(storeKey)).tokens).toBeDefined();
+  });
+});
 
 it.each([
   { state: "no pending sign-in", message: "Missing MCP OAuth authorization session" },
@@ -1431,8 +1456,8 @@ it.each([
   { state: "another issuer", message: "Missing MCP OAuth authorization session" },
   { state: "another redirect address", message: "but this sign-in returns to" },
   { state: "an Incognito chat from an earlier build", message: "was started in a chat" },
-  { state: "a blank code", code: " ", message: "Missing MCP OAuth authorization code" },
-  { state: "no code", code: "", message: "--issuer requires --code" },
+  { state: "a blank code", code: " ", message: missingCode },
+  { state: "no code", code: "", message: missingCode },
 ])("does not read the app secret for a refused completion: $state", async (row) => {
   await withRegisteredOfflineSignIn("exec", async (offline) => {
     const { fixture, server, storeKey, setSecret, secretReads, refusal } = offline;
