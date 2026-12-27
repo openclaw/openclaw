@@ -189,6 +189,33 @@ describe("ClawRouter plugin", () => {
     expect(resolveLevels(["ultra", "custom"])).toBeUndefined();
   });
 
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["openai/gpt-5", {}, "low"],
+    ["openai/gpt-6.3-astra", { textVerbosity: "high" }, "high"],
+    ["openai/gpt-5.5", { text_verbosity: "medium" }, "medium"],
+    ["openai/gpt-5.5", { text_verbosity: null }, undefined],
+    ["openai/gpt-5.5", { textVerbosity: null }, undefined],
+    ["openai/gpt-4.1-mini", { textVerbosity: "high" }, undefined],
+    ["xai/grok-4", { textVerbosity: "high" }, undefined],
+    ["other/gpt-5", {}, undefined],
+  ])(
+    "sets verbosity only on the dispatched route %s with %o",
+    async (id, extraParams, expected) => {
+      const payload: { text?: { verbosity?: string } } = {};
+      const wrapped = provider.wrapStreamFn?.({
+        provider: "clawrouter",
+        modelId: "openai/gpt-5.5",
+        extraParams,
+        streamFn: async (model, _context, options) => {
+          await options?.onPayload?.(payload, model);
+          return createAssistantMessageEventStream();
+        },
+      });
+      await wrapped!(streamModel({ id }), { messages: [] });
+      expect(payload.text?.verbosity).toBe(expected);
+    },
+  );
+
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s attaches the proxy key only at request dispatch",
     (hook) => {

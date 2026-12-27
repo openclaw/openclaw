@@ -14,6 +14,10 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  createOpenAITextVerbosityWrapper,
+  resolveOpenAITextVerbosity,
+} from "openclaw/plugin-sdk/provider-stream";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
@@ -179,6 +183,19 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     );
   });
   const routedStream: StreamFn = (model, context, options) => {
+    // A fallback can dispatch a different route than the wrapper was built for.
+    const verbosity =
+      model.provider === "clawrouter" &&
+      model.api === "openai-responses" &&
+      Number(/^openai\/gpt-(\d+)(?:[.-]|$)/i.exec(model.id)?.[1]) >= 5
+        ? resolveOpenAITextVerbosity(
+            ctx.extraParams &&
+              (Object.hasOwn(ctx.extraParams, "textVerbosity") ||
+                Object.hasOwn(ctx.extraParams, "text_verbosity"))
+              ? ctx.extraParams
+              : { text_verbosity: "low" },
+          )
+        : undefined;
     const underlying =
       model.api === "anthropic-messages"
         ? claudeStream
@@ -186,7 +203,9 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
           ? (cohereCompatibility.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
           : model.api === "openai-responses" && model.id.startsWith("xai/")
             ? (xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
-            : streamFn;
+            : verbosity
+              ? createOpenAITextVerbosityWrapper(streamFn, verbosity)
+              : streamFn;
     const apiKey = options?.apiKey?.trim();
     const dispatchKey = apiKey && apiKey !== ENV_API_KEY_MARKER ? apiKey : undefined;
     const preparedModel = prepareClawRouterRequestModel(model);
