@@ -3685,6 +3685,36 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
+  it.each(["contains an invalid argument.", "uest contains an invalid argument."])(
+    "keeps a split wrapped diagnostic before %s",
+    async (suffix) => {
+      const { result, onPartialReply } = await streamNotice([
+        invalid.slice(0, -suffix.length),
+        suffix,
+      ]);
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { code: "INVALID_ARGUMENT", status: 400 },
+      });
+      expect(result.assistantTexts).toEqual([]);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps quoted quota text out of the wrapped HTTP 400 classification", async () => {
+    const { result } = await streamNotice(
+      invalid.replace(
+        /Request contains an invalid argument\.$/,
+        "Example: RESOURCE_EXHAUSTED (code 429): quota",
+      ),
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { code: "INVALID_ARGUMENT", status: 400, message: expect.not.stringContaining("429") },
+    });
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["\nOutput", " attempts", " executor"])(
     "holds an exhaustion notice across a usage update before %j",
     async (chunk) => {

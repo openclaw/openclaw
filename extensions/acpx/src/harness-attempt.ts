@@ -138,8 +138,9 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 const AGY_NOTICE =
   /(?:^|\n)⚠ ?(?:([^\n]*?)|agent executor error: generating and executing: A response attempt was discarded due to a generation error\r?\n(O[^\n]*?))\s*$/;
 const AGY_RETRY_SUFFIX = /^Output retries exhausted after \d+(.*)$/;
-const AGY_BACKEND_ERROR =
-  /^(?:agent executor error: generating and executing: transport error \(\w+, HTTP \d{3}\): .+?: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
+const AGY_WRAPPED_ERROR =
+  /^agent executor error: generating and executing: transport error \(\w+, HTTP (\d{3})\): (.+?): ([A-Z][A-Z_]*) \(code \1\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -153,6 +154,21 @@ const MIN_EXCERPT_BYTES = 1_024;
 const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
+
+function parseAgyBackendError(body: string) {
+  const wrapped = AGY_WRAPPED_ERROR.exec(body);
+  if (wrapped) {
+    const [, status, outer = "", code, detail = ""] = wrapped;
+    return {
+      code,
+      status: Number(status),
+      wrapped: true,
+      complete: outer === detail || !outer.startsWith(detail),
+    };
+  }
+  const bare = AGY_BACKEND_ERROR.exec(body);
+  return bare && { code: bare[1], status: Number(bare[2]), message: bare[3], wrapped: false };
+}
 
 function isAgyExhausted(notice: RegExpExecArray) {
   return notice[2] && AGY_RETRY_SUFFIX.exec(notice[2])?.[1] === " attempts";
@@ -670,8 +686,7 @@ export async function runAcpHarnessAttempt(params: {
       const body = terminalNotice?.[1] ?? "";
       if (
         terminalNotice &&
-        (isAgyExhausted(terminalNotice) ||
-          (body.startsWith("agent executor error:") && AGY_BACKEND_ERROR.test(body)))
+        (isAgyExhausted(terminalNotice) || parseAgyBackendError(body)?.complete)
       ) {
         text = text.slice(0, terminalNotice.index).trimEnd();
         heldNotice = null;
@@ -1975,7 +1990,7 @@ export async function runAcpHarnessAttempt(params: {
       heldNotice = null;
       const body = notice?.[1] ?? "";
       const exhausted = notice && isAgyExhausted(notice);
-      const backend = AGY_BACKEND_ERROR.exec(body);
+      const backend = parseAgyBackendError(body);
       if (
         !notice ||
         (!backend &&
@@ -2011,13 +2026,13 @@ export async function runAcpHarnessAttempt(params: {
           ),
         };
       }
-      const [, code, httpStatus, message] = backend;
-      const status = Number(httpStatus);
+      const { code, status, message } = backend;
+      const detail = message ? `: ${message}` : "";
       const error = Object.assign(
-        new Error(`${params.label} backend error: ${code} (code ${httpStatus}): ${message}`),
+        new Error(`${params.label} backend error: ${code} (code ${status})${detail}`),
         { status, code },
       );
-      if (executorFailure || body.startsWith("agent executor error:")) {
+      if (executorFailure || backend.wrapped) {
         executorFailure = error;
       }
       return {
