@@ -488,6 +488,41 @@ struct ChatOnDeviceAnswersTests {
         #expect(other.onDeviceTurns.isEmpty)
     }
 
+    @Test func `Gateways whose IDs only look the same keep separate local answers`() async throws {
+        let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")]))
+        let ids = ["gw-\u{E9}", "gw-e\u{301}"]
+        let turn = OpenClawOnDeviceTurn(
+            gatewayID: ids[0], id: "local", sessionKey: "agent:main:main", agentID: "main", question: "Is it local?",
+            replyToID: nil, answer: "Yes", askedAt: 1, afterMessageID: "m0", readWholeChat: true)
+        chat.answers.restore(.init(gatewayID: ids[0], sessionKey: turn.sessionKey, turns: [turn]))
+        chat.answers.forget(gatewayID: ids[1])
+        #expect(chat.answers.hasTurns)
+
+        let other = await makeOutboxViewModel(
+            transport: chat.transport, outbox: chat.databases.store(gatewayID: ids[1]))
+        other.attachOnDeviceAnswers(chat.answers)
+        #expect(!chat.answers.hasTurns)
+        #expect(other.onDeviceTurns.isEmpty)
+    }
+
+    @Test(arguments: ["gw-other", "gw-test"])
+    func `a failed answer is reported only in the chat it was asked in`(
+        openGatewayID: String) async throws
+    {
+        let gate = OutboxTestGate()
+        let chat = try await Chat(ScriptedOnDeviceModel([.say("Hm"), .wait(gate), .fail(.unavailable)]))
+        let question = try await chat.queue("Is it local?")
+        chat.model.answerOnDevice(question)
+        await gate.waitUntilStarted()
+
+        let open = await makeOutboxViewModel(
+            transport: chat.transport, outbox: chat.databases.store(gatewayID: openGatewayID))
+        open.attachOnDeviceAnswers(chat.answers)
+        await gate.release()
+        try await chat.settled()
+        #expect((open.errorText != nil) == (openGatewayID == "gw-test"))
+    }
+
     @Test func `a local answer stays with the part of the chat it was asked in`() async throws {
         let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")]))
         let above = ["m1", "m2"].enumerated().map { index, id in

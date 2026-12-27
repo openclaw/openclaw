@@ -11,23 +11,24 @@ extension OpenClawChatViewModel {
         self.loadOnDeviceTurns()
     }
 
-    private var onDeviceChat: (key: String, agentID: String?)? {
+    private var onDeviceChat: OpenClawOnDeviceAnswers.Chat? {
+        guard let onDeviceStore else { return nil }
         let session = self.currentSessionSnapshot()
         let agentID = self.outboxAgentID(for: session)
-        return self.outboxDeliverySessionKey(for: session, agentID: agentID).map { ($0, agentID) }
+        return self.outboxDeliverySessionKey(for: session, agentID: agentID).map {
+            .init(gatewayID: onDeviceStore.gatewayID, sessionKey: $0, agentID: agentID)
+        }
     }
 
     func loadOnDeviceTurns() {
         guard let onDeviceAnswers, let onDeviceStore, !self.usesWebConversation, let chat = self.onDeviceChat
         else { return }
-        onDeviceAnswers.load(sessionKey: chat.key, store: onDeviceStore)
+        onDeviceAnswers.load(sessionKey: chat.sessionKey, store: onDeviceStore)
     }
 
     var onDeviceTurns: [OpenClawOnDeviceTurn] {
-        guard let onDeviceAnswers, onDeviceAnswers.hasTurns, let onDeviceStore, let chat = self.onDeviceChat
-        else { return [] }
-        return onDeviceAnswers.turns(
-            gatewayID: onDeviceStore.gatewayID, sessionKey: chat.key, agentID: chat.agentID)
+        guard let onDeviceAnswers, onDeviceAnswers.hasTurns, let chat = self.onDeviceChat else { return [] }
+        return onDeviceAnswers.turns(in: chat)
     }
 
     var onDeviceAnsweringMessageID: UUID? {
@@ -84,7 +85,7 @@ extension OpenClawChatViewModel {
             commandID: commandID,
             messageID: messageID,
             afterMessageID: afterMessageID,
-            sessionKey: chat.key,
+            sessionKey: chat.sessionKey,
             agentID: chat.agentID,
             store: onDeviceStore)
         { question, contextTokens, historyScale in
@@ -109,10 +110,10 @@ extension OpenClawChatViewModel {
         }
     }
 
-    func onDeviceAnswerSettled(sessionKey: String, failure: (any Error)?) {
+    func onDeviceAnswerSettled(in chat: OpenClawOnDeviceAnswers.Chat, failure: (any Error)?) {
         self.markTimelineChanged()
         self.flushOutboxIfNeeded()
-        guard let failure, !(failure is CancellationError), self.onDeviceChat?.key == sessionKey,
+        guard let failure, !(failure is CancellationError), self.onDeviceChat?.matches(chat) == true,
               let name = self.onDeviceAnswers?.deviceName else { return }
         if failure as? OpenClawOnDeviceModelError == .notSaved {
             self.errorText = String(localized: "The answer couldn’t be saved. Your message is still queued.")

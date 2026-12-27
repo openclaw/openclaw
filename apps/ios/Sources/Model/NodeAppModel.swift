@@ -1392,6 +1392,7 @@ final class NodeAppModel {
                 "full database reset failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
+        self.chatPresentation.onDeviceAnswers.forget(gatewayID: nil)
         return true
     }
 

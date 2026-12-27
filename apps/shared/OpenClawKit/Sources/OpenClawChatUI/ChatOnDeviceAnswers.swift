@@ -9,16 +9,30 @@ private let onDeviceLogger = Logger(subsystem: "ai.openclaw", category: "OnDevic
 @MainActor
 @Observable
 public final class OpenClawOnDeviceAnswers {
-    public struct Answering: Equatable {
+    public struct Answering {
         public let commandID: String
-        let gatewayID: String
-        let sessionKey: String
-        let agentID: String?
+        let chat: Chat
     }
 
-    private struct Chat: Equatable {
+    struct Chat {
         let gatewayID: String
         let sessionKey: String
+        var agentID: String?
+
+        /// Gateway IDs are exact bytes. Equal Swift strings can still name two Gateways.
+        func isOn(_ gatewayID: String) -> Bool {
+            self.gatewayID.utf8.elementsEqual(gatewayID.utf8)
+        }
+
+        func hasSameKey(as other: Chat) -> Bool {
+            self.sessionKey == other.sessionKey && self.isOn(other.gatewayID)
+        }
+
+        /// Agents share the key of a global chat. An unknown agent matches any.
+        func matches(_ other: Chat) -> Bool {
+            self.hasSameKey(as: other) &&
+                (self.agentID == nil || other.agentID == nil || self.agentID == other.agentID)
+        }
     }
 
     public var isEnabled = false {
@@ -58,15 +72,12 @@ public final class OpenClawOnDeviceAnswers {
         !self.turns.isEmpty
     }
 
-    func turns(gatewayID: String, sessionKey: String, agentID: String?) -> [OpenClawOnDeviceTurn] {
-        self.turns.filter {
-            $0.gatewayID == gatewayID && $0.sessionKey == sessionKey && Self.mayMatch($0.agentID, agentID)
-        }
+    func turns(in chat: Chat) -> [OpenClawOnDeviceTurn] {
+        self.turns.filter { $0.chat.matches(chat) }
     }
 
-    /// Agents share the key of a global chat. An unknown agent matches any.
-    private static func mayMatch(_ agentID: String?, _ other: String?) -> Bool {
-        agentID == nil || other == nil || agentID == other
+    private func isLoaded(_ chat: Chat) -> Bool {
+        self.loadedChat?.hasSameKey(as: chat) == true
     }
 
     // MARK: - Saved answers
@@ -78,17 +89,17 @@ public final class OpenClawOnDeviceAnswers {
 
     func load(sessionKey: String, store: OpenClawChatSQLiteTranscriptCache) {
         let chat = Chat(gatewayID: store.gatewayID, sessionKey: sessionKey)
-        guard self.loadedChat != chat else { return }
+        guard !self.isLoaded(chat) else { return }
         self.loadedChat = chat
         if !self.turns.isEmpty { self.turns = [] }
         Task {
-            while self.loadedChat == chat {
+            while self.isLoaded(chat) {
                 let generation = self.loadGeneration
                 guard let saved = await store.loadOnDeviceTurns(sessionKey: sessionKey) else {
-                    if self.loadedChat == chat { self.loadedChat = nil }
+                    if self.isLoaded(chat) { self.loadedChat = nil }
                     return
                 }
-                guard self.loadedChat == chat, !saved.isEmpty else { return }
+                guard self.isLoaded(chat), !saved.isEmpty else { return }
                 guard self.loadGeneration == generation else { continue }
                 let known = Set(self.turns.map(\.id))
                 self.turns = (saved.filter { !known.contains($0.id) } + self.turns).sorted { $0.askedAt < $1.askedAt }
@@ -105,33 +116,32 @@ public final class OpenClawOnDeviceAnswers {
     }
 
     func putBack(_ turn: OpenClawOnDeviceTurn) {
-        guard self.loadedChat == Chat(gatewayID: turn.gatewayID, sessionKey: turn.sessionKey) else { return }
+        guard self.isLoaded(turn.chat) else { return }
         self.turns = (self.turns + [turn]).sorted { $0.askedAt < $1.askedAt }
         self.viewModel?.markTimelineChanged()
     }
 
     func removeAll(sessionKey: String, agentID: String?, store: OpenClawChatSQLiteTranscriptCache) {
-        let gatewayID = store.gatewayID
-        if let answering, answering.gatewayID == gatewayID, answering.sessionKey == sessionKey,
-           Self.mayMatch(answering.agentID, agentID)
-        {
-            self.stop()
-        }
+        let chat = Chat(gatewayID: store.gatewayID, sessionKey: sessionKey, agentID: agentID)
+        if self.answering?.chat.matches(chat) == true { self.stop() }
         Task {
             await store.deleteOnDeviceTurns(sessionKey: sessionKey, agentID: agentID)
             self.loadGeneration += 1
-            for turn in self.turns(gatewayID: gatewayID, sessionKey: sessionKey, agentID: agentID) {
+            for turn in self.turns(in: chat) {
                 self.remove(turn.id)
             }
         }
     }
 
-    /// The saved answers are already gone; a chat left on screen must not keep a copy.
-    public func forget(gatewayID: String) {
-        if self.answering?.gatewayID == gatewayID { self.stop() }
+    /// The saved answers are already gone; a chat left on screen must not keep a copy. Nil forgets every Gateway.
+    public func forget(gatewayID: String?) {
+        func isForgotten(_ chat: Chat) -> Bool {
+            gatewayID.map(chat.isOn) ?? true
+        }
+        if let answering, isForgotten(answering.chat) { self.stop() }
         self.loadGeneration += 1
-        if self.loadedChat?.gatewayID == gatewayID { self.loadedChat = nil }
-        self.turns.removeAll { $0.gatewayID == gatewayID }
+        if let loadedChat, isForgotten(loadedChat) { self.loadedChat = nil }
+        self.turns.removeAll { isForgotten($0.chat) }
         self.viewModel?.markTimelineChanged()
     }
 
@@ -149,8 +159,8 @@ public final class OpenClawOnDeviceAnswers {
     {
         guard self.canStart else { return }
         self.liveText = ""
-        self.answering = Answering(
-            commandID: commandID, gatewayID: store.gatewayID, sessionKey: sessionKey, agentID: agentID)
+        let chat = Chat(gatewayID: store.gatewayID, sessionKey: sessionKey, agentID: agentID)
+        self.answering = Answering(commandID: commandID, chat: chat)
         self.isOutOfTime = false
         let task = Task {
             var failure: (any Error)?
@@ -190,7 +200,7 @@ public final class OpenClawOnDeviceAnswers {
             self.answering = nil
             self.liveText = ""
             self.task = nil
-            self.viewModel?.onDeviceAnswerSettled(sessionKey: sessionKey, failure: failure)
+            self.viewModel?.onDeviceAnswerSettled(in: chat, failure: failure)
         }
         self.task = task
         Task { [timeLimit] in
@@ -206,7 +216,7 @@ public final class OpenClawOnDeviceAnswers {
     }
 
     private func show(_ turn: OpenClawOnDeviceTurn) {
-        guard self.loadedChat == Chat(gatewayID: turn.gatewayID, sessionKey: turn.sessionKey) else { return }
+        guard self.isLoaded(turn.chat) else { return }
         self.turns.append(turn)
         self.turns.sort { $0.askedAt < $1.askedAt }
     }
@@ -248,5 +258,11 @@ public final class OpenClawOnDeviceAnswers {
         elapsed=\(String(describing: ContinuousClock.now - started), privacy: .public)
         """)
         return text
+    }
+}
+
+extension OpenClawOnDeviceTurn {
+    fileprivate var chat: OpenClawOnDeviceAnswers.Chat {
+        .init(gatewayID: self.gatewayID, sessionKey: self.sessionKey, agentID: self.agentID)
     }
 }
