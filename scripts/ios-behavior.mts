@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import {
   type ProbeFrame,
   type ProbeLog,
@@ -441,7 +442,6 @@ type ScreenSample = {
   transcript?: Rect;
   exclude: Rect[];
   plan?: string;
-  finished: boolean;
 };
 let screenCount = 0;
 const screensDir = path.join(outDir, "screens");
@@ -456,7 +456,7 @@ for (const [tool, source] of [
   run("xcrun", ["swiftc", "-O", "-o", tool, path.join(repoRoot, "scripts", source)]);
 }
 
-type Layout = Omit<ScreenSample, "png">;
+type Layout = Omit<ScreenSample, "png"> & { finished: boolean };
 
 function readLayout(roots: AxNode[]): Layout {
   let transcript: Rect | undefined;
@@ -529,8 +529,8 @@ async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
     const { layout } = layouts.reduce((best, entry) =>
       Math.abs(entry.t - t) < Math.abs(best.t - t) ? entry : best,
     );
-    const { screen, transcript, exclude, plan, finished } = layout;
-    return { png, screen, transcript, exclude, plan, finished };
+    const { screen, transcript, exclude, plan } = layout;
+    return { png, screen, transcript, exclude, plan };
   });
 }
 
@@ -1279,6 +1279,36 @@ const cases: Record<string, Case> = {
   ...blankMatrix(),
 };
 
+async function recordedReply(sessionKey: string, sentAt: number) {
+  const output = await runAsync("node", [
+    "openclaw.mjs",
+    "--profile",
+    profile,
+    "gateway",
+    "call",
+    "chat.history",
+    "--params",
+    JSON.stringify({ sessionKey, limit: 1, maxChars: 500_000 }),
+    "--json",
+  ]);
+  const history: unknown = JSON.parse(output);
+  if (!isRecord(history) || !Array.isArray(history.messages)) {
+    fail("chat.history did not return messages for the behavior case.");
+  }
+  const reply: unknown = history.messages.at(-1);
+  return (
+    isRecord(reply) &&
+    reply.role === "assistant" &&
+    typeof reply.timestamp === "number" &&
+    reply.timestamp >= sentAt &&
+    reply.stopReason === "stop" &&
+    Array.isArray(reply.content) &&
+    reply.content.some(
+      (part) => isRecord(part) && typeof part.text === "string" && part.text.includes(END_MARKER),
+    )
+  );
+}
+
 function blankMatrix(): Record<string, Case> {
   const matrix: Record<string, Case> = {};
   for (const keyboard of ["up", "down"] as const) {
@@ -1286,7 +1316,7 @@ function blankMatrix(): Record<string, Case> {
       for (const content of ["plain", "agent"] as const) {
         matrix[`blank-${keyboard}-${length}-${content}`] = {
           kind: "guard",
-          async run(session, file) {
+          async run(session) {
             const prompt = content === "agent" ? AGENT_REPLY_PROMPT : REPLY_PROMPT;
             const chat =
               length === "long"
@@ -1300,21 +1330,18 @@ function blankMatrix(): Record<string, Case> {
             }
             const keyboardAtSend = keyboardShown();
             const focused = await watchScreen("focus", 3000);
+            const sentAt = Date.now();
             run(axe, ["tap", "--id", "chat-send-message", "--udid", sim]);
             const sent: ScreenSample[][] = [];
-            const until = Date.now() + 90_000;
+            const until = sentAt + 90_000;
             let replied = false;
             while (!replied && Date.now() < until) {
-              const shots = await watchScreen("send", 2000);
+              const [shots, finished] = await Promise.all([
+                watchScreen("send", 2000),
+                recordedReply(chat, sentAt),
+              ]);
               sent.push(shots);
-              replied = shots.at(-1)?.finished ?? false;
-              if (replied && length === "long") {
-                const log = await readProbe(file);
-                const sentAt = sendTime(log);
-                replied = log.events.some(
-                  (event) => event.t >= sentAt && event.e === "unmount" && event.k === "run-tail",
-                );
-              }
+              replied = finished;
             }
             if (replied) {
               sent.push(await watchScreen("done", 3000));

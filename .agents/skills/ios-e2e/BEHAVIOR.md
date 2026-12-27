@@ -19,7 +19,7 @@
 
    Paste prompts (`simctl pbcopy`, long-press, Paste). Never use `type-text` in a case: it sends hardware key events, so iOS hides the software keyboard in subsequent cases. The script resets `HardwareKeyboardLastSeen` in the simulator's `com.apple.keyboard.preferences` while it is shut down.
 
-The harness waits for `UX-STREAM-END` and the return of the voice button in the same accessibility snapshot. In a long chat, a previous reply may already contain the marker, so the harness also checks that the probe recorded the end of run activity after the new send.
+The streaming cases wait for `UX-STREAM-END` and the return of the voice button in the same accessibility snapshot. The blank-transcript cases instead check the Gateway for a completed reply with that marker after the current send. This keeps a previous reply from ending the measurement early and lets screenshots catch a blank transcript even when the app never draws the final reply.
 
 **Done:** require a summary table and exit 0 under the `guard` and `bad` rules below. Probe logs, screenshots (`screens/`), a video per sample and `summary.json` land in `.artifacts/ios-behavior/<time>/`. A full run takes about an hour; narrow it with `--cases` while working, run all of it before landing an iOS transcript, composer or keyboard change.
 
