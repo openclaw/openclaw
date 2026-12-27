@@ -23,6 +23,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
+import { readBackgroundProcesses } from "./bash-process-observation.js";
 import { getFinishedSession, listRunningSessions } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
@@ -34,6 +35,7 @@ import {
 } from "./code-mode.test-support.js";
 import { detectImageReferences } from "./embedded-agent-runner/run/images.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
+import { toLegacyMcpCallToolResult } from "./mcp-sdk-compatibility.js";
 import { followMcpTask } from "./mcp-task-background.js";
 import { createFollowedMcpTask, describeUnconfirmedMcpStop } from "./mcp-task.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
@@ -74,6 +76,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
         if (end === "unconfirmed") {
           throw new Error("no answer");
         }
+        return undefined;
       });
       const request = { runId: "run", sessionId: "mcp-job", sessionKey, agentId: "main" };
       const requestOwners = await withExecRequestTurn({ identity: request }, async () =>
@@ -361,5 +364,69 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
           );
     await vi.advanceTimersByTimeAsync(10_000);
     await settled;
+  },
+);
+
+it.each(["completed", "cancelled"] as const)(
+  "keeps how a stopped background job ended when the server reports it %s",
+  async (end) => {
+    await withOpenClawTestState({ label: `mcp-task-stop-${end}` }, async () => {
+      const sessionKey = "agent:main:mcp-stop";
+      let stopping = false;
+      const task = createFollowedMcpTask({
+        handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
+        get: async () =>
+          stopping
+            ? end === "completed"
+              ? {
+                  taskId: "job",
+                  status: "completed",
+                  result: { content: [{ type: "text", text: "export saved as report-123.csv" }] },
+                }
+              : { taskId: "job", status: "cancelled" }
+            : { taskId: "job", status: "working", pollIntervalMs: 500 },
+        cancel: async () => {
+          stopping = true;
+          return {};
+        },
+        retired: new AbortController().signal,
+      });
+      await followMcpTask(
+        { agentId: "main", sessionKey, scopeKey: sessionKey, backgroundMs: 1 },
+        {
+          settle: async (options) => toLegacyMcpCallToolResult(await task.settle(options)),
+          cancel: async () => {
+            const result = await task.cancel();
+            return result && toLegacyMcpCallToolResult(result);
+          },
+        },
+        {
+          serverName: "files",
+          toolName: "export",
+          label: "files: export",
+          waits: false,
+          acquireLease: () => () => {},
+        },
+      );
+      const job = expectDefined(listRunningSessions()[0], "background job");
+      await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute("kill", {
+        action: "kill",
+        sessionId: job.id,
+      });
+      await expect.poll(() => getFinishedSession(job.id)).toBeDefined();
+      const panel = readBackgroundProcesses({ scopeKeys: [sessionKey], agentId: "main" });
+      const log = await createProcessTool({ agentId: "main", scopeKey: sessionKey }).execute(
+        "log",
+        { action: "log", sessionId: job.id },
+      );
+      expect(panel.processes).toMatchObject([
+        { processId: job.id, status: end === "completed" ? "completed" : "killed" },
+      ]);
+      expect(JSON.stringify(log)).toContain(
+        end === "completed"
+          ? "export saved as report-123.csv"
+          : "confirmed that the job is no longer running",
+      );
+    });
   },
 );
