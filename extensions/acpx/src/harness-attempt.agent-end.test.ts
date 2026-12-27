@@ -3800,6 +3800,23 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
   });
 
+  it("prioritizes a fresh warning after a split diagnostic word", async () => {
+    const { result, onPartialReply } = await streamNotice([
+      invalid.replace(
+        /Request contains an invalid argument\.$/,
+        "Example: RESOURCE_EXHAUSTED (code 429): quo",
+      ),
+      "ta",
+      "⚠ PERMISSION_DENIED (code 403): Denied.",
+    ]);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { status: 403, code: "PERMISSION_DENIED" },
+    });
+    expect(result.assistantTexts).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
+  });
+
   it("keeps a final coded notice independent of a preceding executor line", async () => {
     const { result } = await streamNotice(generation + "\n⚠ PERMISSION_DENIED (code 403): Denied.");
     expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
@@ -4495,6 +4512,53 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
     expect(streamMock.consume).toHaveBeenCalledTimes(1);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { outcomes: ["ACP_TURN_NOT_ACTIVE"], safe: true },
+    { outcomes: ["ACP_STEERING_UNSUPPORTED"], safe: true },
+    { outcomes: ["ACP_TURN_FAILED"], safe: false },
+    { outcomes: ["accepted", "ACP_TURN_NOT_ACTIVE"], safe: false },
+  ])("limits replay after steering $outcomes", async ({ outcomes, safe }) => {
+    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+    await captureActiveRun((registered) => {
+      handle = registered;
+    });
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void; text: string }) => {
+        request.assertActive?.();
+        if (request.text !== "accepted") {
+          throw Object.assign(new Error("steer failed"), { code: request.text });
+        }
+      }),
+    });
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const outcome of outcomes) {
+          await handle?.messageInjectionV2
+            ?.queueMessageAsync?.(
+              outcome,
+              {},
+              {
+                assertCurrent: () => {},
+                prepareCurrent: async () => {},
+                compatAssertCurrent: () => {},
+              },
+              "source-bound",
+            )
+            .catch(() => {});
+        }
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: exhausted });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput(), runtime);
+    expect(runtime.steerTurn).toHaveBeenCalledTimes(outcomes.length);
+    expect(result.terminal.kind).toBe("failed");
+    expect(result.replayMetadata?.replaySafe).toBe(safe);
   });
 
   it("steers input into the running retry request", async () => {

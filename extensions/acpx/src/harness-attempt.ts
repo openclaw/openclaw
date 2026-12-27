@@ -852,6 +852,7 @@ export async function runAcpHarnessAttempt(params: {
   let backendFailed = false;
   let executorFailure: (Error & { status?: number; code?: string }) | undefined;
   let backendReplayBlocked = false;
+  let submittedSteers = 0;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -953,7 +954,7 @@ export async function runAcpHarnessAttempt(params: {
         throw new Error(`${params.label} is not accepting input for this turn`);
       }
       let submitting = false;
-      const submission = runtime.steerTurn({
+      const pending = runtime.steerTurn({
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
         text: buildCurrentInboundPrompt({
@@ -968,9 +969,18 @@ export async function runAcpHarnessAttempt(params: {
           if (!canSteer()) {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
-          backendReplayBlocked = true;
-          submitting = true;
+          if (!submitting) {
+            submittedSteers++;
+            submitting = true;
+          }
         },
+      });
+      const submission = pending.catch((error: unknown) => {
+        const code = asOptionalRecord(error)?.code;
+        if (submitting && (code === "ACP_TURN_NOT_ACTIVE" || code === "ACP_STEERING_UNSUPPORTED")) {
+          submittedSteers--;
+        }
+        throw error;
       });
       if (deadline) {
         const submitted = await racePromiseWithAbortSignal(submission, deadline).then(
@@ -2054,7 +2064,11 @@ export async function runAcpHarnessAttempt(params: {
             if (segmentText && !sameIdentifiedSegment) {
               const previousId = segmentMessageId ?? heldNotice?.messageId;
               const changedId = event.messageId && previousId && event.messageId !== previousId;
-              if (changedId || fallbackBoundary === "message") {
+              if (
+                changedId ||
+                fallbackBoundary === "message" ||
+                (fallbackBoundary === "usage" && event.text.trimStart().startsWith("⚠"))
+              ) {
                 finishSegment();
                 heldNotice = null;
               } else if (fallbackBoundary === "usage") {
@@ -2466,6 +2480,7 @@ export async function runAcpHarnessAttempt(params: {
   const canReplay = executorFailure
     ? !hadPotentialSideEffects &&
       !backendReplayBlocked &&
+      submittedSteers === 0 &&
       !hasPublishedAssistantText &&
       (replaySafe || backendFailed)
     : replaySafe || (backendFailed && toolUpdates.size === 0);
