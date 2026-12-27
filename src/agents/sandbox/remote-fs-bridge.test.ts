@@ -231,7 +231,7 @@ describe("remote sandbox fs bridge", () => {
         copyFile!({
           sourcePath: "alias-leaf.txt",
           destinationPath: "leaf-copy.txt",
-          expectedPolicyPath: admitted,
+          expectedPolicyPath: path.join(fixture.workspaceDir, "alias-leaf.txt"),
         }),
       ).rejects.toThrow();
       fixture.calls.splice(0);

@@ -213,7 +213,7 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(local("private"), { recursive: true });
     await fs.writeFile(local("private/secret.txt"), "denied");
     await fs.writeFile(local("public/ok.txt"), "allowed");
-    await fs.symlink(local("private/secret.txt"), local("public/alias.txt"));
+    await fs.symlink(local("private"), local("public/aliasdir"));
 
     const runtime = {
       remoteWorkspaceDir: SANDBOX_MOUNT,
@@ -256,13 +256,13 @@ it.runIf(process.platform !== "win32")(
 
     let error: Error | undefined;
     try {
-      await copy("public/alias.txt", "public/exfil.txt");
+      await copy("public/aliasdir/secret.txt", "public/exfil.txt");
     } catch (caught) {
       error = caught as Error;
     }
     expect(error).toBeDefined();
     expect(error!.message).toContain("Codex fs sandbox denied read access");
-    expect(error!.message).toContain("/workspace/public/alias.txt");
+    expect(error!.message).toContain("/workspace/public/aliasdir/secret.txt");
     expect(error!.message).not.toContain("/workspace/private");
     await expect(fs.stat(local("public/exfil.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     socket.close();

@@ -110,18 +110,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["resolveCopySourcePolicyPath"]>>[0],
   ): Promise<string> {
     const target = this.resolveTarget(params);
-    const { logicalPath } = await this.resolveCanonicalPath({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "authorize file reads",
-      signal: params.signal,
-    });
-    if (!resolveRemoteMountByContainerPath(this.getMounts(), logicalPath)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
-      );
-    }
-    return logicalPath;
+    const { policyPath } = await this.resolveCanonicalCopyParent(
+      target,
+      "authorize file reads",
+      params.signal,
+    );
+    return policyPath;
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
@@ -739,32 +733,14 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     expectedPolicyPath: string,
     signal?: AbortSignal,
   ): Promise<RemotePinnedTarget> {
-    const canonical = await this.resolveCanonicalPath({
-      containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "authorize file reads",
+    const { parentCanonical, basename, policyPath } = await this.resolveCanonicalCopyParent(
+      target,
+      "copy files",
       signal,
-    });
-    if (canonical.logicalPath !== normalizeContainerPath(expectedPolicyPath)) {
+    );
+    if (policyPath !== normalizeContainerPath(expectedPolicyPath)) {
       throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
     }
-    if (!resolveRemoteMountByContainerPath(this.getMounts(), canonical.logicalPath)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
-      );
-    }
-    const basename = path.posix.basename(target.containerPath);
-    if (!basename || basename === "." || basename === "/") {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot copy files: ${target.containerPath}`,
-      );
-    }
-    const parentCanonical = await this.resolveCanonicalPath({
-      containerPath: normalizeContainerPath(path.posix.dirname(target.containerPath)),
-      mountRootPath: target.mountRootPath,
-      action: "copy files",
-      signal,
-    });
     const relativeParentPath = path.posix.relative(
       parentCanonical.canonicalMountRoot,
       parentCanonical.canonicalPath,
@@ -780,6 +756,41 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       relativeParentPath: relativeParentPath === "." ? "" : relativeParentPath,
       basename,
     };
+  }
+
+  private async resolveCanonicalCopyParent(
+    target: ResolvedRemotePath,
+    action: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    parentCanonical: RemoteCanonicalPath;
+    basename: string;
+    policyPath: string;
+  }> {
+    const basename = path.posix.basename(target.containerPath);
+    if (!basename || basename === "." || basename === "/") {
+      throw new Error(`Invalid sandbox entry target: ${target.containerPath}`);
+    }
+    const parentCanonical = await this.resolveCanonicalPath({
+      containerPath: normalizeContainerPath(path.posix.dirname(target.containerPath)),
+      mountRootPath: target.mountRootPath,
+      action,
+      signal,
+    });
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), parentCanonical.logicalPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${action}: ${target.containerPath}`,
+      );
+    }
+    const policyPath = normalizeContainerPath(
+      path.posix.join(parentCanonical.logicalPath, basename),
+    );
+    if (!resolveRemoteMountByContainerPath(this.getMounts(), policyPath)) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot ${action}: ${target.containerPath}`,
+      );
+    }
+    return { parentCanonical, basename, policyPath };
   }
 
   private async runMutation(params: {

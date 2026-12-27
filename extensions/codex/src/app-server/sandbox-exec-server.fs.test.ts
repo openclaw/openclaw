@@ -198,7 +198,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const socket = await connect({
       copyFile,
       stat,
-      resolveReadPolicyPath: async () => "/workspace/private/secret.txt",
+      resolveCopySourcePolicyPath: async () => "/workspace/private/secret.txt",
     });
     let error: Error | undefined;
     try {
@@ -224,7 +224,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const copyFile = vi.fn(async () => undefined);
     const socket = await connect({
       copyFile,
-      resolveReadPolicyPath: async () => "/workspace/public/ok.txt",
+      resolveCopySourcePolicyPath: async () => "/workspace/public/ok.txt",
     });
     await expect(
       copy(socket, "public/alias.txt", "public/copied.txt", {
@@ -258,7 +258,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       mkdirp,
       readFile,
       stat,
-      resolveReadPolicyPath: async () => "/workspace/public/drafts",
+      resolveCopySourcePolicyPath: async () => "/workspace/public/drafts",
     });
     await expect(
       copy(socket, "public/drafts-link", "public/backup", {

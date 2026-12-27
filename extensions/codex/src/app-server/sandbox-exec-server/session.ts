@@ -102,9 +102,7 @@ async function authorizePhysicalCopySourceReadPath(
   if (!policy || policy.unrestricted) {
     return {};
   }
-  const resolveCopySourcePolicyPath =
-    fsBridge.resolveCopySourcePolicyPath?.bind(fsBridge) ??
-    fsBridge.resolveReadPolicyPath?.bind(fsBridge);
+  const resolveCopySourcePolicyPath = fsBridge.resolveCopySourcePolicyPath?.bind(fsBridge);
   if (!resolveCopySourcePolicyPath) {
     return {};
   }
