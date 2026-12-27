@@ -161,6 +161,18 @@ describe("resolveWorkspaceMounts", () => {
     );
   });
 
+  it("reports native paths for missing directories below a synchronized workspace", async () => {
+    const workspaceDir = makeTempWorkspace("skills");
+    const hostPath = workspaceDir.split(path.sep).join("/");
+    const params = { ...mountParams(hostPath), workspaceAccess: "none" as const };
+    const created = await ensureReadOnlyWorkspaceSkillMountSources(params);
+    expect(created).toEqual([
+      path.join(workspaceDir, ".agents", "skills"),
+      path.join(workspaceDir, ".agents"),
+    ]);
+    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32").each(["symlink", "file"] as const)(
     "does not materialize skill sources through a %s parent",
     async (kind) => {
