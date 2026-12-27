@@ -3194,6 +3194,11 @@ mod tests {
             messages[2]["__openclaw"]["idempotencyKey"] = json!("delivered-reply-write");
         }
         match case {
+            "message-tool-cached" => {
+                messages[2]["openclawDeliveryMirror"] = json!({
+                    "kind": "message-tool-source-reply", "final": true, "sourceTurnId": key,
+                });
+            }
             "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
                 messages[1]["__openclaw"]["idempotencyKey"] =
                     json!(format!("cli-assistant:{key}:narration:0"));
@@ -3306,6 +3311,7 @@ mod tests {
             "recent"
                 | "cli"
                 | "message-tool"
+                | "message-tool-cached"
                 | "message-tool-error"
                 | "message-tool-stop"
                 | "length"
@@ -3333,7 +3339,7 @@ mod tests {
             page["nextOffset"] = json!(3);
         }
         reply.send(Ok(page)).unwrap();
-        if source_reply {
+        if source_reply && case != "message-tool-cached" {
             let (request, reply) = tokio::select! {
                 request = fixture.request("agent.wait") => request,
                 result = &mut send => panic!("{case}: recovery ended before confirming delivery: {result:?}"),
@@ -3432,6 +3438,7 @@ mod tests {
             "recent",
             "cli",
             "message-tool",
+            "message-tool-cached",
             "message-tool-error",
             "message-tool-stop",
             "length",
