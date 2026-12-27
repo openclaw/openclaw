@@ -1,5 +1,5 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
-import { createMemo, createSignal, lazyModule, merge, onSettled } from "solid-js";
+import { createMemo, createSignal, lazyModule, merge } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
@@ -105,49 +105,36 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     };
     const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
     const icons = createMemo(() => source()?.createChatToolIcons(readSource, isPresented));
-    let retired = false;
-    onSettled(() => () => {
-      retired = true;
-    });
+    const open = async (name: string) => {
+      const scope = this.captureConnectionScope();
+      const { session } = readSource();
+      if (!scope || !session) {
+        return;
+      }
+      const reader = gatewayPresentationScope(scope.context.gateway);
+      const module = await loadToolIcons();
+      if (this.isConnectionScopeCurrent(scope)) {
+        setSource(module);
+        await Promise.resolve();
+        const target = readSource().session;
+        if (
+          isPresented() &&
+          this.isConnectionScopeCurrent(scope) &&
+          gatewayPresentationScope(scope.context.gateway) === reader &&
+          target?.sessionKey === session.sessionKey &&
+          target.agentId === session.agentId
+        ) {
+          icons()?.get(name);
+        }
+      }
+    };
     this.toolIcons = {
       get: (name, mode) => {
-        if (retired || !isPresented()) {
-          return undefined;
-        }
         const current = icons();
-        if (mode || current) {
-          return current?.get(name, mode);
+        if (!current && !mode && isPresented()) {
+          void open(name).catch(() => {});
         }
-        const { context, session } = readSource();
-        const { gateway } = context;
-        const { hello } = gateway.snapshot;
-        if (session && hello && gateway.snapshot.phase === "connected") {
-          const scope = gatewayPresentationScope(gateway);
-          void loadToolIcons()
-            .then((module) => {
-              if (retired) {
-                return;
-              }
-              setSource(module);
-              queueMicrotask(() => {
-                if (retired || !isPresented()) {
-                  return;
-                }
-                const target = readSource();
-                if (
-                  target.context.gateway === gateway &&
-                  gateway.snapshot.hello === hello &&
-                  gatewayPresentationScope(gateway) === scope &&
-                  target.session?.sessionKey === session.sessionKey &&
-                  target.session.agentId === session.agentId
-                ) {
-                  icons()?.get(name);
-                }
-              });
-            })
-            .catch(() => {});
-        }
-        return undefined;
+        return current?.get(name, mode ?? "open");
       },
     };
   }

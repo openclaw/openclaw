@@ -119,7 +119,14 @@ function mountHistory(messages: unknown[], pluginsReady?: Promise<void>) {
     { container },
   );
   onTestFinished(view.unmount);
-  const openTool = async () => {
+  const reads = (rpc: string) => request.mock.calls.filter(([method]) => method === rpc);
+  const expectReads = (count: number, images = count) => {
+    for (const rpc of ["tools.effective", "plugins.list"]) {
+      expect(reads(rpc), rpc).toHaveLength(count);
+    }
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
+  };
+  const openTool = async (count = 0, images = count) => {
     const button = () =>
       view.container.querySelector<HTMLButtonElement>(
         "button.chat-tool-msg-summary[aria-expanded], button.chat-activity-group__summary",
@@ -130,10 +137,11 @@ function mountHistory(messages: unknown[], pluginsReady?: Promise<void>) {
       flush();
     }
     await vi.dynamicImportSettled();
+    expectReads(count, images);
     button()!.click();
     flush();
   };
-  return { view, request, artworkRequested, fixture, openTool };
+  return { view, request, artworkRequested, fixture, openTool, reads, expectReads };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -146,13 +154,6 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
 
 it("renders plugin artwork for accepted history absent from the capped session list", async () => {
   const { view, request, artworkRequested, fixture, openTool } = mountHistory([namedTool]);
-  const reads = () =>
-    request.mock.calls.filter(([method]) => ["tools.effective", "plugins.list"].includes(method));
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".chat-tool-msg-summary")).not.toBeNull(),
-  );
-  await vi.dynamicImportSettled();
-  expect(reads()).toHaveLength(0);
   await openTool();
   await artworkRequested.promise;
   expect(request).toHaveBeenCalledWith(
@@ -165,13 +166,26 @@ it("renders plugin artwork for accepted history absent from the capped session l
   );
   reconnect(fixture);
   await vi.dynamicImportSettled();
-  expect(reads()).toHaveLength(2);
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
-  await openTool();
+  await openTool(1);
   await waitForSolid(() =>
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(2),
   );
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
+});
+
+it("retries failed discovery only when the same tool is reopened", async () => {
+  const { request, openTool, reads } = mountHistory([namedTool]);
+  await vi.dynamicImportSettled();
+  await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).not.toBeNull());
+  request.mockRejectedValueOnce(new Error("Unavailable"));
+  await openTool();
+  await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
+  await openTool(1, 0);
+  await waitForSolid(() =>
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledOnce(),
+  );
+  expect(reads("tools.effective")).toHaveLength(2);
 });
 
 it.each(["retained pane", "hidden document"])(
@@ -179,7 +193,10 @@ it.each(["retained pane", "hidden document"])(
   async (scenario) => {
     const setVisibility = mockDocumentVisibility();
     const discovery = Promise.withResolvers<void>();
-    const { view, request, fixture, openTool } = mountHistory([namedTool], discovery.promise);
+    const { view, request, fixture, openTool, expectReads } = mountHistory(
+      [namedTool],
+      discovery.promise,
+    );
     fixture.pane.applyGatewaySnapshot({
       ...fixture.context.gateway.snapshot,
       hello: { ...fixture.context.gateway.snapshot.hello!, server: { bootId: "stable-boot" } },
@@ -188,14 +205,6 @@ it.each(["retained pane", "hidden document"])(
     await openTool();
     const expectArtwork = () =>
       expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
-    const expectReads = (count: number) => {
-      const methods = request.mock.calls.map(([method]) => method);
-      for (const rpc of ["tools.effective", "plugins.list"]) {
-        const calls = methods.filter((name) => name === rpc);
-        expect(calls, rpc).toHaveLength(count);
-      }
-      expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(count);
-    };
     const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
     const present = async (visible: boolean) => {
       if (scenario === "retained pane") {
@@ -248,8 +257,7 @@ it.each(["retained pane", "hidden document"])(
       expectReads(1);
     }
     await present(true);
-    expectReads(1);
-    await openTool();
+    await openTool(1);
     await waitForSolid(expectArtwork);
     expectReads(2);
   },

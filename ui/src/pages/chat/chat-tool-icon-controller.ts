@@ -9,7 +9,7 @@ const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = {
-  get(name: string, mode?: "cached"): PluginToolIcon | undefined;
+  get(name: string, mode?: "cached" | "open"): PluginToolIcon | undefined;
 };
 
 type ToolIconSource = {
@@ -23,7 +23,8 @@ export function createChatToolIcons(
   readSource: () => ToolIconSource,
   isPresented: () => boolean = () => true,
 ): PluginToolIcons {
-  const readBinding = ({ context, session }: ToolIconSource) => {
+  const readBinding = () => {
+    const { context, session } = readSource();
     const { snapshot } = context.gateway;
     return snapshot.client &&
       session &&
@@ -49,7 +50,7 @@ export function createChatToolIcons(
     a?.generation === b?.generation &&
     a?.session.sessionKey === b?.session.sessionKey &&
     a?.session.agentId === b?.session.agentId;
-  const binding = createMemo(() => readBinding(readSource()), { equals: sameBinding });
+  const binding = createMemo(readBinding, { equals: sameBinding });
   const socket = createMemo(() => {
     const { snapshot } = readSource().context.gateway;
     return snapshot.phase === "connected" ? snapshot.hello : null;
@@ -71,8 +72,7 @@ export function createChatToolIcons(
       }
       return hello;
     });
-    const valid = () =>
-      !retired && Boolean(connection()) && sameBinding(current, readBinding(readSource()));
+    const valid = () => !retired && Boolean(connection()) && sameBinding(current, readBinding());
     const start = ({ createToolArtworkLoader }: Awaited<ReturnType<typeof loadToolArtwork>>) =>
       createToolArtworkLoader(
         () => readSource().context,
@@ -133,7 +133,7 @@ export function createChatToolIcons(
         return;
       }
       for (const name of pending) {
-        known.add(name);
+        requested.add(name);
       }
       pending.clear();
       active.loading = true;
@@ -154,8 +154,8 @@ export function createChatToolIcons(
           }
           const currentLoader = ensureLoader(module);
           const keys = module.resolveToolArtwork(tools, plugins, artwork);
+          requested.forEach((name) => known.add(name));
           for (const key of keys.keys()) {
-            known.add(key);
             pending.delete(key);
           }
           setToolKeys(keys);
@@ -181,14 +181,19 @@ export function createChatToolIcons(
     }
 
     return {
-      get(name: string, mode?: "cached") {
+      get(name: string, mode?: "cached" | "open") {
         const keys = toolKeys();
         const images = urls();
         if (!isCurrent() || !isPresented()) {
           return undefined;
         }
-        if (!mode && !known.has(name) && !keys.has(name)) {
-          requested.add(name);
+        const retry = mode === "open" && !owner.loading;
+        if (
+          mode !== "cached" &&
+          (retry || !requested.has(name)) &&
+          !known.has(name) &&
+          !keys.has(name)
+        ) {
           const scheduled = pending.size > 0;
           pending.add(name);
           if (!scheduled) {
