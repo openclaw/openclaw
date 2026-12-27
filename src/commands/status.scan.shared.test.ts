@@ -68,6 +68,8 @@ vi.mock("../gateway/probe-target.js", () => ({
   resolveGatewayProbeTarget: mocks.resolveGatewayProbeTarget,
 }));
 
+const readOwner = vi.hoisted(() => vi.fn());
+vi.mock("../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: readOwner }));
 vi.mock("../gateway/probe.js", () => ({
   probeGateway: mocks.probeGateway,
 }));
@@ -177,10 +179,26 @@ describe("resolveGatewayProbeSnapshot", () => {
 
       expect(result.gatewayProbe).toMatchObject({ ok: false, error });
       expect(result.gatewayProbe?.startupPhase).toBe(startupPhase);
-      expect(Boolean(result.gatewayProbe?.stoppedFree)).toBe(waitOutcome === "stopped-free");
+      expect(result.gatewayProbe?.startupCommand).toBe(
+        waitOutcome === "stopped-free" ? "start" : undefined,
+      );
       expect(result.localGatewayHealthy).toBe(false);
       expect(mocks.probeGateway).not.toHaveBeenCalled();
       expect(mocks.callGateway).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "checks state ownership on a refusal without readiness (owned=%s)",
+    async (owned) => {
+      mocks.resolveGatewayProbeAuthResolution.mockResolvedValue({ auth: {} });
+      readOwner.mockReturnValueOnce(owned ? { state: "live", port: 33541 } : undefined);
+      mocks.probeGateway.mockResolvedValueOnce({
+        ...unreachableProbe(),
+        connectSocketCode: "ECONNREFUSED",
+      });
+      const result = await resolveGatewayProbeSnapshot({ gateway: { mode: "local", port: 18789 } });
+      expect(result.gatewayProbe?.startupCommand).toBe(owned ? undefined : "run");
     },
   );
 

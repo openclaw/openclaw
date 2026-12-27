@@ -469,6 +469,18 @@ describe("gateway-status command", () => {
   });
 
   it.each([
+    {
+      name: "missing password",
+      config: {
+        gateway: {
+          mode: "local" as const,
+          bind: "loopback" as const,
+          auth: { mode: "password" as const },
+        },
+      },
+      opts: {},
+      expected: null,
+    },
     { name: "live owner", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "invalid config", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
@@ -504,7 +516,10 @@ describe("gateway-status command", () => {
       connectSocketCode: "ECONNREFUSED",
     }));
     await withEnvAsync(
-      { OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined },
+      {
+        OPENCLAW_GATEWAY_PASSWORD: undefined,
+        OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined,
+      },
       async () => {
         await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
       },

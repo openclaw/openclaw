@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { canSuggestGatewayStartup } from "../cli/gateway-start-hint.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connection-details.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -122,12 +123,6 @@ export async function resolveGatewayProbeSnapshot(params: {
     ok: false,
     url: gatewayConnection.url,
     connectLatencyMs: null,
-    ...(readiness?.waitOutcome === "stopped-free" &&
-    readiness.canStartService &&
-    readiness.runtime.status === "stopped" &&
-    readiness.portUsage.status === "free"
-      ? { stoppedFree: true }
-      : {}),
     ...(readiness?.operatorScopeWarning ? { gatewayReached: true as const } : {}),
     error:
       readiness?.waitOutcome === "still-starting"
@@ -237,6 +232,20 @@ export async function resolveGatewayProbeSnapshot(params: {
     gatewayProbeAuthWarning = undefined;
   }
   const gatewayReachable = gatewayProbe ? isProbeReachable(gatewayProbe) : false;
+  const stoppedService =
+    readiness?.waitOutcome === "stopped-free" &&
+    readiness.canStartService &&
+    readiness.runtime.status === "stopped" &&
+    readiness.portUsage.status === "free";
+  if (
+    !gatewayReachable &&
+    gatewayProbe &&
+    gatewayConnection.urlSource === "local loopback" &&
+    (stoppedService || gatewayProbe.connectSocketCode === "ECONNREFUSED") &&
+    (await canSuggestGatewayStartup(params.env))
+  ) {
+    gatewayProbe = { ...gatewayProbe, startupCommand: stoppedService ? "start" : "run" };
+  }
   const gatewaySelf = gatewayProbe?.presence
     ? pickGatewaySelfPresence(gatewayProbe.presence)
     : null;

@@ -130,16 +130,8 @@ export async function probeGatewayStatus(opts: {
     (opts.localPortOverride !== undefined ||
       opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
     (opts.localStartupEligible ?? resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote");
-  const startupTarget = async (code: string) => {
-    if (!localTarget || code !== "ECONNREFUSED" || opts.json) {
-      return false;
-    }
-    const url = URL.parse(opts.url);
-    return (
-      url !== null &&
-      canSuggestGatewayStartup(Number(url.port) || (url.protocol === "wss:" ? 443 : 80))
-    );
-  };
+  const startupTarget = async (code: string) =>
+    localTarget && code === "ECONNREFUSED" && !opts.json && canSuggestGatewayStartup();
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
   let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;

@@ -243,7 +243,7 @@ describe("Gateway reachability over real sockets", () => {
       timeoutMs: 2000,
       token: "synthetic-token",
     });
-    expect(readOwner).toHaveBeenCalledWith({ port: Number(new URL(url).port) });
+    expect(readOwner).toHaveBeenCalledWith({ env: process.env });
     expect(rpc).toMatchObject({ ok: false, connectSocketCode: "ECONNREFUSED", localTarget: false });
   });
 

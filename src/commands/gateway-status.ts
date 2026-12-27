@@ -584,7 +584,7 @@ export async function gatewayStatusCommand(
       cfg.gateway?.mode === "local" &&
       !isProbeReachable(result.probe) &&
       result.probe.connectSocketCode === "ECONNREFUSED" &&
-      (await canSuggestGatewayStartup(port))
+      (await canSuggestGatewayStartup())
     ) {
       runtime.log(`  ${colorize(rich, theme.info, formatLocalGatewayStartHint(portOverride))}`);
     }

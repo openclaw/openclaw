@@ -34,8 +34,7 @@ type StatusGatewayConnection = {
 type StatusGatewayProbe = {
   connectLatencyMs?: number | null;
   error?: string | null;
-  connectSocketCode?: string;
-  stoppedFree?: boolean;
+  startupCommand?: "run" | "start";
   startupPhase?: string;
 } | null;
 
@@ -199,8 +198,8 @@ export function buildStatusOverviewSurfaceRows(params: {
     // Readiness only checks loopback, not every address required by a wider bind.
     gatewayStartupBind(params.cfg) === "loopback" &&
     params.gatewayConnection.urlSource === "local loopback" &&
-    (params.gatewayProbe?.stoppedFree || params.gatewayProbe?.connectSocketCode === "ECONNREFUSED")
-      ? formatLocalGatewayStartHint(undefined, params.gatewayProbe.stoppedFree)
+    params.gatewayProbe?.startupCommand
+      ? formatLocalGatewayStartHint(undefined, params.gatewayProbe.startupCommand === "start")
       : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);

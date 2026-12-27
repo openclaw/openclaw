@@ -209,15 +209,16 @@ describe("status-all format", () => {
     gatewayConnection: { url: "ws://127.0.0.1:18789", urlSource: "local loopback" },
     gatewayProbe: {
       error: "connect ECONNREFUSED 127.0.0.1:18789",
-      connectSocketCode: "ECONNREFUSED",
+      startupCommand: "run" as const,
     },
   };
 
   it("suggests starting the local gateway when the loopback probe is refused", () => {
     row("Gateway", refusedLocalGateway).toContain("Start it with `openclaw gateway run`.");
-    row("Gateway", { ...refusedLocalGateway, gatewayProbe: { stoppedFree: true } }).toContain(
-      "Start it with `openclaw gateway start`.",
-    );
+    row("Gateway", {
+      ...refusedLocalGateway,
+      gatewayProbe: { startupCommand: "start" as const },
+    }).toContain("Start it with `openclaw gateway start`.");
   });
 
   it.each([
@@ -245,14 +246,14 @@ describe("status-all format", () => {
     {
       name: "gateway still starting",
       overrides: {
-        gatewayProbe: { startupPhase: "plugins", error: null, connectSocketCode: "ECONNREFUSED" },
+        gatewayProbe: { startupPhase: "plugins", error: null, startupCommand: "run" as const },
       },
     },
     {
       name: "only loopback checked for a LAN bind",
       overrides: {
         cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
-        gatewayProbe: { stoppedFree: true },
+        gatewayProbe: { startupCommand: "start" as const },
       },
     },
     { name: "missing remote url", overrides: { remoteUrlMissing: true } },

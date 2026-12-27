@@ -1,4 +1,6 @@
 import type { OpenClawConfig } from "../config/types.js";
+import { hasConfiguredSecretInput } from "../config/types.secrets.js";
+import { resolveGatewayAuth } from "../gateway/auth-resolve.js";
 import { defaultGatewayBindMode } from "../gateway/net.js";
 import {
   formatExternalSupervisorActionRequired,
@@ -19,13 +21,24 @@ export function gatewayStartupBind(
   if (!cfg.gateway?.bind && serviceEnv?.FLY_APP_NAME?.trim() && serviceEnv.FLY_MACHINE_ID?.trim()) {
     return undefined;
   }
+  const auth = cfg.gateway?.auth;
+  if (
+    auth?.mode === "password" &&
+    !hasConfiguredSecretInput(auth.password, cfg.secrets?.defaults) &&
+    !resolveGatewayAuth({ authConfig: auth, env: serviceEnv ?? process.env }).password?.trim()
+  ) {
+    return undefined;
+  }
   return cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
 }
 
-export async function canSuggestGatewayStartup(port: number): Promise<boolean> {
+export async function canSuggestGatewayStartup(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
   try {
     const { readGatewayOwnerLease } = await import("../infra/gateway-owner-lease.js");
-    return readGatewayOwnerLease({ port })?.state !== "live";
+    // The lease is exclusive to the state directory, even across different ports.
+    return readGatewayOwnerLease({ env })?.state !== "live";
   } catch {
     // Ownership could not be verified. Preserve the original connection diagnostic.
     return false;

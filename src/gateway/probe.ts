@@ -80,7 +80,7 @@ export type GatewayProbeResult = {
   error: string | null;
   connectErrorDetails?: unknown;
   connectSocketCode?: string;
-  stoppedFree?: boolean;
+  startupCommand?: "run" | "start";
   missingScopeErrorDetails?: MissingScopeErrorDetails;
   close: GatewayProbeClose | null;
   auth: GatewayProbeAuthSummary;
