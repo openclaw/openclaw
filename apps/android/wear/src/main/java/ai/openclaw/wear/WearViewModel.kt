@@ -716,9 +716,7 @@ internal class WearViewModel(
 
   private fun endRealtimeTalkForNavigation() {
     if (talkStartJob?.isActive == true) {
-      talkStartJob?.cancel()
-      talkStartJob = null
-      realtimeTalkClient.disconnectLocal()
+      cancelPendingRealtimeTalkStart()
     } else if (mutableState.value.realtimeTalk.active) {
       stopRealtimeTalk()
     }
@@ -747,7 +745,8 @@ internal class WearViewModel(
   fun startRealtimeTalk() {
     val current = mutableState.value
     val selectedSession = current.selectedSession ?: return
-    if (current.talkBusy || current.realtimeTalk.active) return
+    if (!current.connected || current.talkBusy || current.realtimeTalk.active) return
+    val routeGeneration = phoneRouteGeneration
     val capabilities = current.proxyCapabilities
     val attemptId = "wear-${UUID.randomUUID()}"
     talkAttemptId = attemptId
@@ -771,7 +770,10 @@ internal class WearViewModel(
               selectedSession,
               attemptId,
               capabilities,
-              canActivate = { talkAttemptId == attemptId && !mutableState.value.talkStartFailed },
+              canActivate = {
+                val state = mutableState.value
+                talkAttemptId == attemptId && state.connected && !state.talkStartFailed && isCurrentSessionAction(selectedSession, routeGeneration, state)
+              },
             )
           if (talkAttemptId != attemptId) return@launch
           mutableState.update { it.copy(realtimeTalk = snapshot, talkBusy = false, talkStopping = false) }
@@ -1465,6 +1467,7 @@ internal class WearViewModel(
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
           val selectionChanged = selectedSession?.key != previousSession?.key || selectedSession?.gatewayRoute != previousSession?.gatewayRoute
+          if (selectionChanged) cancelPendingRealtimeTalkStart()
           if (status.connected) {
             sendAttemptTracker.retainForTarget(selectedSession?.key, sessionList.phoneNodeId, selectedSession?.gatewayRoute)
           } else {
@@ -1519,6 +1522,7 @@ internal class WearViewModel(
             reloadForPreferredPhone(nodeId = null)
             return@launch
           }
+          cancelPendingRealtimeTalkStart()
           markDisconnectedContext(mutableState.value.phoneNodeId)
           mutableState.update {
             it.withoutSessionRoster().clearReplyState().copy(

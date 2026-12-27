@@ -77,6 +77,8 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowTextToSpeech
 import org.robolectric.util.ReflectionHelpers
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.suspendCoroutine
 
 private fun WearViewModel.sendReply(
   text: String,
@@ -511,6 +513,66 @@ class WearChatEventFlowTest {
       flow.changeReachablePhone("phone-a")
       flow.send()
       assertEquals(listOf("agent:main:proof"), flow.sentSessionKeys)
+    }
+
+  @Test
+  fun phoneAgentSwitchRevokesPendingLiveRetryBeforeLateFailure() = assertPendingLiveRevoked(failedRefresh = false)
+
+  @Test
+  fun failedRosterRefreshRevokesPendingLiveBeforeLateSuccess() = assertPendingLiveRevoked(failedRefresh = true)
+
+  private fun assertPendingLiveRevoked(failedRefresh: Boolean) =
+    withFlow { flow ->
+      val earlier = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply"))
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      state.value =
+        flow.state.copy(
+          realtimeTalk = WearRealtimeTalkSnapshot(status = WearRealtimeTalkStatus.ERROR, conversation = earlier),
+          talkStartFailed = true,
+        )
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      lateinit var reply: Continuation<WearRealtimeTalkSnapshot>
+      lateinit var attemptId: String
+      val fixture =
+        WearTalkTestFixture(RuntimeEnvironment.getApplication(), client) { id ->
+          attemptId = id
+          suspendCoroutine { reply = it }
+        }
+      fixture.rpcReply.complete(Unit)
+      flow.vm.startRealtimeTalk()
+      flow.idle()
+      val pending = checkNotNull(reply.context[Job])
+      flow.vm.refresh()
+      flow.idle()
+      assertTrue(pending.isActive)
+      assertEquals(earlier, flow.state.realtimeTalk.conversation)
+
+      if (failedRefresh) flow.sessionsFails = true else flow.setPhoneAgent("other")
+      flow.vm.refresh()
+      flow.idle()
+      val switched = flow.state
+      val cancelledBeforeReply = pending.isCancelled
+      if (failedRefresh) {
+        assertFalse(switched.connected)
+        assertNull(switched.selectedSession)
+        reply.resumeWith(Result.success(WearRealtimeTalkSnapshot(attemptId = attemptId, active = true)))
+        flow.sessionsFails = false
+      } else {
+        assertEquals("agent:other:phone", switched.selectedSession?.key)
+        reply.resumeWith(Result.failure(WearProxyException("action_rejected", "Stop Talk on your phone.")))
+      }
+      flow.idle()
+      assertFalse(client.isCapturing.value)
+      assertFalse(flow.state.talkStartFailed)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+      assertTrue(cancelledBeforeReply)
+      assertFalse(switched.talkBusy)
+      assertEquals(WearRealtimeTalkSnapshot(), switched.realtimeTalk)
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertEquals(1, fixture.channelCloses.get())
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
     }
 
   @Test
