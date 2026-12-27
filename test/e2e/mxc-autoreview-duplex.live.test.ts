@@ -1,9 +1,6 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
@@ -15,9 +12,6 @@ import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { readConfigFileSnapshot } from "../../src/config/io.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
-import { buildPluginCapabilitySummary } from "../../src/plugins/capability-summary.js";
-import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../src/plugins/installed-plugin-index-records.js";
-import { loadPluginManifest } from "../../src/plugins/manifest.js";
 import { ensurePluginRegistryLoaded } from "../../src/plugins/runtime/runtime-registry-loader.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
 import {
@@ -26,6 +20,7 @@ import {
   writeReply,
 } from "../helpers/fake-model-transports.js";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import { installMxcCandidate } from "./mxc-autoreview-install.test-support.js";
 import {
   base,
   sandboxConfig,
@@ -166,46 +161,11 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     const configFile = path.join(state.root, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configFile);
     await fs.writeFile(configFile, JSON.stringify(initialConfig));
-    const cli = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
-    const plugin = await fs.realpath(
-      fileURLToPath(new URL("../../dist/extensions/mxc", import.meta.url)),
-    );
-    const loaded = loadPluginManifest(plugin);
-    if (!loaded.ok) {
-      throw new Error(loaded.error);
-    }
-    expect(loaded.manifest.id).toBe("mxc");
-    expect(loaded.manifest.configContracts?.dangerousFlags).toEqual([
-      { path: "network", equals: "default" },
-    ]);
-    const { declared } = buildPluginCapabilitySummary({
-      manifest: loaded.manifest,
-      origin: "global",
-    });
-    expect(Object.entries(declared).filter(([, values]) => values.length)).toEqual([
-      ["dangerousConfigFlags", ["network"]],
-    ]);
-    await promisify(execFile)(
-      process.execPath,
-      [cli, "plugins", "install", "--link", "--force", "--accept-capabilities", plugin],
-      {
-        timeout: 90_000,
-        maxBuffer: 128_000,
-      },
-    );
-    expect(
-      (await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir: state.root }))?.mxc,
-    ).toMatchObject({
-      source: "path",
-      sourcePath: plugin,
-      installPath: plugin,
-      acceptedSurface: declared,
-    });
+    await installMxcCandidate(state.root, state.make("mxc-release-archive-"));
     expect(await setupMxcWorkspace(resources, state.root)).toBe(workspace);
     const snapshotConfig = await readConfigFileSnapshot();
     expect(snapshotConfig.valid).toBe(true);
     const config = snapshotConfig.runtimeConfig;
-    expect(config.plugins?.load?.paths).toContain(plugin);
     resources.defer(
       await ensurePluginRegistryLoaded({ scope: "local-agent", config, workspaceDir: workspace }),
     );
