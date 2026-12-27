@@ -206,9 +206,21 @@ describe("failover classification", () => {
       expect(
         classifyFailoverSignal({ status, message: `${status}: ${body}` }, noPlugin),
       ).toBeNull();
+      expect(
+        classifyFailoverSignal(
+          { status, message: `${status}: ${body}; Retry-After: 30 seconds` },
+          noPlugin,
+        ),
+      ).toBeNull();
     }
     expect(
       classifyFailoverSignal({ status, message: `${status} status code (no body)` }, noPlugin),
+    ).toBeNull();
+    expect(
+      classifyFailoverSignal(
+        { status, message: `${status} status code (no body); Retry-After: 30 seconds` },
+        noPlugin,
+      ),
     ).toBeNull();
     expect(classifyFailoverSignal(validationSignal(status), noPlugin)).toEqual({
       kind: "reason",

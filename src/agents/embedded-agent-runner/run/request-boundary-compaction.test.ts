@@ -64,7 +64,10 @@ import {
   type AgentSessionEvent,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { CHECKPOINT_INSTRUCTION_MARKER } from "../../sessions/compaction/checkpoint.js";
+import {
+  CHECKPOINT_INSTRUCTION_MARKER,
+  CheckpointSummaryError,
+} from "../../sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
 import {
@@ -148,6 +151,7 @@ type Reply =
   | "rate-limit-no-body"
   | "server-error-no-body"
   | "bad-request-no-body"
+  | "bad-request-no-body-retry-after"
   | "overloaded"
   | "too-long";
 let requests: Payload[];
@@ -275,6 +279,9 @@ beforeEach(() => {
     if (next === "overloaded") {
       const error = { type: "overloaded_error", message: "Overloaded" };
       return Response.json({ type: "error", error }, { status: 529 });
+    }
+    if (next === "bad-request-no-body-retry-after") {
+      return new Response(null, { status: 400, headers: { "retry-after": "30" } });
     }
     const noBodyStatus: Partial<Record<Reply, number>> = {
       "rate-limit-no-body": 429,
@@ -1487,6 +1494,7 @@ describe("warm text compaction at the request boundary", () => {
     { reply: "rate-limit-no-body" as const, expected: { reason: "rate_limit", status: 429 } },
     { reply: "server-error-no-body" as const, expected: { reason: "server_error", status: 503 } },
     { reply: "bad-request-no-body" as const, expected: undefined },
+    { reply: "bad-request-no-body-retry-after" as const, expected: undefined },
   ])(
     "classifies $reply summary failures from CheckpointSummaryError metadata",
     async ({ reply, expected }) => {
@@ -1497,13 +1505,18 @@ describe("warm text compaction at the request boundary", () => {
 
       const outcome = await f.prepareRequest().catch((error: unknown) => error);
 
+      expect(requests).toHaveLength(2);
+      expect(requests.every(isSummaryRequest)).toBe(true);
       if (expected) {
         expect(outcome).toBeInstanceOf(RequestBoundaryCompactedSignal);
         expect(onFallbackRequested).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ ...expected, provider: model.provider, model: model.id }),
         );
       } else {
-        expect(outcome).not.toBeInstanceOf(RequestBoundaryCompactedSignal);
+        expect(outcome).toBeInstanceOf(CheckpointSummaryError);
+        expect(outcome).toMatchObject({
+          requestFailures: expect.arrayContaining([expect.objectContaining({ status: 400 })]),
+        });
         expect(onFallbackRequested).not.toHaveBeenCalled();
       }
       expect(f.sessionManager.getBranch()).toEqual(before);

@@ -4,6 +4,7 @@ import {
   extractLeadingHttpStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
+  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import {
   extractAuthWrappedTransientHttpStatus,
@@ -55,7 +56,7 @@ function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): b
   if (!trimmed) {
     return false;
   }
-  const candidate = stripErrorPrefix(trimmed);
+  const candidate = stripErrorPrefix(stripRetryTiming(trimmed).trim());
   const leadingStatus = extractLeadingHttpStatus(candidate);
   return (
     (!leadingStatus || leadingStatus.code === status) &&
@@ -341,7 +342,7 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    const diagnostic = stripErrorPrefix(message?.trim() ?? "");
+    const diagnostic = stripErrorPrefix(stripRetryTiming(message?.trim() ?? "").trim());
     const body = extractLeadingHttpStatus(diagnostic)?.rest ?? diagnostic;
     if (
       isUnclassifiedNoBodyHttpSignal({ status, message }) ||

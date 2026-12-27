@@ -79,6 +79,23 @@ it("unwraps CheckpointSummaryError requestFailures and preserves classified fail
   ).toMatchObject({ reason: undefined, status: 400 });
   expect(
     describeCompactionFailure(
+      wrap([{ message: "400 status code (no body); Retry-After: 30 seconds", status: 400 }]),
+    ),
+  ).toMatchObject({ reason: undefined, status: 400 });
+  const rateLimitRetry = describeCompactionFailure(
+    wrap([{ message: "429 status code (no body); Retry-After: 30 seconds", status: 429 }]),
+  );
+  expect(rateLimitRetry).toMatchObject({
+    reason: "rate_limit",
+    status: 429,
+    rawError: "429 status code (no body); Retry-After: 30 seconds",
+  });
+  expect(
+    resolveCompactionResultFailoverError(rateLimitRetry, rateLimitRetry.message, model)
+      ?.rateLimitResetAt,
+  ).toBeTypeOf("number");
+  expect(
+    describeCompactionFailure(
       new FailoverError("billing", { reason: "billing", provider: "openai", cause: rateLimited }),
     ),
   ).toMatchObject({ reason: "billing", provider: "openai" });

@@ -1399,6 +1399,25 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       { model: { id: "kimi-primary" } },
       { model: { id: "kimi-fallback" } },
     ]);
+
+    createAgentSessionMock.mockClear();
+    sessionCompactImpl.mockRejectedValueOnce(
+      new CheckpointSummaryError("Compaction could not produce a summary.", [
+        { message: "400 status code (no body); Retry-After: 30 seconds", status: 400 },
+      ]),
+    );
+    const badRequest = await compactDirect({
+      provider: "anthropic",
+      model: "claude-primary",
+      modelFallbacksOverride: ["anthropic/claude-fallback"],
+    });
+    expect(badRequest).toMatchObject({
+      ...notCompacted,
+      failure: { reason: undefined, status: 400 },
+    });
+    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+      { model: { id: "claude-primary" } },
+    ]);
   });
 
   registerSessionCompactionTests({
