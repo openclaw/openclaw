@@ -13,13 +13,16 @@ import {
   resolveTrustedHttpOperatorScopes,
 } from "./http-utils.js";
 import { ADMIN_SCOPE, authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { forceKillSession } from "./session-force-kill.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 
 export async function handleSessionForceKillHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  opts: GatewayHttpRequestAuthOptions,
+  opts: GatewayHttpRequestAuthOptions & {
+    getGatewayRequestContext?: () => GatewayRequestContext | undefined;
+  },
 ): Promise<boolean> {
   const cfg = opts.cfg ?? getRuntimeConfig();
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -71,8 +74,16 @@ export async function handleSessionForceKillHttpRequest(
     sendInvalidRequest(res, requestedAgent.error.message);
     return true;
   }
-  const { receipt: result } = forceKillSession({
-    cfg,
+  const context = opts.getGatewayRequestContext?.();
+  if (!context) {
+    sendJson(res, 503, {
+      ok: false,
+      error: { type: "unavailable", message: "The Gateway is still starting. Try again." },
+    });
+    return true;
+  }
+  const { receipt: result } = await forceKillSession({
+    context,
     sessionKey,
     agentId: requestedAgent.agentId,
   });

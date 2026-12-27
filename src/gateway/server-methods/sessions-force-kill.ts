@@ -2,8 +2,9 @@ import {
   ErrorCodes,
   validateSessionsForceKillParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { forceKillSession } from "../session-force-kill.js";
+import { forceKillAdmittedSession } from "../session-force-kill.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { prepareChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -24,11 +25,16 @@ export const sessionForceKillHandlers: GatewayRequestHandlers = {
       respond(false, undefined, requestedAgent.error);
       return;
     }
-    requestAuthority.assertCurrent();
-    const { receipt: result } = forceKillSession({
+    const snapshot = await prepareChatAbortSessionSnapshot({
       cfg,
-      sessionKey: params.key,
+      key: params.key,
       agentId: requestedAgent.agentId,
+    });
+    requestAuthority.assertCurrent();
+    const { receipt: result } = forceKillAdmittedSession({
+      context,
+      sessionKey: params.key,
+      snapshot,
     });
     if (!result.found) {
       respondError(

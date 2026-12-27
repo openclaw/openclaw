@@ -21,6 +21,7 @@ vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: authMock }));
 vi.mock("./session-force-kill.js", () => ({ forceKillSession: forceKillMock }));
 
 const { handleSessionForceKillHttpRequest } = await import("./session-force-kill-http.js");
+const { forceKillTestContext } = await import("./session-force-kill.test-support.js");
 
 let port = 0;
 let server: ReturnType<typeof createServer>;
@@ -32,6 +33,7 @@ beforeAll(async () => {
       cfg,
       getRuntimeConfig: () => cfg,
       getResolvedAuth: () => resolvedAuth,
+      getGatewayRequestContext: () => forceKillTestContext(cfg),
     }).then((handled) => {
       if (!handled) {
         res.statusCode = 404;

@@ -26,7 +26,11 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { forceKillSession } from "../../../gateway/session-force-kill.js";
+import { forceKillAdmittedSession } from "../../../gateway/session-force-kill.js";
+import {
+  admittedSessionSnapshot,
+  forceKillTestContext,
+} from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
@@ -2455,10 +2459,16 @@ describe("killSubagentRunAdmin", () => {
       }),
     );
 
-    const { cleanup } = forceKillSession({
-      cfg: cfgWithSessionStore(storePath),
+    const cfg = cfgWithSessionStore(storePath);
+    const { cleanup } = forceKillAdmittedSession({
+      context: forceKillTestContext(cfg),
       sessionKey: owner.controllerSessionKey,
-      agentId: "main",
+      snapshot: admittedSessionSnapshot({
+        sessionKey: owner.controllerSessionKey,
+        sessionId: "force-kill-parent",
+        storePath: run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+        cfg,
+      }),
     });
     await cleanup;
 
@@ -2490,10 +2500,16 @@ describe("killSubagentRunAdmin", () => {
       await replacement.ownerSettlement;
     });
 
-    const { cleanup } = forceKillSession({
-      cfg: cfgWithSessionStore(),
+    const cfg = cfgWithSessionStore();
+    const { cleanup } = forceKillAdmittedSession({
+      context: forceKillTestContext(cfg),
       sessionKey: owner.controllerSessionKey,
-      agentId: "main",
+      snapshot: admittedSessionSnapshot({
+        sessionKey: owner.controllerSessionKey,
+        sessionId: "force-kill-replaced-parent",
+        storePath: run.controllerStorePath ?? run.requesterStorePath ?? "/synthetic/parent.json",
+        cfg,
+      }),
     });
     await cleanup;
 

@@ -8,21 +8,25 @@ import {
 import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
 import { markSubagentsStopping } from "../agents/subagents/registry/subagent-stop-mark.js";
 import { enqueueStoppedSubagentsNotice } from "../agents/subagents/registry/subagent-stop-notice.js";
-import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { isCurrentSessionControllerOperation } from "../sessions/session-controller.state.js";
 import {
   captureSessionControllerStop,
-  captureSessionControllerStopCandidates,
   stopSession,
   type SessionControllerStopCapture,
 } from "../sessions/session-controller.stop.js";
-import { resolveSessionStoreKey } from "./session-store-key.js";
+import { captureWorkerInferenceForSession, createChatAbortOps } from "./chat-abort-ops.js";
+import { prepareChatSessionAbort } from "./server-methods/chat-abort-session-plan.js";
+import {
+  prepareChatAbortSessionSnapshot,
+  type ChatAbortSessionSnapshot,
+} from "./server-methods/chat-aborted-partial.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const log = createSubsystemLogger("gateway/force-kill");
 
@@ -46,61 +50,79 @@ export type SessionForceKillResult = {
   cleanup: Promise<void>;
 };
 
-export function forceKillSession(params: {
-  cfg: OpenClawConfig;
+export async function forceKillSession(params: {
+  context: GatewayRequestContext;
   sessionKey: string;
   agentId?: string;
-}): SessionForceKillResult {
-  const notFound = (sessionKey: string): SessionForceKillResult => ({
-    receipt: { found: false, sessionKey },
-    cleanup: Promise.resolve(),
+}): Promise<SessionForceKillResult> {
+  const snapshot = await prepareChatAbortSessionSnapshot({
+    cfg: params.context.getRuntimeConfig(),
+    key: params.sessionKey,
+    agentId: params.agentId,
   });
-  const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
-  const sessionKey = resolveSessionStoreKey({
-    cfg: params.cfg,
+  return forceKillAdmittedSession({
+    context: params.context,
     sessionKey: params.sessionKey,
-    storeAgentId: agentId,
+    snapshot,
   });
-  const tree = collectSessionSubagentTree({ key: sessionKey, agentId });
-  const failures: string[] = [];
-  const rootCandidates = captureSessionControllerStopCandidates().filter(
-    (candidate) =>
-      candidate.aliases.has(sessionKey) &&
-      !(agentId && candidate.agentId && normalizeAgentId(candidate.agentId) !== agentId),
-  );
-  const rootStores = new Set(rootCandidates.map((candidate) => candidate.storeScope));
-  const rootCommandStores = (root: ReturnType<typeof captureExecRequestCancellation>) =>
-    new Set(root.owners.map((owner) => owner.identity.storePath));
-  const rootCandidate = rootStores.size === 1 ? rootCandidates[0] : undefined;
-  const rootCommands = captureExecRequestCancellation(
-    { sessionKey, ...(agentId ? { agentId } : {}) },
-    (identity) =>
-      !rootCandidate ||
-      identity.storePath === undefined ||
-      sameSessionTranscriptStorePath(identity.storePath, rootCandidate.storeScope) ||
-      sameSessionTranscriptStorePath(identity.storePath, rootCandidate.physicalStorePath),
-  );
-  const rootAmbiguous =
-    rootStores.size > 1 || (!rootCandidate && rootCommandStores(rootCommands).size > 1);
-  const subagentSources = tree.live.flatMap((entry) => {
-    const source = getRpcSource(entry.runId);
-    return source ? [{ entry, source }] : [];
-  });
-  if (
-    tree.live.length === 0 &&
-    rootCandidates.length === 0 &&
-    !rootCommands.owners.length &&
-    ![...tree.runs].some(isUndeliveredSubagentResult)
-  ) {
-    return notFound(sessionKey);
+}
+
+export function forceKillAdmittedSession(params: {
+  context: GatewayRequestContext;
+  sessionKey: string;
+  snapshot: ChatAbortSessionSnapshot;
+}): SessionForceKillResult {
+  const { context, snapshot } = params;
+  if (!snapshot.ok || !snapshot.value.entry) {
+    return {
+      receipt: {
+        found: false,
+        sessionKey: snapshot.ok ? snapshot.value.canonicalKey : params.sessionKey,
+      },
+      cleanup: Promise.resolve(),
+    };
   }
+  const session = snapshot.value;
+  const sessionKey = session.canonicalKey;
+  const agentId = normalizeAgentId(session.agentId);
+  const sessionId = session.entry.sessionId;
+  const physicalStorePath = session.readSource?.path;
+  const target = captureSessionTarget({
+    storeScope: session.storePath,
+    ...(physicalStorePath ? { physicalStorePath } : {}),
+    sessionKey,
+    agentId,
+    incarnation: sessionId,
+  });
+  const tree = collectSessionSubagentTree({
+    key: sessionKey,
+    agentId,
+    sessionId,
+    storePaths: [session.storePath, ...(physicalStorePath ? [physicalStorePath] : [])],
+  });
+  const before = captureSessionControllerStop({ targets: [target] });
+  const rootOperations = operationsOf(before);
+  const plan = prepareChatSessionAbort(
+    {
+      context,
+      ops: createChatAbortOps(context),
+      sessionKey,
+      agentId,
+      sessionId,
+      session: snapshot,
+      controllerTargets: [target],
+      stopReason: "force-kill",
+      diagnosticReason: "force-kill",
+      stopSource: "force-kill",
+      requester: { isAdmin: true },
+      cascadeDescendants: true,
+      includeProtectedRuns: true,
+    },
+    captureWorkerInferenceForSession({ context, sessionId }),
+  );
 
   log.warn(`force-kill: ending session ${sessionKey} without waiting for it`);
-  if (rootAmbiguous) {
-    failures.push(
-      `Session ${sessionKey} is running in more than one session store, so its own turns and commands were left alone. Use Stop for that session.`,
-    );
-  }
+  const failures: string[] = [];
   const mark = markSubagentsStopping(tree.roots, {
     includeInteractive: "root",
     rootSession: { key: sessionKey, agentId },
@@ -113,59 +135,50 @@ export function forceKillSession(params: {
   });
   const resultsPending = listUndeliveredSubagentResults(mark).length;
 
-  const commands = [
-    ...(rootAmbiguous ? [] : [rootCommands]),
-    ...tree.live.map((entry) =>
-      captureExecRequestCancellation({ runId: entry.runId, sessionKey: entry.childSessionKey }),
-    ),
-  ];
-  for (const captured of commands) {
-    try {
-      captured.cancel();
-    } catch (error) {
-      failures.push(formatErrorMessage(error));
+  const turnsReleasing = rootOperations.filter(
+    (operation) => operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
+  ).length;
+  const signalledBefore = new Set(
+    rootOperations.filter((operation) => operation.abortSignal.aborted),
+  );
+  try {
+    const result = plan.abort();
+    if (result.unauthorized || result.error) {
+      failures.push(result.error?.message ?? "Some of the session's work could not be stopped.");
     }
+  } catch (error) {
+    failures.push(formatErrorMessage(error));
   }
+  const turnsSignalled = rootOperations.filter(
+    (operation) => operation.abortSignal.aborted && !signalledBefore.has(operation),
+  ).length;
+  const turnsFinishing = rootOperations.filter(
+    (operation) => !operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
+  ).length;
+  const queuedCancelled = before.queuedInputs.filter((input) => input.abortSignal.aborted).length;
 
-  let turnsSignalled = 0;
-  let turnsFinishing = 0;
-  let turnsReleasing = 0;
-  let queuedCancelled = 0;
-  const stop = (capture: SessionControllerStopCapture) => {
-    const operations = operationsOf(capture);
-    turnsReleasing += operations.filter(
-      (operation) =>
-        operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
-    ).length;
-    const stopped = stopSession({
-      source: "force-kill",
-      capture,
-      onError: (_target, error) => {
-        failures.push(formatErrorMessage(error));
-        return "continue";
-      },
-    });
-    void stopped.completed.catch((error: unknown) => {
-      log.warn(`force-kill cancellation failed for ${sessionKey}: ${formatErrorMessage(error)}`);
-    });
-    turnsFinishing += operations.filter(
-      (operation) =>
-        !operation.abortSignal.aborted && isCurrentSessionControllerOperation(operation),
-    ).length;
-    queuedCancelled += stopped.queuedCancelled;
-    return stopped;
-  };
-  for (const candidate of rootAmbiguous ? [] : rootCandidates) {
-    try {
-      turnsSignalled += stop(candidate.capture).activeCancelled;
-    } catch (error) {
-      failures.push(formatErrorMessage(error));
-    }
-  }
   let subagentsSignalled = 0;
-  for (const { source } of subagentSources) {
+  for (const entry of tree.live) {
     try {
-      const stopped = stop(captureSessionControllerStop({ inputs: [source.input] }));
+      captureExecRequestCancellation({
+        runId: entry.runId,
+        sessionKey: entry.childSessionKey,
+      }).cancel();
+      const source = getRpcSource(entry.runId);
+      if (!source) {
+        continue;
+      }
+      const stopped = stopSession({
+        source: "force-kill",
+        capture: captureSessionControllerStop({ inputs: [source.input] }),
+        onError: (_target, error) => {
+          failures.push(formatErrorMessage(error));
+          return "continue";
+        },
+      });
+      void stopped.completed.catch((error: unknown) => {
+        log.warn(`force-kill cancellation failed for ${sessionKey}: ${formatErrorMessage(error)}`);
+      });
       if (stopped.activeCancelled + stopped.queuedCancelled > 0) {
         subagentsSignalled += 1;
       }
@@ -174,19 +187,25 @@ export function forceKillSession(params: {
     }
   }
 
-  const rootOperation = rootAmbiguous
-    ? undefined
-    : rootCandidates
-        .flatMap((candidate) => operationsOf(candidate.capture))
-        .find((operation) => operation.key === sessionKey);
+  if (
+    rootOperations.length === 0 &&
+    before.inputs.length === 0 &&
+    plan.result.runIds.length === 0 &&
+    tree.live.length === 0 &&
+    ![...tree.runs].some(isUndeliveredSubagentResult)
+  ) {
+    mark.lift();
+    held.release();
+    return { receipt: { found: false, sessionKey }, cleanup: Promise.resolve() };
+  }
+
   const cleanup = reap({
-    cfg: params.cfg,
+    context,
     sessionKey,
     agentId,
-    sessionId: rootOperation?.sessionId,
-    execCancellation: rootAmbiguous
-      ? captureExecRequestCancellation({ sessionKey }, () => false)
-      : rootCommands,
+    sessionId,
+    lifecycleRevision: session.entry.lifecycleRevision,
+    plan,
     mark,
     held,
   });
@@ -219,11 +238,12 @@ function operationsOf(capture: SessionControllerStopCapture): ReplyOperation[] {
 }
 
 async function reap(params: {
-  cfg: OpenClawConfig;
+  context: GatewayRequestContext;
   sessionKey: string;
-  agentId?: string;
-  sessionId?: string;
-  execCancellation: ReturnType<typeof captureExecRequestCancellation> | undefined;
+  agentId: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+  plan: ReturnType<typeof prepareChatSessionAbort>;
   mark: ReturnType<typeof markSubagentsStopping>;
   held: ReturnType<typeof holdWaitingSubagentResults>;
 }) {
@@ -232,12 +252,11 @@ async function reap(params: {
     try {
       const dropped = await params.held.drop();
       params.held.release();
-      const requesterAgentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId;
-      if (dropped > 0 && requesterAgentId) {
+      if (dropped > 0) {
         enqueueStoppedSubagentsNotice({
           source: "client-session",
           requesterSessionKey: params.sessionKey,
-          requesterAgentId,
+          requesterAgentId: params.agentId,
           killed: 0,
           labels: [],
           unaddedResults: dropped,
@@ -249,22 +268,22 @@ async function reap(params: {
       );
     }
     const cleanup = await abortControlledSubagents({
-      cfg: params.cfg,
+      cfg: params.context.getRuntimeConfig(),
       sessionKey: params.sessionKey,
       agentId: params.agentId,
       sessionId: params.sessionId,
-      execCancellation: params.execCancellation,
+      lifecycleRevision: params.lifecycleRevision,
+      execCancellation: params.plan.commands,
+      sessionOrigin: params.plan.sessionOrigin,
       stopSource: "client-session",
     });
     if (cleanup?.status === "error") {
       log.warn(
         `force-kill cleanup for ${params.sessionKey} left ${cleanup.failed} subagents running: ${cleanup.error}`,
       );
-    } else {
-      log.info(
-        `force-kill cleanup for ${params.sessionKey} finished in ${Date.now() - startedAt}ms`,
-      );
     }
+    await params.plan.finish();
+    log.info(`force-kill cleanup for ${params.sessionKey} finished in ${Date.now() - startedAt}ms`);
   } catch (error) {
     log.warn(
       `force-kill cleanup for ${params.sessionKey} is incomplete: ${formatErrorMessage(error)}`,

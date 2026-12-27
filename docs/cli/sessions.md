@@ -467,15 +467,14 @@ was already told to stop but still holds the session is counted in `turnsReleasi
 Subagents it couldn't reach directly are counted in `subagentsPending` and left to the
 background cleanup. If the session stays stuck, restart the Gateway.
 
-Force-kill doesn't cover everything Stop does. Use Stop, or restart the Gateway, for:
+Force-kill reads the session's store entry first and then targets the same turns,
+queued messages and commands that Stop would. It doesn't cover everything Stop does. Use
+Stop, or restart the Gateway, for:
 
 - subagents run by an external harness such as Codex. Force-kill asks them to stop only
   after slow saves have finished, and can miss them when the session has no turn
   running;
-- a turn that is waiting to resume after a Gateway restart;
-- inference running on a worker environment;
-- a session key that is running in more than one session store. Force-kill then
-  leaves that session's own turns and commands alone and says so.
+- a turn that is waiting to resume after a Gateway restart.
 
 ### Force-kill without the CLI
 
