@@ -183,6 +183,29 @@ describe("createSlackDraftStream", () => {
     expect(vi.mocked(send).mock.calls.at(-1)?.[1]).toBe("_then I’ll check the key releases._");
   });
 
+  it("keeps a retained message editable across human replies and new drafts", async () => {
+    let next = 111;
+    const { stream, send, edit, editRendered, remove } = createDraftStreamHarness({
+      threadTs: "100.000",
+      send: async () => slackDraftSendResult(`${next++}.222`),
+    });
+    expect(stream.retainMessage()).toBeUndefined();
+    await publish(stream, "Running the suite");
+    const retained = stream.retainMessage();
+    humanMessage("111.500", { userId: "U_HUMAN" });
+    await publish(stream, "A later turn");
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await retained?.edit({ text: "Still running" });
+    expect([...edit.mock.calls, ...editRendered.mock.calls].map((call) => call[1])).toEqual([
+      "111.222",
+    ]);
+    await stream.clear();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222"]);
+    await retained?.remove();
+    expect(remove.mock.calls.map((call) => call[1])).toEqual(["112.222", "111.222"]);
+  });
+
   it("uses the enterprise event client for draft writes", async () => {
     const client = {} as NonNullable<DraftStreamParams["eventScope"]>["client"];
     const eventScope = { teamId: "T_TEST", client };
