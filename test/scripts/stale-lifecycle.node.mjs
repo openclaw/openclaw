@@ -2140,9 +2140,21 @@ describe("Barnacle maintainer handoffs", () => {
     });
     const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
     assert.equal((await scan()).action, "close");
+    const botSkip = {
+      ...h.run,
+      id: 905,
+      conclusion: "skipped",
+      actor: { id: 41898282, type: "Bot", login: "github-actions[bot]" },
+      created_at: RECENT,
+    };
+    h.state.workflowRuns = [botSkip];
+    assert.equal((await scan()).action, "close");
+    h.state.workflowRuns.push(h.run);
     h.run.conclusion = "action_required";
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     h.run.pull_requests = [{ number: 10 }];
+    assert.equal((await scan()).task, "authorize CI");
+    h.state.workflowRuns.shift();
     assert.equal((await scan()).task, "authorize CI");
     const skip = { ...h.run, id: 901, conclusion: "skipped", created_at: RECENT };
     h.state.workflowRuns.push(skip);

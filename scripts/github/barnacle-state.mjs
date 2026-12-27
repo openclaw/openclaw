@@ -518,7 +518,8 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   const ordered = candidates
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
-  const approvalCapable = (run) => required(run) || run.actor?.id === GITHUB_ACTIONS_BOT;
+  const approvalCapable = (run) =>
+    required(run) || (run.actor?.id === GITHUB_ACTIONS_BOT && !singleSkip(run));
   if (sameRepository && !uniqueSource && ordered.some((run) => !run.pull_requests?.length)) {
     if (!ordered.some(approvalCapable)) {
       return {};
