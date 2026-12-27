@@ -636,6 +636,19 @@ it("repairs a former store that an older release left behind", async () => {
   });
 });
 
+it("repairs a former store after an earlier Doctor upgraded only the files", async () => {
+  await withFormerStore(async ({ stateDir, current }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    const shared = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"));
+    shared.exec(`UPDATE agent_databases SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
+    shared.close();
+    await repair();
+    expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "archive.json"))).toBe(true);
+    expect(registeredPaths()).toEqual([current]);
+  });
+});
+
 it("leaves the main agent folder", async () => {
   await withFormerStore(async ({ stateDir }) => {
     const main = databaseAt(stateDir, "main");

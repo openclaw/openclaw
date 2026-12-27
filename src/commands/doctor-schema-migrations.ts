@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -11,6 +12,7 @@ import {
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
+import { readExistingAgentSchemaMeta } from "../state/openclaw-agent-db-metadata.js";
 import {
   listOpenClawRegisteredAgentDatabases,
   registerOpenClawAgentDatabase,
@@ -19,6 +21,7 @@ import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
@@ -75,6 +78,35 @@ async function prepareUpdateAgentAdditiveSchemas(
   );
 }
 
+function refreshStaleAgentDatabaseRegistrations(env: NodeJS.ProcessEnv): void {
+  if (!getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    return;
+  }
+  for (const row of listOpenClawRegisteredAgentDatabases({
+    env,
+    includeIncompatibleSchemaVersions: true,
+  })) {
+    if (row.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION || !existsSync(row.path)) {
+      continue;
+    }
+    const database = openNodeSqliteDatabase(row.path, { readOnly: true });
+    let current: boolean;
+    try {
+      current =
+        database.prepare("PRAGMA user_version").get()?.user_version ===
+          OPENCLAW_AGENT_SCHEMA_VERSION &&
+        readExistingAgentSchemaMeta(database)?.agentId === row.agentId;
+    } catch {
+      current = false;
+    } finally {
+      database.close();
+    }
+    if (current) {
+      registerOpenClawAgentDatabase({ agentId: row.agentId, path: row.path, env });
+    }
+  }
+}
+
 export async function prepareDoctorDatabaseMigrations(
   params: Omit<Parameters<typeof backupDoctorMigrationDatabases>[0], "versionMigrationsOnly">,
 ) {
@@ -82,6 +114,7 @@ export async function prepareDoctorDatabaseMigrations(
   const migrations = result.versionMigrations;
   if (!migrations?.length) {
     await prepareUpdateAgentAdditiveSchemas(params, result.changes);
+    refreshStaleAgentDatabaseRegistrations(params.env);
     return result;
   }
   const capture = result.postgresGenerations
@@ -177,19 +210,6 @@ export async function prepareDoctorDatabaseMigrations(
           } finally {
             database.close();
           }
-          if (
-            listOpenClawRegisteredAgentDatabases({
-              env: params.env,
-              includeIncompatibleSchemaVersions: true,
-            }).some((row) => row.agentId === target.agentId && row.path === target.path)
-          ) {
-            registerOpenClawAgentDatabase({
-              agentId: target.agentId,
-              path: target.path,
-              env: params.env,
-              schemaVersion: migration.supportedVersion,
-            });
-          }
           result.changes.push(
             `Upgraded agent database schema in ${target.path}: v${migration.foundVersion} -> v${migration.supportedVersion}.`,
           );
@@ -205,5 +225,6 @@ export async function prepareDoctorDatabaseMigrations(
     );
   }
   await prepareUpdateAgentAdditiveSchemas(params, result.changes);
+  refreshStaleAgentDatabaseRegistrations(params.env);
   return result;
 }
