@@ -645,7 +645,7 @@ it.for(["the Control UI", "an automation", "a visible subagent"])(
             () => exec.execute("background-exec", { command: "echo built", background: true }),
           ).finally(close);
         } else {
-          await close();
+          close();
           finished.resolve();
         }
         return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
