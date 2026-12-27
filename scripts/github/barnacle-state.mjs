@@ -170,39 +170,51 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
   const dismissals = new Map();
   for (const event of timeline) {
     const dismissed = event.dismissed_review;
-    if (
-      event.event === "review_dismissed" &&
-      dismissed?.state === "changes_requested" &&
-      time(event.created_at)
-    ) {
-      dismissals.set(String(dismissed.review_id), time(event.created_at));
+    if (event.event === "review_dismissed" && dismissed && time(event.created_at)) {
+      dismissals.set(String(dismissed.review_id), {
+        at: time(event.created_at),
+        state: dismissed.state,
+      });
     }
   }
-  const decisions = reviews.filter(
-    ({ state, author, commit_id, submittedAt }) =>
-      commit_id === pr.head.sha &&
-      author?.__typename === "User" &&
-      Number.isSafeInteger(author.id) &&
-      author.id > 0 &&
-      time(submittedAt) &&
-      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state),
-  );
+  const decisions = [];
+  for (const review of reviews) {
+    const { author, commit_id, submittedAt, id } = review;
+    const at = time(submittedAt);
+    if (
+      commit_id !== pr.head.sha ||
+      author?.__typename !== "User" ||
+      !Number.isSafeInteger(author.id) ||
+      author.id <= 0 ||
+      !at
+    ) {
+      continue;
+    }
+    let state = review.state;
+    let dismissedAt = 0;
+    if (state === "DISMISSED" && Number.isSafeInteger(id) && id > 0) {
+      const original = dismissals.get(String(id));
+      if (
+        original?.at > at &&
+        ["changes_requested", "approved", "commented"].includes(original.state)
+      ) {
+        state = original.state.toUpperCase();
+        dismissedAt = original.at;
+      }
+    }
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)) {
+      decisions.push({ author, at, state, dismissedAt });
+    }
+  }
   const requested = [];
   for (const [id, history] of Map.groupBy(decisions, (review) => review.author.id)) {
     const ordered = history.toSorted(
       (a, b) =>
-        time(a.submittedAt) - time(b.submittedAt) ||
+        a.at - b.at ||
         Number(b.state === "CHANGES_REQUESTED") - Number(a.state === "CHANGES_REQUESTED"),
     );
     const login = ordered.at(-1).author.login;
-    const dismissedAt = (review) =>
-      review.state === "DISMISSED" && Number.isSafeInteger(review.id) && review.id > 0
-        ? dismissals.get(String(review.id))
-        : 0;
-    if (
-      !login ||
-      !ordered.some((review) => review.state === "CHANGES_REQUESTED" || dismissedAt(review))
-    ) {
+    if (!login || !ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
       continue;
     }
     const permission = await repositoryPermission(io, login);
@@ -210,13 +222,12 @@ async function outstandingChangeRequests(io, pr, reviews, timeline) {
       continue;
     }
     for (const [index, review] of ordered.entries()) {
-      const at = time(review.submittedAt);
-      const next = ordered[index + 1];
-      const superseded = time(next?.submittedAt);
-      const dismissal = dismissedAt(review);
-      if (review.state !== "CHANGES_REQUESTED" && !(dismissal > at)) {
+      if (review.state !== "CHANGES_REQUESTED") {
         continue;
       }
+      const { at, dismissedAt: dismissal } = review;
+      const next = ordered[index + 1];
+      const superseded = next?.at ?? 0;
       const until = dismissal && (!superseded || dismissal < superseded) ? dismissal : superseded;
       requested.push({
         at,

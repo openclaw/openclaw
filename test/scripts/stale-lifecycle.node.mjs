@@ -1298,6 +1298,22 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).reason, "maintainer-handoff");
     decision.state = "COMMENTED";
     assert.equal((await scan()).action, "warn");
+    decision.state = "DISMISSED";
+    const dismissed = { review_id: String(decision.id), state: "approved" };
+    h.state.timeline.push({
+      event: "review_dismissed",
+      actor: human,
+      created_at: "2026-09-07T00:00:00Z",
+      dismissed_review: dismissed,
+    });
+    assert.equal((await scan()).since, Date.parse(decision.submittedAt));
+    dismissed.state = "commented";
+    assert.equal((await scan()).action, "warn");
+    dismissed.state = "approved";
+    dismissed.review_id = "99";
+    assert.equal((await scan()).reason, "maintainer-handoff");
+    assert.notEqual((await scan()).since, Date.parse(decision.submittedAt));
+    h.state.timeline.pop();
     decision.state = "APPROVED";
     decision.commit = { oid: "b".repeat(40) };
     assert.equal((await scan()).action, "warn");
