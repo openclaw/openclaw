@@ -116,12 +116,12 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
     "List embedding providers",
     async (cfg, agentId) => {
       const { providerHasGenericConfig } = await import("./shared.js");
-      const { resolveMemorySearchConfig } = await import("../../agents/memory-search.js");
+      const { resolveMemorySearchConfigAsync } = await import("../../agents/memory-search.js");
       const { listEmbeddingProviders } =
         await import("../../plugins/embedding-provider-runtime.js");
       const { listRegisteredMemoryEmbeddingProviderAdapters } =
         await import("../../plugins/memory-embedding-provider-runtime.js");
-      const resolvedMemory = resolveMemorySearchConfig(cfg, agentId);
+      const resolvedMemory = await resolveMemorySearchConfigAsync(cfg, agentId);
       const selectedProvider =
         resolvedMemory?.provider === "none" ? undefined : resolvedMemory?.provider;
       const providers = new Map(

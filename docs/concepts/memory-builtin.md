@@ -33,9 +33,9 @@ modeling across sessions.
 
 ## Getting started
 
-In a new config with no embedding provider set, memory search is keyword-only and
-sends nothing to an embedding provider. Set a provider to add search by meaning.
-Existing installs keep using OpenAI embeddings until you choose a provider.
+New standard SQLite installs default to keyword-only search,
+and setting `memory.search.provider: "none"` guarantees it for that agent.
+Existing installs keep their previous default.
 
 To set a provider explicitly:
 
@@ -188,8 +188,8 @@ works.
 
 ## Troubleshooting
 
-**Memory search disabled?** Check `openclaw memory status`. Without a provider,
-search is keyword-only; set one with `openclaw configure --section memory`.
+**Memory search disabled?** Check `openclaw memory status`. To add search by meaning,
+run `openclaw configure --section memory`.
 
 **Local provider not detected?** Run the interactive
 [llama.cpp](/plugins/llama-cpp) setup once with `openclaw onboard`, confirm the

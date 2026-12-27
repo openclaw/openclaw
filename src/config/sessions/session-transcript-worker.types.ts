@@ -334,6 +334,11 @@ export type SessionHistoryWorkerInput =
       env: NodeJS.ProcessEnv;
       cursor: TranscriptActiveFactsBackfillCursor;
     }
+  | {
+      kind: "memory-embedding-index";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+    }
   | AgentToolUsageReadInput
   | AgentToolUsageImportReadInput
   | SessionRetirementReadWorkerInput
@@ -606,6 +611,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       kind: "session-identity-evidence";
       evidence: SessionIdentityEvidenceResult[];
     };
+    "memory-embedding-index": { kind: "memory-embedding-index"; embedded: boolean };
     "agent-tool-usage": { kind: "agent-tool-usage"; status: AgentToolUsageStatus };
     "agent-tool-usage-import": { kind: "agent-tool-usage-import"; scan: AgentToolUsageImportScan };
     "voice-sessions": { kind: "voice-sessions"; matches: VoiceSessionMatch[] };
@@ -669,6 +675,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       signal?: AbortSignal,
       options?: { timeoutMs?: number },
     ) => Promise<SessionPreparedCompactionValue>;
+    hasMemoryEmbeddingIndex: SessionHistoryReader<"memory-embedding-index", "embedded">;
     readAgentToolUsage: SessionHistoryReader<"agent-tool-usage", "status">;
     discoverTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-discover", "result">;
     probeTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-probe", "result">;

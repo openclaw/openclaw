@@ -1,6 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/config.js";
-import { usesImplicitMemoryEmbeddings } from "../config/implicit-memory-embedding-era.js";
+import {
+  implicitMemoryEmbeddingDefault,
+  usesImplicitMemoryEmbeddings,
+} from "../config/implicit-memory-embedding-era.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
   resolveRememberAcrossConversations,
@@ -217,7 +220,7 @@ function produceMemorySearchConfig(
   const requestedProvider =
     configuredProvider ??
     options.unsetProvider ??
-    (usesImplicitMemoryEmbeddings(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined);
+    (implicitMemoryEmbeddingDefault(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined);
   const provider = resolveMemorySearchProviderId(requestedProvider);
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
   const sameProvider = isSameMemorySearchProvider(configuredProvider, defaults?.provider);
@@ -344,6 +347,18 @@ export function resolveMemorySearchConfig(
   options?: MemorySearchResolveOptions,
 ): ResolvedMemorySearchConfig | null {
   return produceMemorySearchConfig(cfg, agentId, options);
+}
+
+export async function resolveMemorySearchConfigAsync(
+  cfg: OpenClawConfig,
+  agentId: string,
+): Promise<ResolvedMemorySearchConfig | null> {
+  const implicit =
+    !resolveConfiguredMemorySearchProvider(cfg, agentId) &&
+    (await usesImplicitMemoryEmbeddings(cfg));
+  return resolveMemorySearchConfig(cfg, agentId, {
+    unsetProvider: implicit ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined,
+  });
 }
 
 function resolveSyncConfig() {

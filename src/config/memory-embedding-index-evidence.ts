@@ -1,8 +1,9 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveUserPath } from "../infra/home-dir.js";
-import { openExistingSqliteReadOnly } from "../infra/sqlite-existing-readonly.js";
+import { statIfExists } from "../infra/path-existence.js";
 import { resolveStateDir } from "./state-dir.js";
 
 type AgentDatabase = { agentId: string; file: string };
@@ -32,7 +33,10 @@ function configuresMemoryProvider(config: unknown, agentId: string): boolean {
   return typeof provider === "string" && provider.trim() !== "";
 }
 
-function listAgentDatabases(config: unknown, env: NodeJS.ProcessEnv): AgentDatabase[] {
+async function listAgentDatabases(
+  config: unknown,
+  env: NodeJS.ProcessEnv,
+): Promise<AgentDatabase[]> {
   const databases = new Map<string, string>();
   const add = (agentId: string, dir: string) => {
     databases.set(path.join(resolveUserPath(dir, env), "openclaw-agent.sqlite"), agentId);
@@ -48,37 +52,11 @@ function listAgentDatabases(config: unknown, env: NodeJS.ProcessEnv): AgentDatab
     }
   }
   const agentsDir = path.join(resolveStateDir(env), "agents");
-  for (const id of fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir) : []) {
+  const ids = await fs.readdir(agentsDir).catch(ignoreMissingPath);
+  for (const id of ids ?? []) {
     add(id, path.join(agentsDir, id, "agent"));
   }
-  return [...databases]
-    .filter(([file]) => fs.existsSync(file))
-    .map(([file, agentId]) => ({ agentId, file }));
-}
-
-function hasEmbeddingIndex(file: string): boolean {
-  try {
-    const db = openExistingSqliteReadOnly(file);
-    try {
-      const row = db
-        .prepare("SELECT value FROM memory_index_meta WHERE key = 'memory_index_meta_v1'")
-        .get();
-      if (row === undefined) {
-        return false;
-      }
-      const meta = typeof row.value === "string" ? asNullableRecord(JSON.parse(row.value)) : null;
-      return (
-        typeof meta?.provider === "string" &&
-        meta.provider !== "none" &&
-        typeof meta.model === "string" &&
-        meta.model !== "fts-only"
-      );
-    } finally {
-      db.close();
-    }
-  } catch (error) {
-    return !(error instanceof Error && /no such table: memory_index_meta\b/.test(error.message));
-  }
+  return [...databases].map(([file, agentId]) => ({ agentId, file }));
 }
 
 function usesSqliteAgentStore(config: unknown): boolean {
@@ -87,14 +65,30 @@ function usesSqliteAgentStore(config: unknown): boolean {
   return (engine ?? database?.engine ?? "sqlite") === "sqlite";
 }
 
-export function hasEarlierMemoryEmbeddingIndex(config: unknown, env: NodeJS.ProcessEnv): boolean {
+export async function hasEarlierMemoryEmbeddingIndex(
+  config: unknown,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
   if (!usesSqliteAgentStore(config)) {
     return true;
   }
   try {
-    return listAgentDatabases(config, env).some(
-      ({ agentId, file }) => !configuresMemoryProvider(config, agentId) && hasEmbeddingIndex(file),
-    );
+    const storage = { OPENCLAW_STATE_DIR: resolveStateDir(env) };
+    for (const { agentId, file } of await listAgentDatabases(config, env)) {
+      if (configuresMemoryProvider(config, agentId) || !(await statIfExists(file))?.size) {
+        continue;
+      }
+      const { withSessionHistoryWorkerDatabase } =
+        await import("./sessions/session-transcript-worker-runtime.js");
+      const embedded = await withSessionHistoryWorkerDatabase(
+        { agentId, path: file, env: storage },
+        (owner) => owner.hasMemoryEmbeddingIndex({ env: storage }),
+      );
+      if (embedded) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return true;
   }

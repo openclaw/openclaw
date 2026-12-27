@@ -146,7 +146,7 @@ describe("memory manager FTS-only reindex", () => {
       purpose?: "status" | "cli";
       vectorEnabled?: boolean;
       rememberAcrossConversations?: boolean;
-    } = {},
+    } = { provider: "auto" },
   ): Promise<MemoryIndexManager> {
     const store =
       params.vectorEnabled === undefined
@@ -158,7 +158,7 @@ describe("memory manager FTS-only reindex", () => {
         backend: "builtin",
 
         search: {
-          provider: params.provider ?? "auto",
+          provider: params.provider,
           rememberAcrossConversations: params.rememberAcrossConversations,
           model: "",
           store,
@@ -627,13 +627,14 @@ describe("memory manager FTS-only reindex", () => {
   }
 
   it.each([
-    ["fts-only", "valid", false],
-    ["text-embedding-3-small", "missing", true],
+    ["fts-only", "auto", "valid", false],
+    ["text-embedding-3-small", "auto", "missing", true],
+    ["text-embedding-3-small", undefined, "missing", true],
   ] as const)(
-    "reconciles missing %s identity without a provider",
-    async (model, identity, dirty) => {
+    "reconciles missing %s identity with provider %s unavailable",
+    async (model, provider, identity, dirty) => {
       seedChunksWithNoMeta(model);
-      const memoryManager = await createManager({ provider: "auto", vectorEnabled: false });
+      const memoryManager = await createManager({ provider, vectorEnabled: false });
       expect(memoryManager.status().custom?.indexIdentity).toMatchObject({ status: "missing" });
       await memoryManager.sync();
       const statusAfter = memoryManager.status();

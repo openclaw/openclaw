@@ -281,6 +281,7 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
 
 vi.mock("../agents/memory-search.js", () => ({
   resolveMemorySearchConfig: mocks.resolveMemorySearchConfig,
+  resolveMemorySearchConfigAsync: mocks.resolveMemorySearchConfig,
 }));
 
 vi.mock("../commands/models/auth.js", () => ({

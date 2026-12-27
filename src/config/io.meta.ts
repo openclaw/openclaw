@@ -70,23 +70,23 @@ export function projectWebhookMigrationIncludeWrite(
   return { config, paths };
 }
 
-export function stampConfigWriteMetadata(
+export async function prepareConfigWriteMetadata(
   cfg: OpenClawConfig,
   version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
   options: { databaseAccess?: "none"; resolvedPreviousConfig?: unknown } = {},
-): OpenClawConfig {
+): Promise<OpenClawConfig> {
   const previousMeta = asNullableRecord(asNullableRecord(previousConfig)?.meta);
   const explicitMemoryProvider =
     asNullableRecord(previousMeta?.migrations)?.explicitMemoryProvider === true ||
     ((previousConfig === null ||
       (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)) &&
       options.databaseAccess !== "none" &&
-      !hasEarlierMemoryEmbeddingIndex(
+      !(await hasEarlierMemoryEmbeddingIndex(
         options.resolvedPreviousConfig ?? previousConfig ?? cfg,
         env,
-      ));
+      )));
   const created: OpenClawConfig =
     explicitMemoryProvider && cfg.meta?.migrations?.explicitMemoryProvider !== true
       ? {
@@ -97,12 +97,21 @@ export function stampConfigWriteMetadata(
           },
         }
       : cfg;
+  return stampConfigWriteMetadata(created, version, previousConfig, env);
+}
+
+export function stampConfigWriteMetadata(
+  cfg: OpenClawConfig,
+  version?: string,
+  previousConfig?: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): OpenClawConfig {
   const migrationStamped =
     previousConfig === undefined
-      ? created
+      ? cfg
       : materializeSkillLibraryToolSplit(
           stampSkillWorkshopPluginMigration(
-            materializeModelPolicyAllowlist(created, previousConfig).config,
+            materializeModelPolicyAllowlist(cfg, previousConfig).config,
             previousConfig,
           ),
           previousConfig,

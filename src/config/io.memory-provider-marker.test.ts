@@ -1,17 +1,62 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
+import type { OpenClawConfig } from "./types.openclaw.js";
 
 const roots = createSuiteTempRootTracker({ prefix: "openclaw-memory-provider-marker-" });
 beforeAll(() => roots.setup());
 beforeEach(() => vi.resetModules());
 afterEach(async () => {
-  const { closeStateDatabaseForTest } = await import("../test-utils/database-cleanup.js");
-  await closeStateDatabaseForTest();
+  const { closeAgentAndStateDatabasesForTest } =
+    await import("../state/openclaw-agent-db-lifecycle.test-support.js");
+  await closeAgentAndStateDatabasesForTest();
 });
 afterAll(() => roots.cleanup());
+
+async function seedIndex(env: NodeJS.ProcessEnv, agentId: string, file: string, provider: string) {
+  const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+  const { db } = openOpenClawAgentDatabase({ agentId, path: file, env });
+  db.prepare("INSERT INTO memory_index_meta (key, value) VALUES ('memory_index_meta_v1', ?)").run(
+    JSON.stringify({
+      provider,
+      model: provider === "none" ? "fts-only" : "text-embedding-3-small",
+    }),
+  );
+}
+
+it.each([
+  ["OpenAI", "openai", false, undefined],
+  ["keyword-only", "none", false, true],
+  ["explicit agent provider", "openai", true, true],
+  ["empty", "empty", false, true],
+  ["unreadable", "unreadable", false, undefined],
+] as const)(
+  "keeps the same default before and after saving an unstamped config with a %s index",
+  async (_name, provider, explicit, marker) => {
+    const state = await roots.make();
+    const env = { OPENCLAW_STATE_DIR: state };
+    const dir = path.join(state, "agents", "work", "agent");
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, "openclaw-agent.sqlite");
+    if (provider === "unreadable" || provider === "empty") {
+      await fs.writeFile(
+        file,
+        provider === "empty" ? "" : "not a database, but more than a header of text",
+      );
+    } else {
+      await seedIndex(env, "work", file, provider);
+    }
+    const config: OpenClawConfig = explicit
+      ? { agents: { entries: { main: {}, work: { memory: { search: { provider } } } } } }
+      : {};
+    const { usesImplicitMemoryEmbeddings } = await import("./implicit-memory-embedding-era.js");
+    const { prepareConfigWriteMetadata } = await import("./io.meta.js");
+    expect(await usesImplicitMemoryEmbeddings(config, env)).toBe(marker === undefined);
+    const saved = await prepareConfigWriteMetadata(config, undefined, config, env);
+    expect(saved.meta?.migrations?.explicitMemoryProvider).toBe(marker);
+  },
+);
 
 const workAgents = {
   ownership: "explicit",
@@ -27,12 +72,6 @@ it.each([
     const home = await roots.make();
     const dataDir = path.join(home, "data");
     await fs.mkdir(path.join(dataDir, "work"), { recursive: true });
-    const db = new DatabaseSync(path.join(dataDir, "work", "openclaw-agent.sqlite"));
-    db.exec("CREATE TABLE memory_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    db.prepare("INSERT INTO memory_index_meta VALUES ('memory_index_meta_v1', ?)").run(
-      JSON.stringify({ provider: "openai", model: "text-embedding-3-small" }),
-    );
-    db.close();
     const configPath = path.join(home, "openclaw.json");
     if (included) {
       await fs.writeFile(path.join(home, "agents.json"), JSON.stringify(workAgents));
@@ -51,6 +90,7 @@ it.each([
       OPENCLAW_CONFIG_PATH: configPath,
       MEMDATA: dataDir,
     };
+    await seedIndex(env, "work", path.join(dataDir, "work", "openclaw-agent.sqlite"), "openai");
     const { createConfigIO } = await import("./io.factory.js");
     const io = createConfigIO({
       env,

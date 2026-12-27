@@ -1384,7 +1384,6 @@ src/infra/sqlite-database-admission.ts
 src/infra/sqlite-database-generation.ts
 src/infra/sqlite-error-diagnostics.ts
 src/infra/sqlite-existing-database.ts
-src/infra/sqlite-existing-readonly.ts
 src/infra/sqlite-file-copy.ts
 src/infra/sqlite-file-generation-worker.ts
 src/infra/sqlite-file-generation.ts

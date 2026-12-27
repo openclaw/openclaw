@@ -50,6 +50,7 @@ import {
 import type { ConfigIoContext } from "./io.context.js";
 import * as cronOwnerWrite from "./io.cron-owner-refusal.js";
 import {
+  prepareConfigWriteMetadata,
   projectWebhookMigrationIncludeWrite,
   recordConfigWriteMetadata,
   resolveConfigWriteStateSelection,
@@ -285,7 +286,7 @@ export async function writeConfigFileFromContext(
   const validatedCandidate = validationCandidate as OpenClawConfig;
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
-  const materialized = stampConfigWriteMetadata(
+  const materialized = await prepareConfigWriteMetadata(
     snapshot.exists
       ? validatedCandidate
       : initializeNativeSessionCatalogPreferences(validatedCandidate),

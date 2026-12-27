@@ -54,7 +54,7 @@ export async function runMemorySetupFlow(
     ]);
     const configuredProvider = resolveConfiguredMemorySearchProvider(config);
     previousProvider =
-      configuredProvider === undefined && usesImplicitMemoryEmbeddings(config)
+      configuredProvider === undefined && (await usesImplicitMemoryEmbeddings(config))
         ? "openai"
         : resolveMemorySearchProviderId(configuredProvider);
     const ids = new Set<string>(["openai-compatible"]);

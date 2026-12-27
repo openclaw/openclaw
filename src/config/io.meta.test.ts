@@ -1,11 +1,7 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../version.js";
 import { usesImplicitMemoryEmbeddings } from "./implicit-memory-embedding-era.js";
-import { stampConfigWriteMetadata } from "./io.meta.js";
+import { prepareConfigWriteMetadata, stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -88,114 +84,35 @@ describe("config write metadata stamping", () => {
       { meta: { lastTouchedVersion: "2026.12.22", migrations: { explicitMemoryProvider: true } } },
       true,
     ],
-  ] as const)("marks memory search as explicit for %s", (_name, previous, expected) => {
+  ] as const)("marks memory search as explicit for %s", async (_name, previous, expected) => {
     expect(
-      stampConfigWriteMetadata({}, undefined, previous).meta?.migrations?.explicitMemoryProvider,
+      (await prepareConfigWriteMetadata({}, undefined, previous)).meta?.migrations
+        ?.explicitMemoryProvider,
     ).toBe(expected);
   });
 
-  function withAgentIndex(agentId: string, meta: object, run: (env: NodeJS.ProcessEnv) => void) {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
-    try {
-      const agentDir = path.join(stateDir, "agents", agentId, "agent");
-      fs.mkdirSync(agentDir, { recursive: true });
-      const db = new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite"));
-      db.exec("CREATE TABLE memory_index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-      db.prepare("INSERT INTO memory_index_meta VALUES ('memory_index_meta_v1', ?)").run(
-        JSON.stringify(meta),
-      );
-      db.close();
-      run({ OPENCLAW_STATE_DIR: stateDir });
-    } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
-  }
-
-  it.each([
-    ["an OpenAI index", "openai", "text-embedding-3-small", undefined],
-    ["a keyword-only index", "none", "fts-only", true],
-  ] as const)(
-    "treats an unstamped config with %s the same before and after its first save",
-    (_name, provider, model, expected) => {
-      withAgentIndex("main", { provider, model }, (env) => {
-        expect(usesImplicitMemoryEmbeddings({}, env)).toBe(expected === undefined);
-        for (const previous of [{}, null]) {
-          expect(
-            stampConfigWriteMetadata({}, undefined, previous, env).meta?.migrations
-              ?.explicitMemoryProvider,
-          ).toBe(expected);
-        }
-      });
-    },
-  );
-
-  it.each([
-    ["an agent database without a memory index", "empty", true],
-    ["an agent database that cannot be read", "unreadable", undefined],
-  ] as const)("treats an unstamped config with %s", (_name, kind, expected) => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
-    try {
-      const agentDir = path.join(stateDir, "agents", "main", "agent");
-      fs.mkdirSync(agentDir, { recursive: true });
-      const file = path.join(agentDir, "openclaw-agent.sqlite");
-      if (kind === "empty") {
-        new DatabaseSync(file).close();
-      } else {
-        fs.writeFileSync(file, "not a database, but more than a header of text");
-      }
-      const env = { OPENCLAW_STATE_DIR: stateDir };
-      expect(usesImplicitMemoryEmbeddings({}, env)).toBe(expected === undefined);
-      expect(
-        stampConfigWriteMetadata({}, undefined, {}, env).meta?.migrations?.explicitMemoryProvider,
-      ).toBe(expected);
-    } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
-  });
-
-  it("skips the index check for a write without database access", () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-memory-marker-"));
-    try {
-      const agentDir = path.join(stateDir, "agents", "main", "agent");
-      fs.mkdirSync(agentDir, { recursive: true });
-      new DatabaseSync(path.join(agentDir, "openclaw-agent.sqlite")).close();
-      const env = { OPENCLAW_STATE_DIR: stateDir };
-      const stampedMarker = (options: { databaseAccess?: "none" }) =>
-        stampConfigWriteMetadata({}, undefined, {}, env, options).meta?.migrations
-          ?.explicitMemoryProvider;
-      expect(stampedMarker({})).toBe(true);
-      expect(stampedMarker({ databaseAccess: "none" })).toBeUndefined();
-    } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
-    }
-  });
-
-  it("ignores an index built under another agent's provider choice", () => {
-    const config: OpenClawConfig = {
-      agents: { entries: { main: {}, work: { memory: { search: { provider: "openai" } } } } },
-    };
-    withAgentIndex("work", { provider: "openai", model: "text-embedding-3-small" }, (env) => {
-      expect(usesImplicitMemoryEmbeddings(config, env)).toBe(false);
-      expect(
-        stampConfigWriteMetadata(config, undefined, config, env).meta?.migrations
-          ?.explicitMemoryProvider,
-      ).toBe(true);
+  it("skips the index check for a write without database access", async () => {
+    const saved = await prepareConfigWriteMetadata({}, undefined, {}, process.env, {
+      databaseAccess: "none",
     });
+    expect(saved.meta?.migrations?.explicitMemoryProvider).toBeUndefined();
   });
 
   it.each([
     { database: { engine: "postgres" as const } },
     { database: { families: { agent: { engine: "postgres" as const } } } },
-  ])("treats an unstamped config whose agent store is not SQLite as earlier (%j)", (config) => {
-    const env = { OPENCLAW_STATE_DIR: path.join(os.tmpdir(), "openclaw-memory-marker-none") };
-    expect(usesImplicitMemoryEmbeddings(config, env)).toBe(true);
-    for (const previous of [config, null]) {
-      expect(
-        stampConfigWriteMetadata(config, undefined, previous, env).meta?.migrations
-          ?.explicitMemoryProvider,
-      ).toBeUndefined();
-    }
-  });
+  ])(
+    "treats an unstamped config whose agent store is not SQLite as earlier (%j)",
+    async (config) => {
+      expect(await usesImplicitMemoryEmbeddings(config)).toBe(true);
+      for (const previous of [config, null]) {
+        expect(
+          (await prepareConfigWriteMetadata(config, undefined, previous)).meta?.migrations
+            ?.explicitMemoryProvider,
+        ).toBeUndefined();
+      }
+    },
+  );
 
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {
     const unrelated: OpenClawConfig = { gateway: { port: 18_880 } };

@@ -13,7 +13,9 @@ The number of results is set with `maxResults` (an integer of at least 1). `max_
 
 ## Quick start
 
-In a new config without a provider, memory search uses keywords only and sends nothing to an embedding provider. Existing installs keep using OpenAI embeddings until you choose a provider. With a PostgreSQL agent store, a new config also keeps OpenAI; set `provider: "none"` for keywords only. After you set one on a keyword-only index, a running Gateway keeps answering by keyword while it builds the embeddings in the background; `openclaw memory search` without a Gateway builds them before it answers. To use embeddings, set one:
+New standard SQLite installs default to keyword-only search, and setting `memory.search.provider: "none"` guarantees it for that agent. Upgrades, PostgreSQL stores, unreadable stores, and configs first saved with only database settings can still default to OpenAI.
+
+When you add a provider to a keyword-only index, a running Gateway keeps answering keyword searches while it builds embeddings. Without a Gateway, `openclaw memory search` builds them before it answers.
 
 ```json5
 {
@@ -45,7 +47,7 @@ To move off Ollama, [llmman](/providers/llmman#advanced-configuration) serves th
 | `memory.search.provider`                           | What happens                                                                                                                       |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Unset in an earlier config, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
-| `"none"`, or unset in a new config                 | Keyword search only. Status shows `fts-only`.                                                                                      |
+| `"none"`, or unset on new standard SQLite installs | Keyword search only. Status shows `fts-only`.                                                                                      |
 | Unset in a new config on a PostgreSQL agent store  | As in an earlier config. Set `provider: "none"` for keyword search only.                                                           |
 | Any other named provider                           | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
 
