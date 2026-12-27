@@ -67,7 +67,7 @@ it("keeps a reaction in order across rooms when preparing the first message fail
   expect(scheduler.queueEvent(topic)).toBeNull();
 });
 
-it.each(["key sharing", "dispatch", "guarded dispatch"])(
+it.each(["key sharing", "key query", "dispatch", "guarded dispatch"])(
   "sends the next room's message when %s fails for an encrypted event",
   async (reason) => {
     const userId = "@bot:example.org";
@@ -75,9 +75,11 @@ it.each(["key sharing", "dispatch", "guarded dispatch"])(
     const owner = {};
     const guards = new MatrixMessageWireDispatchGuards();
     let current = true;
+    let queries = 0;
+    const changed = new Error("live room changed");
     const assertRoom = () => {
       if (!current) {
-        throw new Error("live room changed");
+        throw changed;
       }
     };
     const client = createClient({
@@ -89,8 +91,11 @@ it.each(["key sharing", "dispatch", "guarded dispatch"])(
       fetchFn: async (url, init) => {
         const href = url instanceof Request ? url.url : url;
         const path = decodeURIComponent(new URL(href).pathname);
+        if (path.endsWith("/keys/query")) {
+          queries++;
+        }
+        guards.captureCurrentness(url, init, captureMatrixSendCurrentness(owner))?.();
         if (path.includes("/send/")) {
-          guards.captureCurrentness(url, init, captureMatrixSendCurrentness(owner))?.();
           sent.push(path);
         }
         return Response.json({ event_id: "$second" });
@@ -116,8 +121,13 @@ it.each(["key sharing", "dispatch", "guarded dispatch"])(
         if (reason === "key sharing") {
           throw failure;
         }
-        event.makeEncrypted("m.room.encrypted", { ciphertext: "fixture" }, "fixture", "fixture");
         current = false;
+        if (reason === "key query") {
+          // This uses the SDK's outgoing key request processor and its own retry loop.
+          await crypto.maybeAcceptKeyBundle(room.roomId, "@peer:example.org");
+          return;
+        }
+        event.makeEncrypted("m.room.encrypted", { ciphertext: "fixture" }, "fixture", "fixture");
       });
 
       const first = guards.run({
@@ -132,11 +142,10 @@ it.each(["key sharing", "dispatch", "guarded dispatch"])(
         first,
         client.sendTextMessage("!second:example.org", "second"),
       ]);
+      expect(queries).toBe(reason === "key query" ? 1 : 0);
+      const expectedError = reason === "key sharing" ? failure : expect.any(ConnectionError);
       expect(results).toEqual([
-        {
-          status: "rejected",
-          reason: reason === "key sharing" ? failure : expect.any(ConnectionError),
-        },
+        { status: "rejected", reason: reason === "key query" ? changed : expectedError },
         { status: "fulfilled", value: { event_id: "$second" } },
       ]);
       expect(sent).toHaveLength(1);

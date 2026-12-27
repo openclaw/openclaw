@@ -36,7 +36,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
     processEvent: (event: MatrixEvent) => Promise<ISendEventResponse>,
   ): void {
     this.queue.setProcessFunction(async (event) => {
-      let currentnessRejected = false;
+      let refusal: SendOutcome | undefined;
       try {
         // The SDK starts encryption at the head of the queue. Restore only this
         // sender's check so a retired caller cannot start key requests or stop a follower.
@@ -45,8 +45,12 @@ export class MatrixSendScheduler extends MatrixScheduler {
           try {
             assertCurrent?.();
           } catch (error) {
-            // The SDK wraps a rejected fetch in ConnectionError, losing its cause.
-            currentnessRejected = true;
+            refusal = { kind: "rejected", error };
+            if (event.status === EventStatus.ENCRYPTING) {
+              // AbortError stops the SDK's key request retries. Keep the sender's
+              // original error for the caller once preparation unwinds.
+              throw new DOMException("Matrix send preparation canceled", "AbortError");
+            }
             throw error;
           }
         };
@@ -58,9 +62,11 @@ export class MatrixSendScheduler extends MatrixScheduler {
       } catch (error) {
         // SDK 45 prepares events inside the queue. A key request can fail with
         // the same error as a send, but must not clear other rooms’ messages.
+        if (event.status === EventStatus.ENCRYPTING) {
+          return refusal ?? { kind: "rejected", error };
+        }
         if (
-          !currentnessRejected &&
-          event.status !== EventStatus.ENCRYPTING &&
+          !refusal &&
           !this.guards.wasCurrentnessRejected(event.getTxnId()) &&
           (error instanceof HTTPError || error instanceof ConnectionError)
         ) {
