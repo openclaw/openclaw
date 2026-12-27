@@ -314,17 +314,17 @@ it("maps snapshot failures onto a structured removed=false result", async () => 
   });
 });
 
-it("refuses removal of a pending integration without admitting a mutation", async () => {
+it("marks a pending integration refusal with its code", async () => {
   const pending = new WorktreePendingMergeError("Workspace integration is pending");
   vi.spyOn(managedWorktrees, "remove").mockRejectedValue(pending);
   const response = await requests()("remove", { id: record.id });
 
   expect(response?.[0]).toBe(false);
-  expect(response?.[2]).toMatchObject({
+  expect(response?.[2]).toEqual({
     code: "UNAVAILABLE",
     message: String(pending),
     retryable: false,
-    details: { code: "WORKSPACE_INTEGRATION_PENDING", mutationAccepted: false },
+    details: { code: "WORKSPACE_INTEGRATION_PENDING" },
   });
 });
 

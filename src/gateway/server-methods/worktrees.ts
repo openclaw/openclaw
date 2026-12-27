@@ -397,15 +397,15 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       const message = recorded
         ? `Worktree removal was recorded. ${context} ${String(error)}\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.`
         : String(error);
+      // A pending integration refusal can follow sandbox runtime retirement, so it carries
+      // its code but no mutationAccepted: false.
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
           : !recorded && error instanceof UnstagedWorkspacePathError
             ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
             : !recorded && error instanceof WorktreePendingMergeError
-              ? {
-                  details: { code: "WORKSPACE_INTEGRATION_PENDING", mutationAccepted: false },
-                }
+              ? { details: { code: "WORKSPACE_INTEGRATION_PENDING" } }
               : {}),
         retryable: false,
       });
