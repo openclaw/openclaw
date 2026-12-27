@@ -83,6 +83,7 @@ export function resolveMcpTraceTarget(
   name: string,
   effectiveServer: unknown,
   launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
 ): { target: string; full: boolean } | undefined {
   const servers = mcp?.servers;
   if (!servers || !Object.hasOwn(servers, name)) {
@@ -92,7 +93,7 @@ export function resolveMcpTraceTarget(
   const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
   if (typeof target === "string" && target.startsWith("stdio:")) {
     return sameMcpStdioLaunch(servers[name], effectiveServer) &&
-      mcpStdioTraceTarget(name, effectiveServer, launchEnv) === target
+      mcpStdioTraceTarget(name, effectiveServer, launchEnv, started) === target
       ? { target: "stdio", full: true }
       : undefined;
   }

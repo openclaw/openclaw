@@ -76,6 +76,7 @@ export function mcpStdioTraceTarget(
   name: string,
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
 ): string | undefined {
   const launch = normalizedStdioLaunch(server);
   if (!launch || parseMcpDockerCommand(launch.command, launch.args).kind !== "other") {
@@ -113,9 +114,13 @@ export function mcpStdioTraceTarget(
     if (!executable || !isExecutableFile(executable) || !fs.statSync(cwd).isDirectory()) {
       return undefined;
     }
-    return (
-      "stdio:" + sha256Hex(stableStringify([name, launch, cwd, fs.realpathSync.native(executable)]))
-    );
+    const recipient = fs.realpathSync.native(executable);
+    if (started && process.platform === "linux" && !command.includes("/")) {
+      if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {
+        return undefined;
+      }
+    }
+    return "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient]));
   } catch {
     return undefined;
   }

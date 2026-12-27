@@ -105,7 +105,8 @@ export function resolveMcpTransport(
       cwd: resolved.cwd,
       prepareDataDir: options?.prepareDataDir,
       allowsTraceContext: mcp?.traceContextTargets
-        ? (env) => resolveMcpTraceTarget(mcp, serverName, resolved, env)?.target === "stdio"
+        ? (env, started) =>
+            resolveMcpTraceTarget(mcp, serverName, resolved, env, started)?.target === "stdio"
         : undefined,
     });
     return {

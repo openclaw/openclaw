@@ -39,7 +39,7 @@ type OpenClawStdioServerParameters = {
   decoder?: McpStdioDecoder;
   cwd?: string;
   prepareDataDir?: string;
-  allowsTraceContext?: (env: NodeJS.ProcessEnv) => boolean;
+  allowsTraceContext?: (env: NodeJS.ProcessEnv, started: Pick<OwnedStdioProcess, "pid">) => boolean;
 };
 
 function withMcpTrace(message: JSONRPCMessage): JSONRPCMessage {
@@ -130,7 +130,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       if (this.closing || this.startupAbort.signal.aborted) {
         throw new Error("MCP stdio transport is closed");
       }
-      this.propagateTraceContext = this.serverParams.allowsTraceContext?.(env) === true;
       const child = await runWithSpawnBrokerAdmission("mcp", () =>
         createOwnedStdioProcess({
           argv: this.docker
@@ -146,6 +145,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
         }),
       );
       this.process = child;
+      this.propagateTraceContext = this.serverParams.allowsTraceContext?.(env, child) === true;
       child.onError((error) => this.notifyError(error));
       const receive = (chunk: Buffer) => {
         if (this.closing) {
