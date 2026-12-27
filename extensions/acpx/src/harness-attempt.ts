@@ -677,6 +677,7 @@ export async function runAcpHarnessAttempt(params: {
   let backendFailed = false;
   let generationFailure: Error | undefined;
   let backendReplayBlocked = false;
+  let sawExecutorFailure = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -1894,7 +1895,6 @@ export async function runAcpHarnessAttempt(params: {
                   preToolFallbackText = text;
                   text = "";
                   heldNotice = null;
-                  terminalNotice = null;
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
@@ -1973,8 +1973,10 @@ export async function runAcpHarnessAttempt(params: {
       ) {
         return undefined;
       }
-      if (hasPublishedAssistantText && (exhausted || body.startsWith("agent executor error:"))) {
-        backendReplayBlocked = true;
+      sawExecutorFailure ||= Boolean(exhausted || body.startsWith("agent executor error:"));
+      if (!text) {
+        text = preToolFallbackText;
+        preToolFallbackText = "";
       }
       text = text.slice(0, notice.index).trimEnd();
       if (isSilentReplyText(plainSilentLine(text))) {
@@ -2266,6 +2268,7 @@ export async function runAcpHarnessAttempt(params: {
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const hadPotentialSideEffects = toolMetas.length > 0 || toolCallCount > 0;
+  backendReplayBlocked ||= sawExecutorFailure && hasPublishedAssistantText;
   const canReplay =
     !hadPotentialSideEffects && (replaySafe || (backendFailed && !backendReplayBlocked));
   if (!canReplay && generationFailure && failure === generationFailure) {

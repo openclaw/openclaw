@@ -3621,7 +3621,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   async function streamNotice(
     text: string | string[],
     splitBefore?: string,
-    boundary?: (string | undefined)[] | "thought" | "usage and thought",
+    boundary?: (string | undefined)[] | "thought" | "usage and thought" | "tool",
   ) {
     const onPartialReply = vi.fn();
     streamMock.consume.mockImplementation(
@@ -3630,10 +3630,17 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         const chunks = typeof text === "string" ? text.split(/(?=\s)/) : text;
         for (const [index, chunk] of chunks.entries()) {
           if (chunk === splitBefore || (Array.isArray(text) && index > 0)) {
-            if (boundary !== "thought") {
+            if (boundary === "tool") {
+              await params.onOutputEvent?.({
+                type: "tool_call",
+                toolCallId: "read",
+                status: "completed",
+                text: "Read complete",
+              });
+            } else if (boundary !== "thought") {
               await params.onEvent?.(usageUpdate(100));
             }
-            if (typeof boundary === "string") {
+            if (boundary === "thought" || boundary === "usage and thought") {
               await params.onOutputEvent?.({
                 type: "text_delta",
                 stream: "thought",
@@ -3759,6 +3766,44 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).toHaveBeenCalledWith({
       text: generation + "\nOutput retries exhausted after lunch",
     });
+  });
+
+  it.each([exhausted, invalid])(
+    "keeps a failure before a tool followed by silence: %s",
+    async (notice) => {
+      const { result, onPartialReply } = await streamNotice(
+        [notice, "NO_REPLY"],
+        undefined,
+        "tool",
+      );
+      expect(result.terminal.kind).toBe("failed");
+      expect(result.assistantTexts).toEqual([]);
+      expect(result.replayMetadata?.replaySafe).toBe(false);
+      expect(onPartialReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks replay after a wrapped failure continues with progress and a bare error", async () => {
+    streamMock.consume.mockImplementationOnce(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text:
+            executor +
+            "transport error (Unavailable, HTTP 503): Busy.: UNAVAILABLE (code 503): Busy.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { result, onPartialReply } = await streamNotice(
+      "Checking.\n⚠ PERMISSION_DENIED (code 403): Denied.",
+    );
+    expect(streamMock.consume).toHaveBeenCalledTimes(2);
+    expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
+    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "Checking." });
+    expect(result.replayMetadata?.replaySafe).toBe(false);
   });
 
   it("blocks replay after a host tool call without an ACP tool update", async () => {
