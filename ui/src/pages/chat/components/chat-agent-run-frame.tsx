@@ -381,22 +381,25 @@ function SourcePreviewSpace(props: {
   const count = createMemo(() => {
     const { answer, basePath, sessionPublicOrigin, groups, runId } = props.input;
     const links = new Set<string>();
-    for (const [href] of (extractTextCached(answer) ?? "").matchAll(
+    let sawUrl = false;
+    for (const [url] of (extractTextCached(answer) ?? "").matchAll(
       /(?:https?:\/\/|www\.)[^\s<>#)]+/giu,
     )) {
-      links.add(href.replace(/[.,;!?]+$/u, ""));
+      sawUrl = true;
+      const href = url.replace(/[.,;!?]+$/u, "");
+      if (
+        parseGitHubLinkTarget(href) ||
+        parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) ||
+        !hasWebResult(groups, runId, href)
+      ) {
+        continue;
+      }
+      links.add(href);
       if (links.size === 8) {
         break;
       }
     }
-    return links.size
-      ? [...links].filter(
-          (href) =>
-            !parseGitHubLinkTarget(href) &&
-            !parseLocalMarkdownSessionUrl(href, { basePath, publicOrigin: sessionPublicOrigin }) &&
-            hasWebResult(groups, runId, href),
-        ).length
-      : 1;
+    return sawUrl ? links.size : 1;
   });
   return (
     <Show when={count() > 0}>
