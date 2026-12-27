@@ -13,6 +13,7 @@ import {
   AgentToolModelSchema,
   DecisionModelSchema,
 } from "./zod-schema.agent-model.js";
+import { AgentVoiceSchema } from "./zod-schema.agent-voice.js";
 
 const NonNegativeByteSizeSchema = z.union([
   z.number().int().nonnegative(),
@@ -50,6 +51,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
+  voice: AgentVoiceSchema.optional(),
   activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   imageModel: AgentToolModelSchema.optional(),

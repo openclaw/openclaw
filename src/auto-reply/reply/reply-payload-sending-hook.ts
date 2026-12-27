@@ -3,6 +3,7 @@ import type {
   PluginHookReplyPayloadSendingContext,
   PluginHookReplyUsageState,
 } from "../../plugins/hook-types.js";
+import { applyVoicePass } from "../../voice/voice-core.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -23,14 +24,22 @@ export async function runReplyPayloadSendingHook(
   },
   hookRunner = getGlobalHookRunner(),
 ): Promise<ReplyPayload | null> {
+  // Native voice pass first: the primary model did the work, a second model may
+  // put the finished answer into the agent's wording. Fail-open by design.
+  const incoming = await applyVoicePass({
+    payload: params.payload,
+    kind: params.kind,
+    ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
+  });
+
   if (!hookRunner?.hasHooks("reply_payload_sending")) {
-    return params.payload;
+    return incoming;
   }
 
-  const originalText = params.payload.text;
+  const originalText = incoming.text;
   const result = await hookRunner.runReplyPayloadSending(
     {
-      payload: params.payload,
+      payload: incoming,
       kind: params.kind,
       channel: params.channel,
       sessionKey: params.sessionKey,
@@ -43,8 +52,8 @@ export async function runReplyPayloadSendingHook(
   if (result?.cancel) {
     return null;
   }
-  const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
-  const metadata = getReplyPayloadMetadata(params.payload);
+  const payload = copyReplyPayloadMetadata(incoming, result?.payload ?? incoming);
+  const metadata = getReplyPayloadMetadata(incoming);
   if (
     params.kind === "final" &&
     params.runId &&

@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mustKeepVerbatim, resolveVoiceSettings } from "./voice-core.js";
+
+function cfgWith(agents: Record<string, unknown>): OpenClawConfig {
+  return { agents } as unknown as OpenClawConfig;
+}
+
+describe("resolveVoiceSettings", () => {
+  it("is off when nothing is configured", () => {
+    expect(resolveVoiceSettings(cfgWith({}))).toBeNull();
+  });
+
+  it("is off without a model", () => {
+    expect(resolveVoiceSettings(cfgWith({ defaults: { voice: { mode: "voice" } } }))).toBeNull();
+  });
+
+  it("is off when mode is off even with a model", () => {
+    expect(
+      resolveVoiceSettings(
+        cfgWith({ defaults: { voice: { mode: "off", model: "ollama/clowy-lora:latest" } } }),
+      ),
+    ).toBeNull();
+  });
+
+  it("uses defaults with sane fallbacks", () => {
+    expect(
+      resolveVoiceSettings(
+        cfgWith({ defaults: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } } }),
+      ),
+    ).toEqual({ model: "ollama/clowy-lora:latest", budgetMs: 6000, maxRewriteChars: 1500 });
+  });
+
+  it("lets the agent entry override the defaults", () => {
+    const cfg = cfgWith({
+      defaults: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } },
+      entries: { main: { voice: { model: "ollama/other:latest", budgetMs: 2500 } } },
+    });
+    expect(resolveVoiceSettings(cfg, "main")).toEqual({
+      model: "ollama/other:latest",
+      budgetMs: 2500,
+      maxRewriteChars: 1500,
+    });
+  });
+
+  it("keeps other agents on their own settings", () => {
+    const cfg = cfgWith({
+      defaults: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } },
+      entries: { main: { voice: { mode: "off" } } },
+    });
+    expect(resolveVoiceSettings(cfg, "main")).toBeNull();
+    expect(resolveVoiceSettings(cfg, "other")?.model).toBe("ollama/clowy-lora:latest");
+  });
+});
+
+describe("mustKeepVerbatim", () => {
+  it("keeps empty answers", () => {
+    expect(mustKeepVerbatim("   ")).toBe(true);
+  });
+
+  it("keeps long answers", () => {
+    expect(mustKeepVerbatim("x".repeat(1501))).toBe(true);
+    expect(mustKeepVerbatim("x".repeat(1500))).toBe(false);
+  });
+
+  it("keeps code, tables and link lists", () => {
+    expect(mustKeepVerbatim("hier:\n```bash\nls\n```")).toBe(true);
+    expect(mustKeepVerbatim("| a | b |\n| - | - |")).toBe(true);
+    expect(mustKeepVerbatim("siehe https://a.de https://b.de https://c.de")).toBe(true);
+  });
+
+  it("lets plain prose through", () => {
+    expect(mustKeepVerbatim("Der Dienst laeuft seit heute Morgen stabil.")).toBe(false);
+    expect(mustKeepVerbatim("siehe https://a.de und https://b.de")).toBe(false);
+  });
+
+  it("honours a custom limit", () => {
+    expect(mustKeepVerbatim("x".repeat(300), 200)).toBe(true);
+    expect(mustKeepVerbatim("x".repeat(300), 400)).toBe(false);
+  });
+});
