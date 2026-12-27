@@ -28,5 +28,11 @@ if (
       : Promise.resolve()
   )
     .then(() => import("./main.runtime.ts"))
-    .then(({ startControlUi }) => startControlUi(initial, early));
+    .then(
+      ({ startControlUi }) => startControlUi(initial, early),
+      (error: unknown) => {
+        window.dispatchEvent(new Event("openclaw-control-ui-import-failed"));
+        throw error;
+      },
+    );
 }

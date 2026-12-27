@@ -336,6 +336,69 @@ describe("Control UI mount fallback", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  // Safari reuses a failed import until the file has been fetched past its cache.
+  it("fetches fresh startup files before it reloads, as soon as the app import fails", async () => {
+    const files = Promise.withResolvers<Response>();
+    const fetch = vi.fn((url: string, _init?: RequestInit) =>
+      url.includes("openclaw_mount_recovery=")
+        ? Promise.resolve({ ok: true } as Response)
+        : files.promise,
+    );
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    const preload = win.document.createElement("link");
+    preload.rel = "modulepreload";
+    preload.href = "http://localhost:3000/assets/main.runtime-12345678.js";
+    const elsewhere = win.document.createElement("link");
+    elsewhere.rel = "modulepreload";
+    elsewhere.href = "https://elsewhere.test/other.js";
+    win.document.head.append(preload, elsewhere);
+    win.dispatchEvent(new win.Event("openclaw-control-ui-import-failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    const refreshed = fetch.mock.calls.filter(([url]) => url.includes("/assets/"));
+    expect(refreshed).toEqual([
+      [preload.href, expect.objectContaining({ cache: "reload", credentials: "same-origin" })],
+    ]);
+    expect(fetch.mock.calls.some(([url]) => url.includes("elsewhere"))).toBe(false);
+    expect(fallbackElement(win).hidden).toBe(false);
+  });
+
+  it("offers Reload while OpenClaw stays unreachable, and refreshes the files first", async () => {
+    const fetch = vi.fn().mockRejectedValue(new Error("offline"));
+    const win = boot(fetch, "http://localhost:3000/chat", "complete");
+    const reload = win.document.getElementById("openclaw-mount-retry")!;
+    const shown = () => reload.parentElement!.style.display !== "none";
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    expect(shown()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(shown()).toBe(true);
+    const preload = win.document.createElement("link");
+    preload.rel = "modulepreload";
+    preload.href = "http://localhost:3000/assets/main.runtime-12345678.js";
+    win.document.head.append(preload);
+    fetch.mockClear();
+    fetch.mockReturnValue(new Promise(() => {}));
+    reload.click();
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(preload.href);
+    expect(fetch.mock.calls.every(([, init]) => init.cache === "reload")).toBe(true);
+  });
+
+  it.each([
+    [true, "Close OpenClaw completely and open it again."],
+    [false, "Close this tab and open OpenClaw in a new one."],
+  ])("ends with a way out when installed is %s", async (standalone, message) => {
+    const fetch = vi.fn();
+    const win = createIsolatedWindow(
+      "http://localhost:3000/?openclaw_mount_recovery=3",
+      fetch as never,
+    );
+    Object.defineProperty(win.navigator, "standalone", { configurable: true, value: standalone });
+    vi.spyOn(win.document, "readyState", "get").mockReturnValue("complete");
+    installShell(win);
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    expect(fallbackElement(win).textContent).toContain(message);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([2, 3])("bounds recovery navigations after attempt %s", async (attempt) => {
     const fetch = vi.fn().mockRejectedValue(new Error("offline"));
     boot(fetch, `http://localhost:3000/?openclaw_mount_recovery=${attempt}`, "complete");
