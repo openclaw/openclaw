@@ -43,7 +43,13 @@ export async function resolveRemoteCanonicalPath(params: {
     args: [params.containerPath, params.mountRootPath],
     signal: params.signal,
   });
-  const [canonicalRaw = "", canonicalRootRaw = ""] = result.stdout.toString("utf8").split("\0");
+  const decoded = result.stdout.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(result.stdout)) {
+    throw new Error(
+      `Sandbox path canonicalization failed; cannot ${params.action}: ${params.containerPath}`,
+    );
+  }
+  const [canonicalRaw = "", canonicalRootRaw = ""] = decoded.split("\0");
   if (!canonicalRaw || !canonicalRootRaw) {
     throw new Error(
       `Sandbox path canonicalization failed; cannot ${params.action}: ${params.containerPath}`,

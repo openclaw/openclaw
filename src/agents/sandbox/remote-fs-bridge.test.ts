@@ -516,6 +516,39 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "rejects remote copy paths that are not representable as UTF-8",
+    async () => {
+      const fixture = await createFixture();
+      const badDirName = Buffer.concat([Buffer.from("bad-dir-"), Buffer.from([0xff])]);
+      const badDirPath = Buffer.concat([Buffer.from(`${fixture.workspaceDir}/`), badDirName]);
+      await fs.mkdir(badDirPath, { recursive: true });
+      await fs.writeFile(Buffer.concat([badDirPath, Buffer.from("/child.txt")]), "x");
+      await fs.symlink(badDirName, path.join(fixture.workspaceDir, "linkdir"));
+      await expect(async () => {
+        const paths = fixture.bridge.copySourceAdmission?.resolvePolicyPaths({
+          filePath: "linkdir/child.txt",
+        });
+        if (!paths) {
+          throw new Error("remote bridge must provide copySourceAdmission.resolvePolicyPaths");
+        }
+        await paths;
+      }).rejects.toThrow("not valid UTF-8");
+      await expect(async () => {
+        const copy = fixture.bridge.copyFile?.({
+          sourcePath: "linkdir/child.txt",
+          destinationPath: "destination.txt",
+          mkdir: true,
+          expectedPolicyPath: path.join(fixture.workspaceDir, "linkdir/child.txt"),
+        });
+        if (!copy) {
+          throw new Error("remote bridge must provide copyFile");
+        }
+        await copy;
+      }).rejects.toThrow("Sandbox path canonicalization failed");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "preserves the missing policy path for a trailing-slash remote source",
     async () => {
       const fixture = await createFixture();

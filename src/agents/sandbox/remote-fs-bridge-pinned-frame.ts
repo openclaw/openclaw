@@ -23,7 +23,11 @@ export async function resolveRemotePinnedCanonicalFrame(params: {
     args: [params.mountRootPath],
     signal: params.signal,
   });
-  const canonicalMountRoot = normalizeContainerPath(result.stdout.toString("utf8"));
+  const decodedMountRoot = result.stdout.toString("utf8");
+  if (!Buffer.from(decodedMountRoot, "utf8").equals(result.stdout)) {
+    throw new Error(`Sandbox path canonicalization failed; cannot ${params.action}: ${pinnedPath}`);
+  }
+  const canonicalMountRoot = normalizeContainerPath(decodedMountRoot);
   if (!canonicalMountRoot.startsWith("/")) {
     throw new Error(`Sandbox path canonicalization failed; cannot ${params.action}: ${pinnedPath}`);
   }

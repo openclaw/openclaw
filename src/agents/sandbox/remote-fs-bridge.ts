@@ -63,6 +63,14 @@ type ResolvedRemotePath = SandboxResolvedPath & {
   mountRootPath: string;
 };
 
+function decodeRemoteUtf8Strict(buffer: Buffer, errorMessage: string): string {
+  const decoded = buffer.toString("utf8");
+  if (!Buffer.from(decoded, "utf8").equals(buffer)) {
+    throw new Error(errorMessage);
+  }
+  return decoded;
+}
+
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
@@ -376,7 +384,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       ],
       signal: params.signal,
     });
-    const tokens = result.stdout.toString("utf8").split("\0");
+    const tokens = decodeRemoteUtf8Strict(
+      result.stdout,
+      `Sandbox copy source path is not valid UTF-8: ${sourcePath}`,
+    ).split("\0");
     const fatalIndex = tokens.indexOf("fatal");
     const canonicalizationError = () =>
       new Error(`Sandbox path canonicalization failed; cannot authorize file reads: ${sourcePath}`);
@@ -572,7 +583,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    const entries = parseDirectoryEntries(result.stdout.toString("utf8"));
+    const entries = parseDirectoryEntries(
+      decodeRemoteUtf8Strict(
+        result.stdout,
+        `Sandbox directory listing contains a name that is not valid UTF-8: ${params.filePath}`,
+      ),
+    );
     const visibleEntries = omitOpenClawIdKeys(
       path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
       entries,
@@ -596,7 +612,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     if (result.code !== 0) {
       throw new Error(admittedDirectoryListingErrorMessage(result.code, displayPath));
     }
-    return parseAdmittedDirectoryOutput(result.stdout.toString("utf8"));
+    return parseAdmittedDirectoryOutput(
+      decodeRemoteUtf8Strict(
+        result.stdout,
+        `Sandbox directory listing contains a name that is not valid UTF-8: ${displayPath}`,
+      ),
+    );
   }
 
   private async readAdmittedDirectoryEntries(params: {

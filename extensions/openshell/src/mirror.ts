@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
@@ -60,7 +61,7 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
 
 type MirrorResolvedEntry = {
   name: string;
-  stats: NonNullable<Awaited<ReturnType<typeof lstatIfExists>>>;
+  stats: BigIntStats;
 };
 
 async function mirrorResolveEntry(
@@ -68,21 +69,34 @@ async function mirrorResolveEntry(
   requestedName: string,
 ): Promise<MirrorResolvedEntry | undefined> {
   const requestedPath = path.join(parentDir, requestedName);
-  const requestedStats = await lstatIfExists(requestedPath, "ENOENT");
-  if (!requestedStats) {
-    return undefined;
+  let requestedStats: BigIntStats;
+  try {
+    requestedStats = await fs.lstat(requestedPath, { bigint: true });
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
   }
   const entries = await fs.readdir(parentDir);
   if (entries.includes(requestedName)) {
     return { name: requestedName, stats: requestedStats };
   }
-  const lower = normalizeLowercaseStringOrEmpty(requestedName);
-  const actualName = entries.find((entry) => normalizeLowercaseStringOrEmpty(entry) === lower);
-  if (!actualName) {
-    return { name: requestedName, stats: requestedStats };
+  for (const entry of entries) {
+    let entryStats: BigIntStats;
+    try {
+      entryStats = await fs.lstat(path.join(parentDir, entry), { bigint: true });
+    } catch (error) {
+      if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+        continue;
+      }
+      throw error;
+    }
+    if (sameFileIdentity(requestedStats, entryStats)) {
+      return { name: entry, stats: entryStats };
+    }
   }
-  const actualStats = await lstatIfExists(path.join(parentDir, actualName), "ENOENT");
-  return { name: actualName, stats: actualStats ?? requestedStats };
+  return { name: requestedName, stats: requestedStats };
 }
 
 async function mirrorRemovedShadowPrefixes(
