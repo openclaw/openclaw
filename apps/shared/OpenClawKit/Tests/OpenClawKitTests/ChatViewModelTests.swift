@@ -4092,12 +4092,74 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "new reply")
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `trying again reads history only once live updates are back`(attaches: Bool) async throws {
+        let attach = SessionSubscribeGate()
+        let failed = AsyncCounter()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } },
+            setActiveSessionHook: { _ in
+                guard await failed.current() == 1 else { return }
+                await attach.wait()
+                if !attaches { throw URLError(.timedOut) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await reads.current() == 2)
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+
+        _ = await failed.increment()
+        vm.errorText = nil
+        retry()
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 2)
+        await attach.release()
+        if attaches {
+            await waitForObservedState { vm.chatLoadFailure == nil }
+            #expect(await reads.current() == 3)
+        } else {
+            await waitForObservedState { vm.errorText != nil }
+            #expect(vm.errorText == "Couldn’t load newer messages.")
+            #expect(await reads.current() == 2)
+        }
+    }
+
+    @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
+            composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog(
+                sessionSettingsAvailable: true,
+                webSearchBaseEnabled: true,
+                webSearchAvailable: true,
+                permissionMutationAvailable: true,
+                sessionSettingsCASAvailable: true,
+                toolOverrideMutationAvailable: true))
+        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+        await vm.loadComposerCapabilities()
+        vm.toggleComposerWebSearch()
+        await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
+        #expect(vm.composerToolOverrides.webSearch == false)
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        let index = try #require(vm.sessions.firstIndex { $0.key == "main" })
+        vm.sessions[index].toolOverrides = OpenClawChatSessionToolOverrides(webSearch: true)
+        #expect(vm.composerToolOverrides.webSearch == true)
+    }
+
     @Test @MainActor func `reconnecting refreshes model access without opening the add sheet`() async {
         let loads = AsyncCounter()
+        let refresh = SessionSubscribeGate()
         let (_, vm) = await makeViewModel(
             historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
             composerCapabilityCatalogHook: { _, _ in
                 let writable = await loads.increment() > 1
+                if writable { await refresh.wait() }
                 return OpenClawChatComposerCapabilityCatalog(
                     sessionSettingsAvailable: true,
                     modelMutationAvailable: writable,
@@ -4110,8 +4172,14 @@ struct ChatViewModelTests {
         #expect(await loads.current() == 1)
         #expect(!vm.composerModelMutationAvailable)
 
-        await vm.handleTransportEvent(.seqGap)?.value
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await refresh.waitUntilBlocked()
+        #expect(vm.composerCapabilityControlsAvailable)
+        #expect(vm.composerCapabilityMutationDisabled)
+        await refresh.release()
+        await recovery?.value
         #expect(await loads.current() == 2)
+        #expect(!vm.composerCapabilityMutationDisabled)
         #expect(vm.composerModelMutationAvailable)
         #expect(vm.composerEffortMutationAvailable)
     }

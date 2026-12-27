@@ -50,13 +50,18 @@ extension OpenClawChatViewModel {
     }
 
     private func retryCatchUp(session: SessionSnapshot) async {
-        async let subscription = self.syncActiveSessionSubscription(
-            startingWith: session.key, requestingOpeningPage: false)
-        let history = await self.refreshRunStateAfterForeground()
-        if let error = history.error, !history.cancelled, self.isCurrentSession(session) {
-            self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
+        var failure: (any Error)?
+        do {
+            _ = try await self.attachActiveSession(startingWith: session.key, requestingOpeningPage: false)
+            guard self.isCurrentSession(session) else { return }
+            let history = await self.refreshRunStateAfterForeground()
+            failure = history.cancelled ? nil : history.error
+        } catch {
+            failure = error is CancellationError ? nil : error
         }
-        _ = await subscription
+        guard let failure, await self.transport.hasLiveConnection() != false,
+              self.isCurrentSession(session) else { return }
+        self.reportChatLoadFailure(failure, catchingUp: !self.messages.isEmpty)
     }
 
     func dismissChatLoadFailure() {

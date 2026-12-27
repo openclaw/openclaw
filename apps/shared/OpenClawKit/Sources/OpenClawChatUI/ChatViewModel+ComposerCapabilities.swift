@@ -112,7 +112,8 @@ extension OpenClawChatViewModel {
 
     private func composerCapabilitiesBusy(ownerMatches: Bool) -> Bool {
         ownerMatches &&
-            (self.composerCapabilityState.phase == .loading || self.composerCapabilityState.isMutating)
+            (self.composerCapabilityState.phase == .loading || self.composerCapabilityState.missedChanges ||
+                self.composerCapabilityState.isMutating)
     }
 
     var composerCapabilityMutationDisabled: Bool {
@@ -125,7 +126,7 @@ extension OpenClawChatViewModel {
         catalog: OpenClawChatComposerCapabilityCatalog) -> Bool
     {
         !ownerMatches || !catalog.sessionSettingsAvailable ||
-            self.composerCapabilityState.phase != .loaded ||
+            self.composerCapabilityState.phase != .loaded || self.composerCapabilityState.missedChanges ||
             self.composerCapabilityState.isMutating || self.isUpdatingSessionSettings
     }
 
@@ -338,13 +339,13 @@ extension OpenClawChatViewModel {
         }
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
-        self.composerCapabilityState.missedChanges = false
         if !self.composerCapabilityOwnerMatches {
+            self.composerCapabilityState.missedChanges = false
             self.composerCapabilityState.addRows = nil
             self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         }
         self.composerCapabilityState.ownerID = ownerID
-        self.composerCapabilityState.phase = .loading
+        if !self.composerCapabilityState.missedChanges { self.composerCapabilityState.phase = .loading }
         self.composerCapabilityState.notice = nil
         self.composerCapabilityState.errorMessage = nil
         let target = self.currentModelPatchTarget()
@@ -356,6 +357,7 @@ extension OpenClawChatViewModel {
               self.composerCapabilityOwnerID == ownerID,
               self.currentModelPatchTarget() == target
         else { return }
+        self.composerCapabilityState.missedChanges = false
         self.composerCapabilityState.catalog = catalog
         self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
         self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
@@ -383,19 +385,22 @@ extension OpenClawChatViewModel {
         }
     }
 
-    func invalidateComposerCapabilities() {
+    func invalidateComposerCapabilities(keepingCatalog: Bool = false) {
         self.capabilityPatchFailureRevisionsByTarget.removeAll()
         self.capabilityPatchFailureMessagesByTarget.removeAll()
         self.confirmedCapabilityToolOverridesByTarget.removeAll()
         self.composerCapabilityState.loadGeneration &+= 1
         self.composerCapabilityState.mutationGeneration &+= 1
+        self.composerCapabilityState.isMutating = false
+        self.composerCapabilityState.notice = nil
+        self.composerCapabilityState.errorMessage = nil
+        self.composerCapabilityState.missedChanges = keepingCatalog && self.composerCapabilityOwnerMatches &&
+            self.composerCapabilityState.phase == .loaded
+        guard !self.composerCapabilityState.missedChanges else { return }
         self.composerCapabilityState.ownerID = ""
         self.composerCapabilityState.phase = .idle
         self.composerCapabilityState.addRows = nil
         self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
-        self.composerCapabilityState.isMutating = false
-        self.composerCapabilityState.notice = nil
-        self.composerCapabilityState.errorMessage = nil
     }
 
     func selectComposerPermissionMode(_ mode: OpenClawChatPermissionMode?) {
@@ -500,6 +505,7 @@ extension OpenClawChatViewModel {
         guard self.composerCapabilityOwnerMatches,
               self.composerCapabilityControlsAvailable,
               self.composerCapabilityState.phase == .loaded,
+              !self.composerCapabilityState.missedChanges,
               !self.composerCapabilityState.isMutating
         else { return }
         if self.isNewChatDraft {

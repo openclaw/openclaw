@@ -125,8 +125,8 @@ extension OpenClawChatViewModel {
         // A sequence gap also needs a fresh watch, but does not change the owner.
         self.pullRequestWatch.key = nil
         self.modelAvailabilityIsSessionScoped = false
-        if case .seqGap = evt, self.composerCapabilityState.phase == .loaded {
-            self.composerCapabilityState.missedChanges = true
+        if case .seqGap = evt {
+            self.invalidateComposerCapabilities(keepingCatalog: true)
         } else {
             self.invalidateComposerCapabilities()
         }
