@@ -175,6 +175,10 @@ describe("provider error retry authority", () => {
     expect(googleDelay(frame + keepalive)).toBe(75);
     expect(googleDelay(frame + newline + keepalive)).toBe(75);
     expect(googleDelay("429: data: " + data)).toBe(75);
+    expect(googleDelay("429 Too Many Requests" + newline + metadata)).toBe(75);
+    expect(googleDelay(frame + "Too Many Requests: " + keepalive)).toBe(75);
+    expect(googleDelay("Too Many Requests" + newline + metadata)).toBeUndefined();
+    expect(googleDelay("429 Invalid value for mode: " + metadata)).toBeUndefined();
     expect(googleDelay("HTTP 503:" + newline + keepalive)).toBe(75);
     expect(googleDelay("200: data: " + data)).toBeUndefined();
     expect(googleDelay("Invalid value: data: " + data)).toBeUndefined();

@@ -28,12 +28,12 @@ const ATTEMPT_STATUS_LINE_RE = new RegExp(
   "^\\d{3}\\s+(?:[:{[]|(?:" + HTTP_FAILURE_TEXT.source + ")\\b)",
   "i",
 );
-// HTTP reason phrases and SDK status lines can precede JSON. A validation
+// HTTP reason phrases can precede JSON or a framed event. A validation
 // label before a submitted value must not turn that value into retry advice.
 const RETRY_REASON_PREFIX_RE = new RegExp(
   "^(?:" +
     HTTP_FAILURE_TEXT.source +
-    "|status code \\([^()\\r\\n]+\\)|bad request|request timeout|resource_exhausted|unprocessable (?:entity|content)):?\\s*(?=[{[])",
+    "|status code \\([^()\\r\\n]+\\)|bad request|request timeout|resource_exhausted|unprocessable (?:entity|content)):?\\s*(?=[{[]|(?:event|data|id|retry)?:)",
   "i",
 );
 export type ErrorPayload = Record<string, unknown>;
@@ -185,15 +185,16 @@ export function retryDetailKeys(response: boolean) {
 // A provider can put a reason phrase or RPC status before its JSON.
 // Quota text and retry delays must agree about where that response begins.
 function diagnosticBody(text: string, httpStatus: number | undefined) {
-  const message = httpStatus !== undefined ? text.replace(RETRY_REASON_PREFIX_RE, "") : text;
-  const plain = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
-  const body = plain.replace(
+  const response = text.replace(
     /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:\s*/i,
     "",
   );
-  // Only read event framing inside an HTTP error. The SDK may have
-  // already stripped a numeric status before the response body.
-  const failure = body !== plain || (httpStatus !== undefined && httpStatus >= 400);
+  // Strip the HTTP envelope before its reason phrase. A phrase alone
+  // cannot turn arbitrary provider prose into a retry event.
+  const failure = response !== text || (httpStatus !== undefined && httpStatus >= 400);
+  const message =
+    failure || httpStatus !== undefined ? response.replace(RETRY_REASON_PREFIX_RE, "") : response;
+  const body = message.replace(/^got status: [a-z][a-z0-9_]*\. (?=\{)/i, "");
   if (!failure || !/^(?:event:|data:|id:|retry:|:)/.test(body)) {
     return body;
   }
@@ -362,6 +363,7 @@ export function apiErrorInfo(
 ) {
   let payload = initialPayload;
   let selectedAttempts: readonly unknown[] | undefined;
+  const attemptLabels: unknown[] = [];
   let retryRoot: ErrorPayload | undefined;
   const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
@@ -401,6 +403,13 @@ export function apiErrorInfo(
         : (asOptionalRecord(details) ?? {});
     if (purpose === "rejection") {
       statuses.push(...rejectionStatuses(finalAttempt));
+      // Retry classification needs the cause of the last failure. For an
+      // effort change, a conflicting label on any enclosing selected attempt
+      // can veto the offer. Never collect labels from earlier siblings.
+      if (rejectedAttempt) {
+        attemptLabels.length = 0;
+      }
+      attemptLabels.push(finalAttempt.code, finalAttempt.type);
       // A proxy can put the status directly in its last message. Reading the
       // whole attempt as details would also invent a new effort offer.
       if (details == null && typeof finalAttempt.message === "string") {
@@ -456,12 +465,10 @@ export function apiErrorInfo(
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
     type,
     ...(code === undefined ? {} : { code }),
-    // Only the last attempt, its details and its nested error describe
-    // this failure. An outer proxy label can describe a different request.
+    // A proxy headline outside the selected path can describe a different request.
     ...(purpose === "rejection" &&
       extraFailureLabels(code, type, [
-        selectedAttempt?.code,
-        selectedAttempt?.type,
+        ...attemptLabels,
         nestedError?.code,
         nestedError?.type,
         payload.code,

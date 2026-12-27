@@ -204,6 +204,37 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps selected effort vetoes across nested attempts (serialized %s)",
+    (serialized) => {
+      const veto = { code: "invalid_api_key" };
+      const rejection = {
+        param: "reasoning.effort",
+        message: "Invalid value for 'reasoning.effort': \"high\". Supported values are: low.",
+      };
+      const details = { error: { attempts: [veto, { status: 422, details: rejection }] } };
+      for (const [labels, expected] of [
+        [veto, undefined],
+        [{ type: "insufficient_balance" }, undefined],
+        [{ type: "rate_limit_error" }, undefined],
+        [{}, "low"],
+      ] as const) {
+        const last = { ...labels, details: serialized ? JSON.stringify(details) : details };
+        const body = { message: "Invalid request", attempts: [veto, last] };
+        const sdk = new APIError(422, body, undefined, new Headers());
+        const projected = projectProviderError(sdk);
+        const raw = JSON.stringify({ error: body });
+        for (const failure of [
+          captureApiRejection("422 " + raw, { status: 422, errorBody: raw }),
+          captureApiRejection(projected.errorMessage, sdk, projected),
+        ]) {
+          const level = pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) });
+          expect(level).toBe(expected);
+        }
+      }
+    },
+  );
+
   it.each([
     [400, 400, "reasoning.summary", "reasoning summary setting", undefined],
     [400, 422, "reasoning.effort", "/think minimal", "minimal"],
