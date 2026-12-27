@@ -250,6 +250,36 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     );
   });
 
+  it("enforces all applicable directory policy paths before listing", async () => {
+    const copyFile = vi.fn(async () => undefined);
+    const readDirectory = vi.fn(async () => []);
+    const socket = await connect({
+      copyFile,
+      copySourceAdmission: {
+        resolvePolicyPath: async () => "/workspace/public/dir",
+        resolvePolicyPaths: async () => ["/workspace/public/dir", "/workspace/private/dir"],
+        readDirectory,
+      },
+      resolvePinnedMutationTarget: async ({ filePath }) => ({
+        policyPath: filePath,
+        pinnedPath: filePath,
+      }),
+      stat: async () => ({ type: "directory" as const, size: 1, mtimeMs: 1 }),
+    });
+    await expect(
+      copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("Codex fs sandbox denied read access");
+    expect(readDirectory).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+  });
+
   it("preserves the requested source entry kind for recursive copy", async () => {
     const mkdirp = vi.fn(async () => undefined);
     const readFile = vi.fn(async () => {

@@ -83,7 +83,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   );
 
   readonly copySourceAdmission: CopySourceAdmission = {
-    resolvePolicyPath: async (params) => await this.resolveCopySourcePolicyPath(params),
+    resolvePolicyPath: async (params) => (await this.resolveCopySourcePolicyPaths(params))[0] ?? "",
+    resolvePolicyPaths: async (params) => await this.resolveCopySourcePolicyPaths(params),
     readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
   };
 
@@ -123,11 +124,11 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
-  private async resolveCopySourcePolicyPath(params: {
+  private async resolveCopySourcePolicyPaths(params: {
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
-  }): Promise<string> {
+  }): Promise<string[]> {
     const target = this.resolveTarget(params);
     if (await this.remotePathIsDirectory(target.containerPath, params.signal)) {
       const canonical = await this.resolveCanonicalPath({
@@ -141,14 +142,57 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
           `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
         );
       }
-      return canonical.logicalPath;
+      return await this.resolveCanonicalPolicyPaths(
+        canonical.canonicalPath,
+        canonical.logicalPath,
+        params.signal,
+      );
     }
-    const { policyPath } = await this.resolveCanonicalCopyParent(
+    const { parentCanonical, basename, policyPath } = await this.resolveCanonicalCopyParent(
       target,
       "authorize file reads",
       params.signal,
     );
-    return policyPath;
+    return await this.resolveCanonicalPolicyPaths(
+      parentCanonical.canonicalPath,
+      policyPath,
+      params.signal,
+      basename,
+    );
+  }
+
+  private async resolveCanonicalPolicyPaths(
+    canonicalDirectoryPath: string,
+    selectedPolicyPath: string,
+    signal?: AbortSignal,
+    leafBasename?: string,
+  ): Promise<string[]> {
+    const paths = [selectedPolicyPath];
+    for (const mount of this.getMounts()) {
+      try {
+        const canonicalRoot = await this.resolveCanonicalPath({
+          containerPath: mount.containerRoot,
+          mountRootPath: mount.containerRoot,
+          action: "authorize file reads",
+          signal,
+        });
+        const relative = path.posix.relative(canonicalRoot.canonicalPath, canonicalDirectoryPath);
+        if (relativePathEscapesContainerRoot(relative)) {
+          continue;
+        }
+        const basePolicyPath =
+          relative === "" ? mount.containerRoot : path.posix.join(mount.containerRoot, relative);
+        const policyPath = leafBasename
+          ? path.posix.join(basePolicyPath, leafBasename)
+          : basePolicyPath;
+        if (!paths.includes(policyPath)) {
+          paths.push(policyPath);
+        }
+      } catch {
+        continue;
+      }
+    }
+    return paths;
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

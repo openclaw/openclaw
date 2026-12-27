@@ -104,13 +104,22 @@ async function authorizePhysicalCopySourceReadPath(
   }
   const admission = fsBridge.copySourceAdmission;
   const resolveCopySourcePolicyPath = admission?.resolvePolicyPath.bind(admission);
-  if (!resolveCopySourcePolicyPath) {
+  const resolveCopySourcePolicyPaths = admission?.resolvePolicyPaths?.bind(admission);
+  if (!resolveCopySourcePolicyPath && !resolveCopySourcePolicyPaths) {
     return {};
   }
   try {
-    const expectedPolicyPath = await resolveCopySourcePolicyPath({ filePath: sourcePath, signal });
-    assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
-    return { expectedPolicyPath };
+    const policyPaths = resolveCopySourcePolicyPaths
+      ? await resolveCopySourcePolicyPaths({ filePath: sourcePath, signal })
+      : [await resolveCopySourcePolicyPath!({ filePath: sourcePath, signal })];
+    if (policyPaths.length === 0) {
+      return {};
+    }
+    assertResolvedFsSandboxAccess(
+      policy,
+      policyPaths.map((policyPath) => ({ path: policyPath, access: "read" as const })),
+    );
+    return { expectedPolicyPath: policyPaths[0] };
   } catch (error) {
     if (
       error instanceof Error &&
