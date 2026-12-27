@@ -196,13 +196,16 @@ export function createResponsesOutputTracker(
           visible = options.projectSnapshotText(seed) || projected;
         }
       }
-      if (!update && parts.length > 1 && visible === seed) {
+      if (!update && parts.length > 1) {
         for (const part of parts) {
-          if (part) {
-            this.observeSnapshot(item, part);
+          const fragment = options?.projectSnapshotText?.(part) ?? part;
+          if (fragment && visible.includes(fragment)) {
+            this.observeSnapshot(item, fragment);
           }
         }
-        return;
+        if (visible === seed) {
+          return;
+        }
       }
       this.observeSnapshot(item, visible, update?.completed);
     },

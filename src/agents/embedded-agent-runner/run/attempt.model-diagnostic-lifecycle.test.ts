@@ -1210,6 +1210,9 @@ describe("model diagnostic lifecycle", () => {
         ["m", "m", "answer", 20, "<think>plan</think>answer"],
         ["m", "m", "retained", 20, ["removed", "retained"]],
         ["m", "m", "other", 100, ["removed", "discarded"]],
+        ["m", "m", "answer", 20, ["<think>plan</think>draft", "answer"]],
+        ["m", "m", "draft", 20, ["<think>plan</think>draft", "answer"]],
+        ["m", "m", "new", 100, ["<think>plan</think>draft", "answer"]],
       ] as const) {
         const events = await collect(async () => {
           const source = createAssistantMessageEventStream();
@@ -1220,13 +1223,12 @@ describe("model diagnostic lifecycle", () => {
             projectSnapshotText = providerSnapshotText.get(options);
             return source;
           };
-          const invoke =
-            typeof initial === "string"
-              ? wrapStreamFnTextTransforms({
-                  streamFn: produce,
-                  output: [{ from: "<think>plan</think>", to: "" }],
-                })
-              : produce;
+          const invoke = initial
+            ? wrapStreamFnTextTransforms({
+                streamFn: produce,
+                output: [{ from: "<think>plan</think>", to: "" }],
+              })
+            : produce;
           const stream = await wrap(invoke)(model, { messages: [] });
           const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
           const item = (id: string | undefined, value: string | readonly string[]) => ({
