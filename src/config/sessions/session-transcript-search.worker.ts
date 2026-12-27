@@ -745,7 +745,7 @@ function* readSessionTranscriptSearch(
     }
     for (const clause of fullQuery.clauses) {
       if (isTranscriptSearchSubstringTerm(clause.text)) {
-        substringClauses.set(clause.text, clause);
+        substringClauses.set(clause.text, { ...clause, prefix: true });
       }
     }
   } while (substringClauses.size > 0);
