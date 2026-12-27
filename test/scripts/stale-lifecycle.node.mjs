@@ -2115,6 +2115,23 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     h.run.pull_requests = [{ number: 10 }];
     assert.equal((await scan()).task, "authorize CI");
+    const skip = { ...h.run, id: 901, conclusion: "skipped", created_at: RECENT };
+    h.state.workflowRuns.push(skip);
+    const due = Date.parse(RECENT) + 7 * DAY;
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    h.state.workflowRuns.push({
+      ...skip,
+      id: 902,
+      conclusion: "failure",
+      created_at: new Date(NOW).toISOString(),
+    });
+    assert.equal((await scan()).eligibleAt, new Date(due).toISOString());
+    const at = async (instant) =>
+      (await runStaleLifecycle({ ...h.options, now: () => instant })).decisions[0];
+    assert.equal((await at(due)).action, "warn");
+    h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
+    assert.equal((await at(due + 7 * DAY - 1)).reason, "warning-grace");
+    assert.equal((await at(due + 7 * DAY)).action, "close");
     assert.deepEqual(h.reads, []);
   });
 
