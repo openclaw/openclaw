@@ -8,7 +8,6 @@ import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/g
 import { pathForRoute } from "../app-route-paths.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
 import { reserveRightDock } from "../lib/right-dock-width.ts";
-import { SESSION_NAVIGATION_KEY_PARAM } from "../lib/sessions/route-navigation.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
 import "../plugins/control-ui-view.solid.tsx";
@@ -1070,27 +1069,4 @@ it("reserves Browser on a new shell while reconnecting a previously ready Gatewa
   expect(readShellView(owner).browserRestoreWidth).toBe(1230);
   publish({ phase: "offline", offlineStable: true });
   expect(readShellView(owner).browserRestoreWidth).toBe(0);
-});
-
-it("highlights only the pending chat link while the route has no resolved session", async () => {
-  const { owner } = await mountShell();
-  const pathname = "/chat/main/~key/dashboard:next";
-  owner.routeState = {
-    routeId: "chat",
-    location: { pathname, search: "", hash: "" },
-    committedSessionKey: "agent:main:dashboard:previous",
-    sessionUrlPending: false,
-  };
-  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
-  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBe(pathname);
-  const hint = `?${SESSION_NAVIGATION_KEY_PARAM}=agent%3Amain%3Adashboard%3Anext`;
-  owner.routeState = { ...owner.routeState, location: { pathname, search: hint, hash: "" } };
-  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBe(pathname);
-  owner.routeState = { ...owner.routeState, routeFailed: true };
-  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBeUndefined();
-  owner.routeState = { ...owner.routeState, routeFailed: false, renderedSessionKey: null };
-  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBeUndefined();
-  owner.routeState = { ...owner.routeState, renderedSessionKey: "agent:main:dashboard:next" };
-  expect(readShellView(owner).sidebarProperties.pendingSessionHref).toBeUndefined();
-  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:dashboard:next");
 });

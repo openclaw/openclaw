@@ -38,7 +38,6 @@ import type { ChannelAvatarProps } from "./solid/channel-avatar.tsx";
 import "./tooltip.ts";
 
 export interface SessionListHost {
-  readonly pendingSessionHref?: string;
   prepareSessionNavigation(
     sessionKey: string,
     pathname: string,

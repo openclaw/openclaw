@@ -223,43 +223,6 @@ it("opens a catalog-targeted draft from its new-session action", async () => {
   expect(onOpenNewSession).toHaveBeenCalledWith("research", { catalogId: "claude" });
 });
 
-it("highlights the destination link without activating a still-loading session", async () => {
-  const key = "agent:main:dashboard:00000002-0000-4000-8000-000000000000";
-  const { sidebar, find, findAll } = await mountNavigation(createSessions("main", [MAIN, key]));
-  sidebar.sessionKey = "";
-  await sidebar.updateComplete;
-  const link = find<HTMLAnchorElement>(
-    '[data-session-key="' + key + '"] .sidebar-recent-session__link',
-  )!;
-  sidebar.pendingSessionHref = link.pathname;
-  await sidebar.updateComplete;
-  expect(findAll(".sidebar-recent-session--active")).toHaveLength(1);
-  expect(link.closest(".sidebar-recent-session--active")).not.toBeNull();
-  expect(link.getAttribute("aria-current")).toBeNull();
-  sidebar.pendingSessionHref = undefined;
-  await sidebar.updateComplete;
-  expect(findAll(".sidebar-recent-session--active")).toHaveLength(0);
-});
-
-it("keeps the identity of sidebar conversations that share one link", async () => {
-  const id = "00000002-0000-4000-8000-000000000000";
-  const keys = [`agent:main:thread:${id}`, `agent:main:dashboard:${id}`];
-  const { sidebar, find, onNavigate } = await mountNavigation(createSessions("main", keys));
-  await sidebar.updateComplete;
-  const links = keys.map((key) =>
-    find<HTMLAnchorElement>(`[data-session-key="${key}"] .sidebar-recent-session__link`)!,
-  );
-  expect(links[0]!.pathname).toBe(links[1]!.pathname);
-  for (const [index, key] of keys.entries()) {
-    links[index]!.click();
-    await sidebar.updateComplete;
-    expect(onNavigate).toHaveBeenLastCalledWith("chat", {
-      pathname: links[index]!.pathname,
-      search: `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(key)}`,
-    });
-  }
-});
-
 it("qualifies unscoped session rows with the selected agent", async () => {
   const { sidebar, find } = await mountAgentSidebar(
     createSessions("research", [RESEARCH, "telegram:12345"]),
