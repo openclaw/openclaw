@@ -27,7 +27,13 @@ export function readAssistantThinkingAppend(
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const assistantEventTimes = new WeakMap<
   object,
-  { first: number; last: number; firstTextLength?: number; snapshotAt?: number }
+  {
+    first: number;
+    last: number;
+    firstTextLength?: number;
+    snapshotAt?: number;
+    trailingSnapshotAt?: number;
+  }
 >();
 
 export function getAssistantEventTimes(event: object) {
@@ -49,7 +55,7 @@ export function updateAssistantTextPrefix(event: Record<string, unknown>, length
     assistantEventTimes.set(event, {
       first: times.last,
       last: times.last,
-      snapshotAt: times.snapshotAt,
+      snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
     });
   } else {
     assistantEventTimes.set(event, { ...times, firstTextLength: length });
@@ -69,7 +75,13 @@ export function copyAssistantEventTimes(
   if (times) {
     assistantEventTimes.set(
       target,
-      buffered ? { first: times.last, last: times.last, snapshotAt: times.snapshotAt } : times,
+      buffered
+        ? {
+            first: times.last,
+            last: times.last,
+            snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
+          }
+        : times,
     );
   }
 }
@@ -207,10 +219,13 @@ export class AssistantMessageEventStream
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
-  override push(event: AssistantMessageEvent, observedAt?: number): void {
+  override push(
+    event: AssistantMessageEvent,
+    timing?: { observedAt?: number; snapshotAt?: number },
+  ): void {
     if (!this.done && !assistantEventTimes.has(event)) {
-      const now = observedAt ?? Date.now();
-      assistantEventTimes.set(event, { first: now, last: now });
+      const now = timing?.observedAt ?? Date.now();
+      assistantEventTimes.set(event, { first: now, last: now, snapshotAt: timing?.snapshotAt });
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
@@ -228,7 +243,9 @@ export class AssistantMessageEventStream
             first: start.first,
             last: end.last,
             firstTextLength: start.firstTextLength ?? first.delta.length,
-            snapshotAt: start.snapshotAt ?? end.snapshotAt,
+            snapshotAt: start.snapshotAt,
+            trailingSnapshotAt:
+              start.trailingSnapshotAt ?? end.snapshotAt ?? end.trailingSnapshotAt,
           });
         }
         this.queue[this.queue.length - 1] = combined;

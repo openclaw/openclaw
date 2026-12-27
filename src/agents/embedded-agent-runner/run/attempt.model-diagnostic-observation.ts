@@ -38,6 +38,7 @@ type ModelCallObservationState = {
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
   bufferedResponse?: { observedAtMs?: number; outputObserved: boolean };
+  pendingSnapshotAtMs?: number;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -212,7 +213,8 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
             isRecord(entry) &&
             (entry.type === "provider_response_buffered" ||
               (entry.type === "provider_output_snapshot" &&
-                state.timeToFirstTokenMs === undefined)),
+                (state.timeToFirstTokenMs === undefined ||
+                  state.pendingSnapshotAtMs !== undefined))),
         )
       : undefined;
     if (isRecord(buffered)) {
@@ -325,7 +327,7 @@ function observeModelResponse(
       timing.snapshotAt <= timing.first &&
       state.timeToFirstTokenMs === undefined
     ) {
-      state.bufferedResponse ??= { observedAtMs: timing.snapshotAt, outputObserved: true };
+      state.pendingSnapshotAtMs ??= timing.snapshotAt;
     }
   }
   if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
@@ -504,17 +506,21 @@ export function createModelObserver(params: {
         : undefined;
     },
     terminalFields(startedAt: number, completed: boolean) {
-      const first = state.bufferedResponse ? undefined : state.timeToFirstTokenMs;
+      const buffered =
+        state.bufferedResponse ??
+        (state.terminalReason === undefined && state.pendingSnapshotAtMs !== undefined
+          ? { observedAtMs: state.pendingSnapshotAtMs, outputObserved: true }
+          : undefined);
+      const first = buffered ? undefined : state.timeToFirstTokenMs;
       const deliveryBound =
-        state.timeToFirstTokenUpperBoundMs ??
-        (state.bufferedResponse ? state.timeToFirstTokenMs : undefined);
-      const observedAt = state.bufferedResponse?.observedAtMs;
+        state.timeToFirstTokenUpperBoundMs ?? (buffered ? state.timeToFirstTokenMs : undefined);
+      const observedAt = buffered?.observedAtMs;
       let upperBound = deliveryBound;
       if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {
         const elapsed = observedAt - startedAt;
         if (deliveryBound !== undefined) {
           upperBound = Math.min(deliveryBound, elapsed);
-        } else if (state.bufferedResponse?.outputObserved) {
+        } else if (buffered?.outputObserved) {
           upperBound = elapsed;
         }
       }

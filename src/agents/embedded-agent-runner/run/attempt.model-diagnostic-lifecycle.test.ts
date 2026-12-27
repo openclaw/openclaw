@@ -961,11 +961,14 @@ describe("model diagnostic lifecycle", () => {
     { prefix: "discard", end: "success", delta: "reasoning" },
     { prefix: "keep", end: "success", delta: "reasoning" },
     { prefix: "discard", end: "failure", delta: "none" },
+    { prefix: "keep", end: "success", delta: "text", tied: true },
+    { prefix: "discard", end: "success", delta: "text", tied: true },
+    { prefix: "none", end: "success", delta: "text", tied: true },
     { prefix: "none", end: "early", delta: "reasoning" },
     { prefix: "none", end: "early", delta: "text" },
   ])(
     "orders Responses snapshots against delivered output ($prefix prefix, $delta delta, $end)",
-    async ({ prefix, end, delta }) => {
+    async ({ prefix, end, delta, tied }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const model = responsesModel();
@@ -997,13 +1000,13 @@ describe("model diagnostic lifecycle", () => {
           if (prefix !== "none") {
             yield { type: "response.output_text.delta", output_index: 0, delta: "prefix" };
           }
-          now += 10;
+          now += tied ? 0 : 10;
           yield {
             type: "response.content_part.done",
             output_index: 0,
             part: { type: "output_text", text: "First." },
           };
-          now += 30;
+          now += tied ? 0 : 30;
           if (end === "failure") {
             throw new Error("lost connection");
           }
@@ -1014,7 +1017,7 @@ describe("model diagnostic lifecycle", () => {
             now += 20;
             yield { type: "response.output_text.delta", output_index: 0, delta: " suffix" };
           }
-          now += 40;
+          now += tied ? 60 : 40;
           yield {
             type: "response.completed",
             response: { id: "resp", status: "completed", output: [] },
@@ -1039,10 +1042,11 @@ describe("model diagnostic lifecycle", () => {
             }
           }
         }
-        expect(seen).toEqual([
-          ...(prefix === "keep" ? ["prefix"] : []),
-          ...(delta === "none" ? [] : [delta === "text" ? "live suffix" : "live"]),
-        ]);
+        expect(seen).toEqual(
+          delta === "text"
+            ? [prefix === "keep" ? "prefixlive suffix" : "live suffix"]
+            : [...(prefix === "keep" ? ["prefix"] : []), ...(delta === "none" ? [] : ["live"])],
+        );
         if (end !== "early") {
           await stream.result();
         }
@@ -1051,7 +1055,7 @@ describe("model diagnostic lifecycle", () => {
         expect(events[1]).toMatchObject({ timeToFirstTokenMs: 20, generationDurationMs: 80 });
         expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
       } else {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", tied ? 20 : 30);
         expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
         expect(events[1]).not.toHaveProperty("generationDurationMs");
       }

@@ -92,58 +92,82 @@ function model<A extends Api>(api: A, provider = "openai", id = "gpt-5.5") {
   });
 }
 
-it("keeps Ollama reasoning and terminal producer times when restoring tool aliases", async () => {
-  const produced = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(produced);
-  const record = JSON.stringify({
-    model: "qwen3.5",
-    message: {
-      role: "assistant",
-      content: "",
-      thinking: "plan",
-      tool_calls: [{ function: { name: "openclaw_ls", arguments: {} } }],
-    },
-    done: true,
-    done_reason: "stop",
-  });
-  let sent = false;
-  const body = new ReadableStream<Uint8Array>(
-    {
-      pull(controller) {
-        if (!sent) {
-          sent = true;
+it.each(["reasoning", "tool", "tool-first", "text-first"] as const)(
+  "keeps Ollama producer times before delayed EOF when restoring tool aliases (%s)",
+  async (order) => {
+    const produced = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(produced);
+    const args = order === "reasoning" ? {} : { path: "here" };
+    const tool_calls = [{ function: { name: "openclaw_ls", arguments: args } }];
+    const text = { content: "answer" };
+    const tool = { content: "", tool_calls };
+    const messages =
+      order === "reasoning"
+        ? [{ ...tool, thinking: "plan" }]
+        : order === "tool"
+          ? [tool]
+          : order === "tool-first"
+            ? [tool, text]
+            : [text, tool];
+    let index = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const message = messages[index];
+          if (!message) {
+            clock.mockReturnValue(produced + 500);
+            controller.close();
+            return;
+          }
+          clock.mockReturnValue(produced + index * 40);
+          index++;
+          const done = index === messages.length;
+          const record = JSON.stringify({
+            model: "qwen3.5",
+            message: { role: "assistant", ...message },
+            done,
+            ...(done ? { done_reason: "stop" } : {}),
+          });
           controller.enqueue(new TextEncoder().encode(record + "\n"));
-        } else {
-          clock.mockReturnValue(produced + 500);
-          controller.close();
-        }
+        },
       },
-    },
-    { highWaterMark: 0 },
-  );
-  upstream.guardedFetch.mockResolvedValue({
-    response: new Response(body),
-    release: async () => {},
-  });
-  const stream = await createOllamaStreamFn("http://127.0.0.1:11434")(
-    { ...model("ollama", "ollama", "qwen3.5"), reasoning: true },
-    { ...context, tools: [{ name: "ls", description: "list", parameters: { type: "object" } }] },
-  );
-  expect((await stream.result()).content).toContainEqual(
-    expect.objectContaining({ type: "toolCall", name: "ls" }),
-  );
-  clock.mockReturnValue(produced + 800);
-  const times = [];
-  for await (const event of stream) {
-    if (event.type === "thinking_delta" || event.type === "done") {
-      times.push([event.type, getAssistantEventTimes(event)?.first]);
+      { highWaterMark: 0 },
+    );
+    upstream.guardedFetch.mockResolvedValue({
+      response: new Response(body),
+      release: async () => {},
+    });
+    const stream = await createOllamaStreamFn("http://127.0.0.1:11434")(
+      { ...model("ollama", "ollama", "qwen3.5"), reasoning: true },
+      { ...context, tools: [{ name: "ls", description: "list", parameters: { type: "object" } }] },
+    );
+    expect((await stream.result()).content).toContainEqual(
+      expect.objectContaining({ type: "toolCall", name: "ls" }),
+    );
+    clock.mockReturnValue(produced + 800);
+    const times = [];
+    const argumentsDelivered = [];
+    for await (const event of stream) {
+      const timing = getAssistantEventTimes(event);
+      if (event.type === "thinking_delta" || event.type === "done") {
+        times.push([event.type, timing?.first]);
+      }
+      if (event.type === "toolcall_delta") {
+        argumentsDelivered.push(event.delta);
+        expect(event.buffered).toBe(true);
+        expect(timing?.snapshotAt).toBe(produced + (order === "text-first" ? 40 : 0));
+      }
+      if (event.type === "text_delta") {
+        expect(timing?.snapshotAt).toBe(order === "tool-first" ? produced : undefined);
+      }
     }
-  }
-  expect(times).toEqual([
-    ["thinking_delta", produced],
-    ["done", produced],
-  ]);
-});
+    expect(argumentsDelivered).toEqual([JSON.stringify(args)]);
+    expect(times).toEqual([
+      ...(order === "reasoning" ? [["thinking_delta", produced]] : []),
+      ["done", produced + (messages.length - 1) * 40],
+    ]);
+  },
+);
 
 function completionsResponse(withUsage: boolean) {
   return sseResponse({

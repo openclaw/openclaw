@@ -625,6 +625,7 @@ function createRawOllamaStreamFn(
           const streamedToolCalls: ToolCall[] = [];
           let finalResponse: OllamaChatResponse | undefined;
           let finalRecordAt: number | undefined;
+          let toolTiming: { snapshotAt: number } | undefined;
           let pendingFinalVisibleContent: string | undefined;
           const modelInfo = {
             api: model.api,
@@ -738,14 +739,17 @@ function createRawOllamaStreamFn(
             }
 
             accumulatedVisibleContent = nextVisibleContent;
-            stream.push({
-              type: "text_delta",
-              contentIndex: textContentIndex(),
-              delta,
-              ...(buffered || rawDelta === undefined || delta.length > rawDelta.length
-                ? { buffered: true }
-                : {}),
-            });
+            stream.push(
+              {
+                type: "text_delta",
+                contentIndex: textContentIndex(),
+                delta,
+                ...(buffered || rawDelta === undefined || delta.length > rawDelta.length
+                  ? { buffered: true }
+                  : {}),
+              },
+              toolTiming,
+            );
           };
 
           const resolveVisibleContent = (final: boolean): string | undefined => {
@@ -771,13 +775,16 @@ function createRawOllamaStreamFn(
                 stream.push({ type: "thinking_start", contentIndex: 0, partial: buildPartial() });
               }
               accumulatedThinking += thinkingDelta;
-              stream.push({
-                type: "thinking_delta",
-                contentIndex: 0,
-                delta: thinkingDelta,
-                ...(buffered ? { buffered: true } : {}),
-                partial: buildPartial(),
-              });
+              stream.push(
+                {
+                  type: "thinking_delta",
+                  contentIndex: 0,
+                  delta: thinkingDelta,
+                  ...(buffered ? { buffered: true } : {}),
+                  partial: buildPartial(),
+                },
+                toolTiming,
+              );
             }
             if (thinkingDelta && !shouldEmitThinking) {
               suppressedThinkingChars += estimateStringChars(thinkingDelta);
@@ -793,6 +800,10 @@ function createRawOllamaStreamFn(
               closeThinkingBlock();
               closeTextBlock();
               for (const rawToolCall of chunk.message.tool_calls) {
+                const args = rawToolCall.function?.arguments;
+                if (!toolTiming && (isRecord(args) || (typeof args === "string" && args.trim()))) {
+                  toolTiming = { snapshotAt: Date.now() };
+                }
                 const id = normalizeOptionalString(rawToolCall.id) ?? `ollama_call_${randomUUID()}`;
                 accumulatedToolCalls.push({ ...rawToolCall, id });
               }
@@ -864,6 +875,16 @@ function createRawOllamaStreamFn(
 
           const reason = resolveOllamaStopReason(finalResponse);
           if (reason === "toolUse") {
+            if (toolTiming) {
+              assistantMessage.diagnostics = [
+                ...(assistantMessage.diagnostics ?? []),
+                {
+                  type: "provider_output_snapshot",
+                  timestamp: toolTiming.snapshotAt,
+                  details: { outputObserved: true },
+                },
+              ];
+            }
             for (const completedToolCall of assistantMessage.content) {
               if (completedToolCall.type !== "toolCall") {
                 continue;
@@ -876,13 +897,16 @@ function createRawOllamaStreamFn(
               const partialJson = JSON.stringify(completedToolCall.arguments);
               const streamingCall = { ...completedToolCall, partialJson };
               streamedToolCalls[streamedToolCalls.length - 1] = streamingCall;
-              stream.push({
-                type: "toolcall_delta",
-                contentIndex,
-                delta: partialJson,
-                buffered: true,
-                partial: buildPartial(),
-              });
+              stream.push(
+                {
+                  type: "toolcall_delta",
+                  contentIndex,
+                  delta: partialJson,
+                  buffered: true,
+                  partial: buildPartial(),
+                },
+                toolTiming,
+              );
               streamedToolCalls[streamedToolCalls.length - 1] = completedToolCall;
               stream.push({
                 type: "toolcall_end",
@@ -893,7 +917,10 @@ function createRawOllamaStreamFn(
             }
           }
 
-          stream.push({ type: "done", reason, message: assistantMessage }, finalRecordAt);
+          stream.push(
+            { type: "done", reason, message: assistantMessage },
+            { observedAt: finalRecordAt },
+          );
         } finally {
           try {
             await release();
