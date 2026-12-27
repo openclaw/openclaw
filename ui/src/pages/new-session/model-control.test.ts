@@ -1257,18 +1257,20 @@ it.each([
   },
 );
 
+const placeholderLevels = (ids: string[]) => [
+  ...levels(ids).map((level) => Object.assign(level, { fallback: true as const })),
+  ...levels(["ultra"]),
+];
 const startupRoster = {
   id: "main",
   model: { primary: "openai/gpt-5.6-sol" },
   agentRuntime: { id: "auto", source: "implicit" as const },
-  thinkingLevels: levels(["off", "high"]).map((level) =>
-    Object.assign(level, { fallback: true as const }),
-  ),
+  thinkingLevels: placeholderLevels(["off", "minimal", "low", "medium", "high"]),
 };
 const recoveredSol = {
   ...sol,
   agentRuntime: { id: "openclaw", source: "model" as const },
-  thinkingLevels: levels(["low", "medium", "high"]),
+  thinkingLevels: levels(["low", "medium", "high", "xhigh", "ultra"]),
   thinkingDefault: "medium",
 };
 function setupRecovered(
@@ -1285,14 +1287,29 @@ function setupRecovered(
     renderControl(control, state.context, "main", agent).querySelector<HTMLElement>(
       "[data-chat-thinking-slider]",
     )?.dataset.chatThinkingValues;
-  return { control, changed, slider };
+  return { control, changed, slider, context: state.context, agent };
 }
 
 it("shows the recovered effort slider over a startup fallback roster", async () => {
   const { control, changed, slider } = setupRecovered({ thinkingLevel: "high" });
-  await waitForFast(() => expect(slider()).toBe("low,medium,high"));
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,ultra"));
   expect(control.thinkingLevel).toBe("high");
   expect(changed).not.toHaveBeenCalled();
+});
+
+it("keeps every level the recovered slider offers through the next load", async () => {
+  const { control, changed, slider, context, agent } = setupRecovered({});
+  await waitForFast(() => expect(slider()).not.toBe("default,ultra"));
+  const offered = slider()!.split(",");
+  expect(offered.length).toBeGreaterThan(1);
+  for (const level of offered) {
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.(level, props.sessionKey);
+    control.load(context, "main", true, { agent, preference: { thinkingLevel: level } });
+    flush();
+    expect(control.thinkingLevel).toBe(level);
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: level }));
+  }
 });
 
 it("leaves the slider of a different concrete runtime unchanged", async () => {
@@ -1302,12 +1319,12 @@ it("leaves the slider of a different concrete runtime unchanged", async () => {
     thinkingLevels: undefined,
     thinkingDefault: "medium",
   });
-  await waitForFast(() => expect(slider()).toBe("low,medium,high"));
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,xhigh,ultra"));
 });
 
-it("repairs a saved effort the roster rejects even when the slider offers it", async () => {
-  const { control, changed, slider } = setupRecovered({ thinkingLevel: "medium" });
-  await waitForFast(() => expect(slider()).toBe("low,medium,high"));
+it("repairs a saved effort the roster rejects and does not offer it", async () => {
+  const { control, changed, slider } = setupRecovered({ thinkingLevel: "xhigh" });
+  await waitForFast(() => expect(slider()).toBe("low,medium,high,ultra"));
   expect(control.thinkingLevel).toBe("");
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "" }));
 });

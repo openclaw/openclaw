@@ -119,11 +119,14 @@ export function resolveDraftModelControls(params: {
   );
   const entry = selectedTarget?.entry ?? defaultTarget?.entry;
   const contextWindow = selection.contextWindow || entry?.contextWindowDefault;
-  const thinkingProfile = resolveThinkingDisplayProfile(
+  const thinkingArgs = [
     resolveDraftThinkingTarget(defaultTarget, policy?.restricted ? undefined : agent),
     policy?.restricted ? undefined : defaults,
     metadata.catalog,
-  );
+  ] as const;
+  const thinkingProfile = resolveThinkingDisplayProfile(...thinkingArgs);
+  const submittableLevels = resolveThinkingProfileForSession(...thinkingArgs)?.thinkingLevels;
+  const submittable = submittableLevels?.map((level) => normalizeThinkingOptionValue(level.id));
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
@@ -159,7 +162,9 @@ export function resolveDraftModelControls(params: {
       model: defaultTarget?.model ?? null,
       contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
       agentRuntime: thinkingProfile?.agentRuntime,
-      thinkingLevels: thinkingProfile?.thinkingLevels,
+      thinkingLevels: thinkingProfile?.thinkingLevels?.filter(
+        (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
+      ),
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
