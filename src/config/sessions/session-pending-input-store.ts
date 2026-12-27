@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -136,6 +137,22 @@ export async function preparePendingInputStore(
       throw new Error("Pending input database owner has closed");
     }
   };
+  const prepareCancellation = async () => {
+    const assertOwner = () => {
+      assertLifetimeCurrent();
+      assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
+    };
+    assertOwner();
+    await withSessionEntryWorker(
+      options,
+      identity.key.slice(5),
+      assertOwner,
+      async (execution, source) => {
+        await execution.runExisting(source, async () => true);
+      },
+    );
+    assertOwner();
+  };
   const assertOpen = () => {
     assertLifetimeCurrent();
     assertSource();
@@ -172,6 +189,7 @@ export async function preparePendingInputStore(
   };
   return {
     sessionActor: undefined,
+    preparePendingClaim: readTarget.preparePendingClaim,
     assertCurrent: assertOpen,
     assertReadCurrent() {
       assertLifetimeCurrent();
@@ -260,7 +278,22 @@ export async function preparePendingInputStore(
     ) {
       return track(
         (async () => {
-          assertOpen();
+          const renewal =
+            input.kind === "stage"
+              ? undefined
+              : readTarget.preparePendingSettlement(
+                  input.kind === "finish" && input.disposition === "cancelled"
+                    ? prepareCancellation
+                    : undefined,
+                );
+          const renewed = renewal && (await renewal);
+          const assertMutationOpen = renewed
+            ? () => {
+                assertLifetimeCurrent();
+                renewed();
+              }
+            : assertOpen;
+          assertMutationOpen();
           if (inputActor && input.kind === "stage") {
             let committedFacts: PendingInputCustodyGrant | undefined;
             let authorityFailure: unknown;
@@ -355,7 +388,7 @@ export async function preparePendingInputStore(
           return withSessionEntryWorker(
             options,
             identity?.key.slice(5),
-            assertOpen,
+            assertMutationOpen,
             async (execution, source) => {
               const result = await execution.runExisting(source, async (worker) => {
                 const receipt = await settleSessionWorkerReceipt(
@@ -366,8 +399,8 @@ export async function preparePendingInputStore(
                   "Pending input native commitment is unknown; do not replay",
                 );
                 if (publish) {
-                  assertOpen();
-                  publish(committedFacts, assertOpen);
+                  assertMutationOpen();
+                  publish(committedFacts, assertMutationOpen);
                 }
                 return receipt;
               });

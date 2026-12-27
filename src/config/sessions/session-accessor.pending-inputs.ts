@@ -103,6 +103,23 @@ export function bindSessionPendingInputMentionInvitation(
   bindPendingInputMentionInvitation(receiptOwners.get(receipt), prepare);
 }
 
+export function prepareCollectedInputOrigin(receipt: SessionPendingInputReceipt) {
+  const sources = receiptOwners.get(receipt)?.sources;
+  if (!sources) {
+    return;
+  }
+  const renewals: Promise<void>[] = [];
+  for (const source of sources) {
+    if (!source.authority && !source.activeClaims && !source.consumed) {
+      const renewal = source.preparePendingClaim?.();
+      if (renewal) {
+        renewals.push(renewal);
+      }
+    }
+  }
+  return renewals.length ? Promise.all(renewals) : undefined;
+}
+
 export function readSessionPendingInputRequesterOrigin(
   receipt: SessionPendingInputReceipt,
 ): RequesterOrigin | undefined {
@@ -136,16 +153,33 @@ function ownerReceipt(
     inputId: queuedReplay ? owner.transcriptInputId : owner.inputId,
     message,
     run: (operation) => runWithSessionPendingInput(owner, operation),
-    runAsync: (operation) =>
-      runWithSessionPendingInputPersistence(owner, () =>
-        withCurrentPendingInputAuthority(
-          (owner.sources ?? [owner]).flatMap((source) =>
-            source.authority ? [source.authority] : [],
+    runAsync: async <T>(operation: () => T): Promise<Awaited<T>> => {
+      const sources = owner.sources ?? [owner];
+      for (const source of sources) {
+        source.activeClaims = (source.activeClaims ?? 0) + 1;
+      }
+      try {
+        for (const source of sources) {
+          if (!source.consumed && source.activeClaims === 1) {
+            const renewal = source.preparePendingClaim?.();
+            if (renewal) {
+              await renewal;
+            }
+          }
+        }
+        return await runWithSessionPendingInputPersistence(owner, () =>
+          withCurrentPendingInputAuthority(
+            sources.flatMap((source) => (source.authority ? [source.authority] : [])),
+            () => assertSessionPendingInputLifetimeCurrent(owner),
+            () => runWithSessionPendingInput(owner, operation),
           ),
-          () => assertSessionPendingInputLifetimeCurrent(owner),
-          () => runWithSessionPendingInput(owner, operation),
-        ),
-      ),
+        );
+      } finally {
+        for (const source of sources) {
+          source.activeClaims!--;
+        }
+      }
+    },
     assertLifetimeCurrent: () => assertSessionPendingInputLifetimeCurrent(owner),
     finish: owner.finish,
     release: owner.release,
@@ -831,6 +865,8 @@ async function stagePreparedPendingInput(
             owner = {
               ...ownerScope,
               inputId: staged.input_id,
+              preparePendingClaim:
+                "preparePendingClaim" in store ? store.preparePendingClaim : undefined,
               transcriptInputId: staged.input_id,
               messageJson: staged.message_json,
               redeliveredMedia,
