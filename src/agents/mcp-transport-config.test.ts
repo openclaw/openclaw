@@ -416,6 +416,35 @@ describe("resolveMcpTransportConfig", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "withholds a macOS env launcher grant when only the inherited PATH changes",
+    () => {
+      const cwd = dirs.make("mcp-env-launcher-");
+      const launcher = "/usr/bin/env";
+      const alias = path.join(cwd, "start");
+      fs.symlinkSync(launcher, alias);
+      const paths = ["first", "second"].map((name) => {
+        const bin = path.join(cwd, name);
+        fs.mkdirSync(bin);
+        fs.symlinkSync(name === "first" ? process.execPath : "/bin/sh", path.join(bin, "node"));
+        return bin;
+      });
+      withMockedPlatform("darwin", () => {
+        for (const command of [launcher, alias]) {
+          const probe = { command, cwd, args: ["node", "server.mjs"], env: {} };
+          const target = previousStdioGrant(probe, launcher);
+          const mcp = { servers: { probe }, traceContextTargets: { probe: target } };
+          for (const PATH of paths) {
+            expect
+              .soft(resolveMcpTraceTarget(mcp, "probe", probe, { PATH }, { pid: process.pid }))
+              .toBeUndefined();
+            expect.soft(mcpStdioTraceTarget("probe", probe, { PATH })).toBeUndefined();
+          }
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "withholds old Unix grants for executable text without a shebang",
     () => {
       const cwd = dirs.make("mcp-plain-script-");

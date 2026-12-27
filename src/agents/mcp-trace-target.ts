@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
 import type { McpConfig } from "../config/types.mcp.js";
+import { isDispatchWrapperExecutable } from "../infra/dispatch-wrapper-resolution.js";
 import {
   isExecutableFile,
   isRegularFile,
@@ -87,6 +88,7 @@ export function resolveStdioTraceTarget(
         | "ambiguous"
         | "empty-path"
         | "docker"
+        | "launcher"
         | "non-native"
         | "unreadable"
         | "shell"
@@ -160,6 +162,12 @@ export function resolveStdioTraceTarget(
       if (resolvedExclusion) {
         return resolvedExclusion;
       }
+    }
+    if (
+      process.platform !== "win32" &&
+      (isDispatchWrapperExecutable(command) || isDispatchWrapperExecutable(recipient))
+    ) {
+      return { reason: "launcher" };
     }
     if (started && process.platform === "linux") {
       if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {

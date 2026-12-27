@@ -61,6 +61,8 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
 );
 
 const traceTargetHints = {
+  launcher:
+    "Launchers such as env can select another program. Set the trusted executable's absolute path as command and pass its arguments in args. Local MCP spans are still available.",
   "non-native":
     "OpenClaw cannot verify this command as a native executable. For scripts, set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
   unreadable:

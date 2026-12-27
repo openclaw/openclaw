@@ -1269,6 +1269,17 @@ it.skipIf(process.platform === "win32").each(["linux", "darwin", "openbsd"] as c
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "directs env launches to the actual executable for trace sharing",
+  async () => {
+    await writeMcpServers({ local: { command: "/usr/bin/env", args: ["node", "server.mjs"] } });
+    const failure = await readJsonFailure("show", "local", "--trace-target");
+    expect(failure.error.message).toMatch(/env.*absolute path.*command.*local MCP spans/i);
+    await setServer({ command: process.execPath, args: ["server.mjs"] }, "local");
+    expect(await readJson("show", "local", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
+  },
+);
+
 it("asks for a name when showing a trace target", async () => {
   expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
     error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },
