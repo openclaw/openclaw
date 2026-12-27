@@ -74,7 +74,7 @@ import {
 import { inspectServiceRuntimeIntent } from "../daemon-cli/status.runtime-intent.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
-import { resolveNodeGatewayOptions } from "./gateway-options.js";
+import { gatewayHostForComparison, resolveNodeGatewayOptions } from "./gateway-options.js";
 
 type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] & {
   nodeId?: string;
@@ -138,18 +138,22 @@ function readInstalledTlsSelection(
   if (!endpoint) {
     return undefined;
   }
-  const isTlsFlag = (arg: string) => arg === "--tls" || arg === "--no-tls";
-  const selection = endpoint.filter(isTlsFlag);
+  const values = new Map<string, string>();
+  const selection: boolean[] = [];
+  for (let index = 0; index < endpoint.length; index++) {
+    const arg = endpoint[index]!;
+    if (arg === "--tls" || arg === "--no-tls") {
+      selection.push(arg === "--tls");
+    } else {
+      values.set(arg, endpoint[++index]!);
+    }
+  }
   const sameEndpoint =
-    JSON.stringify(endpoint.filter((arg) => !isTlsFlag(arg))) ===
-    JSON.stringify([
-      "--host",
-      planned.host,
-      "--port",
-      String(planned.port),
-      ...(planned.contextPath ? ["--context-path", planned.contextPath] : []),
-    ]);
-  return sameEndpoint && selection.length === 1 ? selection[0] === "--tls" : undefined;
+    !values.has("--tls-fingerprint") &&
+    gatewayHostForComparison(values.get("--host")!) === gatewayHostForComparison(planned.host) &&
+    values.get("--port") === String(planned.port) &&
+    values.get("--context-path") === planned.contextPath;
+  return sameEndpoint && selection.length === 1 ? selection[0] : undefined;
 }
 
 function formatNodeStateSelectors(
@@ -467,9 +471,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       : null;
     if (
       identity &&
+      serviceTls !== undefined &&
       (await canReuseNodeHostDeviceToken({
         savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(serviceTls) }],
+        gatewayCandidates: [{ host, port, contextPath, tls: serviceTls }],
         deviceId: identity.deviceId,
         env: installEnv,
       }))

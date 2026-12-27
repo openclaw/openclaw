@@ -61,6 +61,8 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
+    loadDeviceIdentity: vi.fn(),
+    canReuseNodeHostDeviceToken: vi.fn(),
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -114,7 +116,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
-  loadDeviceIdentityIfPresentAsync: async () => null,
+  loadDeviceIdentityIfPresentAsync: mocks.loadDeviceIdentity,
+}));
+vi.mock("../../node-host/gateway-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../node-host/gateway-auth.js")>()),
+  canReuseNodeHostDeviceToken: mocks.canReuseNodeHostDeviceToken,
 }));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
@@ -573,6 +579,39 @@ describe("runNodeDaemonInstall", () => {
       }
     },
   );
+
+  it("keeps the installed TLS flag for another spelling of the same address", async () => {
+    mocks.loadNodeHostConfig.mockResolvedValue({ gateway: { host: "::1", port: 18789 } });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
+        "--host",
+        "::1",
+        "--port",
+        "18789",
+        "--no-tls",
+      ],
+    });
+    await runNodeDaemonInstall({ host: "0:0:0:0:0:0:0:1", port: "18789", force: true });
+    expect(installedCommand()).toContain("--no-tls");
+  });
+
+  it("keeps supplied Gateway credentials while the TLS mode is undecided", async () => {
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      nodeId: "node-test",
+      gateway: { host: "gateway.internal", port: 18789 },
+    });
+    mocks.loadDeviceIdentity.mockResolvedValue({ deviceId: "device-test" });
+    mocks.canReuseNodeHostDeviceToken.mockResolvedValue(true);
+    await withEnvAsync({ OPENCLAW_GATEWAY_TOKEN: "node-token" }, () =>
+      runNodeDaemonInstall({ host: "gateway.internal", port: "18789", force: true }),
+    );
+    expect(installedPlan().environment?.OPENCLAW_GATEWAY_TOKEN).toBe("node-token");
+  });
 
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {
     await withEnvAsync(
