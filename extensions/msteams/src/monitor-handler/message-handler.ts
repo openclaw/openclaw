@@ -569,7 +569,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
     });
 
-    const teamsReply = createMSTeamsReplyDispatcher({
+    const { dispatcherOptions, delivery, replyOptions } = createMSTeamsReplyDispatcher({
       cfg: currentCfg,
       agentId: route.agentId,
       sessionKey: route.sessionKey,
@@ -623,10 +623,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               capturedEntries: capturedHistory,
               limit: historyLimit,
             },
-            dispatcherOptions: teamsReply.dispatcherOptions,
-            delivery: teamsReply.delivery,
+            dispatcherOptions,
+            delivery,
             replyOptions: {
-              ...teamsReply.replyOptions,
+              ...replyOptions,
               pendingGroupHistory,
               ...(facts.turnAdoptionLifecycle
                 ? bindIngressLifecycleToReplyOptions(facts.turnAdoptionLifecycle)

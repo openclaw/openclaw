@@ -5,7 +5,7 @@ import {
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getMarkdownTableSource } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
+import { findCodeRegions, markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { MarkdownTableMode, MSTeamsConfig, ReplyPayload } from "../runtime-api.js";
 import {
   advanceMSTeamsLink,
@@ -32,6 +32,7 @@ type TeamsStreamChunkEvents = {
 
 type MSTeamsNativeDeliveryFinalization = {
   visibleReplySent: boolean;
+  previewOnly?: boolean;
   content?: string;
   logicalContent?: string;
   messageId?: string;
@@ -57,8 +58,18 @@ function streamableInlineLength(line: string): number {
   const heading = headingStart.exec(line)?.[0].length ?? 0;
   let safe = 0;
   let delimiter = "";
+  // Matched code spans own their punctuation. A literal "*" inside a span must
+  // not stop the append-only preview if the turn ends with a tool result.
+  const spans = line.includes("`") ? findCodeRegions(line).filter((span) => !span.block) : [];
+  let spanIndex = 0;
   const link = { labels: 0, destination: 0 };
   for (let index = heading; index <= line.length; index += 1) {
+    const span = spans[spanIndex];
+    if (span?.start === index) {
+      index = span.end - 1;
+      spanIndex += 1;
+      continue;
+    }
     const char = line[index];
     if (
       !delimiter &&
@@ -72,7 +83,7 @@ function streamableInlineLength(line: string): number {
       break;
     }
     if (
-      "<>\\".includes(char) ||
+      "<>\\`".includes(char) ||
       ((char === "@" || char === "!") && (line[index + 1] ?? "[") === "[")
     ) {
       break;
@@ -86,7 +97,7 @@ function streamableInlineLength(line: string): number {
     if (char === "_" && /[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(line.slice(index - 1, index + 2))) {
       continue;
     }
-    if (char === "*" || char === "_" || char === "~" || char === "`") {
+    if (char === "*" || char === "_" || char === "~") {
       const start = index;
       while (line[index + 1] === char) {
         index += 1;
@@ -114,7 +125,7 @@ function streamableMarkdownLength(text: string): number {
   const hold =
     line.includes("|") ||
     (!headingStart.test(line) &&
-      /^(?:[*_]+(?:\s|$)|[\s#>+~`=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line));
+      /^(?:[*_]+(?:\s|$)|`{3}|[\s#>+~=-]|\[|\d+(?:$|[.)](?:\s|$)))/u.test(line));
   const preview = hold ? text.slice(0, lineStart) : text;
   const checkTables = preview.includes("|");
   if (!checkTables && !/`{3}|~{3}/u.test(preview)) {
@@ -347,6 +358,18 @@ export function createTeamsReplyStreamController(params: {
       return [{ ...entry.payload, text: text || undefined }];
     });
 
+  const rememberPreview = ({
+    content,
+    messageId,
+    visibleReplySent,
+  }: MSTeamsNativeDeliveryFinalization) => {
+    if (!visibleReplySent || !content) {
+      return undefined;
+    }
+    settledPreview = { text: acknowledgedLogicalText, content, messageId };
+    return messageId;
+  };
+
   const finalizeWithoutReceipt = (
     logicalContent: string | undefined,
     canceled = wasCanceled(),
@@ -357,8 +380,20 @@ export function createTeamsReplyStreamController(params: {
         : undefined;
     const postNativePayloads =
       replacementSettlementPending && !canceled ? deferredReplacementPayloads(fallback) : [];
+    const native = acknowledgedNativeDelivery();
+    // A rejected rewrite leaves the original preview visible. The ordinary
+    // replacement owns its own receipt, even when both drain in one batch.
+    if (
+      native.visibleReplySent &&
+      fallback?.text &&
+      pendingFinalPayload?.text &&
+      !retainedPrefix(pendingFinalPayload.text, acknowledgedLogicalText)
+    ) {
+      rememberPreview(native);
+      native.previewOnly = true;
+    }
     return {
-      ...acknowledgedNativeDelivery(),
+      ...native,
       ...(!canceled && logicalContent ? { logicalContent } : {}),
       ...(!replacementSettlementPending && fallback ? { fallbackPayload: fallback } : {}),
       ...(postNativePayloads.length > 0 ? { postNativePayloads } : {}),
@@ -486,12 +521,8 @@ export function createTeamsReplyStreamController(params: {
         return undefined;
       }
       nativeDeliveryClaimed = true;
-      const { content, messageId, visibleReplySent } = await this.finalize();
-      if (!visibleReplySent || !content) {
-        return undefined;
-      }
-      settledPreview = { text: acknowledgedLogicalText, content, messageId };
-      return messageId;
+      const result = await this.finalize();
+      return result.previewOnly ? result.messageId : rememberPreview(result);
     },
 
     takeUnreportedPreview() {

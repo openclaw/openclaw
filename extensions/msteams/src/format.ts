@@ -370,7 +370,9 @@ export function isCompleteMSTeamsAttachmentText(markdown: string): boolean {
   const { text } = codeProtected;
   if (
     blocks?.some((block) => block.codeClosed === false) ||
-    /`|(?:^|\s)(?:\*\*|__|~~)(?=\S)/u.test(text)
+    // Opening brackets, quotes and dashes can introduce unfinished emphasis.
+    // Keep path punctuation literal, including glob segments like src/**/file.
+    /`|(?:^|[\s\p{Ps}\p{Pi}\p{Pd}"'])(?:\*\*|__|~~)(?=\S)/u.test(text)
   ) {
     return false;
   }

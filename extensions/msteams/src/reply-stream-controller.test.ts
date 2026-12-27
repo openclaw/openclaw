@@ -123,6 +123,7 @@ describe("createTeamsReplyStreamController", () => {
       ...acknowledged,
       content: "**Status**",
       logicalContent: text,
+      previewOnly: true,
       fallbackPayload: { text },
     });
   });
@@ -421,6 +422,7 @@ describe("createTeamsReplyStreamController", () => {
     await expect(ctrl.finalize()).resolves.toEqual({
       ...acknowledged,
       content: "abcde",
+      previewOnly: true,
       logicalContent: "provider replacement\nlater payload",
       postNativePayloads: [
         { mediaUrl: media("before") },
@@ -428,6 +430,12 @@ describe("createTeamsReplyStreamController", () => {
         { text: "later payload" },
       ],
     });
+    expect(ctrl.takeUnreportedPreview()).toEqual({
+      visibleReplySent: true,
+      content: "abcde",
+      messageIds: [acknowledged.messageId],
+    });
+    expect(ctrl.takeUnreportedPreview()).toBeUndefined();
   });
 
   it("keeps later partial segments whole after settlement", async () => {

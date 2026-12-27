@@ -425,6 +425,8 @@ describe("Teams partial streams with formatted Markdown", () => {
     ["indented", "  * Book"],
     ["punctuation", "Deployment complete!"],
     ["duration", "The migration takes ~5 minutes."],
+    ["address", "Read https://example.test/__details"],
+    ["glob", "Copy src/**/file.ts"],
     ["interval", "The interval is (0, 5] seconds."],
     ["index", "Choose [0, 5) as the range."],
     ["calculation", "Result: 2*3 = 6."],
@@ -451,6 +453,27 @@ describe("Teams partial streams with formatted Markdown", () => {
     );
     expect(sent.filter(({ type }) => type === "message")).toEqual([
       expect.objectContaining({ text: expected }),
+    ]);
+  });
+
+  it.each([
+    ["inline", "Done `a*b`"],
+    ["leading", "`a*b`"],
+    ["nested", "Done ``one ` a*b``"],
+  ])("preserves complete inline code when a tool ends the turn (%s)", async (kind, text) => {
+    const scenario = "tool-end-" + kind;
+    const { controller } = createLoopbackController(scenario);
+    const expected = formatMSTeamsMarkdown(text, "code");
+    controller.onPartialReply({ text });
+    expect(await controller.settlePreview()).toBe(`stream-${scenario}`);
+    expect(controller.takeUnreportedPreview()).toEqual({
+      visibleReplySent: true,
+      content: expected,
+      messageIds: [`stream-${scenario}`],
+    });
+    expect(controller.takeUnreportedPreview()).toBeUndefined();
+    expect(scenarioRequests(scenario).filter(({ type }) => type === "message")).toEqual([
+      expect.objectContaining({ status: 201, text: expected }),
     ]);
   });
 
@@ -498,6 +521,9 @@ describe("Teams partial streams with formatted Markdown", () => {
   });
 
   it.each([
+    ["dash", "Done —**pending", "Done"],
+    ["parenthesis", "Done (**pending", "Done"],
+    ["quote", "Done “__pending", "Done"],
     ["code", "Done `run later", "Done"],
     ["mismatched", "Done ``run `later`", "Done"],
     ["link", "Done [read](https://example.test/a(b)", "Done"],

@@ -485,7 +485,7 @@ export function createMSTeamsReplyDispatcher(params: {
           return;
         }
 
-        if (nativeResult.visibleReplySent) {
+        if (nativeResult.visibleReplySent && !nativeResult.previewOnly) {
           nativeDelivery.nativeResult = {
             messageIds: nativeResult.messageId ? [nativeResult.messageId] : [],
             ...(nativeResult.content !== undefined ? { content: nativeResult.content } : {}),

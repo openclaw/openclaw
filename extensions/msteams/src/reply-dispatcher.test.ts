@@ -577,33 +577,44 @@ describe("createMSTeamsReplyDispatcher", () => {
     },
   );
 
-  it.each([true, false])(
-    "keeps a batched tool and a divergent final in their own deliveries (Stop: %s)",
-    async (stop) => {
-      const { teams, stream, image, producer, deliveries } = makeImageQueue();
+  it.each(["accepted", "stopped", "rejected"])(
+    "keeps a batched tool and a divergent final in their own deliveries (%s)",
+    async (outcome) => {
+      const stop = outcome === "stopped";
+      const rejected = outcome === "rejected";
+      const text = rejected ? "# Status" : "Different answer";
+      const { teams, stream, image, producer, deliveries, record } = makeImageQueue();
       teams.replyOptions.onPartialReply?.({ text: "Done" });
       stream.acknowledge("Done");
-      teams.replyOptions.onPartialReply?.({ text: "Different" });
-      if (stop) {
+      teams.replyOptions.onPartialReply?.({ text: rejected ? text : "Different" });
+      if (stop || rejected) {
         stream.close.mockImplementationOnce(async () => {
-          stream.canceled = true;
+          stream.canceled = stop;
           return undefined;
         });
       }
       expect(producer.sendToolResult(image)).toBe(true);
-      expect(producer.sendFinalReply({ text: "Different answer" })).toBe(true);
+      expect(producer.sendFinalReply({ text })).toBe(true);
       producer.markComplete();
       await producer.waitForIdle();
       expect(stream.close).toHaveBeenCalledTimes(1);
       await expect(deliveries[0]?.finalization).resolves.toEqual(
         stop ? { visibleReplySent: false } : { visibleReplySent: true, messageIds: ["image-id"] },
       );
-      await expectFinalization(deliveries[1], stop ? "Done" : "Different answer", [
-        stop ? "stream-acknowledged" : "stream-final",
+      await expectFinalization(deliveries[1], stop ? "Done" : text, [
+        stop ? "stream-acknowledged" : rejected ? "text-id" : "stream-final",
       ]);
       expect(sendMessagesMock.mock.calls.flatMap(([call]) => call.messages)).toEqual(
-        stop ? [] : [image],
+        stop ? [] : rejected ? [image, { text }] : [image],
       );
+      expect(await teams.delivery.finalizePreview?.()).toEqual(
+        rejected
+          ? { visibleReplySent: true, content: "Done", messageIds: ["stream-acknowledged"] }
+          : undefined,
+      );
+      expect(await teams.delivery.finalizePreview?.()).toBeUndefined();
+      const id = stop || rejected ? "stream-acknowledged" : "stream-final";
+      expect(record.mock.calls.flat(2).filter((entry) => entry === id)).toHaveLength(1);
     },
   );
 
