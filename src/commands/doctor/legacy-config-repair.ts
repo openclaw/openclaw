@@ -1,5 +1,6 @@
 import { readConfigFileSnapshot, replaceConfigFile } from "../../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../../config/deferred-plugin-migration-config.js";
+import { canRepairMainConfig } from "../../config/include-write-boundary.js";
 import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { resolveConfigIncludeWriteBoundary } from "../../config/mutate.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -72,7 +73,8 @@ export function planLegacyConfigWithPluginContracts(
 
   if (
     hasAuthoredIncludes &&
-    !resolveConfigIncludeWriteBoundary({ snapshot: configSnapshot, nextConfig })
+    !resolveConfigIncludeWriteBoundary({ snapshot: configSnapshot, nextConfig }) &&
+    !canRepairMainConfig(configSnapshot, nextConfig)
   ) {
     return undefined;
   }

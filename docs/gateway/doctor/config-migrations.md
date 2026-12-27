@@ -457,7 +457,7 @@ Doctor marks a pending delivery `failed` with `Undeliverable historical delivery
 
   </Accordion>
   <Accordion title="2. Legacy config key migrations">
-    Doctor, including `doctor --non-interactive`, normalizes a legacy single-file config when the result is fully valid. Includes, externally managed config, newer-written config, and remaining validation errors need `openclaw doctor --fix` or manual recovery.
+    Doctor, including `doctor --non-interactive`, normalizes legacy keys in the main file when the result is fully valid and reloading it with any includes produces the same config. Other split configs, externally managed config, newer-written config, and remaining validation errors need `openclaw doctor --fix` or manual recovery.
 
     If the config changed while Doctor ran, rerun it. A backup that needs legacy transforms must be restored through Doctor.
 
