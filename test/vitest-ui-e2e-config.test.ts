@@ -84,6 +84,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   model-setup-provider-errors.real-gateway profile-page.real-gateway
   provider-browser-login.real-gateway quota-reset-status.real-gateway
   session-progress-hovercard.real-gateway session-roster-request-rate.real-gateway
+  session-inherit-project.real-gateway
   session-pr-reader-lifetime.real-gateway sidebar-running-counts.real-gateway task-pull-requests.real-gateway
   skill-workshop-plugin-enable.real-gateway
   stale-build-recovery.production
