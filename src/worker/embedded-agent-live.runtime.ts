@@ -99,7 +99,10 @@ function boundLiveResult(
   const dispatched = readDispatchedCommand(name, result);
   const target = dispatched?.name ?? name;
   if (target !== "exec" && target !== "bash" && target !== "process") {
-    return { result: boundLiveValue(result) };
+    const text = collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n");
+    return {
+      result: text ? { truncated: true, preview: truncateLiveText(text) } : boundLiveValue(result),
+    };
   }
   const command = dispatched?.result ?? result;
   const details = readToolResultDetails(command);

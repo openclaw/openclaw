@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -193,6 +194,26 @@ describe("session persistence hooks", () => {
       } else {
         expect(saved).not.toHaveProperty("details.result");
       }
+    }
+  });
+
+  it("preserves direct command exit reasons without retaining oversized output", () => {
+    const aggregated = "line".repeat(9_000);
+    for (const [name, exitReason, status] of [
+      ["exec", "exit", "failed"],
+      ["bash", "manual-cancel", "completed"],
+      ["process", "exit", "failed"],
+      ["process", "manual-cancel", undefined],
+    ] as const) {
+      const message = {
+        ...makeTextToolResult("check", name, "draft", false, 1),
+        details: { status: "completed", sessionId: "job", exitReason, exitCode: 2, aggregated },
+      };
+      const saved = capToolResultForPersistence(message, 2_000);
+      expect(saved).toMatchObject({ isError: false, details: { exitReason, exitCode: 2 } });
+      expect(JSON.stringify(saved)).not.toContain(aggregated);
+      const page = projectAgentHistoryActivity([{ messageId: "result", message: saved }]);
+      expect(page[0]?.items).toMatchObject(status ? [{ name, status }] : []);
     }
   });
 

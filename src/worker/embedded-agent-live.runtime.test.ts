@@ -211,6 +211,29 @@ describe("createWorkerLiveRuntime", () => {
     expect(emitted.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
   });
 
+  it("previews only the visible text of oversized catalog reads", () => {
+    const { emitted, send } = liveFixture();
+    const text = "draft\n".repeat(7_000);
+    send({
+      type: "tool_execution_end",
+      toolCallId: "report",
+      toolName: "dispatch_action",
+      isError: false,
+      result: {
+        content: [{ type: "text", text }],
+        details: {
+          tool: { id: "openclaw:core:read", source: "openclaw", name: "read" },
+          result: { content: [{ type: "text", text: "internal copy" }] },
+        },
+      },
+    });
+    expect(emitted[0]).toMatchObject({
+      payload: { result: { truncated: true, preview: expect.stringMatching(/^draft\ndraft\n/u) } },
+    });
+    expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(10 * 1024);
+    expect(JSON.stringify(emitted)).not.toContain("internal copy");
+  });
+
   it("previews output rather than the serialized envelope on oversized command results", () => {
     const { emitted, send } = liveFixture();
     const text = "checking draft\n".repeat(3_000);
