@@ -8,7 +8,7 @@ beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("navigator", {
     locks: {
-      request: (_name: string, run: () => Promise<unknown>) => {
+      request: (_name: string, _options: { signal?: AbortSignal }, run: () => Promise<unknown>) => {
         const next = pending.then(run);
         pending = next.then(
           () => undefined,
@@ -80,4 +80,42 @@ it("does not retry identity generation after the lock was acquired", async () =>
 
   await expect(document.loadOrCreateDeviceIdentity()).rejects.toBe(error);
   expect(getRandomValues).toHaveBeenCalledOnce();
+});
+
+it("forwards the connection signal to the queued lock request", async () => {
+  let releaseHolder!: () => void;
+  const holder = new Promise<void>((resolve) => {
+    releaseHolder = resolve;
+  });
+  const request = vi.fn(
+    (
+      _name: string,
+      options: { signal?: AbortSignal },
+      run: () => Promise<unknown>,
+    ): Promise<unknown> => {
+      if (request.mock.calls.length === 1) {
+        return holder.then(run);
+      }
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+          once: true,
+        });
+      });
+    },
+  );
+  vi.stubGlobal("navigator", { locks: { request } });
+  const document = await import("./index.ts");
+  const holderIdentity = document.loadOrCreateDeviceIdentity();
+  const controller = new AbortController();
+  const queued = document.loadOrCreateDeviceIdentity(controller.signal);
+  const queuedExpectation = expect(queued).rejects.toMatchObject({ name: "AbortError" });
+
+  controller.abort();
+  await queuedExpectation;
+  releaseHolder();
+  await expect(holderIdentity).resolves.toMatchObject({
+    deviceId: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1]?.[1]).toEqual({ signal: controller.signal });
 });

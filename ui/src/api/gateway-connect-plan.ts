@@ -218,7 +218,14 @@ export async function buildBrowserGatewayConnectPlan({
     buildId: opts.clientBuildId,
     ...(timeZone ? { timeZone } : {}),
   };
-  const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
+  const deviceIdentity = nativeAuth
+    ? null
+    : await loadOrCreateDeviceIdentity(nativeSignal).catch((error: unknown) => {
+        if (nativeSignal.aborted) {
+          throw error;
+        }
+        return null;
+      });
   if (deviceIdentity) {
     selectedAuth =
       remoteIngress || roleRefreshScopes
