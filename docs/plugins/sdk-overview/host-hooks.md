@@ -226,6 +226,8 @@ bridges, and remote-shell execution. Register a backend with
 `registerSandboxBackend(id, { factory, manager, resolveWorkdir })`, and dispose the
 registration when the plugin stops.
 
+For discovery by a fresh `openclaw agent exec` process, register the backend under its plugin manifest ID.
+
 Set `capabilities.runtimeLifetime` to `"command"` when factory creation allocates no durable runtime and each command releases its OS resources before it settles, including after errors and cancellation. This allows `openclaw agent exec` to use the backend with temporary state. Backends that keep a machine, container or provider lease use an explicit persistent `--state-dir` so the registry retains their runtime IDs.
 
 ### Expose a protected skill installation

@@ -22,12 +22,12 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
   const temp = path.join(root, "temp");
   const persistent = path.join(root, "persistent");
   await Promise.all([plugin, state, cwd, temp, persistent].map((dir) => fs.mkdir(dir)));
-  const id = "fixture-sandbox";
+  const id = "Fixture-Sandbox";
   const receipt = path.join(root, "fixture-events");
   await fs.writeFile(
     path.join(plugin, "package.json"),
     JSON.stringify({
-      name: id,
+      name: "fixture-sandbox",
       version: "1.0.0",
       type: "module",
       openclaw: { extensions: ["./index.js"] },
@@ -213,7 +213,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         name.startsWith("openclaw-agent-exec-"),
       );
       expect(retained).toHaveLength(2);
-      for (const name of retained) await inspectRetained(path.join(temp, name));
+      for (const name of retained) {
+        await inspectRetained(path.join(temp, name));
+      }
       expect(requests).toEqual([[], [], [], []]);
     },
   );
