@@ -65,6 +65,7 @@ export async function prepareGatewaySessionCompaction(
     const stats = await readTranscriptStatsAsync(transcriptTarget);
     return { entry, reason: stats.eventCount === 0 ? "no transcript" : undefined };
   }
+  const minimumKeepRecentTokens = params.cfg.agents?.defaults?.compaction?.keepRecentTokens ?? 1;
   const memory = captureSessionActorTranscriptRead(transcriptTarget, params.abortSignal);
   if (memory) {
     const sessionManager = await SessionManager.openAsync(
@@ -103,7 +104,7 @@ export async function prepareGatewaySessionCompaction(
         const preflight = preflightManualSessionCompaction(sessionManager.getBranch(), {
           enabled: true,
           reserveTokens: 0,
-          keepRecentTokens: 0,
+          keepRecentTokens: minimumKeepRecentTokens,
         });
         if (!preflight.compactable) {
           reason = preflight.reason;
@@ -114,7 +115,7 @@ export async function prepareGatewaySessionCompaction(
   }
   const prepared = await readPreparedSessionCompactionInWorker(
     transcriptTarget,
-    { kind: "preflight" },
+    { kind: "preflight", keepRecentTokens: minimumKeepRecentTokens },
     params.abortSignal,
     resolveCompactionTimeoutMs(params.cfg),
   );

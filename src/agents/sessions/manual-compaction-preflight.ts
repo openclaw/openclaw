@@ -1,3 +1,4 @@
+import type { CompactionRetentionConstraints } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   prepareCompactionEntries,
   type CompactionMessageProjection,
@@ -21,12 +22,12 @@ export function preflightManualSessionCompaction(
   return preflightManualCompactionPreparation(
     settings,
     pathEntries.at(-1)?.type,
-    (selectedSettings) =>
+    (selectedSettings, constraints) =>
       prepareCompactionEntries(
         pathEntries,
         selectedSettings,
         undefined,
-        undefined,
+        constraints,
         onMessageProjection,
       ),
   );
@@ -35,11 +36,17 @@ export function preflightManualSessionCompaction(
 export function preflightManualCompactionPreparation<P>(
   settings: CompactionSettings,
   lastEntryType: string | undefined,
-  prepare: (settings: CompactionSettings) => Result<P | undefined, CompactionError>,
+  prepare: (
+    settings: CompactionSettings,
+    constraints?: Pick<CompactionRetentionConstraints, "preserveLatestTurn">,
+  ) => Result<P | undefined, CompactionError>,
 ): ManualCompactionPreflight<P> {
-  let result = prepare(settings);
-  if (result.ok && !result.value) {
-    result = prepare({ ...settings, keepRecentTokens: 0 });
+  let result = prepare(
+    settings,
+    settings.keepRecentTokens <= 0 ? { preserveLatestTurn: true } : undefined,
+  );
+  if (result.ok && !result.value && settings.keepRecentTokens > 0) {
+    result = prepare({ ...settings, keepRecentTokens: 0 }, { preserveLatestTurn: true });
   }
   if (!result.ok) {
     throw result.error;
