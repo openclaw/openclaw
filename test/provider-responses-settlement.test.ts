@@ -62,6 +62,25 @@ const textCases = [
     measure: true,
   })),
   {
+    outcome: "repeated seed survives unmatched capture after deletion",
+    raw: "draft draft!",
+    id: "m",
+    bound: 20,
+    visible: "draft draft",
+    transforms: [
+      { from: "!", to: "" },
+      { from: /other(.*)/, to: "$1" },
+    ],
+  },
+  {
+    outcome: "repeated seed survives suffix insertion",
+    raw: "draft draft",
+    id: "m",
+    bound: 20,
+    visible: "draft draft.",
+    transforms: [{ from: /$/, to: "." }],
+  },
+  {
     outcome: "second seed occurrence remains visible",
     raw: "draftdraftanswer",
     id: "m",

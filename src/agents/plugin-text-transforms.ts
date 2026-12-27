@@ -284,28 +284,34 @@ function wrapStreamTextTransforms(
 }
 
 function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
-  if (to.includes("$")) {
-    ends.length = 0;
+  if (to === "$&") {
     return;
   }
+  const lengthIndex = ends.length - 1;
+  const substitution = to.includes("$");
   let index = 0;
   let shift = 0;
   for (const [match] of replacementOffsets(text, from)) {
     if (!match) {
       continue;
     }
+    if (substitution) {
+      ends.length = 0;
+      return;
+    }
     const [start, end] = match;
-    while (index < ends.length && ends[index]! <= start) {
+    while (index < lengthIndex && ends[index]! <= start) {
       ends[index++]! += shift;
     }
-    while (index < ends.length && ends[index]! < end) {
+    while (index < lengthIndex && ends[index]! < end) {
       ends[index++] = start + shift;
     }
     shift += to.length - (end - start);
   }
-  while (index < ends.length) {
+  while (index < lengthIndex) {
     ends[index++]! += shift;
   }
+  ends[lengthIndex] = text.length + shift;
 }
 
 function projectSnapshotText(
