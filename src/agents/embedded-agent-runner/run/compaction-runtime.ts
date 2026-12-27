@@ -169,6 +169,12 @@ async function executeRecoveryCompaction(
     sameSessionTranscriptStorePath(requestAdmission.storePath, activeSession.target?.storePath)
       ? requestAdmission.entryId
       : undefined;
+  const publicRequestFromEntryId =
+    requestAdmission?.sessionId === activeSession.id &&
+    activeSession.target?.storePath?.trim() &&
+    requestFromEntryId?.trim()
+      ? requestFromEntryId
+      : undefined;
   const promptCacheIdentity = {
     ...runParams,
     sessionId: activeSession.id,
@@ -213,6 +219,7 @@ async function executeRecoveryCompaction(
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
     trigger: recovery.trigger ?? "overflow",
+    ...(publicRequestFromEntryId ? { requestFromEntryId: publicRequestFromEntryId } : {}),
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),

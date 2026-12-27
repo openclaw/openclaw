@@ -152,6 +152,7 @@ describe("embedded compaction recovery authority", () => {
       fixture.compact.mockImplementationOnce(async (params) => {
         const accounting = readRecoveryAccountingRecorder(params.runtimeContext);
         expect(accounting?.requestFromEntryId).toBe(admission.entryId);
+        expect(params.runtimeContext).not.toHaveProperty("requestFromEntryId");
         const requestBoundary = accounting?.requestFromEntryId
           ? {
               requestBoundary: {
