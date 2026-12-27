@@ -550,10 +550,12 @@ describe("agent file requests", () => {
   it("preserves textarea line endings for edits made while a save is pending", async () => {
     const name = "AGENTS.md";
     const saved = createDeferred<AgentsFilesSetResult>();
+    const edited = "typed\r\nwhile saving\r\nagain";
     const request = vi
       .fn()
       .mockResolvedValueOnce(fileResult("original\r\nfile", loadedHash))
-      .mockReturnValueOnce(saved.promise);
+      .mockReturnValueOnce(saved.promise)
+      .mockResolvedValueOnce({ ok: true, ...fileResult(edited) });
     const { state, actions, editor } = createFixture(request);
     await actions.onSelectFile(name);
     actions.onFileDraftChange(name, "submitted");
@@ -568,7 +570,28 @@ describe("agent file requests", () => {
     expect(editor()?.version).toEqual({ hash: writtenHash });
     expect(state.agentFileSaving).toBe(false);
     actions.onFileDraftChange(name, "typed\nwhile saving\nagain");
-    expect(editor()?.draft).toBe("typed\nwhile saving\nagain");
+    expect(editor()?.draft).toBe(edited);
+    expect(await actions.onFileSave(name)).toBe(true);
+    expect(request.mock.calls.slice(1)).toEqual([
+      setCall("submitted"),
+      setCall(edited, { expectedHash: writtenHash }),
+    ]);
+  });
+
+  it("preserves textarea line endings from the new source after an ordinary save", async () => {
+    const name = "AGENTS.md";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("original\r\nfile", loadedHash))
+      .mockResolvedValueOnce({ ok: true, ...fileResult("submitted", writtenHash) });
+    const { actions, editor } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, "submitted");
+    expect(await actions.onFileSave(name)).toBe(true);
+    actions.onFileDraftChange(name, "submitted\nagain");
+    expect(editor()?.draft).toBe("submitted\nagain");
+    actions.onFileDraftChange(name, "submitted");
+    expect(isAgentFileDirty(editor())).toBe(false);
   });
 
   it.each(["success", "refusal"])("keeps edits during conflict Reload %s", async (outcome) => {

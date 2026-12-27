@@ -219,7 +219,7 @@ async function requestAgentFile(
           baseWorkspace: res.workspace,
           workspace: rebasesVersion ? res.workspace : file.workspace,
           draft: rebasesDraft ? content : file.draft,
-          draftSource: saving || rebasesDraft ? content : file.draftSource,
+          draftSource: rebasesDraft ? content : file.draftSource,
           baseVersion: nextVersion,
           version: rebasesVersion ? nextVersion : file.version,
         },
