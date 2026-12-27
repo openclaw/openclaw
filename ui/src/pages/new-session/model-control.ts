@@ -24,7 +24,7 @@ import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
   prefetchChatModelAccounts,
   renderChatModelAccountControl,
-} from "../chat/components/chat-model-account-control.ts";
+} from "../chat/components/chat-model-account-loader.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
@@ -680,7 +680,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return this.metadataScope;
   }
 
-  renderProps(options: NewSessionModelRenderOptions): ChatModelControlsProps {
+  renderProps(
+    options: NewSessionModelRenderOptions,
+  ): ChatModelControlsProps & { recoverAccount?: () => void } {
     const snapshot = options.context?.gateway.snapshot;
     const sessionKey = `new-session:${normalizeAgentId(options.agentId)}`;
     const sourceResult = options.context?.sessions.state.result ?? null;
@@ -698,8 +700,37 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const ownsAccountScope = () => Boolean(client && scope && this.ownsMetadata(client, scope));
     const ownsSelection = () =>
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
+    const draft = this.draftAccount;
+    const canReset = () =>
+      draft &&
+      this.draftAccount === draft &&
+      ownsSelection() &&
+      snapshot?.selfUser &&
+      !options.sending &&
+      hasOperatorWriteAccess(snapshot.hello?.auth ?? null);
+    const onAutomatic = draft
+      ? () => {
+          if (canReset()) {
+            this.selectionGeneration += 1;
+            this.clearDraftAccount();
+            this.load(options.context, options.agentId, true, { agent: options.agent });
+          }
+        }
+      : undefined;
+    const needsRecovery = () =>
+      this.metadataState.retired ||
+      (this.metadataState.status === "error" && !this.metadataState.hasSnapshot);
     return {
       ...modelControls,
+      recoverAccount:
+        needsRecovery() && canReset()
+          ? () => {
+              if (needsRecovery()) {
+                onAutomatic?.();
+              }
+            }
+          : undefined,
+      accountSelection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
           owner: this,
@@ -712,15 +743,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           ownsSelection,
           onSelect: (account) =>
             ownsSelection() ? this.selectDraftAccount(account, model) : Promise.resolve(false),
-          onAutomatic: this.draftAccount
-            ? () => {
-                if (ownsSelection()) {
-                  this.selectionGeneration += 1;
-                  this.clearDraftAccount();
-                  this.load(options.context, options.agentId, true, { agent: options.agent });
-                }
-              }
-            : undefined,
+          onAutomatic,
           navigate: options.context?.navigate,
         }),
       activeRunId: null,

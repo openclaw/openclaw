@@ -7,10 +7,12 @@ import { i18n } from "../../../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
+import * as modelAccounts from "./chat-model-account-control.ts";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
 } from "./chat-model-account-control.tsx";
+import { registerChatModelAccounts } from "./chat-model-account-loader.ts";
 import { ChatModelAuthState, activeModelAuthState } from "./chat-model-auth-state.tsx";
 import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
 import { ChatModelCatalogState } from "./chat-model-catalog-state.tsx";
@@ -61,6 +63,7 @@ import {
 } from "./model-provider-order.ts";
 
 registerModelProviderAuthEnglish();
+registerChatModelAccounts(modelAccounts);
 
 type ChatModelPickerPanelProps = {
   params: ChatModelPickerParams;

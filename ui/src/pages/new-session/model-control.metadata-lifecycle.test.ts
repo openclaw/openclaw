@@ -160,6 +160,44 @@ function retainedAccountDraft(mode?: "retire" | "permitted-default" | "provider-
   };
 }
 
+it.each(["configured", "restricted"])(
+  "restores Automatic when a %s personal preview fails",
+  async (kind) => {
+    const f = retainedAccountDraft(kind === "restricted" ? "permitted-default" : undefined);
+    const { completion } = await f.chooseAccount();
+    const failed = expect(completion).rejects.toThrow("Catalog unavailable");
+    f.preview.reject(new Error("Catalog unavailable"));
+    await failed;
+    expect(f.ready()).toBe(false);
+    expect(f.model()).toContain(f.account.authProfileId);
+    expect(f.draw().textContent).not.toContain(f.account.label);
+    const button = f.find("account-option", "automatic");
+    expect(button?.textContent).toContain("Automatic");
+    button!.click();
+    await vi.waitFor(() => expect(f.model()).not.toContain(f.account.authProfileId));
+    expect(f.control.accountSelectionReady()).toBe(true);
+    expect(f.savePreference).not.toHaveBeenCalled();
+  },
+);
+
+it("does not release an unconfirmed account from an obsolete draft scope", async () => {
+  const f = retainedAccountDraft("permitted-default");
+  const { completion } = await f.chooseAccount();
+  const failure = expect(completion).rejects.toThrow("Catalog unavailable");
+  f.preview.reject(new Error("Catalog unavailable"));
+  await failure;
+  const button = f.find("account-option", "automatic");
+  expect(button).not.toBeNull();
+  const snapshot = f.context.gateway.snapshot;
+  Object.assign(snapshot, { selfUser: { id: "person-b", name: "Person B" } });
+  const count = f.request.mock.calls.length;
+  button!.click();
+  expect(f.request.mock.calls).toHaveLength(count);
+  expect(f.model()).toContain(f.account.authProfileId);
+  expect(f.ready()).toBe(false);
+  expect(f.savePreference).not.toHaveBeenCalled();
+});
+
 it("retires a consumed personal-account model before the next configured draft", async () => {
   const f = retainedAccountDraft("retire");
   await f.connect();

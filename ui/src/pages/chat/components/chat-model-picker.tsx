@@ -44,6 +44,7 @@ export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel
 export type ChatModelPickerParams = {
   modelAuthStatusResult?: ModelAuthStatusResult | null;
   authProfileId?: string;
+  accountKind?: ReturnType<ChatModelAccountSection["viewProps"]>["selectionKind"];
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
   disabled: boolean;
@@ -84,6 +85,7 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         !hasModelPickerOptions(params) &&
+        (!params.accountKind || params.accountKind === "automatic") &&
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.modelSelectionLocked &&
