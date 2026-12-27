@@ -826,6 +826,24 @@ describe("createChatSendMessageInjectionStarter", () => {
     expect(params.turn.ctx).toEqual(originalContext);
   }
 
+  it("keeps a spoken Talk request on the exact settings check", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const params = makeSteerStarterParams({ body: "Also check the docs." });
+      params.replaceQuestion = vi.fn();
+      params.turn.ctx.InputProvenance = {
+        kind: "internal_system",
+        sourceTool: "openclaw_agent_consult",
+      };
+      bindSessionControllerSource(
+        params.sourceRef.input,
+        createQueueTestRun({ prompt: "Also check the docs." }),
+      );
+      await createChatSendMessageInjectionStarter(params)();
+      expect(prepareReplyMessageContinuation).not.toHaveBeenCalled();
+      expect(params.replaceQuestion).not.toHaveBeenCalled();
+    });
+  });
+
   it.for(["answer", "denied", "progress"] as const)(
     "uses the queued target's question policy: %s",
     async (policy, { signal }) => {

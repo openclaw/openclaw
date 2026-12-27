@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   getAttachedBackend,
   getSessionControllerOperation,
@@ -240,14 +241,24 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
 }
 
 function followJoinedRun(session: RelaySession, followUpCallId: string): void {
-  const { agentId, canonicalKey, storePath } = session.sessionTarget;
-  const operation = getSessionControllerOperation(
-    canonicalKey,
-    captureSessionTarget({ storeScope: storePath, sessionKey: canonicalKey, agentId }),
-  );
-  const joinedRunId = operation && getAttachedBackend(operation)?.runId;
   const followUp = session.activeAgentToolCalls.get(followUpCallId);
-  if (joinedRunId && followUp) {
+  if (!followUp) {
+    return;
+  }
+  const { agentId, canonicalKey, storePath } = session.sessionTarget;
+  const target = captureSessionTarget({ storeScope: storePath, sessionKey: canonicalKey, agentId });
+  const operation = getSessionControllerOperation(canonicalKey, target);
+  const input = getRpcSourceForGateway(
+    followUp.run.runId,
+    session.context.resolveGatewayContext,
+    target,
+  )?.input;
+  const joinedRunId = operation && getAttachedBackend(operation)?.runId;
+  if (
+    joinedRunId &&
+    (input?.consumingTurnSettlement ?? input?.claim?.operation?.ownerSettlement) ===
+      operation.ownerSettlement
+  ) {
     session.lateResults.join(followUp.run.runId, joinedRunId);
   }
 }

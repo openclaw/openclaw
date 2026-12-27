@@ -39,7 +39,10 @@ import type { InboundDocumentContext } from "../../media-understanding/file-cont
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isProgressCardRefreshInputProvenance,
+  isTalkConsultInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
@@ -289,21 +292,23 @@ export function createChatSendMessageInjectionStarter(params: {
         ...caller
       } = overlay;
       phase?.mark("detail.run_admission.steer_continuation");
-      join = await prepareReplyMessageContinuation({
-        target,
-        assertCurrent,
-        delivery,
-        input: {
-          kind: "continuation",
-          caller,
-          config: cfg,
-          executionSelection: captureReplySessionExecutionSelection({
-            config: cfg,
-            agentId,
-            sessionEntry: entry,
-          }),
-        },
-      });
+      join = isTalkConsultInputProvenance(ctx.InputProvenance)
+        ? { kind: "unsupported" }
+        : await prepareReplyMessageContinuation({
+            target,
+            assertCurrent,
+            delivery,
+            input: {
+              kind: "continuation",
+              caller,
+              config: cfg,
+              executionSelection: captureReplySessionExecutionSelection({
+                config: cfg,
+                agentId,
+                sessionEntry: entry,
+              }),
+            },
+          });
       if (join.kind === "deferred") {
         params.logGateway.warn(rejectionMessage, {
           reason: join.reason,
