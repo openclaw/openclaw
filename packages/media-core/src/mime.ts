@@ -65,6 +65,7 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
   "text/csv": ".csv",
+  "text/tab-separated-values": ".tsv",
   "text/plain": ".txt",
   "text/markdown": ".md",
   "text/html": ".html",
@@ -99,7 +100,6 @@ const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".js": "text/javascript",
   ".log": "text/plain",
   ".htm": "text/html",
-  ".tsv": "text/tab-separated-values",
   ".xml": "text/xml",
   ".yml": "application/yaml",
 });

@@ -223,6 +223,7 @@ describe("mimeTypeFromFilePath", () => {
     ["clip.avi", "video/x-msvideo"],
     ["clip.mkv", "video/x-matroska"],
     ["clip.webm", "video/webm"],
+    ["report.tsv", "text/tab-separated-values"],
     ["https://cdn.example.com/render%2Em%70%34", "video/mp4"],
     ["https://cdn.example.com/bad%ZZ/render%2Emp4", "video/mp4"],
     ["https://cdn.example.com/archive%2Fclip%2Emp4", "video/mp4"],
@@ -266,6 +267,7 @@ describe("extensionForMime", () => {
     [" VIDEO/VND.AVI; codec=DIVX ", ".avi"],
     ["application/xml", ".xml"],
     ["application/hwp+zip", ".hwpx"],
+    ["text/tab-separated-values; charset=utf-8", ".tsv"],
     ["video/unknown", undefined],
     [undefined, undefined],
   ])("maps %s to extension", (mime, expected) => {
