@@ -214,11 +214,11 @@ function produceMemorySearchConfig(
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const configuredProvider = resolveConfiguredMemorySearchProvider(cfg, agentId);
-  const provider =
-    configuredProvider === undefined &&
-    (options.unsetProvider === "openai" || usesImplicitMemoryEmbeddings(cfg))
-      ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
-      : resolveMemorySearchProviderId(configuredProvider);
+  const provider = resolveMemorySearchProviderId(
+    configuredProvider ??
+      options.unsetProvider ??
+      (usesImplicitMemoryEmbeddings(cfg) ? DEFAULT_MEMORY_EMBEDDING_PROVIDER : undefined),
+  );
   const primaryAdapter = getConfiguredMemoryEmbeddingProvider(provider, cfg);
   const sameProvider = isSameMemorySearchProvider(configuredProvider, defaults?.provider);
   const providerDefaults = sameProvider ? defaults : undefined;
