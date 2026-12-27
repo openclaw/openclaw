@@ -745,7 +745,16 @@ async function submitChat(
       } finally {
         request.release();
       }
-      if (request.signal.aborted || !submissionOwnerIsCurrent()) {
+      if (request.signal.aborted || !submittedOwnerIsCurrent()) {
+        return false;
+      }
+      if (!submissionOwnerIsCurrent()) {
+        if (composer.composer && queued.storageScope) {
+          recordNonTranscriptInputHistory(host, userMessage, {
+            sessionKey: submittedSessionKey,
+            canRecall: submissionOwnerIsCurrent,
+          });
+        }
         return false;
       }
       const hold = admissionHoldReason();

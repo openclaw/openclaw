@@ -24,7 +24,11 @@ import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { moveQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { handleChatDraftChange } from "./input-history.ts";
+import {
+  handleChatDraftChange,
+  handleChatInputHistoryKey,
+  recordNonTranscriptInputHistory,
+} from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
@@ -773,11 +777,11 @@ it("accepts retyped identical text clicks and keeps an identical unsent draft", 
     await enteredBeforeSettling(gate.entered.promise, first);
     host.chatAttachments = [];
     for (let i = 0; i < 2; i++) {
-      host.chatMessage += "Again";
+      handleChatDraftChange(host, "Again");
       submissions.push(click());
       expect(host.chatMessage).toBe("");
     }
-    host.chatMessage += "Again";
+    handleChatDraftChange(host, "Again");
   } finally {
     gate.release.resolve();
     await Promise.all(submissions);
@@ -815,42 +819,77 @@ it.each([
   expect(host.request).not.toHaveBeenCalled();
 });
 
-it.each(["write fails", "conversation changes", "submission is cancelled"] as const)(
-  "settles a waiting text submission when the %s",
-  async (outcome) => {
-    const { host } = admissionFixture("With files");
-    const gate = holdPayloadWrite(outcome === "write fails");
-    const first = handleSendChat(host);
-    let second: ReturnType<typeof handleSendChat> | undefined;
-    try {
-      await enteredBeforeSettling(gate.entered.promise, first);
-      host.chatMessage = "Without files";
-      host.chatAttachments = [];
-      second = handleSendChat(host);
-      if (outcome === "conversation changes") {
-        host.sessionKey = "agent:main:elsewhere";
-      } else if (outcome === "submission is cancelled") {
-        chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
-      }
-      host.chatMessage += "Newer draft";
-    } finally {
-      gate.release.resolve();
-      await Promise.all([first, second]);
+it.each([
+  "write fails",
+  "conversation changes",
+  "account changes",
+  "submission is cancelled",
+] as const)("settles a waiting text submission when the %s", async (outcome) => {
+  const { host } = admissionFixture("With files");
+  const original = host.sessionKey;
+  const gate = holdPayloadWrite(outcome === "write fails");
+  const first = handleSendChat(host);
+  let second: ReturnType<typeof handleSendChat> | undefined;
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    host.chatMessage = "Without files";
+    host.chatAttachments = [];
+    second = handleSendChat(host);
+    expect(host.chatMessage).toBe("");
+    if (outcome === "conversation changes") {
+      host.sessionKey = "agent:main:elsewhere";
+    } else if (outcome === "account changes") {
+      vi.spyOn(expectDefined(host.client, "client"), "recoveryScope", "get").mockReturnValue(
+        "other-account",
+      );
+    } else if (outcome === "submission is cancelled") {
+      chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
     }
-    const stored = listStoredChatOutboxes(host).flatMap(({ queue }) =>
-      queue.map((item) => item.text),
-    );
-    expect(stored).toEqual(
-      outcome === "write fails"
-        ? ["Without files"]
-        : outcome === "submission is cancelled"
-          ? ["With files"]
-          : [],
-    );
+    host.chatMessage += "Newer draft";
+  } finally {
+    gate.release.resolve();
+    await Promise.all([first, second]);
+  }
+  const stored = listStoredChatOutboxes(host).flatMap(({ queue }) =>
+    queue.map((item) => item.text),
+  );
+  expect(stored).toEqual(
+    outcome === "write fails"
+      ? ["Without files"]
+      : outcome === "submission is cancelled"
+        ? ["With files"]
+        : [],
+  );
+  expect(host.chatMessage).toBe("Newer draft");
+  expect(host.request).not.toHaveBeenCalled();
+  const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+  if (outcome === "conversation changes") {
+    expect(handleChatInputHistoryKey(host, up)).toBe(false);
+    host.sessionKey = original;
+    const account = vi
+      .spyOn(expectDefined(host.client, "client"), "recoveryScope", "get")
+      .mockReturnValue("other-account");
+    expect(handleChatInputHistoryKey(host, up)).toBe(false);
+    account.mockRestore();
+    expect(handleChatInputHistoryKey(host, up)).toBe(true);
+    expect(host.chatMessage).toBe("Without files");
+    expect(handleChatInputHistoryKey(host, { ...up, key: "ArrowDown" })).toBe(true);
     expect(host.chatMessage).toBe("Newer draft");
-    expect(host.request).not.toHaveBeenCalled();
-  },
-);
+
+    recordNonTranscriptInputHistory(host, "More recent");
+    expect(handleChatInputHistoryKey(host, up)).toBe(true);
+    expect(host.chatMessage).toBe("More recent");
+    vi.spyOn(expectDefined(host.client, "client"), "recoveryScope", "get").mockReturnValue(
+      "other-account",
+    );
+    handleChatInputHistoryKey(host, up);
+    expect(host.chatMessage).not.toBe("Without files");
+  } else if (outcome !== "write fails") {
+    expect(
+      host.chatLocalInputHistoryBySession[original]?.map(({ text }) => text) ?? [],
+    ).not.toContain("Without files");
+  }
+});
 
 it("sends an attachment draft once when Send is clicked again before it is stored", async () => {
   const { host } = admissionFixture("Send the photo");
