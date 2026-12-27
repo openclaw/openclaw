@@ -48,6 +48,7 @@ it.each([
   "interrupted",
   "unsettled",
   "retirement-timeout",
+  "mcp-timeout",
   "temporary-mcp-error",
   "persistent-mcp-error",
 ] as const)(
@@ -102,7 +103,13 @@ it.each([
     const persistent = mode.startsWith("persistent") ? dirs.make("exec-backend-state-") : undefined;
     const drainMcp = vi.spyOn(mcpCleanup, "peekSessionMcpRuntimeManager");
     const mcpFailure = mode.endsWith("-mcp-error");
+    const hasLateClient = mode === "interrupted" || mode === "mcp-timeout" || mcpFailure;
     const lateClientCleanup = vi.fn(async () => {
+      if (mode === "mcp-timeout") {
+        disposalStarted.resolve();
+        await finishDisposal.promise;
+        resumedState.resolve(resolveStateDir());
+      }
       if (mcpFailure) {
         throw new Error("fixture MCP cleanup failed");
       }
@@ -150,7 +157,7 @@ it.each([
             if (audit) {
               expect(hasExecutionIdentityAdmissionSink()).toBe(true);
             }
-            if (mode === "interrupted" || mcpFailure) {
+            if (hasLateClient) {
               await lateManager.getOrCreate({
                 sessionId: "late-admitted",
                 workspaceDir: operator,
@@ -183,7 +190,7 @@ it.each([
       expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual(
         [["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"]],
       );
-      if (mode === "retirement-timeout") {
+      if (mode === "retirement-timeout" || mode === "mcp-timeout") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         allowRead.resolve();
         await disposalStarted.promise;
@@ -240,20 +247,21 @@ it.each([
       }
     }
     expect(observed).toBe(mode === "unsettled" ? null : factory);
-    expect(release).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    const admittedRetirement = mode !== "unsettled" && mode !== "mcp-timeout";
+    expect(release).toHaveBeenCalledTimes(admittedRetirement ? 1 : 0);
     expect(drainMcp).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
-    if (mode === "interrupted" || mcpFailure) {
+    if (hasLateClient) {
       expect(lateClientCleanup).toHaveBeenCalledOnce();
     }
     if (audit) {
       expect(hasExecutionIdentityAdmissionSink()).toBe(false);
     }
-    if (mode !== "unsettled") {
+    if (admittedRetirement) {
       expect(drainMcp.mock.invocationCallOrder[0]!).toBeLessThan(
         release.mock.invocationCallOrder[0]!,
       );
     }
-    expect(disposalState).toEqual(mode === "unsettled" ? [] : [runState]);
+    expect(disposalState).toEqual(admittedRetirement ? [runState] : []);
     expect(disable).not.toHaveBeenCalled();
     expect(detachedState).toBe(runState);
     expect(resolveStateDir()).toBe(operator);
