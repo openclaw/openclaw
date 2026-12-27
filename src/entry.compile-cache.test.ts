@@ -228,7 +228,7 @@ describe("entry compile cache", () => {
     if (standalone) {
       expect(options?.env?.OPENCLAW_CLI_RESPAWN_PARENT).toBe(String(process.pid));
     }
-    expect(attachChildProcessBridge).toHaveBeenCalledWith(child, expect.any(Function));
+    expect(attachChildProcessBridge).toHaveBeenCalledWith(child, expect.any(Function), undefined);
     child.emit("exit", 0, null);
     expect(process.exitCode).toBe(17);
     child.emit("close", 0, null);
