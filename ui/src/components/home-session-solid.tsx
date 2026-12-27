@@ -225,8 +225,7 @@ export function HomeSession(input: Partial<Props>) {
                 prop:compact={true}
                 prop:viewport={{ narrow: true }}
                 prop:workContext={
-                  includeContext() &&
-                  (selection() || (!input.homeDock && !input.workContextAttachment))
+                  includeContext() && (!input.workContextAttachment || selection())
                     ? context()
                     : undefined
                 }

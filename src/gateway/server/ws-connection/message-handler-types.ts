@@ -207,7 +207,13 @@ export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
     subject: import("../../operator-role-enforcement.js").OperatorRoleSubject,
     isSubjectCurrent: () => boolean,
     finalScopes?: string[],
-  ) => Promise<Pick<DeviceAuthorizedGatewayConnect, "deviceToken" | "bootstrapDeviceTokens">>;
+  ) => Promise<
+    Pick<
+      DeviceAuthorizedGatewayConnect,
+      "deviceToken" | "bootstrapDeviceTokens" | "keepsPersonalDeviceToken"
+    >
+  >;
+  keepsPersonalDeviceToken?: boolean;
   deviceToken: DeviceAuthToken | null;
   bootstrapDeviceTokens: Array<{
     deviceToken: string;

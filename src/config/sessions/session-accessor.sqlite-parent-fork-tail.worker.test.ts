@@ -1,6 +1,8 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, assert, expect, it, vi } from "vitest";
+import { CODE_MODE_STORE_CUSTOM_TYPE } from "../../agents/code-mode-session-store-replay.js";
 import {
   prepareSessionForkFromParent,
   resolveParentForkDecision,
@@ -24,6 +26,7 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
 import { readParentForkSource } from "./session-parent-fork.worker.js";
+import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import type { SessionEntry } from "./types.js";
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-tail-");
@@ -43,6 +46,7 @@ async function seed(sessionId: string, rows: Row[], storePath: string) {
       { type: "session", version: 3, id: sessionId, timestamp },
       ...rows,
     ]);
+    reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
   }, scope);
   return openOpenClawAgentDatabase(scope);
 }
@@ -120,6 +124,44 @@ it("reads the same few rows however long the parent is", async () => {
   expect(parsed[1]).toBeLessThan(10);
 }, 60_000);
 
+it("reads a chat's bookmarks once for the copy and never for the size", async () => {
+  const storePath = path.join(dirs.make(), "bookmarks.sqlite");
+  const statements: number[] = [];
+  const parsed: number[] = [];
+  for (const count of [2, 40]) {
+    const history = chain();
+    const first = history.say("user", 20);
+    const ids = Array.from({ length: 40 }, () => history.say("user", 20));
+    history.add({ type: "compaction", summary: "s", firstKeptEntryId: first, tokensBefore: 9 });
+    const last = history.say("user", 20);
+    ids.slice(0, count).forEach((targetId) => history.add({ type: "label", targetId, label: "x" }));
+    history.moveTo(last);
+    history.say("user", 20);
+    const sessionId = `bookmarks-${count}`;
+    const database = await seed(sessionId, history.rows, storePath);
+    const read = (input: Omit<Parameters<typeof readParentForkSource>[0], "sessionId">) =>
+      readParentForkSource({ sessionId, fromContext: true, ...input }, { open: () => database });
+    const spies = (["all", "get", "iterate"] as const).map((name) =>
+      vi.spyOn(StatementSync.prototype, name),
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect.soft(read({})).toMatchObject({ labelsToWrite: { length: count } });
+      statements.push(spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0));
+      parse.mockClear();
+      expect.soft(read({ decideFor: { sessionId, updatedAt: 1 } })).toMatchObject({
+        status: "fork",
+      });
+      parsed.push(parse.mock.calls.length);
+    } finally {
+      parse.mockRestore();
+      spies.forEach((spy) => spy.mockRestore());
+    }
+  }
+  expect(statements[1]).toBe(statements[0]);
+  expect(parsed[1]).toBe(parsed[0]);
+});
+
 function generate(seedValue: number) {
   let state = seedValue;
   const next = (max: number) => {
@@ -127,7 +169,10 @@ function generate(seedValue: number) {
     return Math.floor((state / 2 ** 32) * max);
   };
   const { rows, add, say, tool, moveTo } = chain();
-  const usage = () => ({ usage: { input: 60_000 + next(45_000), output: next(500) } });
+  // Without recorded usage the estimate counts every byte.
+  const measured = seedValue % 8 < 4;
+  const usage = () =>
+    measured ? { usage: { input: 60_000 + next(45_000), output: next(500) } } : {};
   const pending: string[] = [];
   const older = () => String(rows[next(rows.length)]!.id);
   const control = (kind: number) => {
@@ -148,6 +193,26 @@ function generate(seedValue: number) {
           openclawModelPlacement: "pending",
         }),
       );
+    } else if (kind === 5) {
+      if (next(2)) {
+        moveTo(older());
+      }
+      const targetId = add({
+        type: "message",
+        appendMode: "side",
+        message: { role: "user", content: [{ type: "text", text: "x".repeat(next(4_000)) }] },
+      });
+      add({ type: "leaf", targetId, appendParentId: targetId });
+      moveTo(targetId);
+    } else if (kind === 6) {
+      const boundaries = rows.filter(({ type }) => type === "compaction" || type === "reset");
+      const historyId = boundaries.at(-1)?.id ?? null;
+      const data = { renderedPrefix: "p", historyId, boundaryCount: boundaries.length };
+      const prompt = add({ type: "custom", customType: "openclaw.system-prompt", data });
+      say("user", next(4_000));
+      if (next(2)) {
+        add({ type: "compaction", summary: "s", firstKeptEntryId: prompt, tokensBefore: 9 });
+      }
     } else if (pending.length > 0) {
       add({
         type: "custom",
@@ -178,7 +243,7 @@ function generate(seedValue: number) {
     turn();
     say("assistant", next(4_000), { stopReason: "stop", ...usage() });
     if (next(3) === 0) {
-      control(next(5));
+      control(next(7));
     }
   }
   // How the chat ends: after a turn, in the middle of one, or with something that moves the path.
@@ -200,7 +265,7 @@ function generate(seedValue: number) {
     say("assistant", next(4_000), { excludeFromContext: true, ...usage() });
     say("assistant", next(400), { provider: "openclaw", usage: { input: 0, output: 0 } });
   } else if (ending === "control") {
-    control(seedValue % 5);
+    control(seedValue % 7);
     say("user", next(40_000));
   }
   return { rows, ending };
@@ -213,6 +278,7 @@ it("decides like the full read, or leaves the decision to it", async () => {
   const fallback: Record<string, number> = {};
   const differences: unknown[] = [];
   const statuses = { fork: 0, skip: 0 };
+  let shortened = 0;
   for (let seedValue = 1; seedValue <= chats; seedValue++) {
     const sessionId = `generated-${seedValue}`;
     const { rows, ending } = generate(seedValue);
@@ -227,25 +293,41 @@ it("decides like the full read, or leaves the decision to it", async () => {
         }
         const parent = { sessionId, updatedAt: 1 };
         const actual = decide(database, parent, { forkFrom, maxTokens });
+        const full = planParentForkDecision(parent, expected, { maxTokens });
+        if (!forkFrom) {
+          const thread = readParentForkSource(
+            { sessionId, decideFor: parent, fromContext: true, maxTokens },
+            { open: () => database },
+          );
+          shortened += Number(!actual && thread !== null);
+          const tokens = thread && "parentTokens" in thread ? (thread.parentTokens ?? 0) : 0;
+          if (thread && !(tokens === expected && isDeepStrictEqual(thread, full))) {
+            differences.push({ seedValue, label: `${label}/thread`, maxTokens, thread, expected });
+          }
+        }
         const counts = actual ? used : fallback;
         counts[label] = (counts[label] ?? 0) + 1;
         if (!actual) {
           continue;
         }
         statuses[actual.status] += 1;
-        if (!isDeepStrictEqual(actual, planParentForkDecision(parent, expected, { maxTokens }))) {
+        if (!isDeepStrictEqual(actual, full)) {
           differences.push({ seedValue, label, maxTokens, actual, expected });
         }
       }
     }
   }
   if (process.env.FORK_TAIL_CHATS) {
-    console.log("COMPARED", JSON.stringify({ chats, used, fallback, statuses, differences }));
+    console.log(
+      "COMPARED",
+      JSON.stringify({ chats, used, fallback, statuses, shortened, differences }),
+    );
   }
   expect(differences).toEqual([]);
   expect(statuses.fork).toBeGreaterThan(5);
   expect(statuses.skip).toBeGreaterThan(5);
   expect(fallback.control).toBeGreaterThan(5);
+  expect(shortened).toBeGreaterThan(5);
 }, 600_000);
 
 it("does not count a notice the model never sees after a compaction", async () => {
@@ -314,6 +396,52 @@ it("refuses through both product entry points without reading the older rows", a
   }
 });
 
+it.each([
+  { size: 20, status: "fork" },
+  { size: 500_000, status: "skip" },
+])(
+  "decides a thread right after a compaction without the older rows: $status",
+  async ({ size, status }) => {
+    const storePath = path.join(dirs.make(), "after-compaction.sqlite");
+    const history = chain();
+    for (let index = 0; index < 40; index++) {
+      history.say(index % 2 ? "assistant" : "user", 20);
+    }
+    history.say("assistant", 20, { stopReason: "stop", usage: { input: 104_990, output: 10 } });
+    history.add({
+      type: "compaction",
+      summary: "short",
+      firstKeptEntryId: "e39",
+      tokensBefore: 105_000,
+    });
+    history.say("user", size);
+    const sessionId = "after-compaction";
+    const parentEntry = { sessionId, updatedAt: 1 };
+    const database = await seed(sessionId, history.rows, storePath);
+    expect(decide(database, parentEntry)).toBeUndefined();
+    const full = planParentForkDecision(parentEntry, readFull(database, sessionId));
+    expect(full.status).toBe(status);
+    // A full read fails on this row, so an answer proves that nothing read it.
+    runOpenClawAgentWriteTransaction(
+      ({ db }) =>
+        db
+          .prepare(
+            "UPDATE transcript_events SET event_json = '{', event_zstd = NULL WHERE session_id = ? AND seq = 5",
+          )
+          .run(sessionId),
+      { agentId: "main", path: storePath },
+    );
+    expect(
+      await resolveParentForkDecision({
+        agentId: "main",
+        parentEntry,
+        parentSessionKey: `agent:main:${sessionId}`,
+        storePath,
+      }),
+    ).toEqual(full);
+  },
+);
+
 it("leaves an archived parent to the full read, also when its last row is still readable", async () => {
   // Archiving empties ordinary rows but keeps rows with an escaped character as they are.
   for (const [sessionId, text, kept] of [
@@ -347,5 +475,86 @@ it("leaves an archived parent to the full read, also when its last row is still 
         .get(sessionId),
     ).toEqual({ kept });
     expect(decide(archived, parent)).toBeUndefined();
+    expect(
+      readParentForkSource(
+        { sessionId, decideFor: parent, fromContext: true },
+        { open: () => archived },
+      ),
+    ).toBeNull();
   }
+});
+
+it.each([
+  { size: 1_000, contextOnly: true },
+  { size: 8 * 1024 * 1024, contextOnly: undefined },
+])("shortens a copy only while it fits in the worker: $size", async ({ size, contextOnly }) => {
+  const storePath = path.join(dirs.make(), "stored-values.sqlite");
+  const history = chain();
+  history.say("user", 20);
+  for (let index = 0; index < 9; index++) {
+    history.add({
+      type: "custom",
+      customType: CODE_MODE_STORE_CUSTOM_TYPE,
+      data: { key: "value", value: "x".repeat(size) },
+    });
+  }
+  const kept = history.say("user", 20);
+  history.add({ type: "compaction", summary: "short", firstKeptEntryId: kept, tokensBefore: 9 });
+  history.say("user", 20);
+  const database = await seed("stored-values", history.rows, storePath);
+  const source = readParentForkSource(
+    { sessionId: "stored-values", fromContext: true },
+    { open: () => database },
+  );
+  assert(source && "branchEntries" in source);
+  expect(source.contextOnly).toBe(contextOnly);
+  expect(source.branchEntries).toHaveLength(contextOnly ? 12 : 13);
+});
+
+it.each([0, 1, 2, 3])("counts a kept system prompt like the full read: %i", async (extra) => {
+  const storePath = path.join(dirs.make(), "kept-prompt.sqlite");
+  const history = chain();
+  for (let index = 0; index < 9; index++) {
+    history.say("user", 20);
+  }
+  const kept = history.add({
+    type: "custom",
+    customType: "openclaw.system-prompt",
+    data: { renderedPrefix: "old" },
+  });
+  history.say("user", 20 + extra);
+  history.add({ type: "compaction", summary: "short", firstKeptEntryId: kept, tokensBefore: 9 });
+  history.say("user", 20);
+  const sessionId = "kept-prompt";
+  const database = await seed(sessionId, history.rows, storePath);
+  expect(
+    readParentForkSource(
+      { sessionId, decideFor: { sessionId, updatedAt: 1 }, fromContext: true },
+      { open: () => database },
+    ),
+  ).toMatchObject({ status: "fork", parentTokens: readFull(database, sessionId) });
+});
+
+it.each([0, 1, 2, 3])("counts a rewritten message like the full read: %i", async (extra) => {
+  const storePath = path.join(dirs.make(), "rewritten.sqlite");
+  const history = chain();
+  history.say("user", 20);
+  const kept = history.say("user", 20);
+  history.add({ type: "compaction", summary: "short", firstKeptEntryId: kept, tokensBefore: 9 });
+  const targetId = history.add({
+    type: "message",
+    appendMode: "side",
+    message: { role: "user", content: [{ type: "text", text: "x".repeat(20 + extra) }] },
+  });
+  history.add({ type: "leaf", targetId, appendParentId: targetId });
+  history.moveTo(targetId);
+  history.say("user", 20);
+  const sessionId = "rewritten";
+  const database = await seed(sessionId, history.rows, storePath);
+  expect(
+    readParentForkSource(
+      { sessionId, decideFor: { sessionId, updatedAt: 1 }, fromContext: true },
+      { open: () => database },
+    ),
+  ).toMatchObject({ status: "fork", parentTokens: readFull(database, sessionId) });
 });

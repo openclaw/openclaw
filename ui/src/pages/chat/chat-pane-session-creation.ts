@@ -288,7 +288,10 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     };
   }
 
-  protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
+  protected readonly createSession = async (
+    harnessUpdateSummary?: string,
+    newCommandText?: string,
+  ): Promise<boolean> => {
     const state = this.state;
     if (
       !state ||
@@ -360,6 +363,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         preservesBoard,
         createParams,
         harnessUpdateSummary,
+        newCommandText,
         readCreateAccess,
         signal,
         isCurrent,

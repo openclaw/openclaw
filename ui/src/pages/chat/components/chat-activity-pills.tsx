@@ -18,8 +18,8 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
+import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
-import { formatGoalRunStateLabel } from "../chat-goals.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
@@ -110,13 +110,15 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
     return { label: t("chat.goals.resuming"), icon: "spinner" };
   }
   switch (goal.status) {
-    case "active":
+    case "active": {
+      const label = formatGoalRunStateLabel(input.goalRunState, input.goalContext);
       return {
-        label: formatGoalRunStateLabel(input.goalRunState),
+        label,
         icon: "goal",
         tone: "ok",
-        shine: input.goalRunState === "continuing",
+        shine: label === t("chat.goals.continuing"),
       };
+    }
     case "paused":
       return { label: t("chat.activityPills.goal.paused"), icon: "pause", tone: "muted" };
     case "complete":

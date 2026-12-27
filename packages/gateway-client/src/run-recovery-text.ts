@@ -16,6 +16,7 @@ export async function recoverTerminalReply(params: {
   request: RecoveryRequest;
   signal: AbortSignal;
   onMessage?: (message: Record<string, unknown>) => void;
+  lastReplyOnly?: boolean;
 }): Promise<{ outputText?: string; unavailable?: string; steerTargetRunId?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
@@ -133,7 +134,7 @@ export async function recoverTerminalReply(params: {
     }
     let outputText = "";
     const seen = new Set<string>();
-    for (let message of messages) {
+    for (let message of params.lastReplyOnly ? messages.toReversed() : messages) {
       signal.throwIfAborted();
       const metadata = asRecord(message["__openclaw"]);
       const needsFullMessage = message.role !== "user";
@@ -197,6 +198,9 @@ export async function recoverTerminalReply(params: {
                   : [];
               })
               .join("\n");
+      if (params.lastReplyOnly && text.trim()) {
+        return { outputText: text };
+      }
       if (outputText && text) {
         const trailing = outputText.endsWith("\n\n") ? 2 : outputText.endsWith("\n") ? 1 : 0;
         const leading = text.startsWith("\n\n") ? 2 : text.startsWith("\n") ? 1 : 0;
