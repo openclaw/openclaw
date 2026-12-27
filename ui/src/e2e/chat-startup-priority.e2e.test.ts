@@ -89,7 +89,9 @@ async function openPendingChat(page: Page, gateway: Gateway) {
   expect((await gateway.waitForRequest("chat.startup")).params).toMatchObject({ sessionKey });
   expect((await gateway.waitForRequest("sessions.subscribe")).params).toEqual({});
   await page
-    .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
+    .locator(
+      ".chat-pane-cache__pane--active [role=log] .chat-thread-inner > .chat-conversation-loading",
+    )
     .waitFor();
   expect(await page.getByText(historyText, { exact: true }).count()).toBe(0);
 }
@@ -214,7 +216,9 @@ suite.define(() => {
       expect(await page.getByText(historyText, { exact: true }).count()).toBe(0);
       expect(await gateway.getRequests("chat.startup")).toHaveLength(1);
       await page
-        .locator(".chat-pane-cache__pane--active .chat-thread .lazy-view-state--loading")
+        .locator(
+          ".chat-pane-cache__pane--active [role=log] .chat-thread-inner > .chat-conversation-loading",
+        )
         .waitFor();
       await settleStartup(page, gateway);
     });

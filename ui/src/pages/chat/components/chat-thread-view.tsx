@@ -453,13 +453,8 @@ function ChatThreadContent(
       return (
         <div class="chat-thread-inner">
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
-          {input.coldSkeleton && showLoadingSkeleton() && !mobile() && (
-            <div class="chat-loading-handoff" aria-hidden="true">
-              <ChatConversationLoading route />
-            </div>
-          )}
           {showLoadingSkeleton() ? (
-            mobile() ? (
+            input.coldSkeleton || mobile() ? (
               <ChatConversationLoading route={input.coldSkeleton} />
             ) : routeLoading() ? (
               <LoadingState messagesOnly />

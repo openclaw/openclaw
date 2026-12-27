@@ -14,7 +14,7 @@ import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-su
 
 const suite = createChatFlowE2eSuite();
 const visiblePane = ".chat-pane-cache__pane--visible";
-const skeletonSelector = `${visiblePane} .chat-thread :is(openclaw-panel-loading-skeleton, .lazy-view-state--loading)`;
+const skeletonSelector = `${visiblePane} [role="log"] .chat-thread-inner > .chat-conversation-loading`;
 const textInThread = (page: Page, text: string, root = ".chat-thread") =>
   page.locator(root).getByText(text);
 const sessionLink = (page: Page, session: string) =>
@@ -92,7 +92,7 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.send")).toHaveLength(1);
   });
 
-  it("switches immediately but shows a skeleton only for slow history", async () => {
+  it("keeps one conversation skeleton during slow initial and sidebar history loads", async () => {
     const page = await newChatPage(suite, {
       ...createControlUiE2eContextOptions(),
       reducedMotion: "no-preference",
@@ -114,32 +114,18 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await gateway.waitForRequest("chat.startup");
     const loader = page.locator(skeletonSelector);
-    await loader.waitFor({ state: "attached" });
-    const frames = await loader.evaluate(async (node) => {
-      node.style.animationName = "none";
-      void getComputedStyle(node).animationName;
-      node.style.animationName = "";
-      const animation = node
-        .getAnimations()
-        .find(
-          (entry) =>
-            entry instanceof CSSAnimation && entry.animationName === "chat-skeleton-reveal",
-        );
-      if (!animation) {
-        throw new Error("The loading skeleton has no reveal animation");
-      }
-      await animation.ready;
-      animation.pause();
-      return [499, 575, 650].map((time) => {
-        animation.currentTime = time;
-        const style = getComputedStyle(node);
-        return { opacity: Number(style.opacity), visibility: style.visibility };
-      });
-    });
-    expect(frames[0]).toEqual({ opacity: 0, visibility: "hidden" });
-    expect(frames[1]?.opacity).toBeGreaterThan(0);
-    expect(frames[1]?.opacity).toBeLessThan(1);
-    expect(frames[2]).toEqual({ opacity: 1, visibility: "visible" });
+    const expectSingleLoader = async () => {
+      await loader.waitFor({ state: "visible" });
+      expect(await loader.locator(".skeleton").first().isVisible()).toBe(true);
+      expect(
+        await page
+          .locator(
+            `${visiblePane} .chat-thread :is(openclaw-panel-loading-skeleton, .lazy-view-state--loading)`,
+          )
+          .count(),
+      ).toBe(0);
+    };
+    await expectSingleLoader();
     await gateway.resolveDeferred("chat.startup");
     const previous = textInThread(page, previousText);
     await previous.waitFor({ state: "visible" });
@@ -147,71 +133,8 @@ suite.define(() => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForFunction(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
     await gateway.deferNext("chat.startup");
-    const [revealDelay] = await Promise.all([
-      page.evaluate(
-        async ({ selector, oldText }) => {
-          const started = performance.now();
-          let animation: Animation | undefined;
-          let previousVisible = false;
-          const capture = () => {
-            animation ??= document
-              .querySelector(selector)
-              ?.getAnimations()
-              .find(
-                (entry) =>
-                  entry instanceof CSSAnimation && entry.animationName === "chat-skeleton-reveal",
-              );
-          };
-          const observer = new MutationObserver(capture);
-          observer.observe(document.body, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ["class"],
-          });
-          try {
-            while (performance.now() - started <= 3_000) {
-              const skeleton = document.querySelector(selector);
-              if (skeleton) {
-                capture();
-                previousVisible ||= [...document.querySelectorAll("openclaw-chat-pane")].some(
-                  (pane) =>
-                    getComputedStyle(pane).opacity !== "0" &&
-                    pane.getAttribute("aria-hidden") === "false" &&
-                    pane.textContent.includes(oldText),
-                );
-                if (
-                  getComputedStyle(skeleton).visibility === "visible" &&
-                  typeof animation?.currentTime === "number"
-                ) {
-                  return { delay: animation.currentTime, previousVisible };
-                }
-              }
-              await new Promise<void>((resolve) => {
-                requestAnimationFrame(() => resolve());
-              });
-            }
-            return { delay: -1, previousVisible };
-          } finally {
-            observer.disconnect();
-          }
-        },
-        { selector: skeletonSelector, oldText: previousText },
-      ),
-      sessionLink(page, "b").click(),
-    ]);
-    expect(revealDelay.delay).toBeGreaterThanOrEqual(480);
-    expect(revealDelay.previousVisible).toBe(false);
-    expect(revealDelay.delay).toBeLessThan(1_000);
-    await expect
-      .poll(() =>
-        loader.evaluate((node) => ({
-          opacity: getComputedStyle(node).opacity,
-          duration: getComputedStyle(node).animationDuration,
-          reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
-        })),
-      )
-      .toEqual({ opacity: "1", duration: "1e-05s", reduced: true });
+    await sessionLink(page, "b").click();
+    await expectSingleLoader();
     expect(await textInThread(page, previousText, visiblePane).count()).toBe(0);
     await gateway.resolveDeferred("chat.startup");
     await textInThread(page, destinationText).waitFor({ state: "visible" });

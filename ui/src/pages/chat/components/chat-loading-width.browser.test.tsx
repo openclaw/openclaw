@@ -81,6 +81,11 @@ it.each([
     flush();
     const expectVisibleSkeleton = () => {
       expect(
+        view.container.querySelectorAll(
+          ".chat-conversation-loading, .lazy-view-state--loading, openclaw-panel-loading-skeleton",
+        ),
+      ).toHaveLength(1);
+      expect(
         requireElement(view.container, ".skeleton").checkVisibility({
           visibilityProperty: true,
           opacityProperty: true,
@@ -88,11 +93,11 @@ it.each([
       ).toBe(true);
     };
     expectVisibleSkeleton();
-    const loading = mobile ? bounds() : null;
+    const loading = bounds();
     setProps(threadProps("loading-width", undefined, [], { selectedSession, loading: true }));
     flush();
     expectVisibleSkeleton();
-    const refreshLoading = mobile ? bounds() : null;
+    const refreshLoading = bounds();
     view.container.dataset.cachedSession = String(cached);
     setProps(threadProps("loading-width", undefined, undefined, { selectedSession }));
     flush();
@@ -121,7 +126,7 @@ it.each([
     ).toBeNull();
     const loaded = requireElement(view.container, ".chat-thread-inner").getBoundingClientRect();
     expect(loaded.width).toBeGreaterThan(0);
-    for (const pending of [cold, loading, refreshLoading].filter((value) => value !== null)) {
+    for (const pending of [cold, loading, refreshLoading]) {
       expect(pending.left).toBeCloseTo(loaded.left, 0);
       expect(pending.width).toBeCloseTo(loaded.width, 0);
     }
@@ -131,5 +136,44 @@ it.each([
     expect(
       view.container.querySelector(".chat-conversation-loading, openclaw-panel-loading-skeleton"),
     ).toBeNull();
+  },
+);
+
+it.each([true, false])(
+  "keeps the desktop reveal delay without a cold placeholder (route %s)",
+  (routeLoadingSkeleton) => {
+    const transcript = createChatTranscript(() => "loading-width");
+    onTestFinished(() => transcript.dispose());
+    const props = threadProps("loading-width", undefined, [], {
+      restoring: true,
+      loading: true,
+      routeLoadingSkeleton,
+      selectedSession: { key: "agent:main:main", kind: "direct", hasMessages: true },
+    });
+    const view = mountSolid(() => <ChatThread props={props} transcript={transcript} />);
+    flush();
+    transcript.start();
+    transcript.update();
+    const loader = requireElement(
+      view.container,
+      routeLoadingSkeleton ? ".lazy-view-state--loading" : "openclaw-panel-loading-skeleton",
+    );
+    const reveal = loader
+      .getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSAnimation && animation.animationName === "chat-skeleton-reveal",
+      );
+    if (!reveal) {
+      throw new Error("Missing delayed skeleton reveal");
+    }
+    reveal.pause();
+    reveal.currentTime = 499;
+    expect(getComputedStyle(loader).visibility).toBe("hidden");
+    reveal.currentTime = 575;
+    expect(Number(getComputedStyle(loader).opacity)).toBeGreaterThan(0);
+    expect(Number(getComputedStyle(loader).opacity)).toBeLessThan(1);
+    reveal.currentTime = 650;
+    expect(getComputedStyle(loader).opacity).toBe("1");
   },
 );

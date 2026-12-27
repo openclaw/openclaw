@@ -60,6 +60,7 @@ it.each([false, true])(
       mobileComposer: false,
     });
     const container = createComposerContainer();
+    const loaderSelector = '[role="log"] .chat-thread-inner > .chat-conversation-loading';
     const observer = new MutationObserver(countMounts);
     observer.observe(container, { childList: true, subtree: true });
     onTestFinished(() => observer.disconnect());
@@ -68,10 +69,10 @@ it.each([false, true])(
       for (const mutation of records) {
         for (const node of mutation.addedNodes) {
           if (node instanceof Element) {
-            if (node.matches(".lazy-view-state--loading")) {
+            if (node.matches(loaderSelector)) {
               loaders.add(node);
             }
-            for (const loader of node.querySelectorAll(".lazy-view-state--loading")) {
+            for (const loader of node.querySelectorAll(loaderSelector)) {
               loaders.add(loader);
             }
           }
@@ -80,13 +81,11 @@ it.each([false, true])(
     }
     renderChatPropsInto(container, props);
     await waitForSolid(() =>
-      expect(
-        container.querySelector(cached ? ".chat-virtual-row" : ".lazy-view-state--loading"),
-      ).not.toBeNull(),
+      expect(container.querySelector(cached ? ".chat-virtual-row" : loaderSelector)).not.toBeNull(),
     );
     countMounts();
     const thread = container.querySelector(".chat-thread");
-    const skeleton = container.querySelector(".lazy-view-state--loading");
+    const skeleton = container.querySelector(loaderSelector);
     expect(Boolean(skeleton)).toBe(!cached);
     for (let reply = 0; reply < 24; reply += 1) {
       renderChatPropsInto(container, { ...props, assistantName: `Agent ${reply}` });
@@ -94,7 +93,7 @@ it.each([false, true])(
     }
     expect(loaders.size).toBe(cached ? 0 : 1);
     expect(container.querySelector(".chat-thread")).toBe(thread);
-    expect(container.querySelector(".lazy-view-state--loading")).toBe(skeleton);
+    expect(container.querySelector(loaderSelector)).toBe(skeleton);
     if (cached) {
       expect(container.querySelector(".chat-virtual-row")).not.toBeNull();
     } else {
