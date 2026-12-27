@@ -229,7 +229,9 @@ describe("ModelProvidersPage usage convergence", () => {
       [...row.querySelectorAll('[role="meter"]')].map((m) => m.getAttribute("aria-valuenow"));
     const summary = row.querySelector<HTMLButtonElement>(".provider-row__summary")!;
     if (native || hostOAuth) {
-      await waitForSolid(() => expect(meters().toSorted()).toEqual(["58", "87"]));
+      await waitForSolid(() =>
+        expect(meters().toSorted((a, b) => Number(a) - Number(b))).toEqual(["58", "87"]),
+      );
       expect(requestCount(request, "usage.account")).toBe(1);
       return;
     }
