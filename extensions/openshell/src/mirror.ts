@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { probePathCaseInsensitiveSync } from "@openclaw/fs-safe/advanced";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
 import {
   probePathSuffixAliasesSync,
@@ -33,22 +32,30 @@ function normalizeMirrorExcludedName(name: string, literalNames: boolean): strin
 
 const MIRROR_ALIAS_FOLD_IGNORED = /[\u200B-\u200D\uFEFF]/gu;
 
+export const MIRROR_ALIAS_LOOKUP_INCONCLUSIVE =
+  "OpenShell mirror creation alias lookup was inconclusive";
+
 function mirrorAliasFold(name: string): string {
   return name.normalize("NFKC").toLowerCase().replace(MIRROR_ALIAS_FOLD_IGNORED, "");
 }
 
-function mirrorAliasFoldPossible(parentDirectory: string, name: string): boolean {
-  const observedParent = probePathCaseInsensitiveSync(parentDirectory, {
-    allowTemporaryProbe: false,
-  });
-  if (observedParent === true) {
-    return true;
+function probeMissingMirrorAlias(parentDirectory: string, excluded: string, name: string): boolean {
+  try {
+    const aliases = probePathSuffixAliasesSync({
+      directory: parentDirectory,
+      left: excluded,
+      right: name,
+    });
+    if (aliases === undefined) {
+      throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+    }
+    return aliases;
+  } catch (error) {
+    if (error instanceof Error && error.message === MIRROR_ALIAS_LOOKUP_INCONCLUSIVE) {
+      throw error;
+    }
+    throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE, { cause: error });
   }
-  return (
-    probePathCaseInsensitiveSync(path.join(parentDirectory, name), {
-      allowTemporaryProbe: false,
-    }) === true
-  );
 }
 
 function hasKnownMirrorIdentity(
@@ -133,6 +140,7 @@ export async function isMirrorHostOnlyPath(
   hostRoot: string,
   parts: readonly string[],
   depthOffset = 0,
+  allowAliasProbe = false,
 ): Promise<boolean> {
   if (parts.some((part) => !part || part === "." || part === "..")) {
     return true;
@@ -146,7 +154,14 @@ export async function isMirrorHostOnlyPath(
     if (await isMirrorOwnedRecoveryDirectory(candidatePath)) {
       return true;
     }
-    if (await matchesMirrorExcludedComponent(parentDirectory, part, depthOffset + index)) {
+    if (
+      await matchesMirrorExcludedComponent(
+        parentDirectory,
+        part,
+        depthOffset + index,
+        allowAliasProbe,
+      )
+    ) {
       return true;
     }
     parentDirectory = candidatePath;
@@ -191,6 +206,7 @@ async function matchesMirrorExcludedComponent(
   parentDirectory: string,
   name: string,
   depth: number,
+  allowAliasProbe = false,
 ): Promise<boolean> {
   const excludeDirs =
     depth === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
@@ -201,12 +217,17 @@ async function matchesMirrorExcludedComponent(
   const candidatePath = path.join(parentDirectory, name);
   const candidateStats = await statShadowEntry(candidatePath);
   if (!candidateStats) {
+    if (!allowAliasProbe) {
+      return false;
+    }
     const foldedName = mirrorAliasFold(name);
-    if (
-      excludeDirs.some((excluded) => mirrorAliasFold(excluded) === foldedName) &&
-      mirrorAliasFoldPossible(parentDirectory, name)
-    ) {
-      return true;
+    for (const excluded of excludeDirs) {
+      if (mirrorAliasFold(excluded) !== foldedName) {
+        continue;
+      }
+      if (probeMissingMirrorAlias(parentDirectory, excluded, name)) {
+        return true;
+      }
     }
     return false;
   }

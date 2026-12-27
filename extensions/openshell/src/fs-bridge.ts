@@ -22,6 +22,7 @@ import {
   containsMirrorHostOnlyPath,
   isMirrorHostOnlyChild,
   isMirrorHostOnlyPath,
+  MIRROR_ALIAS_LOOKUP_INCONCLUSIVE,
 } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
@@ -149,7 +150,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     } catch (err) {
       throw toSandboxMutationError(err, action, target.containerPath);
     }
-    await this.assertNotMirrorExcluded(target, action);
+    await this.assertNotMirrorExcluded(target, action, false, true);
     const buffer = Buffer.isBuffer(params.data)
       ? params.data
       : Buffer.from(params.data, params.encoding ?? "utf8");
@@ -183,7 +184,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     } catch (err) {
       throw toSandboxMutationError(err, "create directories", target.containerPath);
     }
-    await this.assertNotMirrorExcluded(target, "create directories");
+    await this.assertNotMirrorExcluded(target, "create directories", false, true);
     await this.backend.mkdirpRemotePath(target.containerPath, params.signal);
     const relativePath = relativeToRoot(target, target.hostPath);
     if (relativePath) {
@@ -235,7 +236,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
     await assertRenameSupported(from, to);
     await this.assertNotMirrorExcluded(from, "rename files", true);
-    await this.assertNotMirrorExcluded(to, "rename files", true);
+    await this.assertNotMirrorExcluded(to, "rename files", true, true);
     await this.backend.renameRemotePath(from.containerPath, to.containerPath, params.signal);
     const root = await fsRoot(from.mountHostRoot);
     const fromRelativePath = relativeToRoot(from, from.hostPath);
@@ -282,11 +283,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     target: ResolvedMountPath,
     action: string,
     includeDescendants = false,
+    allowAliasProbe = false,
   ): Promise<void> {
     const parts = this.mirrorHostRelativeParts(target);
     try {
       if (
-        (await isMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)) ||
+        (await isMirrorHostOnlyPath(
+          target.mountHostRoot,
+          parts,
+          target.mirrorDepthOffset,
+          allowAliasProbe,
+        )) ||
         (includeDescendants &&
           (await containsMirrorHostOnlyPath(target.mountHostRoot, parts, target.mirrorDepthOffset)))
       ) {
@@ -296,7 +303,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (isMirrorHostOnlyError(error)) {
         throw error;
       }
-      if (hasNativeFsPath(error)) {
+      if (
+        hasNativeFsPath(error) ||
+        (error instanceof Error && error.message === MIRROR_ALIAS_LOOKUP_INCONCLUSIVE)
+      ) {
         throw toSandboxMutationError(error, action, target.containerPath);
       }
       throw error;
@@ -576,6 +586,9 @@ function mirrorRefusalReason(error: unknown): string {
   }
   if (error instanceof Error && /symlink/iu.test(error.message)) {
     return "symlink";
+  }
+  if (error instanceof Error && error.message === MIRROR_ALIAS_LOOKUP_INCONCLUSIVE) {
+    return "ambiguous";
   }
   return "error";
 }
