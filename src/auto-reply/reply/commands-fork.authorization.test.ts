@@ -11,6 +11,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { createGatewaySession } from "../../gateway/session-create-service.js";
 import {
   getSessionBindingService,
@@ -272,6 +273,7 @@ it.each([
   ],
   ["forks for the chat's owner", ["operator.sessions.write"], "none", "self", undefined],
   ["refuses the owner's Draft chat", ["operator.sessions.write"], "none", "self", undefined],
+  ["refuses an invited collaborator", ["operator.write"], "invited", "other", undefined],
 ] as const)("linked Discord operator /fork %s", async (label, scopes, others, creator, sandbox) => {
   const records: SessionBindingRecord[] = [];
   await withTestChannelRegistry(createDiscordForkPlugin(), () =>
@@ -327,6 +329,12 @@ it.each([
           ...(label.includes("Draft") ? { visibility: "draft" as const } : {}),
         },
       );
+      if (others === "invited") {
+        addSessionMember(
+          { agentId: "main", sessionKey, storePath },
+          { identityId: admins[0]!.profile.id, addedBy: admins[1]!.profile.id, access: "send" },
+        );
+      }
       await appendTranscriptMessage(
         { sessionKey, sessionId: "discord-parent" },
         { message: { role: "user", content: "Preserved fork source" } },
@@ -344,7 +352,7 @@ it.each([
             admin: {
               scopes: [...scopes],
               agents: ["main"],
-              sessions: { others },
+              sessions: { others, ...(others === "invited" ? { maxInvitedAccess: "send" } : {}) },
               ...(sandbox ? { sandbox } : {}),
             },
           },
@@ -383,7 +391,9 @@ it.each([
         expect(text).toMatch(
           label.includes("Draft")
             ? /^\/fork is unavailable here\./
-            : /^OpenClaw did not fork this conversation\. Your role/,
+            : others === "invited"
+              ? /^OpenClaw did not fork this conversation\. Only the session creator or an admin/
+              : /^OpenClaw did not fork this conversation\. Your role/,
         );
         expect(records).toEqual([]);
         expect(

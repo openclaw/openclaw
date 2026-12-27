@@ -35,6 +35,8 @@ import type { CommandHandler } from "./commands-types.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import { routePreparedReply } from "./route-reply.js";
 
+const CREATOR_OR_ADMIN_REFUSAL = "Only the session creator or an admin can manage this session.";
+
 function forkPreview(messages: unknown[]): string {
   const excerpts = messages.flatMap((value) => {
     const message = asOptionalRecord(value);
@@ -272,7 +274,11 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         });
         sharing = access.authorization ?? undefined;
         if (access.error) {
-          return commandReply(operatorRefusalText("role-denies", "fork this conversation"));
+          return commandReply(
+            access.error.message === CREATOR_OR_ADMIN_REFUSAL
+              ? "OpenClaw did not fork this conversation. " + CREATOR_OR_ADMIN_REFUSAL
+              : operatorRefusalText("role-denies", "fork this conversation"),
+          );
         }
         assertCurrent();
       }
