@@ -161,9 +161,9 @@ instead, and `--issuer` if the address contains `iss`:
 openclaw mcp login docs --code abc123 --issuer https://accounts.example.com
 ```
 
-If you started from a chat where you had turned the server on, only the Gateway can
-finish the sign-in. Start it and open the address again. Or leave it stopped and run
-`openclaw mcp login docs` for a new sign-in.
+If the server is turned off for everyone and you started from a chat that had it on, only
+the Gateway can finish the sign-in. Start it and open the address again. Or leave it
+stopped and run `openclaw mcp login docs` for a new sign-in.
 
 With `gateway.publicOrigin` set, the browser returns to
 `<gateway.publicOrigin>/oauth/mcp/callback`, which also works from other devices.
