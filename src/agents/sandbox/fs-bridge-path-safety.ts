@@ -255,9 +255,14 @@ export class SandboxFsPathGuard {
       throw refusal;
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
-    const identity = normalizeSandboxHostPath(
-      await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
-    );
+    // For multiple mounts, keep the suffix reported by the running guest.
+    // The current host realpath may now describe an entirely different tree.
+    const identity =
+      this.mountsByContainer.length > 1
+        ? resolved.canonicalHostPath
+        : normalizeSandboxHostPath(
+            await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
+          );
     const paths = new Set<string>();
     for (const mount of this.mountsByContainer) {
       if (!isPathInside(mount.canonicalHostRoot, identity)) {
@@ -298,19 +303,23 @@ export class SandboxFsPathGuard {
       (mount) => this.mapCanonicalEndpoint(mount.containerRoot, true).mount === mount,
     );
     const direct = [
-      ...new Set([physical, ...paths, ...mounts.map((mount) => mount.containerRoot)]),
+      ...new Set([
+        physical,
+        ...mounts.map((mount) => mount.containerRoot),
+        ...[...paths].filter((name) =>
+          mounts.some((mount) => path.posix.dirname(name) === mount.containerRoot),
+        ),
+      ]),
     ];
     const observed = await this.probeDirectoryNames(physical, direct, signal);
-    const searchable = mounts.filter((mount) => observed.get(mount.containerRoot) === "r");
-    const projections = new Set<string>();
+    // Never descend just because a root is searchable. For each possible
+    // suffix, a deeper step requires a live match to the target's ancestry.
+    const projections = new Set<string>(paths);
     for (let cursor = identity; ; cursor = path.dirname(cursor)) {
       const relative = path.relative(cursor, identity).split(path.sep);
-      for (const mount of searchable) {
+      for (const mount of mounts) {
         const candidate = path.posix.join(mount.containerRoot, ...relative);
-        if (
-          !observed.has(candidate) &&
-          this.mapCanonicalEndpoint(candidate, true).mount === mount
-        ) {
+        if (this.mapCanonicalEndpoint(candidate, true).mount === mount) {
           projections.add(candidate);
         }
       }
@@ -318,8 +327,33 @@ export class SandboxFsPathGuard {
         break;
       }
     }
-    if (projections.size) {
-      const extra = await this.probeDirectoryNames(physical, [physical, ...projections], signal);
+    for (;;) {
+      const next = new Set<string>();
+      for (const candidate of projections) {
+        if (observed.has(candidate)) {
+          continue;
+        }
+        const mount = this.mapCanonicalEndpoint(candidate, true).mount;
+        if (!mount) {
+          continue;
+        }
+        let parent = mount.containerRoot;
+        for (const part of path.posix.relative(parent, candidate).split("/")) {
+          const state = observed.get(parent);
+          if (state !== "a" && !(state === "r" && parent === mount.containerRoot)) {
+            break;
+          }
+          parent = path.posix.join(parent, part);
+          if (!observed.has(parent)) {
+            next.add(parent);
+            break;
+          }
+        }
+      }
+      if (!next.size) {
+        break;
+      }
+      const extra = await this.probeDirectoryNames(physical, [physical, ...next], signal);
       for (const [candidate, match] of extra) {
         observed.set(candidate, match);
       }
@@ -342,7 +376,13 @@ export class SandboxFsPathGuard {
           '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
           'for candidate in "$@"; do',
           '  if [ "$candidate" -ef "$target" ]; then printf y',
-          '  elif [ -d "$candidate" ] && [ -x "$candidate" ]; then printf r',
+          '  elif [ -d "$candidate" ] && [ -x "$candidate" ]; then',
+          '    cursor="$target"; state=r',
+          '    while [ "$cursor" != / ]; do',
+          "      cursor=${cursor%/*}; cursor=${cursor:-/}",
+          '      if [ "$candidate" -ef "$cursor" ]; then state=a; break; fi',
+          "    done",
+          '    printf "%s" "$state"',
           '  elif [ -e "$candidate" ]; then printf n',
           "  else",
           "    parent=${candidate%/*}",
@@ -359,7 +399,7 @@ export class SandboxFsPathGuard {
       throw new Error("Cannot verify directory identity", { cause: error });
     }
     const matches = result.stdout.toString("utf8");
-    if (matches[0] !== "y" || matches.length !== candidates.length || /[^ynr]/u.test(matches)) {
+    if (matches[0] !== "y" || matches.length !== candidates.length || /[^ynra]/u.test(matches)) {
       throw new Error("Cannot verify directory identity");
     }
 

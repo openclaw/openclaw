@@ -362,6 +362,78 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "uses the live workspace suffix without descending into an unrelated private subtree",
+    async () => {
+      await withTempDir("live-workspace-layout-", async (root) => {
+        const base = await fs.realpath(root);
+        const workspace = path.join(base, "workspace");
+        const live = path.join(base, "retained");
+        const other = path.join(base, "other");
+        const privateDir = path.join(other, "reports");
+        await fs.mkdir(path.join(workspace, "reports", "weekly"), { recursive: true });
+        await fs.mkdir(other);
+        await fs.mkdir(privateDir, { mode: 0o000 });
+        const probes: string[] = [];
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              containerRoot: "/workspace",
+              source: "workspace",
+              writable: true,
+            },
+            {
+              hostRoot: path.join(base, "alias"),
+              containerRoot: "/alias",
+              source: "bind",
+              writable: false,
+            },
+            { hostRoot: other, containerRoot: "/other", source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (!script.includes(" -ef ")) {
+              return { stdout: Buffer.from("/workspace/reports/weekly\n") };
+            }
+            const args = (options?.args ?? []).map((name) => {
+              probes.push(name);
+              return name
+                .replace(/^\/(workspace|alias)(?=\/|$)/u, live)
+                .replace(/^\/other(?=\/|$)/u, other);
+            });
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...args],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
+        });
+        await fs.rename(workspace, live);
+        await fs.mkdir(path.join(workspace, "replacement"), { recursive: true });
+        await fs.symlink("replacement", path.join(workspace, "reports"));
+        try {
+          await expect(
+            guard.resolveDirectoryReadPolicyPath({
+              containerPath: "/workspace/reports/weekly",
+              hostPath: path.join(workspace, "reports/weekly"),
+              relativePath: "reports/weekly",
+              writable: true,
+            }),
+          ).resolves.toEqual({
+            policyPath: "/workspace/reports/weekly",
+            pinnedPath: "/workspace/reports/weekly",
+            additionalPolicyPaths: ["/alias/reports/weekly"],
+          });
+          expect(probes).not.toContain("/other/reports/weekly");
+          expect(probes).not.toContain("/alias/replacement/weekly");
+        } finally {
+          await fs.chmod(privateDir, 0o700);
+        }
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");
