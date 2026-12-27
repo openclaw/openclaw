@@ -530,47 +530,44 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       ? { ...confirmed, needsSourceCheck: true }
       : { ...unknown, needsSourceCheck: true };
   }
+  let approvalSince = 0;
+  let needsSourceCheck = false;
+  const approvalIntervals = [];
+  for (const earlier of matching.slice(index + 1).toReversed()) {
+    if (!uniqueSource && !earlier.pull_requests?.length) {
+      needsSourceCheck = true;
+      continue;
+    }
+    if (required(earlier)) {
+      approvalSince ||= time(earlier.created_at);
+      continue;
+    }
+    if (
+      approvalSince &&
+      (unexecuted?.has(earlier) ||
+        (earlier.status === "completed" && earlier.conclusion === "skipped"))
+    ) {
+      approvalIntervals.push({ since: approvalSince, through: time(earlier.created_at) });
+    }
+    approvalSince = 0;
+  }
   if (required(run)) {
-    const since = time(run.created_at);
-    const needsSourceCheck = !uniqueSource && replacement && !replacement.pull_requests?.length;
-    const successor = needsSourceCheck
+    const since = approvalSince || time(run.created_at);
+    const ambiguous = !uniqueSource && replacement && !replacement.pull_requests?.length;
+    const successor = ambiguous
       ? matching.slice(0, index).findLast((candidate) => candidate.pull_requests?.length)
       : replacement;
     const confirmed = successor
       ? { released: time(successor.created_at), approvalSince: since }
       : { task: "authorize CI", since };
-    return needsSourceCheck ? { ...confirmed, needsSourceCheck: true } : confirmed;
+    return {
+      ...confirmed,
+      approvalIntervals,
+      needsSourceCheck: Boolean(ambiguous || needsSourceCheck),
+    };
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
-    let approvalSince = 0;
-    let approvalThrough = 0;
-    let needsSourceCheck = false;
-    for (const previous of matching.slice(index + 1)) {
-      if (!uniqueSource && !previous.pull_requests?.length) {
-        needsSourceCheck = true;
-        continue;
-      }
-      if (required(previous)) {
-        approvalSince = time(previous.created_at);
-      } else if (
-        !approvalSince &&
-        previous.status === "completed" &&
-        previous.conclusion === "skipped"
-      ) {
-        approvalThrough = time(previous.created_at);
-      } else {
-        break;
-      }
-    }
-    return {
-      forkRun: run,
-      approvalSince: approvalThrough ? 0 : approvalSince,
-      approvalIntervals:
-        approvalSince && approvalThrough
-          ? [{ since: approvalSince, through: approvalThrough }]
-          : [],
-      needsSourceCheck,
-    };
+    return { forkRun: run, approvalSince, approvalIntervals, needsSourceCheck };
   }
   return {};
 }

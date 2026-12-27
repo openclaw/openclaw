@@ -550,11 +550,12 @@ function matchesHandoff(marker, status) {
     : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
 }
 
-function newHeadRelease(snapshot, marker, status, applied, witnesses) {
+function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = Infinity) {
   const pushes = witnesses.filter(({ source }) => source.startsWith("workflow-run:"));
   if (marker.head !== snapshot.pr.head.sha) {
     const witness = pushes.find(({ at }) => at > Math.max(applied, marker.at));
     return matchesHandoff(marker, status) &&
+      marker.at <= removed &&
       reviewInInterval(snapshot, status, marker.at, applied) &&
       witness
       ? { released: witness.at }
@@ -572,6 +573,7 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   }
   if (
     marker.priorStatus !== status ||
+    marker.priorHeadAt > removed ||
     !reviewInInterval(snapshot, status, marker.priorHeadAt, applied)
   ) {
     return UNKNOWN_HANDOFF;
@@ -624,7 +626,7 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
       ? { released: removed }
       : UNKNOWN_HANDOFF;
   }
-  const push = newHeadRelease(snapshot, marker, status, applied, witnesses);
+  const push = newHeadRelease(snapshot, marker, status, applied, witnesses, removed);
   if (push) {
     return push;
   }
@@ -705,6 +707,16 @@ function labelHandoff(snapshot, witnesses) {
   if (!matching) {
     const handback = outgoing ? contributorReturn(snapshot, marker, status, since) : Infinity;
     return Number.isFinite(handback) ? { released: Math.max(released, handback) } : unknown;
+  }
+  const replaced = snapshot.timeline.findLast((entry) => entry.event === "head_ref_force_pushed");
+  const pushed = time(replaced?.created_at);
+  if (pushed > handoffAt) {
+    const restored =
+      replaced.commit_id === pr.head.sha
+        ? pushed
+        : witnesses.find(({ source, at }) => source.startsWith("workflow-run:") && at >= pushed)
+            ?.at;
+    return restored ? { released: restored } : unknown;
   }
   return {
     since: currentHeadWait(snapshot, marker, since, status),

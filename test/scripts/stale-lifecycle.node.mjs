@@ -1071,6 +1071,11 @@ describe("Barnacle maintainer handoffs", () => {
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
     assert.equal((await scan(Date.parse(RECENT) + 7 * DAY)).action, "warn");
+    h.state.reviews = [];
+    assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
+    h.state.timeline.at(-1).commit_id = HEAD;
+    assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal((await scan(Date.parse(RECENT) + 7 * DAY)).action, "warn");
   });
 
   for (const status of [READY, DECISION]) {
@@ -1311,6 +1316,31 @@ describe("Barnacle maintainer handoffs", () => {
     seed.workflowRuns[0].created_at = RECENT;
     assert.equal(evaluateItem(seed, NOW).action, "unmark");
     assert.equal(evaluateItem(seed, NOW + 7 * DAY).action, "warn");
+  });
+
+  it("rejects a previous head assignment published after the label was removed", () => {
+    const at = "2026-10-03T00:00:00Z";
+    const seed = handOff(snapshot(), DECISION, at);
+    seed.pr.labels = ["stale"];
+    seed.timeline = [
+      statusEvent(DECISION, firstProof),
+      statusEvent(DECISION, "2026-10-02T00:00:00Z", "unlabeled"),
+    ];
+    const head = "b".repeat(40);
+    seed.pr.head.sha = head;
+    Object.assign(seed.workflowRuns[0], { head_sha: head, created_at: RECENT });
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    const review = seed.comments.at(-1);
+    review.updated_at = new Date(NOW).toISOString();
+    review.body = authorVerdict(review.updated_at, "")
+      .replaceAll(HEAD, head)
+      .replace(
+        " -->\n<!-- clawsweeper-review-state:",
+        ` prior_head=${HEAD} prior_head_reviewed_at=${at} prior_handoff=${proofKind} -->\n<!-- clawsweeper-review-state:`,
+      );
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-maintainer-handoff");
+    seed.timeline[1].created_at = "2026-10-04T00:00:00Z";
+    assert.equal(evaluateItem(seed, NOW).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
 
   it("keeps the verified new-head deadline when the old status is cleared", async () => {
@@ -1856,6 +1886,10 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(await scan(), []);
     h.state.workflowRuns.at(-1).created_at = new Date(NOW - DAY / 2).toISOString();
     assert.equal((await scan())[0]?.since, start);
+    h.run.conclusion = "action_required";
+    assert.partialDeepStrictEqual((await scan())[0], { since: start, task: "authorize CI" });
+    h.state.workflowRuns.at(-1).created_at = new Date(NOW - 2 * DAY).toISOString();
+    assert.deepEqual(await scan(), []);
   });
 
   it("bounds approval at a cancelled attempt before a later execution", async () => {
