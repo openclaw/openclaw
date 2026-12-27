@@ -6,7 +6,6 @@ export type CommandOperatorSource = {
   context: CommandContext;
   parentCommandId?: string;
   source: string;
-  sourceOffsets?: readonly number[];
 };
 
 type CommandTopologyBucket = [RecordedCommandStep, ...RecordedCommandStep[]];

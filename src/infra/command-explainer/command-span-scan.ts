@@ -61,8 +61,8 @@ function skipBacktick(source: string, start: number): number | null {
 }
 
 function skipCommandSubstitution(source: string, start: number): number | null {
-  const frames: Array<{ quote: "'" | '"' | null; parenDepth: number }> = [
-    { quote: null, parenDepth: 0 },
+  const frames: Array<{ quote: "'" | '"' | null; parenDepth: number; wordStarted: boolean }> = [
+    { quote: null, parenDepth: 0, wordStarted: false },
   ];
   let index = start + 2;
   while (index < source.length) {
@@ -99,7 +99,7 @@ function skipCommandSubstitution(source: string, start: number): number | null {
       if (char === "$") {
         const next = source[index + 1];
         if (next === "(") {
-          frames.push({ quote: null, parenDepth: 0 });
+          frames.push({ quote: null, parenDepth: 0, wordStarted: false });
           index += 2;
           continue;
         }
@@ -119,11 +119,13 @@ function skipCommandSubstitution(source: string, start: number): number | null {
       if (source[index + 1] === undefined) {
         return null;
       }
+      frame.wordStarted = true;
       index += 2;
       continue;
     }
     if (char === "'" || char === '"') {
       frame.quote = char;
+      frame.wordStarted = true;
       index += 1;
       continue;
     }
@@ -132,13 +134,15 @@ function skipCommandSubstitution(source: string, start: number): number | null {
       if (end === null) {
         return null;
       }
+      frame.wordStarted = true;
       index = end;
       continue;
     }
     if (char === "$") {
       const next = source[index + 1];
       if (next === "(") {
-        frames.push({ quote: null, parenDepth: 0 });
+        frame.wordStarted = true;
+        frames.push({ quote: null, parenDepth: 0, wordStarted: false });
         index += 2;
         continue;
       }
@@ -147,6 +151,7 @@ function skipCommandSubstitution(source: string, start: number): number | null {
         if (end === null) {
           return null;
         }
+        frame.wordStarted = true;
         index = end;
         continue;
       }
@@ -155,6 +160,7 @@ function skipCommandSubstitution(source: string, start: number): number | null {
         if (end === null) {
           return null;
         }
+        frame.wordStarted = true;
         index = end;
         continue;
       }
@@ -163,18 +169,37 @@ function skipCommandSubstitution(source: string, start: number): number | null {
         if (end === null) {
           return null;
         }
+        frame.wordStarted = true;
         index = end;
         continue;
       }
     }
+    if (char === " " || char === "\t" || char === "\n" || char === "\r") {
+      frame.wordStarted = false;
+      index += 1;
+      continue;
+    }
+    if (char === "#" && !frame.wordStarted) {
+      index += 1;
+      while (index < source.length) {
+        const commentChar = source[index]!;
+        if (commentChar === "\n" || commentChar === "\r") {
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
     if (char === "(") {
       frame.parenDepth += 1;
+      frame.wordStarted = false;
       index += 1;
       continue;
     }
     if (char === ")") {
       if (frame.parenDepth > 0) {
         frame.parenDepth -= 1;
+        frame.wordStarted = false;
         index += 1;
         continue;
       }
@@ -185,6 +210,7 @@ function skipCommandSubstitution(source: string, start: number): number | null {
       }
       continue;
     }
+    frame.wordStarted = true;
     index += 1;
   }
   return null;

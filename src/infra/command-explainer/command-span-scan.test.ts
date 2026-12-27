@@ -18,6 +18,8 @@ describe("commandSpanHasSeparator", () => {
     "echo $'a; b'",
     "echo $(a; b)",
     "echo `a; b`",
+    "echo $(printf alpha # (\n)",
+    "sort <(printf beta # (\n)",
     "cat <(printf hello)",
     "echo a\\\nb",
     "cmd 2>&1",

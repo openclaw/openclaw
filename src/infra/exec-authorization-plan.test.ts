@@ -49,6 +49,7 @@ it.each([
     "case x in x|y) true ;; esac && true",
   ]),
   direct("bash -c 'cat <(printf hello)'", ["bash", "-c", "cat <(printf hello)"]),
+  direct("bash -c 'echo $(printf alpha # (\n)'", ["bash", "-c", "echo $(printf alpha # (\n)"]),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
   direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),
