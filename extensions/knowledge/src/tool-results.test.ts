@@ -1195,6 +1195,7 @@ it("preserves a promise through owner merging, rescheduling and delivery", async
       [
         c.lesson("Delivery by May 22.", {
           kind: "commitment",
+          owner: owner.id,
           replaces: await c.refs([promise], "Delivery"),
         }),
       ],
@@ -1207,6 +1208,7 @@ it("preserves a promise through owner merging, rescheduling and delivery", async
     [
       c.lesson("Delivery by May 22.", {
         kind: "commitment",
+        owner: owner.id,
         due_at: "2027-05-22",
         replaces: await c.refs([promise], "Delivery"),
       }),
@@ -1278,6 +1280,35 @@ it("does not reuse a saved completion missing required fields", async () => {
   }
 });
 
+it("requires an explicit owner before publishing a reassigned commitment", async () => {
+  const s = await seeded({}, false);
+  const c = conversation(s);
+  const bea = await s.page("Bea Chen", "person");
+  const due_at = "2027-05-22";
+  const promise = await s.saveClaim({
+    title: "Delivery",
+    body: "Alex will deliver the report on May 22.",
+    claim_kind: "commitment",
+    owner: s.person.id,
+    entities: [s.project.id],
+    due_at,
+  });
+  const text = "Bea will deliver the report on May 22, replacing Alex. Delivery is still pending.";
+  const lesson = c.lesson(text, {
+    kind: "commitment",
+    due_at,
+    replaces: await c.refs([promise], "Delivery"),
+  });
+  await expect(c.finish([lesson])).rejects.toThrow(/Missing replacement fields: owner/);
+  await c.unchanged(promise);
+  expect(await c.plan()).toMatchObject({ pending: [c.sessionKey], covered: [] });
+  await c.finish([{ ...lesson, owner: bea.id }]);
+  expect(await c.successor(promise)).toMatchObject({
+    body: text,
+    metadata: { claim_kind: "commitment", owner: bea.id, due_at, entities: [s.project.id] },
+  });
+});
+
 it("keeps different owners and dependencies on equal rescheduled promises", async () => {
   const s = await seeded();
   const c = conversation(s);
@@ -1300,9 +1331,10 @@ it("keeps different owners and dependencies on equal rescheduled promises", asyn
   );
   const references = await c.refs(promises, "Delivery");
   await c.finish(
-    references.map((reference) =>
+    references.map((reference, index) =>
       c.lesson("Delivery by May 22.", {
         kind: "commitment",
+        owner: assignments[index]!.owner,
         due_at: "2027-05-22",
         replaces: [reference],
       }),

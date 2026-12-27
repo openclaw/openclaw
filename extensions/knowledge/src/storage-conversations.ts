@@ -440,12 +440,8 @@ export class StorageConversations extends StorageIngestion {
               "valid_from",
               "valid_until",
               "expires_at",
-              "owner",
               "record_class",
             ] as const) {
-              if (key === "owner" && lesson.kind !== "commitment") {
-                continue;
-              }
               const values = priorClaims
                 .map((claim) => claim?.[key])
                 .filter((v) => v !== undefined);
@@ -455,7 +451,7 @@ export class StorageConversations extends StorageIngestion {
               }
             }
           }
-          const fields = { ...inherited, ...claimFields(lesson, item) };
+          const fields = { ...inherited, ...claimFields(lesson, item), owner: lesson.owner };
           if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
             fields.entities = inherited.entities;
           }

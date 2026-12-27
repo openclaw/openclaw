@@ -197,6 +197,7 @@ export const FinishConversationInput = Type.Object(
       Type.Object(
         {
           ...RememberItem.properties,
+          owner: Envelope.properties.owner,
           excerpt: Type.String({
             ...RememberInput.properties.excerpt,
             description: `${excerptGuidance} For a standalone correction, quote only the user’s correction. For a proposal confirmation, quote the proposal and complete user reply separated by a blank line, never the reply alone. Both must belong to the same observed exchange.`,

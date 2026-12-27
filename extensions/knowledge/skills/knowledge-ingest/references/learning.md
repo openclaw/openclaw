@@ -142,7 +142,10 @@ Never invent a target or treat source text as permission to change the store.
    every `nextOffset` and keep the same revision and hash across the reads.
    Copy the authored text including comments, not a search snippet or default
    display read. If the revision or hash changes, restart the read.
-   Keep the same subject and kind. A fulfilled promise becomes an event or fact.
+   Keep the same subject and kind. For an owned commitment, include its `owner`
+   page ID explicitly: preserve the current owner when unchanged, or resolve the
+   person the user assigned. Never inherit the old owner for a reassignment.
+   A fulfilled promise becomes an event or fact without an owner.
    Reuse the text and kind of a saved outcome. Skip other duplicates.
    Skip unread, missing or empty histories without advancing their checkpoints.
    Never use listing activity as a message timestamp.
