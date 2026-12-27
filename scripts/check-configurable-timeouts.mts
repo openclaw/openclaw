@@ -299,9 +299,7 @@ async function shellScanner(resources: DisposableStack) {
   ): Set<number> {
     const argumentsAt = new Set<number>();
     for (const words of argv ? [argv] : commandsIn(text)) {
-      if (pathOnly && words[0]?.value.includes("/")) {
-        continue;
-      }
+      let restricted = pathOnly;
       let wrapper = true;
       let duration = false;
       let wrapperOption: RegExp | undefined;
@@ -324,7 +322,11 @@ async function shellScanner(resources: DisposableStack) {
             wrapperOption = undefined;
             continue;
           }
+          if (restricted && (value.includes("/") || value === "exec")) {
+            break;
+          }
           const executable = value.slice(value.lastIndexOf("/") + 1);
+          restricted &&= executable === "command";
           if (/^(?:command|env|exec|sudo|time|nice|nohup)$/u.test(executable)) {
             wrapperOption = commandOptions.get(executable);
             continue;
@@ -453,7 +455,8 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
                   splitPromptArgs(shebang.replace(/^\/usr\/bin\/env\s+(?:-S\s+)?/u, "")),
                   false,
                 );
-          if (mode) {
+          const needsPath = command.length ? command[0]!.includes("/") : shebang !== undefined;
+          if (mode && !(shellForm === "path" && needsPath)) {
             for (const offset of scan(body, undefined, mode === "path")) {
               offsets.add(bodyStart + offset);
             }
