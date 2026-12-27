@@ -418,11 +418,6 @@ export class ChatTranscriptRenderer {
             <TranscriptMessageElementsContext value={next.messageElements}>
               <TranscriptMediaDisconnect value={this.mediaDisconnect}>
                 <ContentPresentation value={active}>
-                  <Show when={positioning()}>
-                    <div class="chat-transcript-positioning">
-                      <ChatConversationLoading route />
-                    </div>
-                  </Show>
                   <TranscriptRows
                     snapshot={snapshot()}
                     measureRowRefFor={next.measureRowRefFor}
@@ -433,6 +428,11 @@ export class ChatTranscriptRenderer {
                       this.layer = layer;
                     }}
                   />
+                  <Show when={positioning()}>
+                    <div class="chat-transcript-positioning">
+                      <ChatConversationLoading route />
+                    </div>
+                  </Show>
                 </ContentPresentation>
               </TranscriptMediaDisconnect>
             </TranscriptMessageElementsContext>

@@ -559,12 +559,17 @@ it("updates rail geometry for size changes without measuring streamed content or
   };
   try {
     renderTranscript();
+    expect(region.querySelector(".chat-transcript-positioning")).not.toBeNull();
     transcript.start();
     transcript.update();
     flush();
     await flushDeferredRowPrune();
     const viewport = expectDefined(transcript.scrollElement, "rail viewport");
     const inner = requireElement(viewport, ".chat-thread-inner");
+    flushFrames();
+    await waitForSolid(() =>
+      expect(inner.querySelector(".chat-transcript-positioning")).toBeNull(),
+    );
     const column = requireElement(inner, ":scope > :first-child");
     resizeRail(viewport);
     expect(railState(viewport)).toEqual({ gutter: true, height: "600px", width: "768px" });
