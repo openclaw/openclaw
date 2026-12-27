@@ -325,9 +325,11 @@ describe("chat transcript full-message recovery", () => {
         const block = (text: string) => ({ type: "text", text });
         const message = { ...base, content: [block(commentary), block(final)] };
         const combined = { ...base, content: [...message.content, block("more")] };
-        request.mockReturnValueOnce({ sessionId, messages: [messages[0], messages[0]] });
-        request.mockReturnValueOnce({ ok: true, message: combined });
-        expect((await read())?.message).toEqual(combined);
+        for (const group of [messages, [...messages, ...messages]]) {
+          request.mockReturnValueOnce({ sessionId, messages: group });
+          request.mockReturnValueOnce({ ok: true, message: combined });
+          expect((await read())?.message).toEqual(combined);
+        }
         for (const first of [parts[0], messages[0]]) {
           state.chatDisplayedLeafEntryId = first === parts[0] ? "next" : "both";
           request.mockReturnValueOnce({ sessionId, messages: [first, messages[0]] });

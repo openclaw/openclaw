@@ -23,10 +23,9 @@ export async function loadFullMessage(
   client: NonNullable<ChatPageHost["client"]>,
   scope: FullMessageCache,
   isCurrent: () => boolean,
-  request: Parameters<SidebarFullMessageLoader>[0],
+  { source, ...params }: Parameters<SidebarFullMessageLoader>[0],
 ): ReturnType<SidebarFullMessageLoader> {
-  const { source, ...params } = request;
-  const { sessionKey, agentId, messageId } = params;
+  const { sessionKey, agentId, messageId, maxChars = 500_000 } = params;
   const leaf = state.chatDisplayedLeafEntryId;
   const current = () =>
     isCurrent() &&
@@ -34,17 +33,16 @@ export async function loadFullMessage(
   if (!current()) {
     return null;
   }
-  const maxChars = request.maxChars ?? 500_000;
   const owned =
     !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
     uiConversationMatches(state, scope.sessionKey, sessionKey, agentId, scope.agentId);
   const sameTranscript = scope.sessionId && scope.sessionId === scope.displayedSessionId;
   const sessionId =
-    request.sessionId ??
+    params.sessionId ??
     (owned && (source || !sameTranscript) ? scope.displayedSessionId : undefined);
   const identity = savedReplyKey(source);
   const key =
-    (!source || (identity && !request.sessionId)) &&
+    (!source || (identity && !params.sessionId)) &&
     owned &&
     sameTranscript &&
     (sessionId === undefined || sessionId === scope.sessionId) &&
@@ -66,7 +64,7 @@ export async function loadFullMessage(
     return result;
   };
   let partial: unknown[] | undefined;
-  if (owned && sessionId && !request.sessionId && identity) {
+  if (owned && sessionId && !params.sessionId && identity) {
     const anchor = { sessionId, messageId, maxChars: 500_000 };
     const result = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
     const rows = result.messages;
@@ -125,7 +123,7 @@ export async function loadFullMessage(
     }
     return accept(partial);
   }
-  return message && (!source || savedReplyKey(message) === identity) ? accept(message) : result;
+  return message && !source ? accept(message) : result;
 }
 
 function cacheable(value: unknown) {
