@@ -578,36 +578,41 @@ describe("agent file requests", () => {
     ]);
   });
 
-  it("preserves textarea line endings after a pending edit returns to saved content", async () => {
-    const name = "AGENTS.md";
-    const saved = createDeferred<AgentsFilesSetResult>();
-    const submitted = "xa\r\nb\r\nc";
-    const expected = "a\r\nb\r\nc";
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(fileResult("a\r\nb\nc", loadedHash))
-      .mockReturnValueOnce(saved.promise)
-      .mockResolvedValueOnce({ ok: true, ...fileResult(expected) });
-    const { actions, editor } = createFixture(request);
-    await actions.onSelectFile(name);
-    actions.onFileDraftChange(name, "xa\nb\nc");
-    const save = actions.onFileSave(name);
-    actions.onFileDraftChange(name, "yxa\nb\nc");
-    saved.resolve({ ok: true, ...fileResult(submitted, writtenHash) });
-    expect(await save).toBe(true);
-    expect(editor()).toMatchObject({ content: submitted, draft: "yxa\r\nb\r\nc" });
-    expect(isAgentFileDirty(editor())).toBe(true);
+  it.each(["returns to", "skips"])(
+    "preserves textarea line endings after a pending edit %s saved content",
+    async (step) => {
+      const name = "AGENTS.md";
+      const saved = createDeferred<AgentsFilesSetResult>();
+      const submitted = "xa\r\nb\r\nc";
+      const expected = "a\r\nb\r\nc";
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(fileResult("a\r\nb\nc", loadedHash))
+        .mockReturnValueOnce(saved.promise)
+        .mockResolvedValueOnce({ ok: true, ...fileResult(expected) });
+      const { actions, editor } = createFixture(request);
+      await actions.onSelectFile(name);
+      actions.onFileDraftChange(name, "xa\nb\nc");
+      const save = actions.onFileSave(name);
+      actions.onFileDraftChange(name, "yxa\nb\nc");
+      saved.resolve({ ok: true, ...fileResult(submitted, writtenHash) });
+      expect(await save).toBe(true);
+      expect(editor()).toMatchObject({ content: submitted, draft: "yxa\r\nb\r\nc" });
+      expect(isAgentFileDirty(editor())).toBe(true);
 
-    actions.onFileDraftChange(name, "xa\nb\nc");
-    expect(isAgentFileDirty(editor())).toBe(false);
-    actions.onFileDraftChange(name, "a\nb\nc");
-    expect(isAgentFileDirty(editor())).toBe(true);
-    expect(await actions.onFileSave(name)).toBe(true);
-    expect(request.mock.calls.slice(1)).toEqual([
-      setCall(submitted),
-      setCall(expected, { expectedHash: writtenHash }),
-    ]);
-  });
+      if (step === "returns to") {
+        actions.onFileDraftChange(name, "xa\nb\nc");
+        expect(isAgentFileDirty(editor())).toBe(false);
+      }
+      actions.onFileDraftChange(name, "a\nb\nc");
+      expect(isAgentFileDirty(editor())).toBe(true);
+      expect(await actions.onFileSave(name)).toBe(true);
+      expect(request.mock.calls.slice(1)).toEqual([
+        setCall(submitted),
+        setCall(expected, { expectedHash: writtenHash }),
+      ]);
+    },
+  );
 
   it("preserves textarea line endings from the new source after an ordinary save", async () => {
     const name = "AGENTS.md";

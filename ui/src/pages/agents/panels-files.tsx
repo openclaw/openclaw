@@ -606,7 +606,7 @@ export function AgentFiles(
                               ? trimmedDraft.split(/\s+/).length
                               : 0;
                             const draftLineCount =
-                              draft().length === 0 ? 0 : draft().split(/\r?\n/).length;
+                              markdown.length === 0 ? 0 : markdown.split(/\r\n|[\r\n]/).length;
                             const readingTimeLabel =
                               draftWordCount <= 0
                                 ? t("agents.files.emptyDraft")

@@ -13,6 +13,7 @@ import { showToast } from "../../lib/toast.ts";
 import { detectLineSeparator } from "../chat/components/file-line-separator.ts";
 
 type AgentFileVersion = { hash: string } | { missing: true };
+type AgentFileDraftSource = { content: string; separator?: string };
 type SaveObserver = { onSaving?: (saving: boolean) => void };
 
 export type AgentFileOutcome =
@@ -24,7 +25,7 @@ type AgentFileEditor = {
   baseWorkspace?: string;
   content?: string;
   draft?: string;
-  draftSource?: string;
+  draftSource?: AgentFileDraftSource;
   baseVersion?: AgentFileVersion;
   version?: AgentFileVersion;
 };
@@ -79,15 +80,24 @@ function matchesTextareaInput(baseline: string, input: string): boolean {
   return baselineOffset === baseline.length;
 }
 
-function agentFileDraftFromInput(input: string, baseline: string | undefined): string {
-  if (!baseline?.includes("\r")) {
-    return input;
-  }
-  if (input.length <= baseline.length && matchesTextareaInput(baseline, input)) {
+function agentFileDraftSource(content: string, pendingSeparator?: string): AgentFileDraftSource {
+  return {
+    content,
+    separator:
+      pendingSeparator && !/[\r\n]/.test(content) ? pendingSeparator : detectLineSeparator(content),
+  };
+}
+
+function agentFileDraftFromInput(input: string, source: AgentFileDraftSource | undefined): string {
+  const baseline = source?.content;
+  if (
+    baseline?.includes("\r") &&
+    input.length <= baseline.length &&
+    matchesTextareaInput(baseline, input)
+  ) {
     return baseline;
   }
-  const separator = detectLineSeparator(baseline);
-  return separator ? input.replaceAll("\n", separator) : input;
+  return source?.separator ? input.replaceAll("\n", source.separator) : input;
 }
 
 export function isAgentFileDirty(file: AgentFileEditor | undefined): boolean {
@@ -219,7 +229,13 @@ async function requestAgentFile(
           baseWorkspace: res.workspace,
           workspace: rebasesVersion ? res.workspace : file.workspace,
           draft: rebasesDraft ? content : file.draft,
-          draftSource: rebasesDraft ? content : file.draftSource,
+          draftSource:
+            rebasesDraft || saving
+              ? agentFileDraftSource(
+                  content,
+                  rebasesDraft ? undefined : file.draftSource?.separator,
+                )
+              : file.draftSource,
           baseVersion: nextVersion,
           version: rebasesVersion ? nextVersion : file.version,
         },
@@ -293,7 +309,7 @@ function resetAgentFile(state: AgentFilesState, name: string): void {
     [name]: {
       ...file,
       draft: file.content ?? "",
-      draftSource: file.content,
+      draftSource: agentFileDraftSource(file.content ?? ""),
       version: file.baseVersion,
       workspace: file.baseWorkspace,
     },
@@ -472,7 +488,7 @@ export function createAgentFilePanel(
           const file = state.agentFileEditors[name];
           const next = { ...file, draft: agentFileDraftFromInput(content, file?.draftSource) };
           if (!isAgentFileDirty(next)) {
-            next.draftSource = next.content;
+            next.draftSource = agentFileDraftSource(next.draft);
           }
           state.agentFileEditors = {
             ...state.agentFileEditors,
