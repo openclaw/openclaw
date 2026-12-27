@@ -1285,6 +1285,7 @@ it("anchors the first scroll up at the oldest displayed row after a refill", asy
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
     needsBoundary: true,
+    nextOffset: 125,
     totalMessages: 209,
   });
   expect(state.chatMessages.map(idOf)).toEqual(

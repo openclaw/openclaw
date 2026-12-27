@@ -344,6 +344,33 @@ export async function requestOlderChatHistoryPage(
   };
 }
 
+export async function requestNewestChatHistoryPage(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  requestAgentId: string | undefined,
+  isCurrent: () => boolean,
+  signal?: AbortSignal,
+): Promise<ChatHistoryResult> {
+  const result = attachHistoryActivity(
+    await retryChatHistoryRead({
+      method: "chat.history",
+      controller: new AbortController(),
+      signal,
+      isCurrent,
+      request: (readSignal) =>
+        client.request<ChatHistoryResult>(
+          "chat.history",
+          chatHistoryRequestParams("chat.history", sessionKey, requestAgentId),
+          { signal: readSignal },
+        ),
+    }),
+  );
+  return {
+    ...result,
+    messages: visibleChatHistoryMessages(result.messages),
+  };
+}
+
 // A recent-window refresh may replace the pagination object without replacing
 // the older edge. Both the viewport and composer bind to that edge at admission.
 export function captureOlderHistoryWindow(
