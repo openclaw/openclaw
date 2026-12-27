@@ -479,7 +479,11 @@ describe("model selection policy", () => {
     modelSelectionPolicy: { restricted: true, defaultModel: "fixture/permitted" },
   };
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
-  const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+  const scope = {
+    agentId: "main",
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+    defaultTimeout: true as const,
+  };
 
   it("requires a permitted choice when URL intent is forbidden and policy has no default", async () => {
     const { context, request, control, draw, blocked } = setupModel(models, agent);

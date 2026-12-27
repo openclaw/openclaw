@@ -33,3 +33,10 @@ export function resolveClientRequestTimeoutMs(explicit?: number): number {
     ? explicit
     : resolvePackageTimeoutMs("gateway-client.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
 }
+
+export function resolveClientSubscriptionTimeoutOptions() {
+  const configured = resolvePackageTimeoutMs("gateway-client.request", 0);
+  return configured
+    ? { timeoutMs: configured }
+    : { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true as const };
+}

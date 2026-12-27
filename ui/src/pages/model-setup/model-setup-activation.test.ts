@@ -55,7 +55,7 @@ async function startAndCancelSignIn(
     expect(request).toHaveBeenCalledWith(
       "wizard.cancel",
       { sessionId: expect.any(String) },
-      { timeoutMs: MODEL_SETUP_AUTH_START_TIMEOUT_MS },
+      { timeoutMs: MODEL_SETUP_AUTH_START_TIMEOUT_MS, defaultTimeout: true },
     ),
   );
 }

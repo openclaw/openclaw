@@ -464,7 +464,7 @@ describe("RealtimeTalkSession consult handoff", () => {
       expect(request).toHaveBeenCalledWith(
         "chat.history",
         { sessionKey: "agent:main:main", agentId: "main", limit: 200 },
-        { signal: expect.any(AbortSignal), timeoutMs: 10_000 },
+        { signal: expect.any(AbortSignal), timeoutMs: 10_000, defaultTimeout: true },
       );
       expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result });
     });

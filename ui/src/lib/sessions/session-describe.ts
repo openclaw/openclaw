@@ -88,14 +88,22 @@ export function createSessionDescribeReads(host: {
   };
   const describe = async (
     params: Params,
-    options: { refresh?: boolean; timeoutMs?: number; client?: SessionRequestClient } = {},
+    {
+      refresh,
+      client,
+      ...budget
+    }: {
+      refresh?: boolean;
+      client?: SessionRequestClient;
+      timeoutMs?: number;
+      defaultTimeout?: true;
+    } = {},
   ): Promise<Result> => {
     const scope = host.connection.capture();
-    const requestOptions: [] | [{ timeoutMs: number }] =
-      options.timeoutMs === undefined ? [] : [{ timeoutMs: options.timeoutMs }];
-    if (!scope || (options.client && options.client !== scope.client)) {
-      if (options.refresh && options.client) {
-        return options.client.request<Result>("sessions.describe", params, ...requestOptions);
+    const requestOptions = budget.timeoutMs === undefined ? ([] as const) : ([budget] as const);
+    if (!scope || (client && client !== scope.client)) {
+      if (refresh && client) {
+        return client.request<Result>("sessions.describe", params, ...requestOptions);
       }
       throw new Error("gateway not connected");
     }
@@ -107,10 +115,11 @@ export function createSessionDescribeReads(host: {
         : params.agentId,
       params.includeDerivedTitles,
       params.includeLastMessage,
-      options.timeoutMs,
+      budget.timeoutMs,
+      budget.defaultTimeout,
     ]);
     const read = reads.get(key);
-    if (read && current(read) && !options.refresh && (!read.result || host.canReuse())) {
+    if (read && current(read) && !refresh && (!read.result || host.canReuse())) {
       return read.result ?? read.promise;
     }
     reads.delete(key);

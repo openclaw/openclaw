@@ -1056,7 +1056,7 @@ describe("handleSendChat session ownership", () => {
         expect(host.request).toHaveBeenCalledWith(
           "chat.history",
           { sessionKey: host.sessionKey, limit: 1 },
-          { timeoutMs: 30_000 },
+          { timeoutMs: 30_000, defaultTimeout: true },
         ),
       );
       readiness.mockReturnValue(false);

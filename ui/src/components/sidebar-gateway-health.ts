@@ -15,7 +15,7 @@ import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { readSystemInfo, SYSTEM_INFO_POLL_INTERVAL_MS } from "../lib/system-info.ts";
-import { resolveUiTimeoutMs } from "../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 const MINUTE = 60_000;
@@ -142,7 +142,7 @@ export class SidebarGatewayHealth {
             { probe: false },
             {
               signal,
-              timeoutMs: resolveUiTimeoutMs(
+              ...resolveUiRequestTimeoutMs(
                 "ui.sidebar.gateway-health",
                 SYSTEM_INFO_POLL_INTERVAL_MS,
               ),

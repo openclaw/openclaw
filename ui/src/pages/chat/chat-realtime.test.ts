@@ -212,7 +212,7 @@ it.each([false, true])(
       expect(request).toHaveBeenCalledWith(
         "talk.voice.complete",
         { changeId: "change-1", voiceSessionId: "voice-2", outcome: "ready" },
-        { timeoutMs: 70_000 },
+        { timeoutMs: 70_000, defaultTimeout: true },
       ),
     );
     await state.toggleRealtimeTalk();

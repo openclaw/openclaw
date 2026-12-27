@@ -146,7 +146,7 @@ describe("store-bound question submission", () => {
         answers: { answers: { secret_value: ["fake-secret-test-value"] } },
         ...(expectedHosts !== undefined ? { secretStoreAllowedHosts: expectedHosts } : {}),
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
     );
     expect(prompt.submittedAnswers).toEqual(storedAnswer.answers);
   });

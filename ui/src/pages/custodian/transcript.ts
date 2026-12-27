@@ -15,7 +15,7 @@ import {
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { parseCustodianQuestion, type CustodianStructuredQuestion } from "./structured-question.ts";
 
 const CUSTODIAN_TRANSCRIPT_TIMEOUT_MS = 15_000;
@@ -142,7 +142,7 @@ async function readCustodianTranscript(
     const result = await client.request<SystemAgentChatHistoryResult>(
       "openclaw.chat.history",
       {},
-      { timeoutMs: resolveUiTimeoutMs("ui.custodian.transcript", CUSTODIAN_TRANSCRIPT_TIMEOUT_MS) },
+      resolveUiRequestTimeoutMs("ui.custodian.transcript", CUSTODIAN_TRANSCRIPT_TIMEOUT_MS),
     );
     return { ok: true, turns: result.turns };
   } catch (error) {

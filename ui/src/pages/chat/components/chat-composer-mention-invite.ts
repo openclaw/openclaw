@@ -14,7 +14,7 @@ export async function inviteFromComposer(params: {
   source: HumanMentionDirectory;
   target: MentionTarget;
   host: HumanMentionMenuHost;
-  timeoutMs: number;
+  budget: { timeoutMs: number; defaultTimeout?: true };
   invalidate: (email: string) => void;
   insert: (
     draft: MentionMenuState,
@@ -37,7 +37,7 @@ export async function inviteFromComposer(params: {
       const result = await source.client.request<UsersMentionableResult>(
         "users.mentionable",
         { ...source.params, profileId },
-        { timeoutMs: params.timeoutMs },
+        params.budget,
       );
       return result.users[0];
     },

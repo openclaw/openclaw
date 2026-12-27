@@ -577,7 +577,7 @@ it.each(["truncated history", "merged", "empty rate-limited", "withdrawn rate-li
       expect(request).toHaveBeenCalledWith(
         SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
         { sessionKeys: ["agent:main:current"], refreshSessionKeys: ["agent:main:current"] },
-        { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+        { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
       );
     }
     push({

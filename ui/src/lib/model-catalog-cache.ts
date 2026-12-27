@@ -56,6 +56,7 @@ export function modelCatalogEventInvalidation(
 export type ModelCatalogRequest = {
   scope: ModelsListParams;
   timeoutMs?: number | null;
+  defaultTimeout?: true;
   retired: boolean;
   statusChanged: boolean;
   controller: AbortController;

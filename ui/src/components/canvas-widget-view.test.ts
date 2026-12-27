@@ -466,7 +466,7 @@ describe("Canvas widget view", () => {
       expect(client.request).toHaveBeenLastCalledWith(
         "canvas.document.view",
         { docId: view.docId, sessionKey: view.sessionKey },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, defaultTimeout: true },
       );
       pending.reject(
         new GatewayProtocolRequestError({

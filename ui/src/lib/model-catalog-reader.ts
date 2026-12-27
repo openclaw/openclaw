@@ -1,4 +1,3 @@
-import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
 import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
 import {
@@ -31,7 +30,7 @@ export class ModelCatalogReader {
   constructor(
     private readonly notify: () => void,
     private readonly options: {
-      timeoutMs?: GatewayProtocolRequestOptions["timeoutMs"];
+      requestBudget?: () => { timeoutMs: number; defaultTimeout?: true };
       onResult?: (result: ModelCatalogResult) => void;
       onRead?: (read: Promise<ModelCatalogResult | undefined>) => void;
       onError?: (error: unknown) => void;
@@ -151,7 +150,7 @@ export class ModelCatalogReader {
     const read = loadModelCatalog(binding.client, {
       ...binding.scope,
       signal: controller.signal,
-      timeoutMs: this.options.timeoutMs,
+      ...this.options.requestBudget?.(),
     }).then(
       (result) => {
         if (!this.owns(binding) || this.controller !== controller) {

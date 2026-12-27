@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { requestDevicePairJoinSetup } from "../lib/device-pair-setup.ts";
 import { requestSessionPatch } from "../lib/sessions/session-requests.ts";
 import { bindUiTimeouts } from "../lib/ui-timeouts.ts";
 import {
@@ -606,6 +607,46 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         ws.emitMessage({ type: "event", event: "tick" });
       }
       await vi.advanceTimersByTimeAsync(9_999);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
+      await pending;
+    },
+  );
+
+  it.each([
+    ["device.pair.setupCode", undefined],
+    ["device.pair.setupCode", 30_000],
+    ["talk.catalog", undefined],
+    ["talk.catalog", 10_000],
+  ] as const)(
+    "separates the short watchdog from %s's built-in budget (configured: %s)",
+    async (method, override) => {
+      const key = method === "talk.catalog" ? "ui.talk.catalog" : "ui.devices.pair-setup";
+      onTestFinished(
+        bindUiTimeouts((name) =>
+          name === key ? override : name === "ui.gateway.first-reply" ? 1_000 : undefined,
+        ),
+      );
+      const client = createClient();
+      const ws = await connect(client);
+      const pending = (
+        method === "talk.catalog" ? client.request(method, {}) : requestDevicePairJoinSetup(client)
+      ).catch(() => undefined);
+      expect(JSON.parse(ws.sent.at(-1)!)).toEqual({
+        type: "req",
+        id: expect.any(String),
+        method,
+        params: method === "talk.catalog" ? {} : { includeQr: false, joinUrl: true },
+      });
+      const deadline = override ?? 1_000;
+      let remaining = deadline;
+      while (remaining > 5_000) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        ws.emitMessage({ type: "event", event: "tick" });
+        remaining -= 5_000;
+      }
+      await vi.advanceTimersByTimeAsync(remaining - 1);
       expect(ws.lastClose).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });

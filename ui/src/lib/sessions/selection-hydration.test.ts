@@ -521,7 +521,7 @@ describe("session selection hydration", () => {
       expect(request).toHaveBeenCalledWith(
         "sessions.subscribe",
         {},
-        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
       );
       expect(request).toHaveBeenCalledWith(
         "sessions.list",

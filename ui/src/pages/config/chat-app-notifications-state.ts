@@ -18,7 +18,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
@@ -285,9 +285,7 @@ export class ChatAppNotificationsState {
           {
             entries: { [CHAT_APP_NOTIFICATIONS_KEY]: next },
           },
-          {
-            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-          },
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         ),
       (result) => {
         if (result.status !== "ok") {
@@ -351,9 +349,7 @@ export class ChatAppNotificationsState {
               senderId: prompt.senderId,
             },
           },
-          {
-            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-          },
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         ),
       async () => {
         this.prompt = null;

@@ -12,11 +12,7 @@ import {
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
-import {
-  configuredUiTimeoutMs,
-  resolveUiRequestTimeoutMs,
-  resolveUiTimeoutMs,
-} from "../../lib/ui-timeouts.ts";
+import { configuredUiTimeoutMs, resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequestParams,
@@ -190,8 +186,8 @@ export function requestSharedHistory(
         : undefined;
     const controller = new AbortController();
     const deadline = new AbortController();
-    const retryWindowMs = resolveUiTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
-    const attemptTimeoutMs = resolveUiTimeoutMs(
+    const window = resolveUiRequestTimeoutMs("ui.chat.history-retry", CHAT_HISTORY_RETRY_WINDOW_MS);
+    const attemptBudget = resolveUiRequestTimeoutMs(
       "ui.chat.history-request",
       DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
     );
@@ -228,7 +224,9 @@ export function requestSharedHistory(
           ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: retain ? controller.signal : signal,
-              timeoutMs: retain ? retryWindowMs : Math.min(remainingMs, attemptTimeoutMs),
+              ...(window.defaultTimeout &&
+                (retain || attemptBudget.defaultTimeout) && { defaultTimeout: true }),
+              timeoutMs: retain ? window.timeoutMs : Math.min(remainingMs, attemptBudget.timeoutMs),
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
@@ -250,7 +248,7 @@ export function requestSharedHistory(
     const promise = retryChatHistoryRead({
       method,
       controller: deadline,
-      timeoutMs: retryWindowMs,
+      timeoutMs: window.timeoutMs,
       signal: controller.signal,
       isCurrent: () => [...subscribers].some((entry) => entry.isCurrent()),
       request: attempt,

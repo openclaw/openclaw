@@ -197,7 +197,7 @@ describe("pane artifact downloads", () => {
           ...(variant === "thumbnail" ? { previewWidth: previewWidth ?? 960 } : {}),
           ...(http ? { transport: "http" } : {}),
         },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, defaultTimeout: true },
       );
       if (http) {
         const url = `/mount${ticket}${variant === "thumbnail" ? "?variant=thumbnail&width=960" : ""}`;

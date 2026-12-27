@@ -23,7 +23,7 @@ import {
   normalizeChatSendAck,
 } from "../../pages/chat/chat-send-ack.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
-import { resolveUiTimeoutMs } from "../ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../ui-timeouts.ts";
 import type { SessionCapability } from "./session-capability.ts";
 import {
   readSessionPlacementPolicy,
@@ -92,12 +92,12 @@ function isAmbiguousDispatchError(error: unknown): boolean {
 async function readPlacement(
   requests: SessionPlacementRequests & { client: Pick<GatewayBrowserClient, "request"> },
   key: string,
-  timeoutMs?: number,
+  budget?: { timeoutMs: number; defaultTimeout?: true },
 ): Promise<PlacementReadResult> {
   try {
     const described = await requests.describe(
       { key },
-      { refresh: true, client: requests.client, timeoutMs },
+      { refresh: true, client: requests.client, ...budget },
     );
     if (described?.session === null) {
       return { status: "missing" };
@@ -254,9 +254,11 @@ export async function startSessionPlacementInitialTurn(
     let lookupFailures = 0;
     let emptyPlacements = 0;
     let placementPending = false;
-    const deadline =
-      performance.now() +
-      resolveUiTimeoutMs("ui.sessions.placement-reconcile", DISPATCH_RECONCILE_TIMEOUT_MS);
+    const budget = resolveUiRequestTimeoutMs(
+      "ui.sessions.placement-reconcile",
+      DISPATCH_RECONCILE_TIMEOUT_MS,
+    );
+    const deadline = performance.now() + budget.timeoutMs;
     const pause = () =>
       sleepWithAbort(
         Math.max(0, Math.min(DISPATCH_RECONCILE_INTERVAL_MS, deadline - performance.now())),
@@ -265,7 +267,10 @@ export async function startSessionPlacementInitialTurn(
       const observed =
         next ??
         dispatchReply ??
-        (await readPlacement(requests, target.key, Math.ceil(deadline - performance.now())));
+        (await readPlacement(requests, target.key, {
+          ...budget,
+          timeoutMs: Math.ceil(deadline - performance.now()),
+        }));
       const result = dispatchReply ?? observed;
       dispatchReply = undefined;
       if (dispatchFailure) {

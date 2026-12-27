@@ -94,7 +94,7 @@ export function expectRpc(
           ...(resentOnReconnect ? { resentOnReconnect } : {}),
           retainSentResultOnAbort: true,
         }
-      : { timeoutMs: 30_000 },
+      : { timeoutMs: 30_000, defaultTimeout: true },
   );
 }
 

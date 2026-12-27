@@ -1,7 +1,7 @@
 import type { ErrorShape, SessionsMessagesSubscribeParams } from "@openclaw/gateway-protocol";
 import { normalizeAgentIdStrict } from "@openclaw/normalization-core/agent-id";
 import { generateUUID } from "@openclaw/normalization-core/uuid";
-import { resolveClientRequestTimeoutMs } from "./client-timeout-defaults.js";
+import { resolveClientSubscriptionTimeoutOptions } from "./client-timeout-defaults.js";
 import type { GatewayProtocolRequestOptions } from "./protocol-request.js";
 
 export type GatewaySessionMessageRequestClient = {
@@ -517,7 +517,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         initialHistory: subscription?.initialHistory,
       },
       {
-        timeoutMs: resolveClientRequestTimeoutMs(),
+        ...resolveClientSubscriptionTimeoutOptions(),
         ...(subscription?.initialHistory ? { initialHistoryResponseWindow: true } : {}),
       },
     );

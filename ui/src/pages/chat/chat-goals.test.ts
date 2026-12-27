@@ -265,7 +265,7 @@ describe("Goal control requests", () => {
         action: "edit",
         objective,
       }),
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, defaultTimeout: true },
     );
     expect(host.sessions.state.result?.sessions[0]?.goal?.objective).toBe(objective);
     expect(host.sessions.state.result?.sessions[0]?.goalRunState).toBe("waiting");

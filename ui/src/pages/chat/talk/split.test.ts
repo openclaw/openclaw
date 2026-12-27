@@ -648,7 +648,7 @@ it.each(["started", "text before", "empty before", "text after"])(
             runId: h.getRunId(),
             timeoutMs: 118_000,
           },
-          { timeoutMs: 118_000, signal: expect.any(AbortSignal) },
+          { timeoutMs: 118_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
         );
       }
       h.answer("Already answered.");

@@ -169,7 +169,7 @@ describe("session progress hovercard ownership", () => {
         expect(harness.request).toHaveBeenCalledWith(
           SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
           expect.objectContaining({ sessionKeys: [artifactKey] }),
-          { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
+          { timeoutMs: 30_000, defaultTimeout: true, signal: expect.any(AbortSignal) },
         ),
       );
       expect(portalText()).toContain(`${agentId} progress`);

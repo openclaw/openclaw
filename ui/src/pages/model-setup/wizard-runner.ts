@@ -17,7 +17,7 @@ import {
   reserveExternalWindowForDeferredNavigation,
   resolveSafeExternalUrl,
 } from "../../lib/open-external-url.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
@@ -682,12 +682,10 @@ export class ModelSetupWizardRunner {
         .request<WizardStatusResult>(
           "wizard.cancel",
           { sessionId: session.sessionId, ...(closeInput ? { closeInput: true } : {}) },
-          {
-            timeoutMs: resolveUiTimeoutMs(
-              "ui.model-setup.wizard-cancel",
-              MODEL_SETUP_AUTH_START_TIMEOUT_MS,
-            ),
-          },
+          resolveUiRequestTimeoutMs(
+            "ui.model-setup.wizard-cancel",
+            MODEL_SETUP_AUTH_START_TIMEOUT_MS,
+          ),
         )
         .then((result) => {
           if (result.status === "cancelled" || result.status === "error") {

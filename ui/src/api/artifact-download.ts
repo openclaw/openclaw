@@ -3,7 +3,7 @@ import type { ChatImageRenditionWidth } from "../../../src/shared/chat-image-ren
 import { normalizeBasePath } from "../app-route-paths.ts";
 import { fetchControlUiResource } from "../app/browser-http.ts";
 import { isSameOriginGateway } from "../app/gateway-control-ui-reload.ts";
-import { configuredUiTimeoutMs } from "../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../lib/ui-timeouts.ts";
 import { isHttpArtifactDownloadUrl } from "./artifact-download-url.ts";
 import type { GatewayBrowserClient } from "./gateway.ts";
 import type { ArtifactDownloadResult } from "./types.ts";
@@ -43,11 +43,11 @@ export async function downloadArtifact(
     state.connected &&
     state.client === client &&
     state.connectionEpoch === connectionEpoch;
-  const configured = configuredUiTimeoutMs("ui.artifact.download");
-  const deadline = configured === undefined ? undefined : performance.now() + configured;
+  const budget = resolveUiRequestTimeoutMs("ui.artifact.download", 30_000);
+  const deadline = budget.defaultTimeout ? undefined : performance.now() + budget.timeoutMs;
   const remaining = () => {
     if (deadline === undefined) {
-      return 30_000;
+      return budget.timeoutMs;
     }
     const ms = Math.ceil(deadline - performance.now());
     if (ms <= 0) {
@@ -68,7 +68,7 @@ export async function downloadArtifact(
           : {}),
         ...(http ? { transport: "http" } : {}),
       },
-      { timeoutMs: remaining(), signal },
+      { ...budget, timeoutMs: remaining(), signal },
     );
     return isCurrent() ? result : null;
   };

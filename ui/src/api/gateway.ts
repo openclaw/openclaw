@@ -993,7 +993,6 @@ export class GatewayBrowserClient {
     options?: GatewayProtocolRequestOptions & {
       detachedCommand?: true;
       background?: true;
-      defaultTimeout?: true;
       resentOnReconnect?: true;
     },
   ): Promise<T> {
@@ -1005,18 +1004,22 @@ export class GatewayBrowserClient {
     const firstReplyMs = resolveUiTimeoutMs("ui.gateway.first-reply", FIRST_REPLY_TIMEOUT_MS);
     const discussionTitleMs =
       method === "session.discussion.open" ? configuredUiTimeoutMs("session-title") : undefined;
-    const explicitTimeoutMs = options?.defaultTimeout ? undefined : options?.timeoutMs;
+    let watchBudgetMs = options?.defaultTimeout ? undefined : options?.timeoutMs;
+    if (watchBudgetMs === undefined) {
+      if (presenceReport || (options?.detachedCommand && this.#supportsReceipts)) {
+        watchBudgetMs = firstReplyMs;
+      } else if (method === "talk.catalog") {
+        watchBudgetMs = configuredUiTimeoutMs("ui.talk.catalog");
+      } else if (discussionTitleMs !== undefined) {
+        watchBudgetMs = resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000);
+      } else if (!options?.defaultTimeout) {
+        watchBudgetMs = configuredUiTimeoutMs("ui.gateway.request");
+      }
+    }
     const timeoutMs =
-      explicitTimeoutMs !== undefined
-        ? explicitTimeoutMs
-        : presenceReport || (options?.detachedCommand && this.#supportsReceipts)
-          ? firstReplyMs
-          : method === "talk.catalog"
-            ? resolveUiTimeoutMs("ui.talk.catalog", 10_000)
-            : discussionTitleMs !== undefined
-              ? resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000)
-              : (options?.timeoutMs ?? configuredUiTimeoutMs("ui.gateway.request"));
-    const watchBudgetMs = options?.defaultTimeout ? undefined : timeoutMs;
+      watchBudgetMs !== undefined
+        ? watchBudgetMs
+        : (options?.timeoutMs ?? (method === "talk.catalog" ? 10_000 : undefined));
     const watchMs =
       typeof watchBudgetMs === "number" && Number.isFinite(watchBudgetMs)
         ? Math.max(firstReplyMs, resolveSafeTimeoutDelayMs(watchBudgetMs, { minMs: 0 }))

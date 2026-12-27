@@ -475,13 +475,27 @@ it("subscribes another session before its agent's stalled subscription times out
     2,
     "sessions.messages.subscribe",
     { subscriptionId: expect.any(String), key: "healthy" },
-    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, defaultTimeout: true },
   );
   await expect(recovered).resolves.toEqual({ key: "healthy", agentId: null });
   expect(failure).toBeUndefined();
   await vi.advanceTimersByTimeAsync(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
   expect(failure).toBeInstanceOf(GatewayProtocolRequestTimeoutError);
   expect(request).toHaveBeenCalledTimes(2);
+});
+it("retains an explicit subscription deadline equal to the built-in budget", async () => {
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "gateway-client.request": DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS }),
+  );
+  const { coordinator, client } = createClient();
+  const request = vi.spyOn(client, "request");
+  const active = await coordinator.acquire("main");
+  await coordinator.release(active);
+  expect(request).toHaveBeenCalledTimes(2);
+  for (const call of request.mock.calls) {
+    expect(call[2]).toEqual({ timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
+  }
 });
 it("keeps a timed-out final unsubscribe retryable on its original lease", async () => {
   vi.useFakeTimers();

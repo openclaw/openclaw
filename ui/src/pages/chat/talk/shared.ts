@@ -20,7 +20,7 @@ import type { TalkEvent } from "../../../../../src/talk/talk-events.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../../api/gateway.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { RealtimeTalkInputOwner } from "./capture.ts";
 
 export type RealtimeTalkStatus = "idle" | "connecting" | "listening" | "thinking" | "error";
@@ -177,14 +177,14 @@ async function readTerminalReply(
   if (!text.endsWith("…")) {
     return text;
   }
-  const timeoutMs = resolveUiTimeoutMs("ui.talk.full-reply", FULL_REPLY_TIMEOUT_MS);
+  const budget = resolveUiRequestTimeoutMs("ui.talk.full-reply", FULL_REPLY_TIMEOUT_MS);
   const recovered = await recoverTerminalReply({
     runId: params.runId,
     scope: { sessionKey: params.sessionKey, agentId: params.agentId },
     result,
     request: (method, request, requestSignal) =>
-      params.client.request(method, request, { signal: requestSignal, timeoutMs }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      params.client.request(method, request, { ...budget, signal: requestSignal }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(budget.timeoutMs)]),
     lastReplyOnly: true,
   }).catch(() => undefined);
   const answer = recovered?.outputText?.trim();

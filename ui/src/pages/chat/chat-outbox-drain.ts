@@ -29,7 +29,7 @@ import {
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -237,9 +237,7 @@ async function reconcileStoredChatOutboxHead(
         .request<{ session?: GatewaySessionRow }>(
           "sessions.describe",
           { key: route, ...(outbox.agentId ? { agentId: outbox.agentId } : {}) },
-          {
-            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-          },
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         )
         .then(
           (reply) => reply?.session,

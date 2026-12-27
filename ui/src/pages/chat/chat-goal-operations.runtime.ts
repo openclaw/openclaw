@@ -8,7 +8,7 @@ import { registerChatGoalsOptionalEnglish } from "../../i18n/locales/en-chat-goa
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import {
   chatGoalPending,
   currentChatGoalSession,
@@ -41,7 +41,7 @@ export async function executeChatGoalOperation(
     client.request<SessionsGoalMutationResult>(
       "action" in params ? "sessions.goal.update" : "sessions.goal.clear",
       params,
-      { timeoutMs: resolveUiTimeoutMs("ui.chat.goal-mutation", GOAL_REQUEST_TIMEOUT_MS) },
+      resolveUiRequestTimeoutMs("ui.chat.goal-mutation", GOAL_REQUEST_TIMEOUT_MS),
     );
   let result: SessionsGoalMutationResult;
   try {

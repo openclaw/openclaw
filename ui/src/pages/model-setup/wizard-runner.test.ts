@@ -99,8 +99,16 @@ describe("ModelSetupWizardRunner", () => {
       await expect(start).resolves.toBeNull();
       expect(originalRequest).toHaveBeenCalledTimes(3);
       expect(originalRequest.mock.calls.slice(1)).toEqual([
-        ["wizard.cancel", { sessionId, closeInput: true }, { timeoutMs: 30_000 }],
-        ["wizard.cancel", { sessionId, closeInput: true }, { timeoutMs: 30_000 }],
+        [
+          "wizard.cancel",
+          { sessionId, closeInput: true },
+          { timeoutMs: 30_000, defaultTimeout: true },
+        ],
+        [
+          "wizard.cancel",
+          { sessionId, closeInput: true },
+          { timeoutMs: 30_000, defaultTimeout: true },
+        ],
       ]);
       expect(replacementRequest).not.toHaveBeenCalled();
       expect(runner.state).toEqual({ phase: "idle" });
@@ -144,7 +152,7 @@ describe("ModelSetupWizardRunner", () => {
       expect(cancellation).toEqual([
         "wizard.cancel",
         { sessionId, closeInput: true },
-        { timeoutMs: 30_000 },
+        { timeoutMs: 30_000, defaultTimeout: true },
       ]);
       admission.resolve({ done: false, status: "running" });
       await expect(start).resolves.toBeNull();
@@ -550,7 +558,7 @@ describe("ModelSetupWizardRunner", () => {
     expect(request).toHaveBeenCalledWith(
       "wizard.cancel",
       { sessionId: firstSessionId },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, defaultTimeout: true },
     );
     await expect(runner.start("replacement", method)).resolves.toEqual({ startMethod: method });
     expect(runner.state).toEqual({ phase: "done" });

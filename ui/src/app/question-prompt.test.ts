@@ -346,6 +346,7 @@ describe("question RPC helpers", () => {
 
     expect(request).toHaveBeenCalledWith("question.resolve", expect.any(Object), {
       timeoutMs: 1_250,
+      defaultTimeout: true,
     });
   });
 });

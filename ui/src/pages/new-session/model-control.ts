@@ -20,7 +20,7 @@ import {
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
-import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
   prefetchChatModelAccounts,
@@ -63,9 +63,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private metadataState = createEmptyDraftModelMetadata();
   private readonly metadataReader: ModelCatalogReader;
   private readonly recordingReader = new ModelCatalogReader(this.notify, {
-    get timeoutMs() {
-      return resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
-    },
+    requestBudget: () =>
+      resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
   });
   metadataRead: Promise<ModelCatalogResult | undefined> | undefined;
   private metadataClient: NewSessionMetadataClient | undefined;
@@ -127,9 +126,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         }
       },
       {
-        get timeoutMs() {
-          return resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS);
-        },
+        requestBudget: () =>
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         onRead: (read) => {
           this.metadataRead = read;
         },

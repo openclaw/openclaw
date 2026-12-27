@@ -8,7 +8,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
 import {
   floatToPcm16,
@@ -102,7 +102,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
           provider: this.session.provider,
           ...(this.session.model ? { model: this.session.model } : {}),
         },
-        { timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) },
+        resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
       )
       .catch(() => undefined);
     if (this.closed) {
@@ -171,7 +171,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
             sessionId: this.session.relaySessionId,
             disposition,
           },
-          { timeoutMs: resolveUiTimeoutMs("ui.talk.relay-close", RELAY_CLOSE_TIMEOUT_MS) },
+          resolveUiRequestTimeoutMs("ui.talk.relay-close", RELAY_CLOSE_TIMEOUT_MS),
         )
         .then(() => undefined);
       void this.closeCompletion.catch(() => {

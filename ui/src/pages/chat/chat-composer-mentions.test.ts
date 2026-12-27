@@ -29,7 +29,7 @@ function expectSearch(view: ReturnType<typeof composerFixture>, query: string) {
   expect(view.request).toHaveBeenLastCalledWith(
     "users.mentionable",
     { agentId: "main", query },
-    { timeoutMs: 15_000 },
+    { timeoutMs: 15_000, defaultTimeout: true },
   );
 }
 
@@ -540,6 +540,6 @@ it("invites a typed email from the picker and mentions their placeholder with se
   expect(view.request).toHaveBeenLastCalledWith(
     "users.mentionable",
     expect.objectContaining({ query: "Pe" }),
-    { timeoutMs: 15_000 },
+    { timeoutMs: 15_000, defaultTimeout: true },
   );
 });

@@ -4,7 +4,7 @@ import type {
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
 } from "../../api/types.ts";
-import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../lib/ui-timeouts.ts";
 import type { ModelSetupConnection } from "./first-run-setup.ts";
 import { captureModelSetupResult, type ModelSetupTaskResult } from "./model-setup-task-result.ts";
 import { MODEL_SETUP_DETECT_TIMEOUT_MS, MODEL_SETUP_VERIFY_TIMEOUT_MS } from "./state.ts";
@@ -60,17 +60,20 @@ export function createModelSetupDetectRequest(options: {
     }
     const hello = options.getHello();
     const params = agentId ? { agentId } : {};
-    const timeoutMs = resolveUiTimeoutMs("ui.model-setup.detect", MODEL_SETUP_DETECT_TIMEOUT_MS);
+    const budget = resolveUiRequestTimeoutMs(
+      "ui.model-setup.detect",
+      MODEL_SETUP_DETECT_TIMEOUT_MS,
+    );
     const detection = captureModelSetupResult(client, () =>
       client.request<SystemAgentSetupDetectResult>("openclaw.setup.detect", params, {
-        timeoutMs,
+        ...budget,
         signal,
       }),
     );
     if (withOptions) {
       void client
         .request<SystemAgentSetupDetectResult>("openclaw.setup.options", params, {
-          timeoutMs,
+          ...budget,
           signal,
         })
         .then(

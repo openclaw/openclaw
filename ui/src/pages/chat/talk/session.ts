@@ -12,7 +12,7 @@ import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
-import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import type { ChatAbortRequestResult } from "../chat-abort-request.ts";
 import { RealtimeTalkInputOwner } from "./capture.ts";
 import type { TalkChimes, TalkChimePreferences } from "./chimes.ts";
@@ -367,7 +367,7 @@ export class RealtimeTalkSession {
           sessionKey: this.sessionKey,
           ...options,
         },
-        { timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) },
+        resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
       );
     } catch (error) {
       if (
@@ -382,9 +382,7 @@ export class RealtimeTalkSession {
         result = await this.client.request<TalkConfigResult>(
           "talk.config",
           {},
-          {
-            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-          },
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         );
       } catch {
         throw error;
@@ -418,7 +416,7 @@ export class RealtimeTalkSession {
         brain: "agent-consult",
         capabilities: ["voice-selection"],
       },
-      { timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) },
+      resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
     );
   }
 
@@ -519,9 +517,7 @@ export class RealtimeTalkSession {
         .request(
           "talk.session.close",
           { sessionId: voiceSessionId },
-          {
-            timeoutMs: resolveUiTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
-          },
+          resolveUiRequestTimeoutMs("ui.gateway.request", DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS),
         )
         .catch(() => undefined)
         .finally(owner.release);
@@ -559,7 +555,7 @@ export class RealtimeTalkSession {
               },
               {
                 signal: transcriptSignal,
-                timeoutMs: resolveUiTimeoutMs(
+                ...resolveUiRequestTimeoutMs(
                   "ui.talk.transcript-write",
                   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
                 ),
@@ -682,7 +678,7 @@ export class RealtimeTalkSession {
               },
               {
                 signal: owner.closeSignal,
-                timeoutMs: resolveUiTimeoutMs(
+                ...resolveUiRequestTimeoutMs(
                   "ui.talk.client-close",
                   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
                 ),
