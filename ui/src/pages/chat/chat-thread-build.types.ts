@@ -15,6 +15,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
   ChatThreadDisplayProps & {
     paneId: string;
     sessionKey: string;
+    gatewayStart?: { runId: string; startedAt: number };
     archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
     compactionStatus?: CompactionStatus | null;
     locale?: string;

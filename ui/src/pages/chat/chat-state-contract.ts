@@ -81,6 +81,7 @@ export type ChatState = StreamCausalBoundaryState & {
   pendingHistoryNotice?: ChatGuardianNotice | null;
   chatStream: string | null;
   chatStreamStartedAt: number | null;
+  chatSnapshotStart?: { sessionKey: string; runId: string; startedAt: number };
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   lastError: string | null;

@@ -100,6 +100,19 @@ describe("resolveWorkingProgress", () => {
     },
   );
 
+  it.each(["new", undefined])(
+    "keeps the previous run out of a pending send (%s)",
+    (pendingRunId) => {
+      const row = { runId: "live", startedAt: 25_000 };
+      const prior = progress(null, null, [], [], [], null, row);
+      const item = { ...send("send", 95_000, "sending"), sendRunId: undefined, pendingRunId };
+      const pending = progress(null, null, [item], [], [], null, row);
+      expect(pending.key).not.toBe(prior.key);
+      expect(pending).toMatchObject({ runId: pendingRunId ?? null, startedAt: 95_000 });
+      expect(progress("new", null, [], [], [])).toEqual({ ...pending, runId: "new" });
+    },
+  );
+
   it("keeps a submitted turn's identity and timing across a delayed foreign preamble", () => {
     const queue = [send("new-run", 60_000, "sending")];
     const submitted = progress(null, null, queue, [], []);

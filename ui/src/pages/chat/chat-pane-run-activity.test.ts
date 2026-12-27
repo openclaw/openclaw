@@ -8,6 +8,7 @@ import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
@@ -28,18 +29,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([
-  { name: "no snapshot", snapshots: [undefined], elapsed: "1m 15s" },
-  { name: "no snapshot start", snapshots: [{ runId: "live", text: "" }], elapsed: "1m 15s" },
-  {
-    name: "a snapshot start omitted on the next refresh",
-    snapshots: [
-      { runId: "live", text: "", startedAt: 70_000 },
-      { runId: "live", text: "" },
-    ],
-    elapsed: "30s",
-  },
-])("keeps the working timer after reload with $name", async ({ snapshots, elapsed }) => {
+function workingTimer(starts: Array<number | null | undefined>) {
   vi.spyOn(Date, "now").mockReturnValue(100_000);
   const sessionInfo = {
     key: "agent:main:main",
@@ -49,26 +39,82 @@ it.each([
     activeRunIds: ["live"],
     startedAt: 25_000,
   } satisfies GatewaySessionRow;
-  let reads = 0;
-  const client = createTestGatewayClient((method) =>
-    method === "chat.history" ? { sessionInfo, messages: [], inFlightRun: snapshots[reads++] } : {},
-  );
+  const client = createTestGatewayClient((method) => {
+    if (method !== "chat.history") {
+      return {};
+    }
+    const startedAt = starts.shift();
+    const inFlightRun = startedAt === null ? undefined : { runId: "live", text: "", startedAt };
+    return { sessionInfo, messages: [], inFlightRun };
+  });
   const { pane, state, context } = createRefreshChatPane(client);
   state.sessionKey = sessionInfo.key;
   state.sessionsResult = sessionsResult([sessionInfo]);
-  for (let index = 0; index < snapshots.length; index++) {
-    await loadChatHistory(state);
-    expect(reads).toBe(index + 1);
-    if (snapshots.length > 1) {
-      expect(state.chatStreamStartedAt).toBe(70_000);
-    }
-  }
-  pane.render();
   const container = createApplicationContextProvider(context);
-  renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-  await waitForSolid(() => {
-    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(elapsed);
+  const render = async (elapsed: string) => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+    await waitForSolid(() => {
+      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
+        elapsed,
+      );
+    });
+  };
+  return { state, render };
+}
+
+it.each([
+  { name: "no snapshot", starts: [null], elapsed: ["1m 15s"] },
+  { name: "no snapshot start", starts: [undefined], elapsed: ["1m 15s"] },
+  { name: "an invalid snapshot start", starts: [0], elapsed: ["1m 15s"] },
+  { name: "a later missing start", starts: [70_000, undefined], elapsed: ["30s", "30s"] },
+  {
+    name: "a later exact start",
+    starts: [undefined, 70_000, undefined],
+    elapsed: ["1m 15s", "30s", "30s"],
+  },
+])("keeps the working timer after reload with $name", async ({ starts, elapsed }) => {
+  const remaining = [...starts];
+  const { state, render } = workingTimer(remaining);
+  for (const value of elapsed) {
+    await loadChatHistory(state);
+    await render(value);
+  }
+  expect(remaining).toHaveLength(0);
+});
+
+it("replaces a live delta's local estimate with the matching session start", async () => {
+  const { state, render } = workingTimer([undefined]);
+  handleChatGatewayEvent(state, {
+    sessionKey: state.sessionKey,
+    runId: "live",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "" }] },
   });
+  expect(state.chatStreamStartedAt).toBe(100_000);
+  await loadChatHistory(state);
+  expect(state.chatStreamStartedAt).toBe(25_000);
+  await render("1m 15s");
+});
+
+it("keeps an interrupt's own start while the session still lists the old run", async () => {
+  const { state, render } = workingTimer([]);
+  await render("1m 15s");
+  state.chatQueue = [
+    {
+      id: "send",
+      text: "Try again",
+      queueMode: "interrupt",
+      createdAt: 95_000,
+      sendState: "sending",
+      sendAttempts: 1,
+      pendingRunId: "new",
+    },
+  ];
+  await render("5s");
+  state.chatRunId = "new";
+  state.chatQueue = [];
+  await render("5s");
 });
 
 describe.each([false, true])("chat run activity (recovery ready: %s)", (recoveryScopeReady) => {

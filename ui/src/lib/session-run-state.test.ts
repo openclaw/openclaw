@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { isSessionRunStateActive, sessionRunStartedAt } from "./session-run-state.ts";
+import {
+  gatewayRunStart,
+  isSessionRunStateActive,
+  sessionRunStartedAt,
+} from "./session-run-state.ts";
 
 describe("isSessionRunStateActive", () => {
   it("uses explicit live-run state over stale running status", () => {
@@ -43,7 +47,16 @@ describe("sessionRunStartedAt", () => {
     expect(sessionRunStartedAt({ ...runs, lastRunId: "live" }, "other")).toBeNull();
   });
 
+  it("does not revive a retained snapshot from an inactive roster row", () => {
+    const snapshot = { sessionKey: row.key, runId: "live", startedAt: 70_000 };
+    expect(gatewayRunStart(row.key, null, { ...row, status: "done" }, snapshot)).toBeUndefined();
+    expect(
+      gatewayRunStart(row.key, null, { ...row, hasActiveRun: false }, snapshot),
+    ).toBeUndefined();
+  });
+
   it("ignores stale or unusable timing", () => {
+    expect(sessionRunStartedAt({ ...row, activeRunIds: undefined }, "live")).toBeNull();
     expect(sessionRunStartedAt(row, "other")).toBeNull();
     expect(sessionRunStartedAt({ ...row, lastRunId: "old" }, null)).toBeNull();
     expect(sessionRunStartedAt({ ...row, status: "done" }, "live")).toBeNull();

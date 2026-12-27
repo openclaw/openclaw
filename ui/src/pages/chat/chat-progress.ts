@@ -155,6 +155,7 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
+  gatewayStart?: { runId: string; startedAt: number },
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
@@ -180,10 +181,18 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  const explicitRunId = runId ?? queuedRunId ?? segmentRunId ?? toolRunId;
+  const explicitRunId =
+    runId ??
+    queuedRunId ??
+    segmentRunId ??
+    toolRunId ??
+    (queuedProgress ? undefined : gatewayStart?.runId);
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
-    cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
+    cached &&
+    (!cached.runId || cached.runId === explicitRunId || (!explicitRunId && !queuedProgress))
+      ? cached
+      : null;
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
@@ -205,7 +214,12 @@ export function resolveWorkingProgress(
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
+  const startedAt =
+    gatewayStart && gatewayStart.runId === explicitRunId
+      ? gatewayStart.startedAt
+      : candidates.length > 0
+        ? Math.min(...candidates)
+        : Date.now();
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([
