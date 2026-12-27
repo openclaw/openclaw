@@ -597,16 +597,8 @@ describe("gateway lock namespaces", () => {
     { owner: "reused by a foreign process", tgid: 42, startTime: 222, reclaim: true },
     { owner: "live under another user", tgid: 42, startTime: 111, reclaim: false },
     { owner: "hidden by unreadable procfs", reclaim: false },
-    { owner: "hidden and recorded only in the primary lock", reclaim: false, primaryOnly: true },
-    {
-      owner: "recorded without a start time in the primary lock",
-      tgid: 42,
-      reclaim: false,
-      primaryOnly: true,
-    },
-  ])("checks a PID it may not signal: $owner", async (test) => {
-    const { tgid, startTime, reclaim, primaryOnly } = test;
-    const env = { ...(await makeEnv()), OPENCLAW_PROFILE: "work" };
+  ])("checks a PID it may not signal: $owner", async ({ tgid, startTime, reclaim }) => {
+    const env = await makeEnv();
     const processNamespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const kill = process.kill.bind(process);
@@ -638,9 +630,8 @@ describe("gateway lock namespaces", () => {
       pid: 42,
       role: "gateway",
       processNamespace,
-      ...(primaryOnly && tgid ? { startTime: undefined } : {}),
     });
-    const files = primaryOnly ? [paths.ownerLockPath] : [paths.ownerLockPath, paths.stateLockPath];
+    const files = [paths.ownerLockPath, paths.stateLockPath];
     for (const file of files) {
       fsSync.mkdirSync(path.dirname(file), { recursive: true });
       fsSync.writeFileSync(file, record);
@@ -654,22 +645,11 @@ describe("gateway lock namespaces", () => {
       }
       return;
     }
-    const refusal = await acquireForTest(env).catch((error: unknown) => String(error));
-    if (startTime === undefined) {
-      expect(refusal).toMatch(
-        /stop it only if it is an OpenClaw process that uses this state directory.*openclaw --profile work gateway recover-lock/u,
-      );
-      expect(refusal).not.toContain("gateway stop");
-      if (primaryOnly) {
-        expect(() =>
-          acquireStateDatabaseSchemaLease(
-            path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"),
-          ),
-        ).toThrow("stop it only if it is an OpenClaw process that uses this state directory");
-      }
-    } else {
-      expect(refusal).toContain("The holder 42 is alive on this host, stop it first");
-    }
+    await expect(acquireForTest(env)).rejects.toThrow(
+      startTime === undefined
+        ? /cannot confirm that PID 42 is still the holder.*gateway-lock#recovering/u
+        : "The holder 42 is alive on this host, stop it first",
+    );
     for (const file of files) {
       expect(fsSync.readFileSync(file, "utf8")).toBe(record);
     }

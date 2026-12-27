@@ -5,10 +5,7 @@ import { formatConfigIssueLines } from "../../config/issue-format.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { GatewayLockNamespaceError } from "../../infra/gateway-lock-payload.js";
-import {
-  GatewayStateOwnerContentionError,
-  isUnconfirmedStateOwnerError,
-} from "../../infra/gateway-state-owner-errors.js";
+import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
@@ -22,10 +19,7 @@ export function resolveUpdateOwnershipFailure(
   cause: unknown,
 ): { message: string; nextAction: string; failureFacts: UpdateFailureFact[] } | undefined {
   const causes = collectNestedErrorCandidates(cause);
-  const unconfirmedOwner = causes.find(isUnconfirmedStateOwnerError);
-  const ownershipUnverified =
-    unconfirmedOwner !== undefined ||
-    causes.some((error) => error instanceof GatewayLockNamespaceError);
+  const ownershipUnverified = causes.some((error) => error instanceof GatewayLockNamespaceError);
   const maintenanceBusy = causes.some(
     (error) =>
       error instanceof GatewayStateOwnerContentionError ||
@@ -40,11 +34,9 @@ export function resolveUpdateOwnershipFailure(
   const message = ownershipUnverified
     ? "Gateway ownership could not be verified."
     : "Gateway maintenance is busy.";
-  const nextAction = unconfirmedOwner
-    ? `The lock names PID ${unconfirmedOwner.holder?.pid ?? "unknown"}. ${unconfirmedOwner.holder?.recovery ?? "Check which program uses that PID"}, then retry.`
-    : ownershipUnverified
-      ? "Stop the recorded Gateway through its service manager or container, then retry."
-      : "Wait for the active Gateway or maintenance operation to finish, or stop the Gateway through its service manager before retrying.";
+  const nextAction = ownershipUnverified
+    ? "Stop the recorded Gateway through its service manager or container, then retry."
+    : "Wait for the active Gateway or maintenance operation to finish, or stop the Gateway through its service manager before retrying.";
   return {
     message: `Update refused: ${message} ${nextAction}`,
     nextAction,

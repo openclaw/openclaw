@@ -82,7 +82,7 @@ If the supervisor cannot verify the old container, recover the lock by hand.
 Use this when OpenClaw cannot confirm that the old process stopped, for example with a lock from 2026.9.6 or earlier.
 
 1. Check that no Gateway uses this state directory, on the host or in any container that shares it.
-2. Inspect the lock with the same state directory and profile, as the account that runs the Gateway:
+2. Inspect the lock with the same state directory, config path and profile, as the account that runs the Gateway:
 
    ```sh
    openclaw gateway recover-lock --json
