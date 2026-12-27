@@ -291,7 +291,9 @@ export class SandboxFsPathGuard {
     const ancestors = new Map<string, string>();
     let cursor = identity;
     let targetKey: string | undefined;
-    while (this.mountsByContainer.some((m) => isPathInside(m.canonicalHostRoot, cursor))) {
+    // Enclosing binds may have no shared pathname prefix. Only compare
+    // ancestor metadata here; admission still requires a visible mount below.
+    for (;;) {
       const key = await backingDirectoryKey(cursor);
       if (cursor === identity) {
         targetKey = key;

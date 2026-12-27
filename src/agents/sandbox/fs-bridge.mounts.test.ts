@@ -78,6 +78,32 @@ describe("sandbox effective filesystem mounts", () => {
         await fs.unlink(mirror);
         await fs.mkdir(path.join(mirror, "docs"), { recursive: true });
         await expect(resolve()).resolves.toBe("/data/docs");
+        const enclosing = path.join(workspace, "enclosing");
+        await fs.symlink(workspace, enclosing);
+        const outer = new SandboxFsPathGuard({
+          mountsByContainer: [
+            { hostRoot: source, containerRoot: "/data", source: "workspace", writable: true },
+            {
+              hostRoot: enclosing,
+              canonicalHostRoot: enclosing,
+              containerRoot: "/outer",
+              source: "bind",
+              writable: false,
+            },
+          ],
+          runCommand: async () => ({ stdout: Buffer.from("/data/docs\n") }),
+        });
+        await expect(
+          outer.resolveDirectoryReadPolicyPath({
+            containerPath: "/data/docs",
+            hostPath: path.join(source, "docs"),
+            relativePath: "docs",
+            writable: true,
+          }),
+        ).resolves.toMatchObject({
+          policyPath: "/data/docs",
+          additionalPolicyPaths: ["/outer/source/docs"],
+        });
       });
     },
   );

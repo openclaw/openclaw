@@ -175,7 +175,10 @@ function matchingFsAccess(
       entry.kind === "path"
         ? pathContains(entry.path, target) || (directory && entry.path === target + "/")
         : entry.matcher(target) ||
-          (directory && entry.access === "none" && target !== "/" && entry.matcher(target + "/"));
+          (directory &&
+            target !== "/" &&
+            (entry.access === "none" || entry.pattern.endsWith("/")) &&
+            entry.matcher(target + "/"));
     if (!matches) {
       continue;
     }

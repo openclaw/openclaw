@@ -404,6 +404,35 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves directory glob grants for either spelling without granting the parent", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => "/workspace/reports/weekly",
+    });
+    const grant = { path: globPath("/workspace/reports/*/"), access: "read" } as const;
+    const sandbox = codexFsSandboxContext({ entries: [grant] });
+    for (const name of ["reports/weekly", "reports/weekly/"]) {
+      await expect(fileRpc(socket, "readDirectory", name, { sandbox })).resolves.toEqual({
+        entries: [],
+      });
+    }
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    const denied = codexFsSandboxContext({
+      entries: [grant, { path: globPath("/workspace/reports/week*/"), access: "deny" }],
+    });
+    await expect(
+      fileRpc(socket, "readDirectory", "reports/weekly", { sandbox: denied }),
+    ).rejects.toThrow("denied read access");
+    expect(runShellCommand).toHaveBeenCalledTimes(2);
+  });
+
   it("requires the exposed physical spelling rather than a nested alias", async () => {
     const socket = await connect({
       runShellCommand: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
