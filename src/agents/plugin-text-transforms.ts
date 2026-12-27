@@ -289,10 +289,10 @@ function projectStablePrefix(
 ): string | undefined {
   let prefix = text;
   for (const { from, to } of replacements) {
-    if (!prefix) {
-      break;
+    if (typeof from !== "string" || to.includes("$'")) {
+      return undefined;
     }
-    if (typeof from !== "string" || !prefix.includes(from) || to.includes("$'")) {
+    if (prefix && !prefix.includes(from)) {
       return undefined;
     }
     prefix = prefix.replace(from, to);

@@ -62,7 +62,7 @@ export const providerSnapshotText = {
       [snapshotTextKey]: outer
         ? (text: string) => {
             const prefix = project(text);
-            return prefix ? outer(prefix) : prefix;
+            return prefix === undefined ? undefined : outer(prefix);
           }
         : project,
     };

@@ -222,7 +222,7 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
     if (!provider) {
       throw new Error("Unregistered response client");
     }
-    const transform = (from: string | RegExp, to: string) => {
+    const transform = (from: string | RegExp, to: string, recreate?: "chain" | "outer") => {
       respond(responsesResponse(true, "First."));
       const invoke = wrapStreamFnTextTransforms({
         streamFn: (_model, _context, request) =>
@@ -231,24 +231,30 @@ it.each(["openai-responses", "azure-openai-responses", "openai-chatgpt-responses
             ...options,
             apiKey: api === "openai-chatgpt-responses" ? createJwt() : options.apiKey,
           }),
-        output: [{ from, to }],
+        output: [{ from, to }, ...(recreate === "chain" ? [{ from: /^/, to: "Kept." }] : [])],
       });
-      return invoke(target, context);
+      const wrapped =
+        recreate === "outer"
+          ? wrapStreamFnTextTransforms({ streamFn: invoke, output: [{ from: /^/, to: "Kept." }] })
+          : invoke;
+      return wrapped(target, context);
     };
-    for (const { from, to, prefix } of [
+    for (const { from, to, prefix, recreate } of [
       { from: "First.", to: "", prefix: "" },
       { from: "First.", to: "Kept.", prefix: "Kept." },
       { from: /^First[.]$/, to: "", prefix: "First." },
       { from: /First[.](?!hello)/, to: "", prefix: "First." },
+      { from: "First.", to: "", prefix: "Kept.", recreate: "chain" as const },
+      { from: "First.", to: "", prefix: "Kept.", recreate: "outer" as const },
     ]) {
-      const stream = await transform(from, to);
+      const stream = await transform(from, to, recreate);
       const deltas = [];
       for await (const event of stream) {
         if (event.type === "text_delta") {
           deltas.push([event.delta, getAssistantEventTimes(event)?.snapshotAt !== undefined]);
         }
       }
-      expect(deltas).toEqual([["hello", Boolean(prefix)]]);
+      expect(deltas).toEqual([[recreate ? "Kept.hello" : "hello", Boolean(prefix)]]);
       const result = await stream.result();
       expect(result.content).toMatchObject([{ type: "text", text: prefix + "hello" }]);
       expect(
