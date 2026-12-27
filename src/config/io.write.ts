@@ -17,6 +17,7 @@ import {
 } from "../infra/update-doctor-config-capture.js";
 import { initializeNativeSessionCatalogPreferences } from "../plugins/native-session-catalog-config.js";
 import { readObjectPath } from "../shared/dot-path.js";
+import { isRecord } from "../utils.js";
 import { assertAgentDeletionTargetsUnchanged } from "./agent-workspace-roster-transition.js";
 import { prepareConfigFileWrite } from "./backup-rotation.js";
 import { collectChangedPaths, collectConfigWriteChangedPaths } from "./config-change-paths.js";
@@ -120,6 +121,20 @@ import { validateConfigObjectRawWithPlugins } from "./validation.js";
 import { rejectConfigNonFiniteNumbers } from "./value-tree.js";
 import { bindConfigWriteLockGuard, mergeConfigWriteOptions } from "./write-authority.js";
 import { captureConfigWriteLockGuard } from "./write-lock.js";
+
+function restoresRemovedValue(requested: unknown, resolved: unknown): boolean {
+  if (resolved === undefined || requested === undefined) {
+    return resolved !== undefined;
+  }
+  return (
+    isRecord(resolved) &&
+    (!isRecord(requested) ||
+      Object.keys(resolved).some(
+        (key) =>
+          !Object.hasOwn(requested, key) || restoresRemovedValue(requested[key], resolved[key]),
+      ))
+  );
+}
 
 export async function writeConfigFileFromContext(
   context: ConfigIoContext,
@@ -359,8 +374,10 @@ export async function writeConfigFileFromContext(
     const requested = applyUnsetPathsForWrite(configForWrite, unsetPaths);
     for (const segments of removedIncludeOverrides) {
       if (
-        readObjectPath(requested, segments, "bounded") === undefined &&
-        readObjectPath(sourceConfigForPreflight, segments, "bounded") !== undefined
+        restoresRemovedValue(
+          readObjectPath(requested, segments, "bounded"),
+          readObjectPath(sourceConfigForPreflight, segments, "bounded"),
+        )
       ) {
         throw createConfigIncludeOwnershipError({ ownedConfigPath: segments.join(".") });
       }

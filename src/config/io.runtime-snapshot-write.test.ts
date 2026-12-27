@@ -295,6 +295,55 @@ it.each(
   },
 );
 
+it.each([true, false])(
+  "checks explicit revocation when a launch change empties the grant map (inherited: %s)",
+  async (inherited) => {
+    const { listConfiguredMcpServers } = await import("./mcp-config.js");
+    const local = { command: process.execPath, args: ["old.mjs"] };
+    const replacement = { ...local, args: ["new.mjs"] };
+    const remote = "https://mcp.example.test";
+    const servers = { local, remote: { url: remote + "/mcp" } };
+    const grant = mcpStdioTraceTarget("local", local)!;
+    expect(grant).toMatch(/^stdio:/);
+    const root = {
+      mcp: { $include: "./shared.json", servers, traceContextTargets: { local: grant, remote } },
+    };
+    await withTempHomeConfig(root, async ({ configPath }) => {
+      const file = path.join(path.dirname(configPath), "shared.json");
+      const content = JSON.stringify(inherited ? { traceContextTargets: { remote } } : {});
+      await fs.writeFile(file, content);
+      const before = await fs.readFile(configPath, "utf8");
+      const loaded = await listConfiguredMcpServers();
+      if (!loaded.ok) {
+        throw new Error(loaded.error);
+      }
+      const save = replaceConfigFile({
+        sourceConfig: {
+          ...loaded.config,
+          mcp: {
+            servers: { ...servers, local: replacement },
+            traceContextTargets: { local: grant },
+          },
+        },
+        baseHash: loaded.baseHash,
+      });
+      if (inherited) {
+        await expect(save).rejects.toMatchObject({ code: "CONFIG_INCLUDE_OWNERSHIP" });
+        expect(await fs.readFile(configPath, "utf8")).toBe(before);
+      } else {
+        await save;
+        const saved = await listConfiguredMcpServers();
+        if (!saved.ok) {
+          throw new Error(saved.error);
+        }
+        expect(saved.config.mcp?.traceContextTargets).toBeUndefined();
+        expect(saved.mcpServers.local).toEqual(replacement);
+      }
+      expect(await fs.readFile(file, "utf8")).toBe(content);
+    });
+  },
+);
+
 it.each(["root", "include"])("publishes managed %s writes with auth-store scope", async (mode) => {
   const include = mode === "include";
   const initial: OpenClawConfig = include
