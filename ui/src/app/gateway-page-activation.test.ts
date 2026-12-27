@@ -28,6 +28,7 @@ function setup(phase: ApplicationGatewayPhase, stale = true, hidden = false) {
     client: {
       needsWakeReconnect: stale,
       needsReachabilityReconnect: false,
+      awaitingControlUiUpgrade: false,
       checkInboundSilence: () => {},
       gatewayUrl: "ws://localhost",
     },
@@ -104,7 +105,7 @@ it("ignores initial pageshow and removes every listener on dispose", async () =>
   expect(refreshControlUiServiceWorker).not.toHaveBeenCalled();
 });
 
-function setupRecovery() {
+function setupRecovery(clientName?: "openclaw-control-ui") {
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -120,6 +121,7 @@ function setupRecovery() {
   const makeClient = () =>
     new GatewayBrowserClient({
       url: `ws://${window.location.host}`,
+      clientName,
       onConnecting: () => {
         snapshot.reconnectAt = undefined;
         notify();
@@ -400,6 +402,73 @@ it("replaces a socket silent past the tick window at once instead of probing it"
   await vi.advanceTimersByTimeAsync(0);
   expect(connect).toHaveBeenCalledOnce();
   expect(healthProbes(socket)).toEqual([]);
+});
+
+it("keeps a visible Control UI opening when HTTP is already live", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  const socket = wsInstances[0]!;
+  await vi.advanceTimersByTimeAsync(32_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(socket.lastClose).toBeNull();
+  socket.emitOpen();
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(socket.lastClose).toBeNull();
+  expect(socket.sent).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(socket.lastClose?.reason).toBe("connect challenge timeout");
+  expect(socket.sent).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(880);
+  expect(wsInstances).toHaveLength(2);
+  const retry = wsInstances[1]!;
+  await vi.advanceTimersByTimeAsync(64_999);
+  expect(retry.lastClose).toBeNull();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(retry.lastClose).not.toBeNull();
+  expect(snapshot.client.hello).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_496);
+  expect(wsInstances).toHaveLength(3);
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("keeps a fresh Control UI upgrade after a previous connection and observes a later outage", async () => {
+  const { connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(wsInstances[0]!.lastClose).toBeNull();
+  fetchProbe.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(fetchProbe).toHaveBeenCalledTimes(3);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("checks the link immediately after an offline and online transition during sign-in", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(fetchProbe).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("offline"));
+  online();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchProbe).toHaveBeenCalledTimes(2);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances).toHaveLength(2);
+});
+
+it("restarts a first Control UI opening when HTTP returns after an outage", async () => {
+  const { snapshot, connect, fetchProbe } = setupRecovery("openclaw-control-ui");
+  snapshot.phase = "connecting";
+  fetchProbe.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await vi.advanceTimersByTimeAsync(8_750);
+  expect(connect).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(875);
+  expect(fetchProbe).toHaveBeenCalledTimes(2);
+  expect(connect).toHaveBeenCalledOnce();
+  expect(wsInstances[0]!.lastClose).not.toBeNull();
+  expect(wsInstances).toHaveLength(2);
 });
 
 it.each([false, true])(

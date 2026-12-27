@@ -1,3 +1,7 @@
+import {
+  classifyAgentRunTerminalOutcome,
+  resolveAgentRunLifecycleTerminalFacts,
+} from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as asObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -358,7 +362,13 @@ export function startAcpSpawnParentStreamRelay(params: {
       appendVisibleProgress(replaceableAssistantSnapshot, "assistant:replaceable");
     }
     flushPending();
-    if (phase === "end") {
+    const outcome =
+      phase === "end"
+        ? classifyAgentRunTerminalOutcome(
+            resolveAgentRunLifecycleTerminalFacts({ phase, data: event.data }),
+          )
+        : "failure";
+    if (outcome === "success") {
       const startedAt = asFiniteNumber(event.data.startedAt);
       const endedAt = asFiniteNumber(event.data.endedAt);
       const durationMs =
@@ -371,6 +381,10 @@ export function startAcpSpawnParentStreamRelay(params: {
           : `${relayLabel} run completed.`,
         `${contextPrefix}:done`,
       );
+    } else if (outcome === "cancellation") {
+      emit(`${relayLabel} run cancelled.`, `${contextPrefix}:cancelled`);
+    } else if (outcome === "timeout") {
+      emit(`${relayLabel} run timed out.`, `${contextPrefix}:timeout`);
     } else {
       const errorText = normalizeOptionalString(event.data.error);
       emit(

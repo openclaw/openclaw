@@ -142,7 +142,7 @@ describe("fetchHttpJson error body boundary", () => {
       if (status === 401) {
         expect(message).toContain("Do NOT retry the browser tool");
       } else if (status === 408 || status === 504) {
-        expect(message).toContain("Retry the browser tool once");
+        expect(message).toContain("Check the page state before repeating it");
       } else {
         expect(message).not.toContain("Retry the browser tool");
       }

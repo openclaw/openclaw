@@ -26,6 +26,7 @@ export type CronExecutionSettlement = Pick<
 >;
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
