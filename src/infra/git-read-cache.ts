@@ -429,7 +429,8 @@ function createDiffReadCache(
         paths.push(oldPath);
       }
     }
-    return paths.sort();
+    paths.sort();
+    return paths;
   };
   const revisionInput = (
     input: GitReadOperations["checkout.diff"]["input"],
