@@ -737,11 +737,15 @@ function removedInterval(snapshot, { event, status, applied }, witnesses, marker
     return push;
   }
   if (
-    marker.ownership === "unassigned" &&
     marker.publishedAt &&
-    (marker.original
-      ? Math.max(marker.publishedAt, marker.at) <= applied
-      : marker.handback && Math.max(marker.at, marker.publishedAt) < applied)
+    ((marker.ownership === "unassigned" &&
+      marker.original &&
+      Math.max(marker.publishedAt, marker.at) <= applied) ||
+      (marker.handback &&
+        ((marker.state === "needs-changes" && marker.handback !== status) ||
+          marker.ownership === "unassigned") &&
+        Math.max(marker.at, marker.publishedAt) < applied &&
+        assignedBySweeper(snapshot, status, applied)))
   ) {
     return {};
   }

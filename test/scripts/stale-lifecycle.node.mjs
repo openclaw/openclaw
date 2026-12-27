@@ -831,6 +831,15 @@ describe("Barnacle maintainer handoffs", () => {
       reviewHistory(firstProof, "needs real behavior proof before merge.") + edited.body;
     h.state.edits.push({ nodeId: edited.node_id, editedAt: RECENT, editor: edited.user });
     assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    const generic = edited.body;
+    edited.body =
+      reviewHistory(firstProof, "needs real behavior proof before merge.") +
+      authorVerdict(RECENT, ` handback=${proofKind} handoff_reviewed_at=${firstProof}`);
+    assert.equal((await scan(due)).reason, "unknown-maintainer-handoff");
+    const repeated = h.state.timeline.splice(-2);
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    edited.body = generic;
+    h.state.timeline.push(...repeated);
     edited.updated_at = new Date(NOW + 2 * DAY).toISOString();
     assert.equal((await scan(due)).reason, "unknown-maintainer-handoff");
     edited.updated_at = RECENT;
