@@ -638,6 +638,7 @@ it.each(["profile", "order"])(
     const reply = guidance(provider, config);
     expect(reply).toContain("models auth list --provider fireworks --agent AGENT_ID --json");
     expect(reply).toContain("choose Connect if shown, or Add account");
+    expect(reply).toContain("Choosing API key can replace a shared key");
     expect(reply).toContain("For one saved key, choose Replace");
     expect(reply).not.toMatch(/paste-api-key|fireworks:manual|in the catalog/u);
   },

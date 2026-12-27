@@ -250,7 +250,7 @@ export function usesProviderSetupWizard(choice: ProviderChannelLoginChoice): boo
 }
 
 export const PROVIDER_ROW_LOGIN_CONTROLS =
-  "On the provider row, choose Connect if shown, or Add account for another sign-in.";
+  "On the provider row, choose Connect if shown, or Add account to see sign-in options.";
 export const PROVIDER_LOGIN_CONTROLS = `Open Settings → Models and select Connect on the provider’s card in the catalog. ${PROVIDER_ROW_LOGIN_CONTROLS}`;
 
 export function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {

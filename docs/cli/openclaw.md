@@ -103,7 +103,7 @@ conversation and approves nothing.
 | `config set`, `config unset`    | Validated before saving. `unset` restores the default; setting `null` does not. A saved key or model route is not tested.                                               |
 | `set default model <ref>`       | Tests the model before it saves. Add `for agent <id>` to change one agent only.                                                                                         |
 | `configure gateway`             | Sets port, bind address, auth, and Tailscale for a local Gateway. Run `restart gateway` to apply it.                                                                    |
-| `configure model provider [id]` | Shows how to sign in. In **Settings → Models**, check the Gateway and scope. Choose **Connect** if shown, or **Add account** for another sign-in.                       |
+| `configure model provider [id]` | Shows how to sign in. In **Settings → Models**, check the Gateway and scope. Choose **Connect** if shown, or **Add account** to see sign-in options.                    |
 | `import memory`                 | Copies memory files into the default agent's workspace. For another agent, use the Control UI's [Import Memory page](/web/control-ui/settings#import-assistant-memory). |
 | `plugin install`                | Accepts ClawHub, npm, bundled, official, and remote `git:` sources. Sources other than ClawHub need an extra confirmation.                                              |
 | `create agent`                  | Uses your current default model. The IDs `openclaw` and `crestodian` are reserved.                                                                                      |
@@ -135,6 +135,7 @@ key at the protected prompt. Other agents can inherit credentials saved for `mai
 key this way keeps your model selection. Completing a setup wizard can change it.
 
 To [rotate a key](/cli/models#replace-an-api-key), update the credential the agent uses.
+Choosing **API key** through **Add account** can replace a shared key. Check the target before saving.
 In **Settings → Models**, expand the provider and choose **Replace** beside the saved key.
 For multiple keys, use **Set API key → Choose account**. If another service manages the key,
 rotate it there.

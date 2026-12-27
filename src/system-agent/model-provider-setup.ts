@@ -31,7 +31,7 @@ import { formatHumanList } from "../shared/human-list.js";
 const KEY_PRECEDENCE =
   "A saved profile or environment key can take precedence over a new SecretRef. To rotate a key, update the credential in use.";
 const REPLACE_KEY =
-  "For API keys, expand the provider in Settings → Models. For one saved key, choose Replace. For multiple keys, use Set API key → Choose account. Check who shares the key before saving. Rotate external keys at their source.";
+  "Choosing API key can replace a shared key, even through Add account. Check who shares it before saving. In Settings → Models, expand the provider. For one saved key, choose Replace. For multiple keys, use Set API key → Choose account. Rotate external keys at their source.";
 
 function setupAlias(
   id: string,
