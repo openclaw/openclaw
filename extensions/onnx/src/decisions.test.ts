@@ -8,8 +8,11 @@ import { OnnxWorkerError } from "./protocol.js";
 import type { InferenceWorkerClient } from "./worker-client.js";
 
 it("starts the classifier plugin without loading model downloads in the Gateway", async () => {
-  const load = vi.fn(() => ({ downloadModel: vi.fn() }));
-  vi.doMock("./artifacts.js", load);
+  const load = vi.fn();
+  vi.doMock("./artifacts.js", (importOriginal) => {
+    load();
+    return importOriginal<typeof import("./artifacts.js")>();
+  });
   try {
     const { default: plugin } = await import("../index.js");
     const services: OpenClawPluginService[] = [];

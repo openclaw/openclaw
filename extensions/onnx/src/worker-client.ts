@@ -339,7 +339,7 @@ export function startLocalEmbeddings(
             : undefined;
       if (reason === "EACCES" || reason === "EPERM" || reason === "EROFS") {
         state = "permission";
-      } else if (reason === "model-integrity") {
+      } else if (reason === "model-integrity" || reason === "model-missing") {
         state = "damaged";
       } else if (reason === "dependency-unavailable") {
         state = "runtime";

@@ -140,6 +140,20 @@ it.each(["mkdir", "open"])(
   },
 );
 
+it.skipIf(process.platform === "win32")("reports and preserves broken model links", async () => {
+  const { config, client } = fixture();
+  const folder = path.join(config.modelDir, "hs-embed-1");
+  fs.mkdirSync(folder);
+  const link = path.join(folder, "tokenizer.json");
+  fs.symlinkSync("moved.json", link);
+  const report = Promise.withResolvers<string>();
+  const model = startLocalEmbeddings(client, config.modelDir, report.resolve);
+  await report.promise;
+  expect(model.status()).toBe("damaged");
+  expect(fs.readlinkSync(link)).toBe("moved.json");
+  await model.stop();
+});
+
 it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
   const { config, client, events } = fixture({ missingRuntime: status === "runtime" });
   const download = Promise.withResolvers<void>();
