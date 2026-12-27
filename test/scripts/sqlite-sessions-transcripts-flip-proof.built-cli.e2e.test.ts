@@ -1,4 +1,3 @@
-// Built-CLI SQLite flip proof requires dist entrypoints before running the gateway lifecycle.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { withEnvAsync } from "../../src/test-utils/env.js";
@@ -15,8 +14,6 @@ describe("SQLite sessions/transcripts flip built CLI proof", () => {
       expect.arrayContaining([expect.stringMatching(/^dist\/index\.(?:js|mjs)$/u)]),
     );
     assertSqliteFlipProofCore(report);
-    // Source checkouts also discover source-only plugins. Verify the packaged
-    // provider this proof actually exercises without excluding those plugins.
     expect(report.bundledPlugins).toContainEqual({
       id: "openai",
       source: path.resolve("dist", "extensions", "openai", "index.js"),

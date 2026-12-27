@@ -30,7 +30,6 @@ type ModelRunCapabilityEntry = {
   baseUrl?: string;
   input?: readonly ModelInputType[];
   compat?: unknown;
-  /** True when the row's effort metadata came from the provider's live catalog. */
   catalogReasoningEfforts?: boolean;
 };
 
@@ -39,12 +38,13 @@ export type PreparedModelThinkingCapability = Readonly<{
   modelId: string;
   agentRuntime: string;
   route?: Readonly<{ api: string; baseUrl: string }>;
-  /** True when effort metadata came from the provider's live catalog, not config. */
   catalogReasoningEfforts?: boolean;
   compat: ModelThinkingCompat;
 }>;
 
-export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
+// Prepared overlays carry transport facts only. Replaying a full profile here
+// would overwrite the policy selected for the actual runtime model.
+function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
   const record = asOptionalRecord(compat);
   if (!record) {
     return undefined;
@@ -115,8 +115,6 @@ export function resolvePreparedModelThinkingCompat(params: {
     return compat;
   }
   const routeEfforts = projectModelThinkingCompat(params.model.compat)?.supportedReasoningEfforts;
-  // Catalog-derived efforts follow the runtime model's refreshed capabilities;
-  // a cold runtime keeps the prepared row's snapshot.
   if (capability.catalogReasoningEfforts && routeEfforts !== undefined) {
     return {
       ...compat,
@@ -134,20 +132,25 @@ export function resolvePreparedModelThinkingCompat(params: {
   };
 }
 
-export function prepareModelRunCapabilities(
-  [catalog, configuredCatalog]: readonly [
-    readonly ModelRunCapabilityEntry[] | undefined,
-    readonly ModelRunCapabilityEntry[],
-  ],
-  [provider, modelId, agentRuntime]: readonly [string, string, string],
-) {
-  const entry = findModelInCatalog(catalog ?? [], provider, modelId);
-  const configuredEntry = findModelInCatalog(configuredCatalog, provider, modelId);
+export function prepareModelRunCapabilities({
+  entry,
+  configuredEntry,
+  agentRuntime,
+}: {
+  entry: ModelRunCapabilityEntry | undefined;
+  configuredEntry?: ModelRunCapabilityEntry;
+  agentRuntime: string;
+}) {
+  const route = agentRuntime === "openclaw" ? configuredEntry : undefined;
+  // Visibility can retain a discovered variant even when the provider selects another endpoint.
+  // Never attach that variant's thinking controls to the configured transport.
+  const thinkingEntry =
+    entry && (!route || modelTransportRoutesMatch(entry, route)) ? entry : configuredEntry;
   return {
     modelHasVision: modelSupportsInput(entry, "image"),
     modelThinkingCapability: prepareModelThinkingCapability({
-      entry: entry ?? configuredEntry,
-      route: agentRuntime === "openclaw" ? (configuredEntry ?? entry) : undefined,
+      entry: thinkingEntry,
+      route,
       agentRuntime,
     }),
   };
@@ -174,6 +177,19 @@ export function createCapturedModelLookup(
     return undefined;
   }
   return (provider: string, id: string) => byIdentity.get(keyOf({ provider, id }));
+}
+
+export function findSelectedCatalogEntry<
+  T extends Pick<ModelCatalogEntry, "provider" | "id">,
+>(params: { catalog?: readonly T[]; provider: string; model: string }): T | undefined {
+  const normalizedProvider = normalizeProviderId(params.provider);
+  // Selection already resolved the provider. A repeated prefix can be
+  // literal, so a partial refresh must not substitute a different model.
+  const modelId = params.model.trim();
+  return params.catalog?.find(
+    (entry) =>
+      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
+  );
 }
 
 export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" | "id">>(

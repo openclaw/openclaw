@@ -107,6 +107,7 @@ function observerFixture(
   const subscribers = createSessionMessageSubscriberRegistry();
   subscribers.subscribe("viewer", key)?.commit();
   const broadcast = vi.fn();
+  const onChanged = vi.fn();
   const persisted = vi.fn<NonNullable<SessionObserverDeps["persistDigest"]>>(async () => true);
   let now = 1_000;
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -118,12 +119,14 @@ function observerFixture(
     getConfig: () => cfg,
     subscribers,
     broadcastToConnIds: broadcast,
+    onChanged,
     ...(persistDigests ? {} : { persistDigest: persisted }),
   });
   observer.setConnectionVisibility("viewer", true);
   return {
     observer,
     broadcast,
+    onChanged,
     persisted,
     peer,
     storePath: database.path,
@@ -361,6 +364,19 @@ it("does not write a dormant predecessor digest into a replacement store", async
     await observer.disposeAsync();
     expect(persisted).not.toHaveBeenCalled();
   });
+});
+
+it("notifies Activity of the committed preamble in its original store", async () => {
+  await withObserver(async ({ observer, onChanged, storePath }) => {
+    await send(observer, "item", { kind: "preamble", phase: "update", progressText: "The" });
+    await send(observer, "item", {
+      kind: "preamble",
+      phase: "end",
+      progressText: "The build passed.",
+    });
+    await observer.disposeAsync();
+    expect(onChanged.mock.calls).toEqual([[{ key, agentId: "main", storePath }]]);
+  }, true);
 });
 
 it("joins the worker-backed persistence of a legacy event adapter", async () => {

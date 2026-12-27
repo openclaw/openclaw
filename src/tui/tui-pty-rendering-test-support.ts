@@ -16,7 +16,7 @@ const occurrences = (value: string, marker: string) => value.split(marker).lengt
 export function streamingPrefixFrame(rows: string[]) {
   return (
     tokens(rows).join(",") === TOKENS.slice(0, 64).join(",") &&
-    rows.some((row) => row.includes("streaming") && row.endsWith("| local ready"))
+    rows.some((row) => row.includes("working") && row.endsWith("| local ready"))
   );
 }
 export function toolFrame(rows: string[], complete: boolean) {

@@ -16,6 +16,10 @@ export type HistoryEntry = {
   structuredContext?: HistoryStructuredContextEntry[];
 };
 
+export type HistoryEntryRecording<T extends HistoryEntry = HistoryEntry> = {
+  readonly entry: T;
+};
+
 export type HistoryMediaEntry = Pick<
   MediaFact,
   "contentType" | "durationMs" | "height" | "kind" | "messageId" | "path" | "url" | "width"

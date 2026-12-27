@@ -97,6 +97,10 @@ it("keeps known search results with pending schema and retains its failure after
     await waitForSolid(() => expect(view.queryByText("Appearance")).not.toBeNull());
     publish(true);
     await waitForSolid(() => expect(request).toHaveBeenCalledWith("config.schema", {}));
+    // Static results can render before the lazy search blocks that gate the schema alert.
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(view.queryByText(t("common.loading"))).not.toBeNull());
+    expect(view.queryByText("Appearance")).not.toBeNull();
     schema.reject(new Error("Synthetic schema unavailable"));
     await waitForSolid(() =>
       expect(view.queryByRole("alert"), "initial schema failure").not.toBeNull(),

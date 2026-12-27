@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: {
@@ -24,20 +25,14 @@ assert(Number.isSafeInteger(fileCount) && fileCount > 0);
 assert(Number.isSafeInteger(passes) && passes > 0);
 const ownerUrl = new URL("../../extensions/codex/src/session-catalog-rollouts.ts", import.meta.url);
 const source = readFileSync(values.module ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { readCodexCatalogRollout } =
   await import("../../extensions/codex/src/session-catalog-rollouts.js");
 hooks.deregister();
-assert(loaded, "The selected owner must be loaded");
+assert(sourceLoader.loaded, "The selected owner must be loaded");
 
 const timestamp = "2026-10-01T00:00:00.000Z";
 const line = (type: string, payload: unknown) =>

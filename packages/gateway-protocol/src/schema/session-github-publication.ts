@@ -31,6 +31,8 @@ export const GitHubPublicationSelectionSchema = Type.Union([
     generation: PersonalGitHubGenerationSchema,
     account: PersonalGitHubAccountSchema,
   }),
+  // Agent intent only: the Gateway selects the admitted requester's connection.
+  closedObject({ source: Type.Literal("requester") }),
 ]);
 
 export const GitHubPublicationTitleSchema = Type.String({
@@ -74,6 +76,7 @@ export const SessionGitHubPublishParamsSchema = closedObject({
   sessionKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   idempotencyKey: NonEmptyString,
+  pullRequestUrl: Type.Optional(GitHubPullRequestInspectSchema.properties.pullRequestUrl),
   workspacePath: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
   title: Type.Optional(GitHubPublicationTitleSchema),
   body: Type.Optional(GitHubPublicationBodySchema),

@@ -409,6 +409,23 @@ describe("gateway crash-loop breaker", () => {
     },
   );
 
+  it("does not count a failed runtime restart as a recent successful restart", async () => {
+    const lifecycle = createLifecycleDb();
+    const reason = "restart (SIGUSR2: gateway.runtime-unavailable)";
+    const planned = (await lifecycle.begin(1_000)).id;
+    await lifecycle.complete(planned, "planned_restart", 2_000, { reason });
+    const history = () => readGatewayLastShutdownAsync(lifecycle.env, { plannedRestartOnly: true });
+    expect(await history()).toEqual({ reason, completedAtMs: 2_000 });
+    const failed = (await lifecycle.begin(3_000)).id;
+    const failure = `${reason}; gateway.restart_close_failed`;
+    await lifecycle.complete(failed, "forced_stop", 4_000, { reason: failure });
+    expect(await readGatewayLastShutdownAsync(lifecycle.env)).toEqual({
+      reason: failure,
+      completedAtMs: 4_000,
+    });
+    expect(await history()).toBeUndefined();
+  });
+
   it("projects the latest real shutdown and replacement without treating recovery or live boots as stops", async () => {
     const lifecycle = createLifecycleDb();
     expect(await readGatewayLastShutdownAsync(lifecycle.env)).toBeUndefined();

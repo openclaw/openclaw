@@ -65,6 +65,32 @@ describe("embedded compaction recovery authority", () => {
     vi.restoreAllMocks();
   });
 
+  it("revokes a copied prompt reader before maintenance after overflow", async () => {
+    await withRecoveryFixture({ oversized: false }, async (fixture) => {
+      const accounting = fixture.recoveryState.beginAttempt(fixture.controller.signal);
+      accounting.onCompactionRequestBudget(undefined, () => "Only during recovery");
+      accounting.close();
+      const compact = realCompactor(fixture);
+      const model = {
+        provider: "fixture-provider",
+        id: "fixture-model",
+        api: "openai-completions" as const,
+        baseUrl: "https://example.invalid",
+      };
+      let read: (() => string | undefined) | undefined;
+      fixture.compact.mockImplementationOnce(async (params) => {
+        const reader = readRecoveryAccountingRecorder(
+          params.runtimeContext,
+        )?.readOverflowSystemPrompt;
+        read = () => reader?.(model);
+        expect(read()).toBe("Only during recovery");
+        return compact(params);
+      });
+      await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
+      expect(expectDefined(read, "captured reader")()).toBeUndefined();
+    });
+  });
+
   it("keeps the admitted request identity after compaction rotates the session", async () => {
     await withRecoveryFixture({ oversized: false }, async (fixture) => {
       const writer = await fixture.openWriter();

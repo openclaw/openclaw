@@ -5,7 +5,7 @@ import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
-import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { getMediaDir, MEDIA_MAX_BYTES } from "../media/store.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
@@ -144,6 +144,7 @@ describe("stageSandboxMedia", () => {
     const projectFile = await m.write("openclaw/keep.txt", "existing project file");
     const missingPath = await m.inbound("missing.png", "small input");
     await fs.unlink(missingPath);
+    const mediaEntries = await fs.readdir(getMediaDir());
     const { ctx, sessionCtx } = createSandboxMediaContexts(missingPath);
     const originalMedia = structuredClone(ctx.media);
 
@@ -151,6 +152,7 @@ describe("stageSandboxMedia", () => {
 
     expect(result.staged).toEqual(new Map());
     expect(ctx.media).toEqual(originalMedia);
+    expect(await fs.readdir(getMediaDir())).toEqual(mediaEntries);
     expect(sessionCtx.media).toEqual(originalMedia);
     expect(await fs.readdir(m.workspaceDir)).toEqual(["keep.txt"]);
     await expect(fs.readFile(projectFile, "utf8")).resolves.toBe("existing project file");
@@ -178,7 +180,10 @@ describe("stageSandboxMedia", () => {
     );
 
     const stagedPath = result.staged.get(0)!;
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir, staged: true });
+    const root = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(root)).toBe(getMediaDir());
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, staged: true });
+    await expectPathMissing(join(workspaceDir, "media", "inbound"));
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("image-bytes");
   });
 
@@ -196,7 +201,6 @@ describe("stageSandboxMedia", () => {
   });
 
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
-    const { workspaceDir } = m;
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const fileName = "host-photo.png";
     await m.inbound(fileName, "host-image-bytes");
@@ -213,12 +217,14 @@ describe("stageSandboxMedia", () => {
     const result = await m.run({ ctx, sessionCtx });
 
     const stagedPath = ctx.media?.[0]?.path ?? "";
+    const workspaceDir = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(workspaceDir)).toBe(getMediaDir());
     const stagedRelativePath = path.relative(workspaceDir, stagedPath).replaceAll(path.sep, "/");
     expect(stagedRelativePath).toMatch(
       new RegExp(`^media/inbound/openclaw-staged-[0-9a-f-]+/input-${fileName}$`),
     );
     expect(result.staged).toEqual(new Map([[0, stagedPath]]));
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir });
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, url: mediaUri, staged: true });
     expect(sessionCtx.media).toEqual(ctx.media);
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("host-image-bytes");
     await expect(fs.readFile(existingProjectFile, "utf8")).resolves.toBe("project-file");

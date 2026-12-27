@@ -17,14 +17,17 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
 } from "../interactive/payload.js";
+import { copySentMediaDigests } from "../media/sent-media-digests.js";
 import {
   deliveredMessageTextKey,
   getProgressPost,
   progressPostKey,
+  progressSendMark,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   readDeliveredMessageText,
   readEmbeddedMessageDeliveryFact,
+  projectPluginMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
 import { isMessagingToolTargetEvidenceAction } from "./embedded-agent-messaging.js";
 import type {
@@ -321,6 +324,7 @@ export function extractMessagingToolSend(
     accountId: resolvedAccountId,
     to,
     ...threadEvidence,
+    ...progressSendMark(toolName, args),
   };
 }
 
@@ -333,11 +337,14 @@ export function extractMessagingToolSendResult(
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
   const text = readDeliveredMessageText(result);
-  const post = getProgressPost(
-    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
-  );
+  const delivery =
+    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery) ??
+    projectPluginMessageDeliveryFact(result);
+  const post = getProgressPost(delivery);
   const confirmed = {
     ...pending,
+    ...(delivery?.partialDelivery ? { partialDelivery: true as const } : {}),
+    ...copySentMediaDigests(delivery),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(routedAccountId ? { accountId: routedAccountId } : {}),
     ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),

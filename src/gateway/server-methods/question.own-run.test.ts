@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   replaceSessionEntrySync,
@@ -602,8 +603,7 @@ describe("own-run question admission", () => {
           return result;
         });
         const recipient = questionPeer(f.profile, "independent-current-recipient");
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         const failure = new Error("Transient question worker read failure");
         sessionChanges.invalidate({
           ...sessionScope,
@@ -630,8 +630,7 @@ describe("own-run question admission", () => {
             return input;
           }, args[1]);
           if (selected) {
-            entered.resolve();
-            await release.promise;
+            await gate.hold();
           }
           return result;
         });
@@ -648,12 +647,12 @@ describe("own-run question admission", () => {
             expect(observation.record.status).toBe("pending");
             expect(settled).toBe(false);
           } else {
-            await entered.promise;
+            await gate.entered;
             f.revokeSource();
             expect(f.source.authority.signal?.aborted).not.toBe(true);
             expect(recipient.client.invalidated).not.toBe(true);
             expect(observation.record.status).toBe("pending");
-            release.resolve();
+            gate.release();
             expect(await request).toMatchObject([
               true,
               { question: { id, status: "pending" } },
@@ -668,7 +667,7 @@ describe("own-run question admission", () => {
             expect(await waiting).toEqual({ status: "answered", answers });
           }
         } finally {
-          release.resolve();
+          gate.release();
           await result;
           spy.mockRestore();
           manager.close();

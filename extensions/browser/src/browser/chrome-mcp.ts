@@ -26,6 +26,7 @@ export {
   selectChromeMcpOption,
   resolveChromeMcpNavigateCallTimeoutMs,
   takeChromeMcpScreenshot,
+  probeChromeMcpSnapshot,
   takeChromeMcpSnapshot,
   uploadChromeMcpFile,
   withChromeMcpDocument,

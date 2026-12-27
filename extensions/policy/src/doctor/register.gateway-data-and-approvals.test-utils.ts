@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
 import { registerPolicyDoctorChecks } from "./register.js";
 import {
+  expectFindingsToEqual,
+  expectNoMatchingFinding,
+  expectFindingsToInclude,
   workspaceDir,
   cfgWithPolicy,
   policyForAgents,
@@ -12,6 +15,7 @@ import {
   ctx,
   registerChecks,
   runPolicyDoctorLint,
+  runGlobalPolicyDoctorFixture,
   setupPolicyDoctorTest,
   teardownPolicyDoctorTest,
   writePolicyFixture,
@@ -57,15 +61,13 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     }) as unknown as OpenClawConfig;
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       gateway: {
         http: {
           requireUrlAllowlists: true,
         },
       },
     });
-
-    const result = await runRegisteredPolicyDoctor(configPath, cfg);
 
     expect(result.findings).toEqual([]);
   });
@@ -79,28 +81,27 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     }) as unknown as OpenClawConfig;
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       auth: {
         profiles: { requireMetadata: ["provider", "mode"], allowModes: ["api_key", "token"] },
       },
     });
 
-    const result = await runRegisteredPolicyDoctor(configPath, cfg);
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    expectFindingsToEqual(
+      result.findings,
+      {
         checkId: "policy/auth-profile-invalid-metadata",
         severity: "error",
         ocPath: "oc://openclaw.config/auth/profiles/missingMode",
         requirement: "oc://policy.jsonc/auth/profiles/requireMetadata",
-      }),
-      expect.objectContaining({
+      },
+      {
         checkId: "policy/auth-profile-unapproved-mode",
         severity: "error",
         ocPath: "oc://openclaw.config/auth/profiles/oauth",
         requirement: "oc://policy.jsonc/auth/profiles/allowModes",
-      }),
-    ]);
+      },
+    );
   });
 
   it("reports data-handling conformance findings from config posture", async () => {
@@ -143,24 +144,23 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/data-handling-telemetry-content-capture",
-          ocPath: "oc://openclaw.config/diagnostics/otel/captureContent",
-          requirement: "oc://policy.jsonc/dataHandling/telemetry/denyContentCapture",
-        }),
-        expect.objectContaining({
-          checkId: "policy/data-handling-session-retention-not-enforced",
-          ocPath: "oc://openclaw.config/session/maintenance/mode",
-          requirement: "oc://policy.jsonc/dataHandling/retention/requireSessionMaintenance",
-        }),
-        expect.objectContaining({
-          checkId: "policy/data-handling-session-transcript-memory-enabled",
-          ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
-          requirement: "oc://policy.jsonc/dataHandling/memory/denySessionTranscriptIndexing",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/data-handling-telemetry-content-capture",
+        ocPath: "oc://openclaw.config/diagnostics/otel/captureContent",
+        requirement: "oc://policy.jsonc/dataHandling/telemetry/denyContentCapture",
+      },
+      {
+        checkId: "policy/data-handling-session-retention-not-enforced",
+        ocPath: "oc://openclaw.config/session/maintenance/mode",
+        requirement: "oc://policy.jsonc/dataHandling/retention/requireSessionMaintenance",
+      },
+      {
+        checkId: "policy/data-handling-session-transcript-memory-enabled",
+        ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
+        requirement: "oc://policy.jsonc/dataHandling/memory/denySessionTranscriptIndexing",
+      },
     );
   });
 
@@ -225,12 +225,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/data-handling-telemetry-content-capture",
-        ocPath: "oc://openclaw.config/diagnostics/otel/captureContent",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/data-handling-telemetry-content-capture",
+      ocPath: "oc://openclaw.config/diagnostics/otel/captureContent",
+    });
   });
 
   it("supports agent-scoped session transcript memory conformance", async () => {
@@ -246,22 +244,19 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     }) as unknown as OpenClawConfig;
-    const configPath = await writePolicyFixture(
+    const result = await runGlobalPolicyDoctorFixture(
+      cfg,
       policyForAgents("restricted", ["sebby"], {
         dataHandling: { memory: { denySessionTranscriptIndexing: true } },
       }),
     );
 
-    const result = await runRegisteredPolicyDoctor(configPath, cfg);
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/data-handling-session-transcript-memory-enabled",
-        ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
-        requirement:
-          "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/data-handling-session-transcript-memory-enabled",
+      ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
+      requirement:
+        "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
+    });
   });
 
   it("applies agent-scoped data-handling memory claims to inherited default posture", async () => {
@@ -270,22 +265,19 @@ describe("registerPolicyDoctorChecks", () => {
         search: { rememberAcrossConversations: true, sources: ["sessions"] },
       },
     }) as unknown as OpenClawConfig;
-    const configPath = await writePolicyFixture(
+    const result = await runGlobalPolicyDoctorFixture(
+      cfg,
       policyForAgents("restricted", ["release"], {
         dataHandling: { memory: { denySessionTranscriptIndexing: true } },
       }),
     );
 
-    const result = await runRegisteredPolicyDoctor(configPath, cfg);
-
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/data-handling-session-transcript-memory-enabled",
-        ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
-        requirement:
-          "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/data-handling-session-transcript-memory-enabled",
+      ocPath: "oc://openclaw.config/memory/search/rememberAcrossConversations",
+      requirement:
+        "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
+    });
   });
 
   it("does not report inert memory transcript indexing config", async () => {
@@ -315,17 +307,16 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/dataHandling/sensitiveLogging",
-        }),
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/dataHandling/memory",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/dataHandling/sensitiveLogging",
+      },
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/dataHandling/memory",
+      },
     );
   });
 
@@ -338,12 +329,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target: "oc://policy.jsonc/scopes/restricted/dataHandling/telemetry",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/scopes/restricted/dataHandling/telemetry",
+    });
   });
 
   it("rejects malformed scoped data-handling memory rules", async () => {
@@ -355,13 +344,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target:
-          "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target:
+        "oc://policy.jsonc/scopes/restricted/dataHandling/memory/denySessionTranscriptIndexing",
+    });
   });
 
   it("reports exec approvals file conformance findings", async () => {
@@ -390,29 +377,28 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-default-security-unapproved",
-          ocPath: "oc://exec-approvals.json/defaults",
-          requirement: "oc://policy.jsonc/execApprovals/defaults/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-agent-security-unapproved",
-          ocPath: "oc://exec-approvals.json/agents/sebby",
-          requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-allowlist-missing",
-          target: "oc://exec-approvals.json",
-          requirement: "oc://policy.jsonc/execApprovals/agents/allowlist/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-allowlist-unexpected",
-          ocPath: "oc://exec-approvals.json/agents/buddy/allowlist/#0",
-          requirement: "oc://policy.jsonc/execApprovals/agents/allowlist/expected",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/exec-approvals-default-security-unapproved",
+        ocPath: "oc://exec-approvals.json/defaults",
+        requirement: "oc://policy.jsonc/execApprovals/defaults/allowSecurity",
+      },
+      {
+        checkId: "policy/exec-approvals-agent-security-unapproved",
+        ocPath: "oc://exec-approvals.json/agents/sebby",
+        requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
+      },
+      {
+        checkId: "policy/exec-approvals-allowlist-missing",
+        target: "oc://exec-approvals.json",
+        requirement: "oc://policy.jsonc/execApprovals/agents/allowlist/expected",
+      },
+      {
+        checkId: "policy/exec-approvals-allowlist-unexpected",
+        ocPath: "oc://exec-approvals.json/agents/buddy/allowlist/#0",
+        requirement: "oc://policy.jsonc/execApprovals/agents/allowlist/expected",
+      },
     );
     expect(JSON.stringify(result.findings)).not.toContain("secret-token");
     expect(JSON.stringify(result.findings)).not.toContain("deploy --prod");
@@ -430,19 +416,20 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
+    expectFindingsToEqual(
+      result.findings,
+      {
         checkId: "policy/exec-approvals-allowlist-missing",
         message:
           "exec approvals allowlist is missing expected pattern 'deploy argPattern=^--prod$'.",
         target: "oc://exec-approvals.json",
-      }),
-      expect.objectContaining({
+      },
+      {
         checkId: "policy/exec-approvals-allowlist-unexpected",
         message: "exec approvals allowlist has unexpected pattern 'deploy'.",
         ocPath: "oc://exec-approvals.json/agents/main/allowlist/#0",
-      }),
-    ]);
+      },
+    );
   });
 
   it("checks inherited default security for global exec approval agent rules", async () => {
@@ -453,13 +440,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-agent-security-unapproved",
-        ocPath: "oc://exec-approvals.json/defaults",
-        requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-agent-security-unapproved",
+      ocPath: "oc://exec-approvals.json/defaults",
+      requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
+    });
   });
 
   it("reports inherited autoAllowSkills when policy requires manual exec allowlists", async () => {
@@ -470,13 +455,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-auto-allow-skills-enabled",
-        ocPath: "oc://exec-approvals.json/defaults",
-        requirement: "oc://policy.jsonc/execApprovals/agents/allowAutoAllowSkills",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-auto-allow-skills-enabled",
+      ocPath: "oc://exec-approvals.json/defaults",
+      requirement: "oc://policy.jsonc/execApprovals/agents/allowAutoAllowSkills",
+    });
   });
 
   it("uses wildcard security for global exec approval agents that only add allowlist entries", async () => {
@@ -507,13 +490,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-agent-security-unapproved",
-        ocPath: "oc://exec-approvals.json/defaults",
-        requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-agent-security-unapproved",
+      ocPath: "oc://exec-approvals.json/defaults",
+      requirement: "oc://policy.jsonc/execApprovals/agents/allowSecurity",
+    });
   });
 
   it("applies scoped exec approvals only to selected agents", async () => {
@@ -543,31 +524,24 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-agent-security-unapproved",
-          ocPath: "oc://exec-approvals.json/agents/sebby",
-          requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-allowlist-missing",
-          requirement:
-            "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-allowlist-unexpected",
-          ocPath: "oc://exec-approvals.json/agents/sebby/allowlist/#1",
-          requirement:
-            "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/exec-approvals-agent-security-unapproved",
+        ocPath: "oc://exec-approvals.json/agents/sebby",
+        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
+      },
+      {
+        checkId: "policy/exec-approvals-allowlist-missing",
+        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
+      },
+      {
+        checkId: "policy/exec-approvals-allowlist-unexpected",
+        ocPath: "oc://exec-approvals.json/agents/sebby/allowlist/#1",
+        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
+      },
     );
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ ocPath: expect.stringContaining("agents/buddy") }),
-      ]),
-    );
+    expectNoMatchingFinding(result.findings, { ocPath: expect.stringContaining("agents/buddy") });
   });
 
   it("does not inherit wildcard security when exact agent security is malformed", async () => {
@@ -611,13 +585,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-missing",
-        target: "oc://exec-approvals.json",
-        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-missing",
+      target: "oc://exec-approvals.json",
+      requirement: "oc://policy.jsonc/scopes/restricted/execApprovals",
+    });
   });
 
   it("rejects invalid exec approvals artifacts for scoped exec approval rules", async () => {
@@ -632,13 +604,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-invalid",
-        target: "oc://exec-approvals.json",
-        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-invalid",
+      target: "oc://exec-approvals.json",
+      requirement: "oc://policy.jsonc/scopes/restricted/execApprovals",
+    });
   });
 
   it("does not require exec approvals artifacts for requireFile false alone", async () => {
@@ -675,20 +645,18 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-agent-security-unapproved",
-          ocPath: 'oc://exec-approvals.json/agents/"*"',
-          requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
-        }),
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-allowlist-unexpected",
-          ocPath: 'oc://exec-approvals.json/agents/"*"/allowlist/#0',
-          requirement:
-            "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/exec-approvals-agent-security-unapproved",
+        ocPath: 'oc://exec-approvals.json/agents/"*"',
+        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
+      },
+      {
+        checkId: "policy/exec-approvals-allowlist-unexpected",
+        ocPath: 'oc://exec-approvals.json/agents/"*"/allowlist/#0',
+        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowlist/expected",
+      },
     );
   });
 
@@ -709,19 +677,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-auto-allow-skills-enabled",
-        ocPath: 'oc://exec-approvals.json/agents/"*"',
-        requirement:
-          "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowAutoAllowSkills",
-      }),
-    ]);
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ ocPath: expect.stringContaining("agents/buddy") }),
-      ]),
-    );
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-auto-allow-skills-enabled",
+      ocPath: 'oc://exec-approvals.json/agents/"*"',
+      requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowAutoAllowSkills",
+    });
+    expectNoMatchingFinding(result.findings, { ocPath: expect.stringContaining("agents/buddy") });
   });
 
   it("applies inherited default autoAllowSkills posture to scoped exec approvals", async () => {
@@ -741,14 +702,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-auto-allow-skills-enabled",
-        ocPath: "oc://exec-approvals.json/defaults",
-        requirement:
-          "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowAutoAllowSkills",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-auto-allow-skills-enabled",
+      ocPath: "oc://exec-approvals.json/defaults",
+      requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowAutoAllowSkills",
+    });
   });
 
   it("evaluates canonical exec approvals for scoped main policies", async () => {
@@ -777,14 +735,12 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-agent-security-unapproved",
-        ocPath: "oc://exec-approvals.json/agents/main",
-        target: "oc://exec-approvals.json/agents/main",
-        requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-agent-security-unapproved",
+      ocPath: "oc://exec-approvals.json/agents/main",
+      target: "oc://exec-approvals.json/agents/main",
+      requirement: "oc://policy.jsonc/scopes/restricted/execApprovals/agents/allowSecurity",
+    });
   });
 
   it("uses OPENCLAW_HOME for the default exec approvals artifact path", async () => {
@@ -805,12 +761,10 @@ describe("registerPolicyDoctorChecks", () => {
     try {
       const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-      expect(result.findings).toEqual([
-        expect.objectContaining({
-          checkId: "policy/exec-approvals-default-security-unapproved",
-          ocPath: "oc://exec-approvals.json/defaults",
-        }),
-      ]);
+      expectFindingsToEqual(result.findings, {
+        checkId: "policy/exec-approvals-default-security-unapproved",
+        ocPath: "oc://exec-approvals.json/defaults",
+      });
     } finally {
       if (previousOpenClawHome === undefined) {
         delete process.env.OPENCLAW_HOME;
@@ -837,12 +791,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-default-security-unapproved",
-        ocPath: "oc://exec-approvals.json/defaults",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-default-security-unapproved",
+      ocPath: "oc://exec-approvals.json/defaults",
+    });
   });
 
   it("rejects unsupported exec approval allowlist requirement keys", async () => {
@@ -869,13 +821,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-missing",
-        target: "oc://exec-approvals.json",
-        requirement: "oc://policy.jsonc/execApprovals/requireFile",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-missing",
+      target: "oc://exec-approvals.json",
+      requirement: "oc://policy.jsonc/execApprovals/requireFile",
+    });
   });
 
   it("rejects required versionless exec approvals artifacts", async () => {
@@ -887,12 +837,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/exec-approvals-invalid",
-        requirement: "oc://policy.jsonc/execApprovals",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/exec-approvals-invalid",
+      requirement: "oc://policy.jsonc/execApprovals",
+    });
   });
 
   it("reports malformed secrets policy values before applying secrets checks", async () => {
@@ -906,21 +854,20 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/secrets/requireManagedProviders",
-        }),
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/secrets/denySources",
-        }),
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/secrets/allowInsecureProviders",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/secrets/requireManagedProviders",
+      },
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/secrets/denySources",
+      },
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/secrets/allowInsecureProviders",
+      },
     );
   });
 
@@ -934,7 +881,7 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     }) as unknown as OpenClawConfig;
-    const configPath = await writePolicyFixture({
+    const result = await runGlobalPolicyDoctorFixture(cfg, {
       secrets: {
         requireManagedProviders: true,
       },
@@ -945,19 +892,16 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    const result = await runRegisteredPolicyDoctor(configPath, cfg);
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/secrets-unmanaged-provider",
-          ocPath: "oc://openclaw.config/models/providers/openai/apiKey",
-        }),
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/auth/profiles/allowModes",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/secrets-unmanaged-provider",
+        ocPath: "oc://openclaw.config/models/providers/openai/apiKey",
+      },
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/auth/profiles/allowModes",
+      },
     );
   });
 
@@ -966,12 +910,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target: "oc://policy.jsonc/secrets/denySources/#1",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/secrets/denySources/#1",
+    });
   });
 
   it("reports malformed auth profile policy values", async () => {
@@ -986,17 +928,16 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/auth/profiles/requireMetadata/#1",
-        }),
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/auth/profiles/allowModes/#1",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/auth/profiles/requireMetadata/#1",
+      },
+      {
+        checkId: "policy/policy-jsonc-invalid",
+        target: "oc://policy.jsonc/auth/profiles/allowModes/#1",
+      },
     );
   });
 
@@ -1005,12 +946,10 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runRegisteredPolicyDoctor(configPath, cfgWithPolicy());
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target: "oc://policy.jsonc/auth/profiles/allowModes",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/auth/profiles/allowModes",
+    });
   });
 
   it("allows private-network SSRF settings when policy permits them", async () => {
@@ -1064,13 +1003,11 @@ describe("registerPolicyDoctorChecks", () => {
       checks: registerChecks(),
     });
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/tools-unknown-sensitivity-token",
-        severity: "error",
-        path: "AGENTS.md",
-        ocPath: "oc://AGENTS.md/tools/deploy",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/tools-unknown-sensitivity-token",
+      severity: "error",
+      path: "AGENTS.md",
+      ocPath: "oc://AGENTS.md/tools/deploy",
+    });
   });
 });

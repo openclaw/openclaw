@@ -21,7 +21,7 @@ function runGatewayAction(
   params: Record<string, unknown>,
   input: Omit<Partial<ActionInput>, "gateway"> & {
     gateway?: Partial<NonNullable<ActionInput["gateway"]>>;
-  } = {},
+  },
 ) {
   return runMessageAction({
     cfg: createEnabledMessageActionConfig("gatewaychat"),
@@ -167,6 +167,53 @@ describe("runMessageAction gateway dispatch", () => {
     },
   );
 
+  it.each([false, true])(
+    "rejects inferred namespace before RPC, including deferred actions (scheduled=%s)",
+    async (scheduled) => {
+      const normalizeTarget = vi.fn((raw: string) => (raw.startsWith("@") ? raw : `@${raw}`));
+      const listPeers = vi.fn(async () => [{ kind: "user" as const, id: "real-peer", name: "g" }]);
+      const plugin = createGatewayActionPlugin({
+        pluginId: "gatewaychat",
+        label: "Gateway Chat",
+        blurb: "Gateway namespace test plugin.",
+        actions: ["edit"],
+        messaging: {
+          targetPrefixes: ["g"],
+          normalizeTarget,
+          targetResolver: { looksLikeId: () => true },
+        },
+        handleAction: vi.fn(async () => jsonResult({ ok: true })),
+      });
+      plugin.directory = { listPeers };
+      plugin.actions.providerOwnedReadGates = true;
+      setTestPlugin(plugin, "gatewaychat");
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      const invoke = (to: string, channel?: string, toolContext?: ActionInput["toolContext"]) =>
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("gatewaychat"),
+          action: "edit",
+          params: { channel, to, messageId: "message-1", message: "updated" },
+          toolContext,
+          conversationReadOrigin: "direct-operator",
+          messageActionAuthorization: scheduled
+            ? { scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} } }
+            : undefined,
+          gateway: { clientName: "cli", mode: "cli" },
+        });
+
+      await expect(invoke("g")).rejects.toMatchObject({ reasonCode: "message_target_missing" });
+      expect(listPeers).not.toHaveBeenCalled();
+      expect(normalizeTarget).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+      await expect(invoke("g", "gatewaychat")).resolves.toMatchObject({ payload: { ok: true } });
+      await expect(invoke("@real-peer")).resolves.toMatchObject({ payload: { ok: true } });
+      await expect(
+        invoke("g", undefined, { currentChannelProvider: "gatewaychat" }),
+      ).resolves.toMatchObject({ payload: { ok: true } });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("makes required queue persistence bypass gateway plugin dispatch", async () => {
     setTestPlugin(
       createGatewayActionPlugin({
@@ -196,5 +243,76 @@ describe("runMessageAction gateway dispatch", () => {
       ctx: { input: { requireQueuePersistence: true } },
     });
     expect(result).toMatchObject({ handledBy: "core" });
+  });
+
+  it("routes current-channel message-tool sends on gateway-delivery channels through message.action", async () => {
+    const handleAction = vi.fn(async () => jsonResult({ ok: true, local: true }));
+    setTestPlugin(
+      {
+        ...createGatewayActionPlugin({
+          pluginId: "gatewaychat",
+          label: "gatewaychat",
+          blurb: "Gateway delivery test plugin.",
+          actions: ["react"],
+          gatewayActions: ["react"],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          handleAction,
+        }),
+        outbound: { deliveryMode: "gateway", sendText: vi.fn() },
+      },
+      "gatewaychat",
+    );
+    const resolveAgentRuntimeIdentityToken = vi.fn(async () => "agent-runtime-token");
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ ok: true, messageId: "gw-src-1" });
+
+    const sameChannel = await runGatewayAction(
+      "send",
+      { target: "+12025550123", message: "WA-HISTORY-42" },
+      {
+        actionOrigin: "message-tool",
+        sourceReplyFinal: true,
+        sourceReplyToolCallId: "call-wa-42",
+        messageActionAuthorization: {
+          requesterAccountId: "default",
+          toolContext: {
+            currentChannelProvider: "gatewaychat",
+            currentChannelId: "+12025550123",
+            currentSourceTurnId: "turn-1",
+          },
+        },
+        gateway: { resolveAgentRuntimeIdentityToken },
+      },
+    );
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+    expect(readMockCallArg(mocks.callGatewayLeastPrivilege, "gateway call")).toMatchObject({
+      method: "message.action",
+      agentRuntimeIdentityToken: "agent-runtime-token",
+    });
+    expect(resolveAgentRuntimeIdentityToken).toHaveBeenCalledWith({
+      sourceReplyFinal: true,
+      sourceReplyToolCallId: "call-wa-42",
+    });
+    expect(sameChannel).toMatchObject({ kind: "send", handledBy: "core" });
+    expect(mocks.executeSendAction).not.toHaveBeenCalled();
+
+    mocks.callGatewayLeastPrivilege.mockClear();
+    mocks.executeSendAction.mockResolvedValueOnce({
+      handledBy: "core",
+      payload: { ok: true, messageId: "core-cross-1" },
+      sendResult: { channel: "gatewaychat", to: "+12025550199", via: "gateway", mediaUrl: null },
+    });
+    await runGatewayAction(
+      "send",
+      { target: "+12025550199", message: "cross-channel" },
+      {
+        actionOrigin: "message-tool",
+        messageActionAuthorization: {
+          requesterAccountId: "default",
+          toolContext: { currentChannelProvider: "telegram", currentChannelId: "tg-1" },
+        },
+      },
+    );
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    expect(mocks.executeSendAction).toHaveBeenCalledOnce();
   });
 });

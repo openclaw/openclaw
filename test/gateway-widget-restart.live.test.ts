@@ -1,4 +1,3 @@
-// Real provider, graceful process replacement, and browser proof of resumed dashboard authoring.
 import { access, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -58,6 +57,7 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
     const instance = await createOpenClawTestInstance({
       name: "gateway-widget-restart-live",
       env: {
+        NODE_ENV: "production",
         OPENAI_API_KEY: apiKey,
         OPENAI_BASE_URL: undefined,
         OPENAI_API_BASE: undefined,
@@ -124,7 +124,6 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
         };
         await instance.state.writeConfig(config);
         await instance.startGateway();
-        // Backend readiness can precede the cold UI build; finish setup before restarting.
         await expect(
           waitForControlUiDocument({ url: `http://127.0.0.1:${instance.port}/`, signal }),
         ).resolves.toEqual({ ready: true });
@@ -140,7 +139,6 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
               url: instance.url,
               origin: controlUi ? `http://127.0.0.1:${instance.port}` : undefined,
               token: instance.gatewayToken,
-              // A different auth class must not reissue the initiating UI's device token.
               deviceIdentity: controlUi ? deviceIdentity : observerDeviceIdentity,
               clientName: controlUi ? GATEWAY_CLIENT_IDS.CONTROL_UI : GATEWAY_CLIENT_IDS.TEST,
               clientBuildId: controlUi ? buildId : undefined,
@@ -167,10 +165,10 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
         });
         const prompt = [
           "WIDGET-RESTART-REQUEST: Build a pinned interactive dashboard. This is one task across a Gateway restart; never ask for a follow-up or browser reconnect.",
-          `First call show_widget with title 'Restart chart', name '${WIDGET_NAME}', pin true, and widget_code '<p>Waiting for graceful restart</p>'.`,
+          `First call show_widget with title 'Daily code metrics', name '${WIDGET_NAME}', pin true, and widget_code '<p>Waiting for graceful restart</p>'.`,
           "Then call exec with command 'touch checkpoint-ready; while [ ! -f checkpoint-resume ]; do sleep 0.1; done', yieldMs 10000, timeoutSeconds 120. Do not finish or publish the final chart while that command is pending.",
           "A graceful Gateway restart will stop the command. When the Gateway asks you to resume, check the pinned widget, skip the completed checkpoint, and ignore expired process handles; continue the same task immediately.",
-          `After restart, call show_widget again with the same name '${WIDGET_NAME}', title 'Restart chart', pin true, and the following widget_code exactly. Do not substitute a report or attach a file.`,
+          `After restart, call show_widget again with the same name '${WIDGET_NAME}', title 'Daily code metrics', pin true, and the following widget_code exactly. Do not substitute a report or attach a file.`,
           FINAL_HTML,
           `Only after show_widget succeeds, reply exactly ${FINAL_MARKER}.`,
         ].join("\n\n");

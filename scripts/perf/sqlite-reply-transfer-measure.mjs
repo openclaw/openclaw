@@ -15,6 +15,7 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { serialize } from "node:v8";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values, positionals: roots } = parseArgs({
   allowPositionals: true,
@@ -63,8 +64,7 @@ async function loadOwner(root, index) {
     hashes[file] = createHash("sha256").update(source).digest("hex");
     if (key === "errors") {
       const start = "export function createSqliteLifecycleAggregateError(";
-      const end =
-        "/** Settle a synchronous SQLite operation and preserve both operation and cleanup failures. */";
+      const end = "export function runWithSqliteCleanup";
       assert.equal(source.split(start).length, 2, "lifecycle error start anchor changed");
       assert.equal(source.split(end).length, 2, "lifecycle error end anchor changed");
       assert(source.indexOf(end) > source.indexOf(start), "lifecycle error anchors reordered");
@@ -168,12 +168,7 @@ async function measure(workload, ownsFrame) {
   await setImmediate();
   const inspector = values.allocations ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   if (startAt !== undefined) {
     assert(Date.now() < startAt, "warmup missed the synchronized start; discard the pair");

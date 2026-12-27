@@ -19,6 +19,12 @@ export type CodexBundleMcpThreadConfig = {
 export type LoadCodexBundleMcpThreadConfigParams = {
   workspaceDir: string;
   agentId?: string;
+  oauthProjection?: {
+    agentDir?: string;
+    allowLiteralOAuthProjection: boolean;
+    onServerUnavailable?: (serverName: string, error: unknown) => void;
+    signal?: AbortSignal;
+  };
   preparationOnly?: true;
   cfg?: OpenClawConfig;
   toolsEnabled?: boolean;

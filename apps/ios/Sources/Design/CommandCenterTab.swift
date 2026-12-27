@@ -176,6 +176,7 @@ struct CommandSessionsScreen: View {
     /// Live roster owner: the sidebar model keeps the active list current from session events.
     let sidebarModel: RootSidebarModel
     let headerSidebarAction: OpenClawSidebarHeaderAction?
+    var usesSideRail = false
     let openChat: () -> Void
     let openSearch: () -> Void
 
@@ -282,15 +283,44 @@ struct CommandSessionsScreen: View {
             self.updateHeldPlacement(sections)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            self.topBar(sections: sections, approvals: approvals)
+            if !self.usesSideRail { self.topBar(sections: sections, approvals: approvals) }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            self.bottomBar
+            if !self.usesSideRail { self.bottomBar }
         }
         .background(OpenClawProBackground())
-        .navigationTitle("Sessions")
+        .navigationTitle(Text(verbatim: self.usesSideRail ? self.title : String(localized: "Sessions")))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(self.usesSideRail ? .visible : .hidden, for: .navigationBar)
+        .toolbar {
+            if #available(iOS 27.1, *), self.usesSideRail {
+                if let action = self.sidebarAction(sections: sections, approvals: approvals) {
+                    OpenClawSidebarToolbarItem(action: action, placement: .topBarLeading)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.filterMenu.modifier(
+                        RootSidebarCoveredBarItem(presentation: self.headerSidebarAction?.drawerPresentation))
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.railButton(
+                        systemName: "magnifyingglass",
+                        label: String(localized: "Search"),
+                        action: self.openSearch)
+                        .accessibilityIdentifier("Sessions.Search")
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.railButton(systemName: "plus", label: String(localized: "New Chat"), action: self.startNewChat)
+                        .disabled(!self.appModel.isOperatorGatewayConnected)
+                        .accessibilityIdentifier("Sessions.NewChat")
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
+            }
+        }
         .task(id: self.refreshID) {
             await self.appModel.sessionGroups.refresh(appModel: self.appModel)
             if self.statusScope == .archived {
@@ -361,10 +391,26 @@ struct CommandSessionsScreen: View {
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
+        .openClawToolbarHitTarget()
         .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityLabel(String(localized: "Filter sessions"))
         .accessibilityValue(Text(verbatim: self.statusScope.title))
         .accessibilityIdentifier("Sessions.StatusScope")
+    }
+
+    private func startNewChat() {
+        self.appModel.requestNewChat()
+        self.openChat()
+    }
+
+    private func railButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            RootSidebarIcon(systemName: systemName).rootSidebarGlassCircle()
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(OpenClawBrand.textStrong)
+        .accessibilityLabel(label)
+        .modifier(RootSidebarCoveredBarItem(presentation: self.headerSidebarAction?.drawerPresentation))
     }
 
     private var bottomBar: some View {
@@ -384,10 +430,7 @@ struct CommandSessionsScreen: View {
 
                 Spacer(minLength: 8)
 
-                Button {
-                    self.appModel.requestNewChat()
-                    self.openChat()
-                } label: {
+                Button(action: self.startNewChat) {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))
@@ -541,7 +584,7 @@ struct CommandSessionsScreen: View {
             canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
             canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
             archivesSession: { self.statusScope != .archived && session.archived != true },
-            performMutation: self.performMutation,
+            refresh: self.refreshSessions,
             fork: { self.forkSession(session) })
         .modifier(RootSidebarAnchoredRow(id: session.key, anchor: self.scrollAnchor))
     }
@@ -817,23 +860,6 @@ struct CommandSessionsScreen: View {
                         format: String(localized: "Couldn’t fork “%@”."),
                         SessionPresentation.title(session)),
                     retry: { self.forkSession(session) }))
-            }
-        }
-    }
-
-    private func performMutation(
-        resetActiveSessionKey: String? = nil,
-        _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
-    {
-        Task {
-            do {
-                try await operation(self.appModel.makeChatTransport())
-                if resetActiveSessionKey == self.appModel.chatSessionKey {
-                    self.appModel.focusChatSession(nil)
-                }
-                await self.refreshSessions()
-            } catch {
-                // The row's action already said what failed, in a toast with Try again.
             }
         }
     }

@@ -24,7 +24,8 @@ export function resolveRunCensusTrigger(params: {
   if (
     params.messageChannel === "heartbeat" ||
     (params.inputProvenance?.kind === "internal_system" &&
-      params.inputProvenance.sourceTool === "session_goal_resume")
+      (params.inputProvenance.sourceTool === "session_goal_continue" ||
+        params.inputProvenance.sourceTool === "session_goal_resume"))
   ) {
     return "heartbeat";
   }

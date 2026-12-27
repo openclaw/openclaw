@@ -46,13 +46,14 @@ export async function loadVisibleApproval(params: {
   [Symbol.dispose]: () => void;
 } | null> {
   let participationId = params.id;
-  const participationAccess = () =>
-    params.allowApprovalRuntime
-      ? canResolveParticipationExecApproval(
-          params.execApprovalManager.getLiveSnapshot(participationId),
-          params.client,
-        )
-      : undefined;
+  const participationAccess = () => {
+    const access = canResolveParticipationExecApproval(
+      params.execApprovalManager.getLiveSnapshot(participationId) ??
+        params.pluginApprovalManager.getLiveSnapshot(participationId),
+      params.client,
+    );
+    return params.allowApprovalRuntime || access === true ? access : undefined;
+  };
   const authorized =
     participationAccess() ??
     (params.allowApprovalRuntime

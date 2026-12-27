@@ -66,11 +66,11 @@ type InertTargetContract = {
   source: { readText: (relativePath: string) => string | null };
 };
 const UPDATE_FIRST_HOP_COMPAT_CATALOGS = new Set([
-  "3a07518cac2a3f92c0ecb73e177ced4ae3350872be59c8c9a1871c2f0e3c0773",
-  "edf5302a5bb101f2a2efaf9735cd0ae90081bd1b693e0c77a1f8e56ada865096",
-  "0a12e16a5b6a2d723472cff04a05b356751da92a54c7b9a19cbb539c94190bb6",
-  "2cb55271610aae5578175cf1587574231e9a72f9420a544d73370a8d3b8531ec",
-  "dfa812490cac8f09a274d698eb54c7c4a4b8474f3e264fbd38008af70b013cb3",
+  "da6d90dbb7cdae147b5b17d841a9d925100bc2c2c21a561adfc6f2f2762f2eab",
+  "9e5cbc3d99fdf1b03c76c90156d5b227508b98697f168458eda6d206f1dd9e5a",
+  "088c8f6a5846bf63a9ceac6104dfaf69cf3ee2fdc9782f6f823a4bb0b037a843",
+  "a2565154ccba63ca89c331d645aac650ee0a4df89a1adbc336150d626e674f90",
+  "3e9771bf54a2421280a086d902d1e346bc5bf17923b2f057acc1d48e02c87021",
 ]);
 const IOS_WATCH_RELAY_COMMANDS = ['"watch.status"', '"watch.notify"'];
 type DockerE2ePlanOptions = {
@@ -378,21 +378,28 @@ function readTargetMetadata(
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
-function supportsUpdateFirstHopCompatForTarget(
-  laneName: string,
+function resolveSupportedUpdateFirstHopLanes(
+  laneNames: string[],
   targetRoot: string | undefined,
   frozenTarget?: InertTargetContract,
-): boolean {
-  if (!targetRoot && !frozenTarget) {
-    return true;
+): Set<string> {
+  if (laneNames.length === 0 || (!targetRoot && !frozenTarget)) {
+    return new Set(laneNames);
   }
-  if (laneName === UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE) {
+  const supported = new Set<string>();
+  if (laneNames.includes(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE)) {
     const manifest = readTargetMetadata(targetRoot, "package.json", frozenTarget);
-    return (
+    if (
       manifest !== null &&
       (JSON.parse(manifest) as { openclaw?: { updateAdmissionProtocol?: number } }).openclaw
         ?.updateAdmissionProtocol === 1
-    );
+    ) {
+      supported.add(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+    }
+  }
+  let sourceLanes = laneNames.filter((name) => name !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+  if (sourceLanes.length === 0) {
+    return supported;
   }
   const inventory = readTargetMetadata(
     targetRoot,
@@ -400,28 +407,39 @@ function supportsUpdateFirstHopCompatForTarget(
     frozenTarget,
   );
   if (inventory !== null) {
-    const releases = (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
-      updateFirstHopCompatLaneName(release.version),
+    const releases = new Set(
+      (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
+        updateFirstHopCompatLaneName(release.version),
+      ),
     );
-    if (!releases.includes(laneName)) {
-      return false;
-    }
+    sourceLanes = sourceLanes.filter((name) => releases.has(name));
+  }
+  if (sourceLanes.length === 0) {
+    return supported;
   }
   const source = readTargetMetadata(targetRoot, "scripts/runtime-postbuild.mts", frozenTarget);
   if (source === null) {
-    return false;
+    return supported;
   }
   const startMarker = "const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [";
   const start = source.indexOf(startMarker);
   if (start < 0 || source.lastIndexOf(startMarker) !== start) {
-    return false;
+    return supported;
   }
   const end = source.indexOf("\n];", start + startMarker.length);
   if (end < 0) {
-    return false;
+    return supported;
   }
-  const block = source.slice(start, end + 3);
-  return UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"));
+  const entries = source
+    .slice(start + startMarker.length, end + 3)
+    .replace(/^(?:(?:\r\n|[\n\r\u2028\u2029])[ \t]*\/\/[^\n\r\u2028\u2029]*)+/u, "");
+  const block = startMarker + entries;
+  if (UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"))) {
+    for (const name of sourceLanes) {
+      supported.add(name);
+    }
+  }
+  return supported;
 }
 
 function supportsMobilePairingReconnectForTarget(
@@ -760,8 +778,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       scenario === "cron-requester-admission" ||
       scenario === "projects-startup-migration" ||
       scenario === "workshop-doctor-recovery" ||
-      scenario === "update-report-recovery" ||
-      scenario === "dreaming-cron-doctor"
+      scenario === "update-report-recovery"
     ) {
       continue;
     }
@@ -989,11 +1006,18 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
         ? applyLiveMode([...mainLanes, ...tailLanes], options.liveMode)
         : applyLiveMode(mainLanes, options.liveMode);
   if (options.allowFrozenTargetScenarioOmissions) {
+    const supportedFirstHop = resolveSupportedUpdateFirstHopLanes(
+      configuredLanes
+        .filter((lane) => isUpdateFirstHopCompatLane(lane.name))
+        .map((lane) => lane.name),
+      options.upgradeSurvivorTargetRoot,
+      options.frozenTarget,
+    );
     configuredLanes = configuredLanes.filter((lane) => {
       const targetRoot = options.upgradeSurvivorTargetRoot;
       const frozenTarget = options.frozenTarget;
       const supported = isUpdateFirstHopCompatLane(lane.name)
-        ? supportsUpdateFirstHopCompatForTarget(lane.name, targetRoot, frozenTarget)
+        ? supportedFirstHop.has(lane.name)
         : lane.name.includes("mobile-pairing-reconnect")
           ? supportsMobilePairingReconnectForTarget(targetRoot, frozenTarget)
           : lane.name === "update-corrupt-plugin"

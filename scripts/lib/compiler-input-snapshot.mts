@@ -42,6 +42,7 @@ function skipNamespaceEntry(id: string, name: string, installed: boolean) {
     id === ".openclaw/tmp" ||
     id === ".cache/openclaw-pnpm-store" ||
     id === ".cache/vitest" ||
+    id === ".cache/openclaw-bun" ||
     id === ".cache/openclaw-vitest-fs-cache" ||
     id === ".cache/openclaw-node-compile-cache" ||
     id === "apps/macos/.build" ||
@@ -421,7 +422,20 @@ export class CompilerInputSnapshot {
           file && this.policy.isGeneratorInput?.(name) ? [file] : [],
         ),
       ]),
-    ].toSorted();
+    ]
+      .map((file) => {
+        const absolute = path.resolve(this.rootDir, file);
+        const relative = portableRelativePath(this.rootDir, absolute);
+        return {
+          file,
+          key:
+            relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)
+              ? absolute
+              : relative,
+        };
+      })
+      .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+      .map(({ file }) => file);
     return [...this.policy.toolchainFiles, ...this.generatorInputs];
   }
 
@@ -431,7 +445,7 @@ export class CompilerInputSnapshot {
         this.policy.runtimeVersion ?? process.versions.node,
         process.platform,
         process.arch,
-        ...this.toolInputs().map((file) => this.hash(file)),
+        this.toolInputs().map((file) => this.hash(file)),
       ]),
     );
     return this.tools;

@@ -7,7 +7,12 @@ import {
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSilentReplySettings } from "../../config/silent-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { hasUnansweredUserReplyExecRequestOwner } from "../../infra/exec-request-context.js";
+import {
+  isExecCompletionInputProvenance,
+  isInternalPluginEvent,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import type { SessionSendPolicyDecision } from "../../sessions/send-policy.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { classifySilentReplyConversationType } from "../../shared/silent-reply-policy.js";
@@ -147,6 +152,36 @@ export function resolveSourceReplyExpectation(params: {
   return "required";
 }
 
+export function hasUnansweredExecRequestUserReply(
+  run: Pick<
+    FollowupRun["run"],
+    "inputProvenance" | "internalEventExecution" | "scheduledAutomation"
+  >,
+): boolean {
+  return (
+    !run.scheduledAutomation &&
+    isExecCompletionInputProvenance(run.inputProvenance) &&
+    hasUnansweredUserReplyExecRequestOwner(run.internalEventExecution?.execRequestOwners)
+  );
+}
+
+export function resolveEffectiveRunTerminalReplyExpectation(
+  run: Pick<
+    FollowupRun["run"],
+    | "terminalReplyExpectation"
+    | "inputProvenance"
+    | "internalEventExecution"
+    | "scheduledAutomation"
+  >,
+  fallback?: ReplyExpectation,
+): ReplyExpectation | undefined {
+  const expectation = run.terminalReplyExpectation ?? fallback;
+  return hasUnansweredExecRequestUserReply(run) &&
+    (expectation === undefined || expectation === "optional")
+    ? "result-required"
+    : expectation;
+}
+
 export function resolveFollowupReplyExpectation(turn: {
   queued: FollowupRun;
   config: OpenClawConfig;
@@ -155,8 +190,8 @@ export function resolveFollowupReplyExpectation(turn: {
   const { queued } = turn;
   return resolveReplyExpectation({
     replyOperation: turn.operation,
-    terminalReplyExpectation:
-      queued.run.terminalReplyExpectation ??
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(
+      queued.run,
       resolveSourceReplyExpectation({
         ctx: {
           Provider: queued.run.messageProvider,
@@ -167,6 +202,7 @@ export function resolveFollowupReplyExpectation(turn: {
         cfg: turn.config,
         scheduledAutomation: queued.run.scheduledAutomation !== undefined,
       }),
+    ),
   });
 }
 
@@ -208,19 +244,23 @@ export function resolveSourceReplyVisibilityPolicy(params: {
       });
   const sendPolicyDenied = params.sendPolicy === "deny";
   const progressRefresh = isProgressCardRefreshInputProvenance(params.ctx.InputProvenance);
+  const internalPlugin = isInternalPluginEvent(params.ctx.InputProvenance);
   const suppressAutomaticSourceDelivery =
-    progressRefresh || sourceReplyDeliveryMode === "message_tool_only";
+    progressRefresh || internalPlugin || sourceReplyDeliveryMode === "message_tool_only";
   const suppressDelivery = sendPolicyDenied || suppressAutomaticSourceDelivery;
   const deliverySuppressionReason = sendPolicyDenied
     ? "sendPolicy: deny"
-    : progressRefresh
-      ? "progress card refresh"
-      : suppressAutomaticSourceDelivery
-        ? "sourceReplyDeliveryMode: message_tool_only"
-        : "";
+    : internalPlugin
+      ? "internal plugin event"
+      : progressRefresh
+        ? "progress card refresh"
+        : suppressAutomaticSourceDelivery
+          ? "sourceReplyDeliveryMode: message_tool_only"
+          : "";
 
   const suppressTyping =
     progressRefresh ||
+    internalPlugin ||
     sendPolicyDenied ||
     params.explicitSuppressTyping === true ||
     params.shouldSuppressTyping === true;

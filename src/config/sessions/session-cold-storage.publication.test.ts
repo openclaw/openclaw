@@ -4,6 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import type { runSqliteTranscriptArchiveWorkerOperation as ArchiveWorker } from "./session-accessor.sqlite-archive.js";
@@ -13,7 +14,7 @@ import type { SessionColdReadPreparation } from "./session-cold-storage-read.js"
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-type Receipt = { result: SessionColdMutationResult; cleanupIncomplete?: boolean };
+type Receipt = { result: SessionColdMutationResult };
 const observed = vi.hoisted(() => ({
   worker: vi.fn<(params: Parameters<typeof ArchiveWorker>[0]) => Promise<Receipt[]>>(),
   admit: vi.fn<(signal?: AbortSignal) => void | Promise<void>>(),
@@ -157,7 +158,7 @@ function holdWorker() {
 it("cancels restoration queued at writer admission when its host callback expires", async () => {
   const controller = new AbortController();
   const queued = createDeferred();
-  const entered = createDeferred<AbortSignal | undefined>();
+  const entered = createTestCheckpoint<AbortSignal | undefined>();
   observed.admit
     .mockImplementationOnce(() => {})
     .mockImplementationOnce((signal) => {
@@ -179,11 +180,7 @@ it("cancels restoration queued at writer admission when its host callback expire
   const pending = restore(controller.signal);
   const outcome = Promise.allSettled([pending]);
   try {
-    const signal = await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Restore did not reach writer admission",
-    );
+    const signal = await entered.waitBefore(pending, "Restore did not reach writer admission");
     expect(signal).toBeDefined();
     const expired = new Error("usage restore callback deadline expired");
     controller.abort(expired);
@@ -240,25 +237,40 @@ it("publishes the committed key exactly once after the worker settles, without h
   });
 });
 
-it.each(["cleanup incomplete", "database", "caller", "request"])(
-  "does not publish after restoration loses completion or authority: %s",
+it.each([false, true])(
+  "does not publish without a successful worker receipt (failed: %s)",
+  async (failed) => {
+    if (failed) {
+      observed.worker.mockRejectedValue(
+        new Error("Cold transcript worker cleanup is incomplete (lease release)"),
+      );
+    } else {
+      observed.worker.mockResolvedValue([]);
+    }
+    await expect(restore()).rejects.toThrow(
+      failed ? "cleanup is incomplete (lease release)" : "cleanup is incomplete",
+    );
+    expect(changes).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["database", "caller", "request"] as const)(
+  "does not publish after restoration loses its %s authority",
   async (outcome) => {
     observed.worker.mockImplementation(async () => {
       if (outcome === "database") {
         observed.claimCurrent = false;
-      } else if (outcome === "caller" || outcome === "request") {
+      } else {
         observed[outcome].mockImplementation(() => {
           throw new Error("restore authority retired");
         });
       }
-      return [{ result, ...(outcome === "cleanup incomplete" ? { cleanupIncomplete: true } : {}) }];
+      return [{ result }];
     });
     if (outcome === "database") {
       await restore();
     } else {
-      await expect(restore()).rejects.toThrow(
-        outcome === "cleanup incomplete" ? /cleanup is incomplete/ : "restore authority retired",
-      );
+      await expect(restore()).rejects.toThrow("restore authority retired");
     }
     expect(changes).not.toHaveBeenCalled();
   },

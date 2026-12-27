@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -10,15 +10,19 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
+
+function reply(seq: number, id: string, content = id) {
+  return { role: "assistant", content, __openclaw: { id, seq } };
+}
+
+function userInput(id: string, content: string) {
+  return { role: "user", content, __openclaw: { id, seq: 2 } };
+}
 
 it.each(["branch-switch", "rewind"] as const)(
   "refreshes successor history when canonical admission follows the %s event",
@@ -31,20 +35,15 @@ it.each(["branch-switch", "rewind"] as const)(
       updatedAt: 1,
     };
     const successor = { ...previous, sessionId: "successor-session", updatedAt: 2 };
-    const message = (text: string, seq: number) => ({
-      role: "assistant",
-      content: text,
-      __openclaw: { id: text, seq },
-    });
     const initial = {
-      messages: [message("Earlier branch", 1), message("Old branch ending", 2)],
+      messages: [reply(1, "Earlier branch"), userInput("old", "Old branch ending")],
       sessionId: previous.sessionId,
       sessionInfo: previous,
       deltaCursor: "previous-cursor",
       hasMore: false,
     } satisfies ChatHistoryResult;
     const authoritative = {
-      messages: [message("Selected branch", 1)],
+      messages: [reply(1, "Selected branch"), userInput("new", "Selected prompt")],
       sessionId: successor.sessionId,
       sessionInfo: successor,
       deltaCursor: "successor-cursor",
@@ -115,12 +114,17 @@ it.each(["branch-switch", "rewind"] as const)(
       if (historyLoad.phase === "in-flight") {
         loading = historyLoad.promise;
       }
+      const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+      expect(pane.state.handleChatInputHistoryKey(up)).toBe(false);
+      expect(pane.state.chatMessage).toBe("Keep this unsent draft");
       successorHistory.resolve(authoritative);
       await loading;
       expect(pane.state.chatMessages).toEqual(authoritative.messages);
       expect(pane.state.currentSessionId).toBe(successor.sessionId);
       expect(pane.state.chatHistoryPagination.hasMore).toBe(false);
       expect(pane.state.chatMessage).toBe("Keep this unsent draft");
+      expect(pane.state.handleChatInputHistoryKey(up)).toBe(true);
+      expect(pane.state.chatMessage).toBe("Selected prompt");
     } finally {
       replacementList.resolve(sessionsResult([successor], 2));
       successorHistory.resolve(authoritative);
@@ -153,11 +157,7 @@ it.each([false, true])(
       updatedAt: 3,
       label: "Newer incarnation",
     };
-    const persisted = {
-      role: "assistant",
-      content: "Already accepted successor transcript",
-      __openclaw: { id: "successor-history", seq: 1 },
-    };
+    const persisted = reply(1, "successor-history", "Already accepted successor transcript");
     const history: ChatHistoryResult = {
       messages: [persisted],
       sessionId: successor.sessionId,
@@ -215,11 +215,10 @@ it.each([false, true])(
     expect(getChatSessionProjection(pane.state).scope.sessionId).toBe(successor.sessionId);
     expect(pane.state.chatMessages).toEqual([persisted]);
     const messagesBefore = pane.state.chatMessages;
-    const message = {
-      role: "user",
-      content: "The first frame that also admits the successor row",
-      __openclaw: { id: "successor-event-message", seq: 2 },
-    };
+    const message = userInput(
+      "successor-event-message",
+      "The first frame that also admits the successor row",
+    );
     admitNewer = reentrant;
     readHistory.mockClear();
     emitGatewayEvent("session.message", {
@@ -269,16 +268,15 @@ it.each(["event", "list"] as const)(
       updatedAt: 1,
     };
     const successor = { ...previous, sessionId: "successor-session", updatedAt: 2 };
-    const predecessorMessage = {
-      role: "assistant",
-      content: "Predecessor transcript remains displayed until its replacement is read",
-      __openclaw: { id: "predecessor-history", seq: 1 },
-    };
-    const successorMessage = {
-      role: "user",
-      content: "Successor input must never be appended into the predecessor",
-      __openclaw: { id: "successor-input", seq: 2 },
-    };
+    const predecessorMessage = reply(
+      1,
+      "predecessor-history",
+      "Predecessor transcript remains displayed until its replacement is read",
+    );
+    const successorMessage = userInput(
+      "successor-input",
+      "Successor input must never be appended into the predecessor",
+    );
     const initial: ChatHistoryResult = {
       messages: [predecessorMessage],
       sessionId: previous.sessionId,
@@ -286,11 +284,11 @@ it.each(["event", "list"] as const)(
     };
     const authoritative = {
       messages: [
-        {
-          role: "assistant",
-          content: "Earlier successor transcript supplied by authoritative history",
-          __openclaw: { id: "successor-history", seq: 1 },
-        },
+        reply(
+          1,
+          "successor-history",
+          "Earlier successor transcript supplied by authoritative history",
+        ),
         successorMessage,
       ],
       sessionId: successor.sessionId,

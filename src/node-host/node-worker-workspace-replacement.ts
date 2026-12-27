@@ -2,6 +2,25 @@ import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { sleepWithAbort } from "../infra/backoff.js";
+import { retryAsync } from "../infra/retry.js";
+
+const WINDOWS_HELD_FILE_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+async function renameDirectory(
+  source: string,
+  destination: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await retryAsync(() => fsp.rename(source, destination), {
+    attempts: 6,
+    minDelayMs: 100,
+    maxDelayMs: 1600,
+    sleep: (ms) => sleepWithAbort(ms, signal),
+    shouldRetry: (error) =>
+      process.platform === "win32" && WINDOWS_HELD_FILE_CODES.has(extractErrorCode(error) ?? ""),
+  });
+}
 
 async function removeTransferArtifact(target: string): Promise<void> {
   await fsp.rm(target, {
@@ -45,7 +64,7 @@ export async function recoverWorkspaceReplacement(workspaceDir: string): Promise
       throw new Error("workspace transfer recovery found multiple prior workspaces");
     }
     if (validBackups.length === 1) {
-      await fsp.rename(validBackups[0]!, workspaceDir);
+      await renameDirectory(validBackups[0]!, workspaceDir);
     }
     return;
   }
@@ -64,7 +83,7 @@ export async function replaceNodeWorkerDirectory(
   let movedOld = false;
   signal?.throwIfAborted();
   try {
-    await fsp.rename(destination, backup);
+    await renameDirectory(destination, backup, signal);
     movedOld = true;
   } catch (error) {
     if (extractErrorCode(error) !== "ENOENT") {
@@ -73,11 +92,11 @@ export async function replaceNodeWorkerDirectory(
   }
   try {
     signal?.throwIfAborted();
-    await fsp.rename(staging, destination);
+    await renameDirectory(staging, destination, signal);
   } catch (error) {
     if (movedOld) {
       try {
-        await fsp.rename(backup, destination);
+        await renameDirectory(backup, destination);
       } catch (rollbackError) {
         const recoveryError = new Error(`${kind} transfer rollback failed; recover ${backup}`, {
           cause: error,

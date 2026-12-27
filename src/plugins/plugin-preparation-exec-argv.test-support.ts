@@ -50,7 +50,9 @@ async function runPluginSnapshotWorkerOptionsRegression(home: string) {
     value: requireFromRoot("condition-choice").value,
     addons: requireFromRoot("addon-choice").value,
   };
-  assert.deepEqual(host, { value: 42, addons: 7 });
+  const noAddons = process.execArgv.includes("--no-addons");
+  assert.equal(noAddons, process.platform !== "darwin");
+  assert.deepEqual(host, { value: 42, addons: noAddons ? 7 : 99 });
   const workerUrl = new URL("./plugin-preparation-exec-argv.test-support.ts", import.meta.url);
   const worker = new Worker(
     `
@@ -82,10 +84,10 @@ async function runPluginSnapshotWorkerOptionsRegression(home: string) {
       flags: [
         ...resolveRuntimeWorkerThreadExecArgv(workerUrl),
         "--conditions=snapshot-custom",
-        "--no-addons",
+        ...(noAddons ? ["--no-addons"] : []),
       ],
       customCondition: true,
-      addonCondition: false,
+      addonCondition: !noAddons,
       ...host,
     });
   } finally {

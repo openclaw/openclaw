@@ -12,7 +12,7 @@ import type { PluginMcpAuthDeclarations } from "./plugin-cache-metadata.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
-function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
+export function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
   const raw = asOptionalObjectRecord(server);
   if (!raw || raw.enabled === false) {
     return undefined;

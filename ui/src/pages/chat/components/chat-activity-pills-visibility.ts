@@ -12,17 +12,17 @@ export function publicationOutsidePills(
     : publication;
 }
 
-export function hasVisibleChatActivityPills(props: ChatActivityPillsProps): boolean {
-  return (
-    Boolean(props.goal) ||
-    (!props.approvalPending &&
-      Boolean(
-        props.subagents?.activities.some(
-          (agent) => agent.status === "running" || agent.status === "waiting",
-        ) ||
-        props.progress ||
-        props.pullRequests?.items.length ||
-        props.publication,
-      ))
-  );
+export function visibleChatActivityPills(
+  props: ChatActivityPillsProps | undefined,
+): ChatActivityPillsProps | undefined {
+  return props?.goal ||
+    (!props?.approvalPending &&
+      (props?.subagents?.activities.some(
+        (agent) => agent.status === "running" || agent.status === "waiting",
+      ) ||
+        props?.progress ||
+        props?.pullRequests?.items.length ||
+        props?.publication))
+    ? props
+    : undefined;
 }

@@ -99,8 +99,6 @@ function call(response: ServerResponse, args: Record<string, unknown>) {
   ]);
 }
 
-// The fixture replaces only model HTTP responses. Tool assembly, caller authority,
-// the delegated proposal, human decision, and persistent config writer are real.
 it(
   "enforces delegated administration grants through the Gateway and agent runner",
   {

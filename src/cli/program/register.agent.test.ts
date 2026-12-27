@@ -236,6 +236,8 @@ describe("backup registration", () => {
       "--limit must be a positive integer.",
     ],
     ["verify x --namespace n --json", handlers.verify, ExpectedCliError],
+    ["verify x --namespace= --json", handlers.verify, ExpectedCliError],
+    ["restore x --target t --namespace= --json", handlers.restore, ExpectedCliError],
   ] as const)(
     "rejects invalid backup options before dispatch: %s",
     async (args, command, error) => {
@@ -319,6 +321,13 @@ describe("registered migration routes", () => {
   it("inherits parent JSON into list", async () => {
     await runMigrate("--json list");
     expect(commands.migrateListCommand).toHaveBeenCalledExactlyOnceWith(runtime, { json: true });
+  });
+
+  it.each(["item", "skill", "plugin"])("rejects blank --%s before apply", async (flag) => {
+    await expect(runMigrate(`apply hermes --yes --overwrite --${flag}=`)).rejects.toThrow(
+      `--${flag} must not be blank`,
+    );
+    expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
   });
 
   it("rejects a parent dry-run before apply can mutate", async () => {

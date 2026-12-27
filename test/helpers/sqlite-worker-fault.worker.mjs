@@ -19,7 +19,10 @@ DatabaseSync.prototype.prepare = function (sql) {
   });
   return statement;
 };
-const faults = rules.map((rule) => ({ ...rule, match: new RegExp(rule.pattern, rule.flags) }));
+const faults = rules.map(({ pattern, flags, ...fault }) => {
+  fault.match = new RegExp(pattern, flags);
+  return fault;
+});
 function install(statement) {
   const prepared = statements.get(statement);
   if (!prepared) {

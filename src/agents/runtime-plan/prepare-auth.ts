@@ -11,7 +11,10 @@ import {
   resolveAuthProfileOrderWithMetadata,
 } from "../auth-profiles/order.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
-import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
+import {
+  createSelectedAuthProfileUnavailableError,
+  NoUsableProviderAuthSourceError,
+} from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   getStoredRateLimitReset,
@@ -68,7 +71,9 @@ export function createAuthProfileCooldownError(params: {
   resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
-  const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
+  const reason =
+    (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
+    "unknown";
   const copy = renderAuthProfileFailoverCopy({ reason, provider, allInCooldown: true });
   return new FailoverError(
     `Auth profile "${profileIds[0] ?? "(none)"}" is temporarily unavailable for ${provider}/${params.modelId}.${reason === "unknown" ? "" : ` ${copy}`}`,
@@ -324,10 +329,11 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
+      : { eligible: false, reasonCode: "profile_missing" as const };
     if (!eligibility.eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
+        eligibility.reasonCode !== "provider_mismatch" &&
+        eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
         throw createSelectedAuthProfileUnavailableError({
@@ -630,6 +636,15 @@ export function prepareAgentRuntimeAuth(
         model: params.modelId,
         userMessage: decision.userMessage,
       });
+    }
+    if (
+      decision.reason === "configured-auth" &&
+      sourcePlan.kind === "automatic" &&
+      sourcePlan.profiles.kind === "empty" &&
+      !sourcePlan.fallback &&
+      !decision.source
+    ) {
+      return new NoUsableProviderAuthSourceError(decision.message);
     }
     return new Error(decision.message);
   };

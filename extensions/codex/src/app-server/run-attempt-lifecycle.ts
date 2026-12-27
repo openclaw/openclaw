@@ -78,7 +78,7 @@ export async function runCodexAgentEndHook(
 ): Promise<void> {
   const sideEffectParams = {
     ...hookParams,
-    ctx: { ...hookParams.ctx, config: params.config },
+    ctx: { ...hookParams.ctx, config: params.config, agentHarnessId: "codex" },
   };
   if (!params.messageChannel && !params.messageProvider) {
     await awaitAgentEndSideEffects(sideEffectParams);

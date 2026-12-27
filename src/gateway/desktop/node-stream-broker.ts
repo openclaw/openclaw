@@ -16,7 +16,10 @@ import {
   NODE_STREAM_MAX_FRAME_BYTES,
 } from "../../shared/node-desktop-stream.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
 import { isWorkerDesktopArdPassword } from "../../shared/worker-desktop-descriptor.js";
 import { hasExactOwnKeys } from "../../worker/protocol-record.js";
 import type { NodeRegistry } from "../node-registry.js";
@@ -297,6 +300,7 @@ export function createNodeDesktopStreamBroker() {
     }
     try {
       wss.handleUpgrade(req, socket, head, (ws) => {
+        markWebSocketUpgradeAccepted(socket);
         entry.socket = undefined;
         entry.ws = ws;
         ws.once("close", (closeCode) => {

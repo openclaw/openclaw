@@ -32,15 +32,20 @@ export function packageReleasePrefixOfRoot(root: string): string | null {
   return null;
 }
 
-export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseSlot | null {
+export function readPackageReleaseSlotSync(
+  packagePath: string,
+  checkDeadline?: () => void,
+): PackageReleaseSlot | null {
   try {
     const absolute = path.resolve(packagePath);
     const link = fs.lstatSync(absolute);
     if (!link.isSymbolicLink()) {
       return null;
     }
+    checkDeadline?.();
     const slot = path.join(fs.realpathSync.native(path.dirname(absolute)), path.basename(absolute));
     const prefix = prefixOfGlobalRoot(path.dirname(slot)) ?? path.dirname(slot);
+    checkDeadline?.();
     const releaseRoot = fs.realpathSync.native(slot);
     const releasesDir = path.join(prefix, PACKAGE_RELEASES_DIR);
     const releaseId = path.relative(releasesDir, releaseRoot).split(path.sep)[0];
@@ -52,15 +57,20 @@ export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseS
       return null;
     }
     const releasePrefix = path.join(releasesDir, releaseId);
-    const owner = fs.statSync(prefix).uid;
+    const stat = (pathname: string) => {
+      checkDeadline?.();
+      return fs.statSync(pathname);
+    };
+    const owner = stat(prefix).uid;
     if (
       link.uid !== owner ||
-      fs.statSync(releasesDir).uid !== owner ||
-      fs.statSync(releasePrefix).uid !== owner ||
-      !fs.statSync(releaseRoot).isDirectory()
+      stat(releasesDir).uid !== owner ||
+      stat(releasePrefix).uid !== owner ||
+      !stat(releaseRoot).isDirectory()
     ) {
       return null;
     }
+    checkDeadline?.();
     return { slot, prefix, releaseId, releasePrefix, releaseRoot, target: fs.readlinkSync(slot) };
   } catch {
     return null;

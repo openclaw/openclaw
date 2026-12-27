@@ -7,6 +7,7 @@ import * as configFileSource from "../../../src/config/source-file.js";
 import { GatewayClient, GatewayClientRequestError } from "../../../src/gateway/client.js";
 import { invalidateConfigGetResponseCache } from "../../../src/gateway/config-get-response.js";
 import { pruneStaleControlPlaneBuckets } from "../../../src/gateway/control-plane-rate-limit.js";
+import { captureGatewayKernel } from "../../../src/gateway/server.capture-kernel.test-support.js";
 import { configRawPayload } from "../../../src/gateway/server.config-patch.test-support.js";
 import { startGatewayServer } from "../../../src/gateway/server.js";
 import { resetGatewayRestartStateForInProcessRestart } from "../../../src/infra/restart.js";
@@ -147,11 +148,18 @@ async function startConfigRpcGateway(
   recordPhase?.("port.allocate");
   const port = await getFreePort();
   recordPhase?.("server.start");
-  server = await startGatewayServer(port, {
-    auth: { mode: "token", token: GATEWAY_TOKEN },
-    controlUiEnabled: false,
-    hotReloadRecovery,
+  const { kernel } = await captureGatewayKernel(async () => {
+    server = await startGatewayServer(port, {
+      auth: { mode: "token", token: GATEWAY_TOKEN },
+      controlUiEnabled: false,
+      hotReloadRecovery,
+    });
+    recordPhase?.("server.startupSettled");
+    await server.startupSettled;
   });
+  // Startup observers unlock RPC methods after sidecar settlement, independently of hello.
+  recordPhase?.("server.startupMethodsReady");
+  await kernel.startupMethodsReady;
   recordPhase?.("client.create");
   const connected = createDeferredCore();
   client = new GatewayClient({
@@ -175,8 +183,6 @@ async function startConfigRpcGateway(
   client.start();
   recordPhase?.("client.connect");
   await withTestTimeout(connected.promise, 10_000, "gateway connect timeout");
-  recordPhase?.("server.startupSettled");
-  await server.startupSettled;
   recordPhase?.("complete");
 }
 
@@ -358,9 +364,11 @@ export function installSharedConfigWriteGatewayHooks({
   });
   afterEach(() => {
     const snapshot = original;
+    // Restart resets abort the live reload lifecycle; the shared server resets only on shutdown.
     return runQaGatewayFixture(
-      async () => resetGatewayRestartStateForInProcessRestart(),
-      () => vi.restoreAllMocks(),
+      async () => {
+        vi.restoreAllMocks();
+      },
       async () => {
         if (!snapshot) {
           return;
@@ -380,7 +388,6 @@ export function installSharedConfigWriteGatewayHooks({
             fs.rm(path.join(path.dirname(snapshot.path), name), { recursive: true, force: true }),
           ),
         ),
-      () => resetGatewayRestartStateForInProcessRestart(),
       () => expect(hotReloadRecovery).not.toHaveBeenCalled(),
     );
   });

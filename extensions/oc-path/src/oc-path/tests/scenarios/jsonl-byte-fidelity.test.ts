@@ -12,24 +12,15 @@ describe("jsonl byte-fidelity", () => {
     expect(rt('{"a":1}')).toBe('{"a":1}');
   });
 
-  it("CRLF input preserves CRLF after a structural edit", () => {
-    const raw = '{"a":1}\r\n{"b":2}\r\n';
+  it.each([
+    { ending: "CRLF", raw: '{"a":1}\r\n{"b":2}\r\n', expected: '{"a":2}\r\n{"b":2}\r\n' },
+    { ending: "LF", raw: '{"a":1}\n{"b":2}\n', expected: '{"a":2}\n{"b":2}\n' },
+  ])("$ending input preserves $ending after a structural edit", ({ raw, expected }) => {
     const ast = parseJsonl(raw);
     const result = setJsonlOcPath(ast, parseOcPath("oc://events/L1/a"), {
       kind: "number",
       value: 2,
     });
-    const rendered = result.raw;
-    expect(rendered).toBe('{"a":2}\r\n{"b":2}\r\n');
-  });
-
-  it("LF input preserves LF after a structural edit", () => {
-    const raw = '{"a":1}\n{"b":2}\n';
-    const ast = parseJsonl(raw);
-    const result = setJsonlOcPath(ast, parseOcPath("oc://events/L1/a"), {
-      kind: "number",
-      value: 2,
-    });
-    expect(result.raw).toBe('{"a":2}\n{"b":2}\n');
+    expect(result.raw).toBe(expected);
   });
 });

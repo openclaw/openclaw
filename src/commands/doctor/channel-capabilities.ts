@@ -7,10 +7,14 @@ import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginPackageChannelDoctorCapabilities } from "../../plugins/manifest.js";
 
+type OptionalDoctorFields =
+  | "dmAllowFromKey"
+  | "dmSupportsPairing"
+  | "openDmRequiresAllowFromWildcard";
 type DoctorChannelCapabilities = Required<
-  Omit<PluginPackageChannelDoctorCapabilities, "openDmRequiresAllowFromWildcard">
+  Omit<PluginPackageChannelDoctorCapabilities, OptionalDoctorFields>
 > &
-  Pick<PluginPackageChannelDoctorCapabilities, "openDmRequiresAllowFromWildcard">;
+  Pick<PluginPackageChannelDoctorCapabilities, OptionalDoctorFields>;
 
 const DEFAULT_DOCTOR_CHANNEL_CAPABILITIES: DoctorChannelCapabilities = {
   dmAllowFromMode: "topOnly",
@@ -26,6 +30,10 @@ function mergeDoctorChannelCapabilities(
     capabilities?.[key] ?? DEFAULT_DOCTOR_CHANNEL_CAPABILITIES[key];
   return {
     dmAllowFromMode: valueFor("dmAllowFromMode"),
+    ...(capabilities?.dmAllowFromKey ? { dmAllowFromKey: capabilities.dmAllowFromKey } : {}),
+    ...(typeof capabilities?.dmSupportsPairing === "boolean"
+      ? { dmSupportsPairing: capabilities.dmSupportsPairing }
+      : {}),
     ...(typeof capabilities?.openDmRequiresAllowFromWildcard === "boolean"
       ? { openDmRequiresAllowFromWildcard: capabilities.openDmRequiresAllowFromWildcard }
       : {}),

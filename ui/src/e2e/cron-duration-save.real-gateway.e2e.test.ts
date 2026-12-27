@@ -17,6 +17,7 @@ import {
 } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-ui-e2e-renderer-stall.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import {
   openChatModelPicker,
   pickerValue,
@@ -206,7 +207,9 @@ catalogSuite.define(() => {
       async ({ page }) => {
         await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
           const server = socket.connectToServer();
+          const observedFrames = new ControlUiWebSocketFrames();
           socket.onMessage((message) => {
+            observedFrames.sent(message);
             const frame = requireRecord(JSON.parse(message.toString()));
             if (frame.type === "req" && frame.method !== "connect") {
               if (frame.method === "models.list" && typeof frame.id === "string") {
@@ -217,7 +220,12 @@ catalogSuite.define(() => {
             server.send(message);
           });
           server.onMessage((message) => {
-            const frame = requireRecord(JSON.parse(message.toString()));
+            const observed = observedFrames.received(message);
+            if (!observed?.complete) {
+              socket.send(message);
+              return;
+            }
+            const frame = requireRecord(JSON.parse(observed.text));
             const catalogReply = typeof frame.id === "string" && catalogRequests.has(frame.id);
             const catalogChange =
               frame.event === "config.changed" || frame.event === "chat.metadata.changed";
@@ -403,7 +411,10 @@ async function withCronJobPage(
     const requests: Record<string, unknown>[] = [];
     const replies: Record<string, unknown>[] = [];
     page.on("websocket", (socket) => {
+      const observedFrames = new ControlUiWebSocketFrames();
+      socket.on("close", () => observedFrames.dispose());
       socket.on("framesent", ({ payload }) => {
+        observedFrames.sent(payload);
         const frame = requireRecord(JSON.parse(payload.toString()));
         if (
           frame.type === "req" &&
@@ -413,7 +424,11 @@ async function withCronJobPage(
         }
       });
       socket.on("framereceived", ({ payload }) => {
-        const frame = requireRecord(JSON.parse(payload.toString()));
+        const observed = observedFrames.received(payload);
+        if (!observed?.complete) {
+          return;
+        }
+        const frame = requireRecord(JSON.parse(observed.text));
         if (frame.type === "res" && requests.some(({ id }) => id === frame.id)) {
           replies.push(frame);
         }
@@ -747,6 +762,7 @@ suite.define(() => {
         await openAdvanced(page, job.name);
         const reloadedStagger = await amount.inputValue();
         await amount.scrollIntoViewIfNeeded();
+        expect(request.params).not.toHaveProperty("patch.enabled");
         expect({ loadedStagger, submitted: request.params, stored, reloadedStagger }).toMatchObject(
           {
             loadedStagger: "1.001",
@@ -754,7 +770,6 @@ suite.define(() => {
               id: jobId,
               expectedConfigRevision: job.configRevision,
               patch: {
-                enabled: false,
                 schedule: { kind: "cron", expr: "*/5 * * * *", tz: "UTC", staggerMs: 1_001 },
               },
             },

@@ -4,6 +4,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOpenClawCodingTools } from "../agent-tools.js";
 import { expectOwnerGated } from "../agent-tools.turn-authority.test-support.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import "../test-helpers/fast-coding-tools.js";
 import type { AnyAgentTool } from "./common.js";
 
@@ -25,13 +26,7 @@ function createTools(config: OpenClawConfig, options: AssemblyOptions = {}) {
     modelId: "gpt-5.6-sol",
     disableMessageTool: true,
     wrapBeforeToolCallHook: false,
-    toolConstructionPlan: {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: true,
-      includePluginTools: false,
-    },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     ...options,
   });
 }

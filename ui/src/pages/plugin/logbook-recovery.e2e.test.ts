@@ -15,6 +15,7 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 1000 } },
       async ({ page }) => {
+        await page.clock.install();
         const day = "2026-11-15";
         const gateway = await installMockGateway(page, {
           communityInvite: false,
@@ -54,12 +55,17 @@ suite.define(() => {
         expect(await input.inputValue()).toBe("What did I work on?");
         await card.click();
         await view.getByText("Retained activity detail", { exact: true }).waitFor();
-        const failAction = async (method: string, button: typeof ask, message: string) => {
+        const failAction = async (
+          method: string,
+          button: typeof ask,
+          message: string,
+          errorSurface = view,
+        ) => {
           const after = await gateway.deferNext(method);
           await button.click();
           await gateway.waitForRequest(method, { after });
           await gateway.rejectDeferred(method, { message });
-          await view.getByRole("alert").filter({ hasText: message }).waitFor();
+          await errorSurface.getByRole("alert").filter({ hasText: message }).waitFor();
           await expect.poll(() => button.isDisabled()).toBe(false);
         };
         await failAction("logbook.ask", ask, "Synthetic answer service unavailable");
@@ -93,31 +99,13 @@ suite.define(() => {
           .locator(".logbook-side__card")
           .filter({ hasText: "Daily standup" })
           .getByRole("button");
-        await failAction("logbook.standup", standup, "Synthetic standup service unavailable");
-        await gateway.setMethodResponse("logbook.standup", {
-          day,
-          text: "Completed a synthetic review.",
-          updatedMs: 1,
-        });
-        const retryStandup = await gateway.deferNext("logbook.standup");
-        await standup.click();
-        await gateway.waitForRequest("logbook.standup", { after: retryStandup });
-        await expect.poll(() => standup.isDisabled()).toBe(true);
-        expect.soft(await view.getByRole("alert").count()).toBe(0);
-        await gateway.resolveDeferred("logbook.standup");
-        await view
-          .locator(".logbook-standup__body")
-          .getByText("Completed a synthetic review.")
-          .waitFor();
-        await expect.poll(() => standup.isDisabled()).toBe(false);
-        expect
-          .soft(
-            await view
-              .getByRole("alert")
-              .filter({ hasText: "Synthetic standup service unavailable" })
-              .count(),
-          )
-          .toBe(0);
+        const toastHost = page.locator("openclaw-toast-host");
+        const standupFailure = "Synthetic standup service unavailable";
+        await failAction("logbook.standup", standup, standupFailure, toastHost);
+        const standupToast = toastHost.getByRole("alert").filter({ hasText: standupFailure });
+        expect(await standupToast.count()).toBe(1);
+        expect(await view.getByRole("alert").filter({ hasText: standupFailure }).count()).toBe(0);
+        const failedAt = await page.evaluate(() => Date.now());
         const after = await gateway.deferNext("logbook.timeline");
         await view.getByRole("button", { name: "Refresh", exact: true }).click();
         await gateway.waitForRequest("logbook.timeline", { after });
@@ -128,6 +116,33 @@ suite.define(() => {
           .getByRole("alert")
           .filter({ hasText: "Synthetic answer service unavailable" });
         await readError.waitFor();
+        await gateway.setMethodResponse("logbook.standup", {
+          day,
+          text: "Completed a synthetic review.",
+          updatedMs: 1,
+        });
+        const retryStandup = await gateway.deferNext("logbook.standup");
+        await standup.click();
+        await gateway.waitForRequest("logbook.standup", { after: retryStandup });
+        await expect.poll(() => standup.isDisabled()).toBe(true);
+        await standupToast.waitFor({ state: "hidden", timeout: 1_000 });
+        expect(await readError.isVisible()).toBe(true);
+        await gateway.resolveDeferred("logbook.standup");
+        await view
+          .locator(".logbook-standup__body")
+          .getByText("Completed a synthetic review.")
+          .waitFor();
+        await expect.poll(() => standup.isDisabled()).toBe(false);
+        expect(await page.evaluate((start) => Date.now() - start, failedAt)).toBeLessThan(10_000);
+        expect(await standupToast.count()).toBe(0);
+        expect
+          .soft(
+            await view
+              .getByRole("alert")
+              .filter({ hasText: "Synthetic standup service unavailable" })
+              .count(),
+          )
+          .toBe(0);
         await gateway.setMethodResponse("logbook.ask", { answer: "Independent accepted answer." });
         await ask.click();
         await view.getByText("Independent accepted answer.", { exact: true }).waitFor();

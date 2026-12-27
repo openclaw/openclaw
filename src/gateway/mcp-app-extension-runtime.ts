@@ -435,6 +435,23 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
       options,
       runtime,
       catalog: { ...catalog, tools },
+      async canSignInToPlugin(serverName: string) {
+        if (harnessId !== "codex" || !Object.hasOwn(loaded.pluginIdsByServer ?? {}, serverName)) {
+          return false;
+        }
+        const server = loaded.mcpServers[serverName];
+        const [{ resolveOperatorMcpOAuthConfig }, { codexMcpServerAllowsAgent }] =
+          await Promise.all([
+            import("../plugins/mcp-auth-status.js"),
+            import("../agents/codex-mcp-config.js"),
+          ]);
+        current();
+        return Boolean(
+          server &&
+          codexMcpServerAllowsAgent(server, agentId) &&
+          resolveOperatorMcpOAuthConfig(serverName, server),
+        );
+      },
       agentId,
       sessionKey,
       sessionId,

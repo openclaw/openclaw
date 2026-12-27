@@ -56,6 +56,7 @@ import {
   capturePostgresSchema,
   clonePostgresSchema,
   exportPostgresBackup,
+  preparePostgresCaptureCatalog,
   restorePostgresBackup,
   discardPostgresNamespace,
 } from "./database-backup-core.worker.js";
@@ -114,7 +115,7 @@ export async function capturePostgresBackupInWorker(params: {
   assertCurrent: () => void;
   gitIdentity?: GitBackupIdentity;
   carrier?: "postgres-schema";
-  prune?: { directoryPrefix: string; captureId: string };
+  prune?: Parameters<typeof capturePostgresSchema>[0]["prune"];
 }): Promise<PostgresExportEnvelope> {
   params.assertCurrent();
   await fs.mkdir(params.directory, { mode: 0o700 });
@@ -266,6 +267,9 @@ export async function preparePostgresRestoreInWorker(params: {
     params.expectedSource,
   );
   return await withDatabasePortConnection(params.config, async (client) => {
+    if (manifest.schema) {
+      await preparePostgresCaptureCatalog(client);
+    }
     const { loadDatabasePortDescriptor } =
       await import("../infra/database-engine/port-provider-descriptor.js");
     const descriptor = await loadDatabasePortDescriptor(manifest.source.owner, params.config, {
@@ -503,10 +507,9 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
-    const descriptor = await admitDatabasePortDescriptor(
-      { engine: "postgres", db: client, namespace: anchor.namespace },
-      baseDescriptor,
-    );
+    const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
+    const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
+    const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
     const { namespace } = await clonePostgresSchema({
       ...params,
       client,
@@ -515,7 +518,7 @@ export async function clonePostgresUpgradeInWorker(params: {
         ...descriptor,
         postgresPostData: (destinationNamespace) =>
           `${descriptor.postgresPostData?.(destinationNamespace) ?? ""}\n;\n` +
-          postgresCopyAclSql(client, anchor.namespace, destinationNamespace),
+          postgresCopyAclSql(client, anchor.namespace, destinationNamespace, rebuildable),
       },
     });
     try {
@@ -583,10 +586,6 @@ export type BackupTask =
         config: OpenClawConfig;
         pluginOwners?: DatabasePortPluginOwners;
       };
-    }
-  | {
-      operation: "prune";
-      params: { sourcePath: string; config: OpenClawConfig; directoryPrefix: string };
     }
   | {
       operation: "fingerprint";

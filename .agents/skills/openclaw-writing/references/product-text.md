@@ -6,6 +6,21 @@ Reference for Control UI and native app strings, CLI/TUI output, slash command r
 
 A person in the Control UI has the controls around the sentence. A person in a channel may have only this message on a phone. A tool result reaches an agent first, but the agent needs the same clear cause and available actions to report it accurately. Keep diagnostic evidence separate from the reader-facing sentence.
 
+## System messages and notifications
+
+Before rewriting a notice, decide whether the reader needs it. Trace the event from the feature to each place it appears, including warnings forwarded from a provider.
+
+- **Keep or rewrite** a notice when the outcome matters, the reader needs to act, or the result differs from what they asked for. Confirm a completed update, not every step of the download.
+- **Suppress** routine successes, duplicate confirmations, and retries that recover without a noticeable delay or change in outcome. If recovery takes time, show temporary progress where available. Clear it when work resumes.
+- **Consolidate** repeated reports of the same unresolved issue. Notify again only if the impact changes or the issue returns after recovery.
+- **Relocate** background failures to the affected feature or its diagnostics. Keep a stopped session observer out of chat unless it affects the request or requires action.
+
+Explain the effect on the reader's work in everyday words. Name a known limitation without blaming the reader. When action is needed, give a step the reader can take. Use [a reachable link or directions](#settings-and-recovery-links).
+
+In Control UI chat, use a flat SYSTEM row for ordinary notices. Put links inline and leave out expandable details. Use the failed-reply card when the reply fails.
+
+Base the decision on what the feature knows, not the wording of a warning. Reuse existing delivery paths. Separate changes to timing, visibility, or placement from copy-only changes. Verify both the event that should notify and the one that should stay quiet.
+
 ## Shapes
 
 [Examples](examples.md) distinguishes exact existing copy from proposed revisions.

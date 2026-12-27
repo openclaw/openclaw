@@ -15,8 +15,6 @@ describePosix("native prepare-gates comparison base", () => {
     const loader = quote(join(process.cwd(), "scripts/tsx.mjs"));
     const node = quote(process.execPath);
     const pnpm = join(f.root, "bin/pnpm");
-    // Retain the native gate, aggregate scheduler, and real environment-name budget.
-    // Other command bodies are outside this comparison contract.
     writeFileSync(
       pnpm,
       [
@@ -41,7 +39,6 @@ describePosix("native prepare-gates comparison base", () => {
     expect(prepared.status, prepared.stdout + prepared.stderr).toBe(0);
 
     const budget = "config/env-var-count-budget.txt";
-    // The fixture includes the trusted wrapper’s real import closure.
     const inheritedNames = collectEnvVarNames(f.canonical).length;
     const setCount = (checkout: string, count: number) => {
       mkdirSync(join(checkout, "config"), { recursive: true });
@@ -64,7 +61,6 @@ describePosix("native prepare-gates comparison base", () => {
     f.git(f.worktree, "merge", "--no-ff", integratedMain, "-m", "test: incorporate main");
     const candidate = f.git(f.worktree, "rev-parse", "HEAD");
 
-    // Main later shrinks the debt; the candidate still owns its fork's allowance.
     setCount(f.canonical, 1);
     f.git(f.canonical, "commit", "-qam", "test: later main cleanup");
     const capturedMain = f.git(f.canonical, "rev-parse", "HEAD");

@@ -6,7 +6,9 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readConfigFileSnapshot } from "../../config/io.runtime.js";
+import * as daemonService from "../../daemon/service.js";
 import * as deferredPluginMigrations from "../../infra/deferred-plugin-migrations.js";
+import * as gatewayLock from "../../infra/gateway-lock.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import * as runtimeGuard from "../../infra/runtime-guard.js";
 import {
@@ -19,6 +21,7 @@ import {
 } from "../../infra/update-run-schema.js";
 import * as pluginMigrationResources from "../../plugins/doctor-migration-resources.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { runCli } from "../run-main.js";
@@ -151,7 +154,7 @@ describe("candidate update admission", () => {
     expect(readVerdict()).toMatchObject({
       verdict: "admit",
       reasons: [],
-      warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+      warnings: [],
       facts: { checks: expect.arrayContaining([{ name: "config", status: "warn" }]) },
     });
     expect(snapshotFiles()).toEqual(before);
@@ -753,8 +756,8 @@ describe("candidate update admission", () => {
         ...(verdict === "admit"
           ? {
               reasons: [],
-              warnings: expect.arrayContaining([
-                { code: "config-warning", message: expect.stringContaining("legacy fields") },
+              warnings: expect.not.arrayContaining([
+                expect.objectContaining({ message: expect.stringContaining("legacy fields") }),
               ]),
             }
           : { reasons: [expect.objectContaining({ code: "invalid-config" })] }),
@@ -872,7 +875,7 @@ module.exports = {
     expect(verdict).toMatchObject({
       verdict: "refuse",
       reasons: [expect.objectContaining({ code: "database-schema-preflight" })],
-      warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+      warnings: [],
     });
     expect(verdict.facts.checks.filter(({ name }) => name === "database-schema")).toEqual([
       { name: "database-schema", status: "refuse", detail: expect.any(String) },
@@ -941,6 +944,54 @@ module.exports = {
       reasons: [expect.objectContaining({ code: "database-schema-preflight" })],
     });
     expect(process.exitCode).toBe(3);
+    expect(snapshotFiles()).toEqual(before);
+  });
+
+  it("refuses pending migrations while a Gateway the updater cannot stop owns the state", async () => {
+    const databasePath = resolveOpenClawStateSqlitePath();
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+    using database = new DatabaseSync(databasePath);
+    seedAdmissionStateDatabase(database, context.supervisor.version);
+    database.exec(
+      `PRAGMA journal_mode=WAL; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION - 1}`,
+    );
+    database
+      .prepare("UPDATE schema_meta SET schema_version=? WHERE meta_key='primary'")
+      .run(OPENCLAW_STATE_SCHEMA_VERSION - 1);
+    const serviceStatus = vi.fn((): "running" | "stopped" => "stopped");
+    const resolveService = daemonService.resolveGatewayService;
+    vi.spyOn(daemonService, "resolveGatewayService").mockImplementation((kind) => ({
+      ...resolveService(kind),
+      readRuntime: async () => ({ status: serviceStatus() }),
+    }));
+    const pid = 999_999_001;
+    const owner = vi
+      .spyOn(gatewayLock, "readActiveGatewayLockIdentity")
+      .mockResolvedValue({ pid, createdAt: "2026-12-17T00:00:00.000Z", port: 18789 });
+    const before = snapshotFiles();
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict()).toMatchObject({
+      verdict: "refuse",
+      reasons: [
+        expect.objectContaining({
+          code: "database-migration-owner-live",
+          message: expect.stringContaining(
+            `A Gateway (PID ${pid}) owns the state and this update does not stop it.`,
+          ),
+        }),
+      ],
+    });
+    expect(process.exitCode).toBe(3);
+    expect(snapshotFiles()).toEqual(before);
+    serviceStatus.mockReturnValue("running");
+    stdout = "";
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict().verdict).toBe("admit");
+    serviceStatus.mockReturnValue("stopped");
+    owner.mockResolvedValue(undefined);
+    stdout = "";
+    await updateAdmitCommand(contextPath);
+    expect(readVerdict().verdict).toBe("admit");
     expect(snapshotFiles()).toEqual(before);
   });
 

@@ -21,12 +21,14 @@ function fixture(
   const close = vi.fn();
   const conn: Connection = {
     remoteId: () => "aa".repeat(32),
+    tlsExporterBinding: vi.fn(),
     openBi: vi.fn(),
     acceptBi: vi.fn(),
     setMaxConcurrentBiStreams: vi.fn(),
     close,
     closed: () => closed,
     pathKind: () => "direct",
+    receivedDatagrams: () => 0,
     rttMs: () => 1,
   };
   const connect = vi.fn(async () => conn);
@@ -62,9 +64,10 @@ test.each([1, 2])(
   },
 );
 
-test("waits for admission, shares one dial, then probes a silent connection", async () => {
+test("shares one dial and keeps probing when the native addon has no packet count", async () => {
   vi.useFakeTimers();
   const { session, connect, conn, close } = fixture();
+  Reflect.deleteProperty(conn, "receivedDatagrams");
   expect(session.pathKind()).toBe("none");
   const first = session.connection();
   const second = session.connection();
@@ -84,7 +87,12 @@ test("backs off relay-denied dials instead of a tight retry loop", async () => {
   vi.useFakeTimers();
   const { session, endpoint, connect } = fixture();
   endpoint.homeRelayStatus = () => [
-    { url: "https://relay.invalid", connected: false, authDeniedReason: "denied" },
+    {
+      url: "https://relay.invalid",
+      connected: false,
+      protocolIncompatible: false,
+      authDeniedReason: "denied",
+    },
   ];
   connect.mockRejectedValue(new Error("relay denied"));
   const first = session.connection();
@@ -133,3 +141,65 @@ test("does not dial after cancellation during authority refresh", async () => {
   await rejected;
   expect(connect).not.toHaveBeenCalled();
 });
+
+test("an answering connection rechecks its route without opening another connection", async () => {
+  vi.useFakeTimers();
+  const resolveTarget = vi.fn(async () => ({ serverKey: `iroh:${"aa".repeat(32)}` }));
+  const { session, connect, conn, close } = fixture(undefined, resolveTarget);
+  conn.receivedDatagrams = () => Math.floor(Date.now() / 2_000);
+  const first = session.connection();
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(await session.connection()).toBe(await first);
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(close).not.toHaveBeenCalled();
+  expect(resolveTarget.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(resolveTarget.mock.calls.length).toBeLessThanOrEqual(5);
+});
+
+test("replaces a connection that stays silent without replaying its streams", async () => {
+  vi.useFakeTimers();
+  const { session, connect, conn, close } = fixture();
+  const first = session.connection();
+  await vi.advanceTimersByTimeAsync(500);
+  const openBi = vi.fn<Connection["openBi"]>();
+  const freshOpenBi = vi.fn<Connection["openBi"]>();
+  conn.openBi = openBi;
+  await (await first).openBi();
+  const fresh = fixture().conn;
+  fresh.openBi = freshOpenBi;
+  connect.mockResolvedValue(fresh);
+  await vi.advanceTimersByTimeAsync(5_500);
+  expect(await session.connection()).toBe(fresh);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledWith(10, "claw lost");
+  expect(openBi).toHaveBeenCalledTimes(1);
+  expect(freshOpenBi).not.toHaveBeenCalled();
+});
+
+test.each(["refused", "moved"])(
+  "drops an answering connection whose route was %s",
+  async (kind) => {
+    vi.useFakeTimers();
+    let serverKey = `iroh:${"aa".repeat(32)}`;
+    let refused = false;
+    const { session, connect, conn, close } = fixture(undefined, async () => {
+      if (refused) {
+        throw new Error("route refused");
+      }
+      return { serverKey };
+    });
+    conn.receivedDatagrams = () => Date.now();
+    const first = session.connection();
+    await vi.advanceTimersByTimeAsync(500);
+    await first;
+    if (kind === "refused") {
+      refused = true;
+    } else {
+      serverKey = `iroh:${"cc".repeat(32)}`;
+    }
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(close).toHaveBeenCalledWith(10, expect.any(String));
+    expect(session.pathKind()).toBe("none");
+    expect(connect).toHaveBeenCalledTimes(1);
+  },
+);

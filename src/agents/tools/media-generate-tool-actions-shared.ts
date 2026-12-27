@@ -6,13 +6,16 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listLiveGenerationModels } from "../../media-generation/live-models.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
+import { listProfilesForProvider } from "../auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import type { MediaGenerationDuplicateRequest } from "../media-generation-task-status-shared.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
 
 export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
-  "action=list shows each provider's live model list when the provider publishes one, otherwise examples: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
+  "action=list shows live models or examples. Never infer the newest model from a default or example. Use the requested provider/model even if unlisted. If unavailable, explain the credential requirement or provider error and ask before switching models or providers. Use a website for generation only on explicit request.";
 
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -112,6 +115,33 @@ function snapshotProviderMetadata<T>(value: T): T {
   return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T); // SAFETY: JSON round-trip preserves the JSON-serializable subset of T's shape.
 }
 
+function generationSignInRestriction(
+  store: AuthProfileStore,
+  provider: string,
+  kind: MediaGenerationCatalogKind,
+): string | undefined {
+  for (const id of listProfilesForProvider(store, provider)) {
+    const credential = store.profiles[id];
+    if (credential?.type !== "oauth") {
+      continue;
+    }
+    const policy = resolveProviderModelAuthPolicy({
+      provider,
+      mode: credential.type,
+      authFlow: credential.authFlow,
+      capability: kind.replace("_", "-"),
+    });
+    if (
+      !policy.compatible &&
+      policy.authRequirement === "api-key" &&
+      policy.incompatibilityReason
+    ) {
+      return policy.incompatibilityReason.slice(0, 512);
+    }
+  }
+  return undefined;
+}
+
 export async function createMediaGenerateProviderListActionResult<
   TProvider extends MediaGenerateProvider,
 >(params: {
@@ -175,10 +205,9 @@ export async function createMediaGenerateProviderListActionResult<
             kind: params.kind,
             provider,
             modes,
-            modesFromCapabilities:
-              params.kind === "video_generation"
-                ? (capabilities) => params.listModes({ ...provider, capabilities })
-                : undefined,
+            // Provider modes can include edits supported only by a sibling model.
+            modesFromCapabilities: (capabilities) =>
+              params.listModes({ ...provider, capabilities, capabilitiesByModel: undefined }),
           }),
       };
     }),
@@ -188,6 +217,10 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
+    const restriction =
+      !details.configured && params.authStore
+        ? generationSignInRestriction(params.authStore, details.id, params.kind)
+        : undefined;
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
@@ -200,7 +233,7 @@ export async function createMediaGenerateProviderListActionResult<
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        if (entry.source !== "live" || (entry.modes === undefined && !entry.capabilities)) {
+        if (entry.modes === undefined && !entry.capabilities) {
           return [];
         }
         const modes =
@@ -243,6 +276,7 @@ export async function createMediaGenerateProviderListActionResult<
             `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
           ]),
       `  configured: ${details.configured ? "yes" : "no"}`,
+      ...(restriction ? [`  ${details.label ?? details.id} ${restriction}.`] : []),
       ...(authHint ? [`  auth: ${authHint}`] : []),
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,
@@ -277,7 +311,7 @@ export function createMediaGenerateTaskActions<Task>(
   params: MediaGenerateTaskStatusParams<Task> & {
     findDuplicateTask: (
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) => Promise<Task | undefined>;
   },
 ) {
@@ -291,7 +325,7 @@ export function createMediaGenerateTaskActions<Task>(
     createDuplicateGuardResult(
       this: void,
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) {
       return createMediaGenerateDuplicateGuardResult({ sessionKey, ...request, ...params });
     },
@@ -303,9 +337,10 @@ export async function createMediaGenerateDuplicateGuardResult<Task>(params: {
   prompt?: string;
   requestKey?: string;
   agentId?: string;
+  modelOverride?: string;
   findDuplicateTask: (
     sessionKey?: string,
-    params?: { prompt?: string; requestKey?: string; agentId?: string },
+    params?: MediaGenerationDuplicateRequest,
   ) => Promise<Task | undefined>;
   buildStatusText: TaskStatusTextBuilder<Task>;
   buildStatusDetails: (task: Task) => Record<string, unknown>;
@@ -313,6 +348,7 @@ export async function createMediaGenerateDuplicateGuardResult<Task>(params: {
   const blockingTask = await params.findDuplicateTask(params.sessionKey, {
     prompt: params.prompt,
     requestKey: params.requestKey,
+    modelOverride: params.modelOverride,
     agentId: params.agentId,
   });
   if (!blockingTask) {

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createRequesterSettleBatchCompletion } from "../../agents/subagents/announce/subagent-announce.requester-settle-state.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -14,6 +16,7 @@ import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environm
 import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  releaseSessionControllerSourceTurn,
   sessionControllerMailboxes,
   submitSessionControllerTask,
   submitSessionControllerInput,
@@ -218,14 +221,63 @@ describe("Goal continuation eligibility", () => {
     f.params.result = cliSuccess;
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
-  it("observes fresh token exhaustion before scheduling another turn", () => {
+  it("checks committed spend rather than context before scheduling another turn", () => {
     const current = entry();
     current.goal!.tokenBudget = 50;
     current.totalTokens = 50;
     current.totalTokensFresh = true;
     current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(true);
+    current.goal!.tokensUsed = 50;
     expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
+  });
+  it("does not start a CLI successor after settlement limits the Goal", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    current.goal!.status = "usage_limited";
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: false } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("starts the first continuation for a Goal created during an unmetered CLI fallback", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: true } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
+  });
+  it("continues a budgeted Goal after a CLI turn that reports usage", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50_000;
+    current.goal!.tokensUsed = 12_000;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: {
+        ...normal.meta,
+        executionTrace: { runner: "cli", fallbackUsed: false },
+        agentMeta: {
+          sessionId: "cli-session",
+          provider: "anthropic",
+          model: "claude",
+          usage: { input: 9_000, output: 3_000 },
+        },
+      },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
   });
   it.each([
     { meta: { aborted: true } },
@@ -418,7 +470,7 @@ describe("Goal queue custody", () => {
       goalId: "created-by-this-turn",
     });
   });
-  it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
+  it("continues past upkeep and a pending cost reply but defers to queued input", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
       target: captureSessionTarget({
@@ -431,6 +483,7 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
+    releaseSessionControllerSourceTurn(f.reserveInput());
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
@@ -573,6 +626,25 @@ describe("Goal parked behind a command turn", () => {
     );
   });
 
+  it("preserves a waiting goal across a standalone progress refresh", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    const refresh = fixture();
+    refresh.params.base.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "progress_card_refresh",
+    };
+    await enqueueTurnSuccessor(refresh.params);
+    refresh.operation.complete();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+      `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
+    );
+  });
+
   it("continues only after the command run that delivered the child result", async () => {
     const f = parked();
     await enqueueTurnSuccessor(f.params);
@@ -586,6 +658,54 @@ describe("Goal parked behind a command turn", () => {
       `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
     );
   });
+
+  it.each([false, true])(
+    "uses the last result settlement of a committed batch (failed=%s)",
+    async (failed) => {
+      const f = parked();
+      await enqueueTurnSuccessor(f.params);
+      f.operation.complete();
+      await settleCommand(f.params.sessionKey, true, failed ? normal : yielded, "first-result");
+      await settleCommand(f.params.sessionKey, !failed, normal, "last-result");
+      const batch = ["first-result", "last-result", "first-result"].map(
+        (runId, index): SubagentRunRecord => ({
+          runId: `child-${index}`,
+          childSessionKey: `agent:main:subagent:${index}`,
+          requesterSessionKey: f.params.sessionKey,
+          requesterDisplayKey: "main",
+          task: "find the next item",
+          cleanup: "keep",
+          createdAt: 0,
+          execution: { status: "terminal", endedAt: 1 },
+          delivery: { status: "delivered", requesterDelivery: { state: "consumed", runId, at: 1 } },
+        }),
+      );
+      const commit = createDeferred();
+      const complete = createRequesterSettleBatchCompletion({
+        requesterSessionKey: f.params.sessionKey,
+        pause: false,
+        completeBatch: async (_batch, _generation, _delivery, onCommitted) => {
+          await commit.promise;
+          await onCommitted?.();
+        },
+      });
+      const state = { status: "pending" as const, attemptCount: 0 };
+      const delivery = { delivered: true, path: "direct" as const };
+      const completion = complete(batch, state, delivery);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      commit.resolve();
+      await completion;
+      if (failed) {
+        expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      } else {
+        expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+          `goal:${identity.sessionId}:${identity.goalId}:last-result`,
+        );
+      }
+      await complete(batch, state, delivery);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(failed ? 0 : 1);
+    },
+  );
 
   it("saves no settlement from a command run that delivered no child result", async () => {
     const f = parked();

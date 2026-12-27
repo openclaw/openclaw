@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import * as historyWorker from "../../config/sessions/session-transcript-worker-runtime.js";
 import * as sqlite from "../../infra/kysely-sync.js";
@@ -17,6 +18,7 @@ import { observeMainThreadReads } from "../../test-utils/main-thread-sql-spies.t
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
+import * as listFilters from "../session-list-filters.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import * as sessionUtils from "../session-utils.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
@@ -33,6 +35,55 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe("resident session rows", () => {
+  it("visits only label matches and keeps disclosure and ordering after relabeling", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const context = requestContext(await seedSessions());
+      const client = identifiedClient("owner@example.com");
+      const viewer = identifiedClient("viewer@example.com");
+      const active = { agentId: "main", sessionKey: "agent:main:active" };
+      const draft = { agentId: "main", sessionKey: "agent:main:draft" };
+      const owned = profileSessionEntry("main-active", 400, "owner@example.com");
+      replaceSessionEntrySync(active, { ...owned, label: "match" });
+      replaceSessionEntrySync(draft, {
+        ...profileSessionEntry("main-draft", 300, "owner@example.com"),
+        label: "match",
+        visibility: "draft",
+      });
+      await listSessions({ context, client, request: { archived: "all" } });
+
+      const filter = listFilters.filterSessionEntries;
+      let visits = 0;
+      using _ = vi.spyOn(listFilters, "filterSessionEntries").mockImplementation((params, window) =>
+        filter(
+          {
+            ...params,
+            *entries(archived) {
+              for (const pair of params.entries(archived)) {
+                visits++;
+                yield pair;
+              }
+            },
+          },
+          window,
+        ),
+      );
+      const list = async (recipient: typeof client, expected: string[], candidates: number) => {
+        visits = 0;
+        const result = await listSessions({
+          context,
+          client: recipient,
+          request: { agentId: "main", archived: "all", label: "match" },
+        });
+        expect(result.sessions.map((row) => row.key)).toEqual(expected);
+        expect(visits).toBe(candidates);
+      };
+      await list(client, [active.sessionKey, draft.sessionKey], 2);
+      await list(viewer, [active.sessionKey], 2);
+      replaceSessionEntrySync(active, { ...owned, label: "renamed" });
+      await list(viewer, [], 1);
+    });
+  });
+
   it.each(["sessions.list", "sessions.subscribe"])(
     "serves prepared rows through %s while startup recovery is pending",
     async (method) => {
@@ -84,14 +135,12 @@ describe("resident session rows", () => {
         pending: true,
       });
       admission.recordAgentDatabaseAdmissions([refusal], { ...state, source: "startup" });
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const open = nativeWorker.openAgentDatabaseSqliteWorkerStore;
       const gate = vi
         .spyOn(nativeWorker, "openAgentDatabaseSqliteWorkerStore")
         .mockImplementationOnce(async (...args) => {
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return open(...args);
         });
       const opening = admission.preparePendingAgentDatabase(
@@ -101,7 +150,7 @@ describe("resident session rows", () => {
       );
       let initialize: Promise<void> | undefined;
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(enteredGate.entered, signal);
         initialize = initializeSessionReadContext(context);
         await withinTest(initialize, signal);
         const respond = await dispatchAuthorizationRequest(
@@ -136,7 +185,7 @@ describe("resident session rows", () => {
           },
         ]);
       } finally {
-        release.resolve();
+        enteredGate.release();
         gate.mockRestore();
         await opening;
         await initialize;

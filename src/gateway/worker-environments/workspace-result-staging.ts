@@ -38,6 +38,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile.js";
 import {
+  readWorkspaceResultRefObjects,
   requireWorkspaceResultGit as requireGit,
   updateWorkspaceResultRefs,
   withWorkspaceResultRefMutation,
@@ -55,6 +56,7 @@ import {
   WORKER_RESULT_CANDIDATE_REF_PREFIX,
   WORKER_RESULT_CLEANUP_REF_PREFIX,
   WORKER_RESULT_REF_PREFIX,
+  WORKER_RESULT_REPLACED_REF_PREFIX,
 } from "./workspace-result-inventory.js";
 export { adoptStagedWorkerWorkspaceHistory } from "./workspace-result-history.js";
 
@@ -160,20 +162,27 @@ export async function hasWorkerWorkspaceResultRef(params: {
   throw new Error((result.stderr || result.stdout || "git show-ref failed").trim());
 }
 
+type StageWorkerWorkspaceResultParams = WorkspaceStageInputSource<string> & {
+  root: string;
+  stagingRoot: string;
+  stagedResultRef: string;
+  buildCacheInputs?: string[];
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
+  gitHistory?: WorkerWorkspaceGitHistory;
+  gitPackPath?: string;
+  parentCommit?: string;
+  blobsOnly?: true;
+};
 async function stageWorkerWorkspaceResult(
-  params: WorkspaceStageInputSource<string> & {
-    root: string;
-    stagingRoot: string;
-    stagedResultRef: string;
-    buildCacheInputs?: string[];
-    assertCurrent?: SessionSourceAssertion;
-    workerAuthority?: WorktreeWorkerAuthority;
-    gitHistory?: WorkerWorkspaceGitHistory;
-    gitPackPath?: string;
-    parentCommit?: string;
-    blobsOnly?: true;
-  },
-): Promise<string> {
+  params: StageWorkerWorkspaceResultParams & { blobsOnly: true },
+): Promise<Map<string, string>>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams & { blobsOnly?: never },
+): Promise<string>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams,
+): Promise<string | Map<string, string>> {
   const root = await fs.realpath(params.root);
   const baseEnv = { ...process.env };
   const probe = await runCommandWithTimeout(gitCommand(root, ["rev-parse", "--git-common-dir"]), {
@@ -196,7 +205,7 @@ async function stageWorkerWorkspaceResult(
     const inputPath = path.join(temporary, "fast-import");
     await importWorkerWorkspaceHistory({ ...params, root });
     params.assertCurrent?.();
-    await prepareWorkspaceStageInput({ ...params, inputPath }, params);
+    const paths = await prepareWorkspaceStageInput({ ...params, inputPath }, params);
     await using input = await openCommandStdinFile(inputPath);
     const { stdout } = await withWorkspaceResultRefMutation(
       root,
@@ -227,7 +236,15 @@ async function stageWorkerWorkspaceResult(
       },
       { commonDir, baseEnv },
     );
-    return stdout.trim();
+    const output = stdout.trim();
+    if (!params.blobsOnly) {
+      return output;
+    }
+    const objects = output ? output.split("\n") : [];
+    if (!paths || paths.length !== objects.length) {
+      throw new Error("Workspace checkpoint blob preparation is incomplete");
+    }
+    return new Map(paths.map((entryPath, index) => [entryPath, objects[index]!]));
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
@@ -528,6 +545,52 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
     params.assertCurrent,
     params.workerAuthority,
   );
+}
+
+export async function markWorkerWorkspaceResultReplaced(params: {
+  root: string;
+  stagedResultRef: string;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const ref = requireWorkerResultRef(params.stagedResultRef);
+  const id = ref.slice(WORKER_RESULT_REF_PREFIX.length + 1);
+  await updateWorkspaceResultRefs(
+    root,
+    async () => {
+      const objectId = (await readWorkspaceResultRefObjects(root, [ref])).get(ref);
+      return objectId
+        ? [{ ref: `${WORKER_RESULT_REPLACED_REF_PREFIX}/${Date.now()}/${id}`, objectId }]
+        : [];
+    },
+    params.assertCurrent,
+  );
+}
+
+export async function deleteExpiredReplacedWorkspaceResults(params: {
+  root: string;
+  expiresBefore: number;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const output = await requireGit(root, [
+    "for-each-ref",
+    "--format=%(refname)",
+    `${WORKER_RESULT_REPLACED_REF_PREFIX}/`,
+  ]);
+  const expired = output.split("\n").flatMap((marker) => {
+    const [replacedAt, id] = marker.slice(WORKER_RESULT_REPLACED_REF_PREFIX.length + 1).split("/");
+    return id && Number(replacedAt) < params.expiresBefore
+      ? [marker, workerWorkspaceResultRef(id)]
+      : [];
+  });
+  if (expired.length > 0) {
+    await updateWorkspaceResultRefs(
+      root,
+      [...new Set(expired)].map((ref) => ({ ref })),
+      params.assertCurrent,
+    );
+  }
 }
 
 export async function deleteWorkerWorkspaceResultCleanupRefs(params: {

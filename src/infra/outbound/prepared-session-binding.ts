@@ -30,7 +30,7 @@ type BindingInspectionOwner = {
   resolveAdapterForChannelAccount(
     scope: SessionBindingScope,
   ): (SessionBindingAdapter & NativeSessionBindingReads) | null;
-  assertAdapterSelectionCurrent(
+  assertAdapterRegistrationCurrent(
     scope: SessionBindingScope,
     adapter: SessionBindingAdapter | null,
   ): void;
@@ -71,7 +71,7 @@ export async function prepareSessionBindingSelection(
   try {
     for (const [index, conversation] of conversations.entries()) {
       const adapter = owner.resolveAdapterForChannelAccount(conversation);
-      checks.push(() => owner.assertAdapterSelectionCurrent(conversation, adapter));
+      checks.push(() => owner.assertAdapterRegistrationCurrent(conversation, adapter));
       if (adapter?.[nativeSessionBindingInspection]) {
         const source = adapter[nativeSessionBindingInspection]!;
         const captured = source.capture(conversation);
@@ -83,7 +83,7 @@ export async function prepareSessionBindingSelection(
         const indexes = groups.get(adapter) ?? [];
         indexes.push(index);
         groups.set(adapter, indexes);
-      } else if (!requiresRegisteredSessionBindingAdapter(conversation)) {
+      } else {
         const support = captureGenericBindingSupport(conversation);
         checks.push(support.assertCurrent);
         if (support.supported) {

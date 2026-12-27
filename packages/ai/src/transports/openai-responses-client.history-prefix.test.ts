@@ -83,6 +83,7 @@ it.each([true, false])(
         const options = {
           apiKey: "synthetic-history-key",
           sessionId,
+          ...writerState(sessionId),
           transport: "sse",
           reasoningEffort: "high",
           persistentReasoning,
@@ -129,17 +130,40 @@ it.each([true, false])(
           result,
         ]);
       }
-      messages.push(answer, userMessage("Back to high.", 4));
+      messages.push(answer, userMessage("Continue.", 4));
+      const followUp = await send(new PersistentResponsesTurn());
+      expect(followUp.stopReason).toBe("stop");
+      const request = requests[3];
+      assert(request);
+      expect(request.reasoning).toBeUndefined();
+      expect(request.tools).not.toContainEqual({ type: "clock" });
+      if (stored) {
+        expect(request.previous_response_id).toBe("resp_3");
+        expect(request.input).toEqual([expect.objectContaining({ role: "user" })]);
+      } else {
+        expect(request.input).toMatchObject([
+          { role: "user" },
+          { role: "assistant" },
+          { type: "configuration_update" },
+          { role: "user" },
+          deadline,
+          { type: "function_call" },
+          { type: "function_call_output" },
+          { role: "assistant" },
+          { role: "user" },
+        ]);
+      }
+      messages.push(followUp, userMessage("Back to high.", 5));
       const high = await send();
       expect(high.stopReason).toBe("stop");
-      expect(requests[3]?.input).not.toContainEqual(
+      expect(requests[4]?.input).not.toContainEqual(
         expect.objectContaining({ type: "configuration_update" }),
       );
-      expect(requests[3]?.input).not.toContainEqual(deadline);
-      expect(requests[3]?.reasoning).toMatchObject({ effort: "high" });
-      messages.push(high, userMessage("Persistent again.", 5));
+      expect(requests[4]?.input).not.toContainEqual(deadline);
+      expect(requests[4]?.reasoning).toMatchObject({ effort: "high" });
+      messages.push(high, userMessage("Persistent again.", 6));
       expect((await send(new PersistentResponsesTurn())).stopReason).toBe("stop");
-      const replay = requests[4]?.input;
+      const replay = requests[5]?.input;
       assert(Array.isArray(replay));
       expect(replay.slice(-2)).toMatchObject([{ type: "configuration_update" }, { role: "user" }]);
       expect(replay).not.toContainEqual(deadline);
@@ -150,6 +174,92 @@ it.each([true, false])(
     }
   },
 );
+
+it("replays an unstored ClawRouter Persistent tool turn and drops timing after capability removal", async () => {
+  const astra = createModel({
+    provider: "clawrouter",
+    baseUrl: "https://clawrouter.example/v1",
+    params: {
+      persistentReasoning: {
+        api: "openai-responses",
+        baseUrl: "https://clawrouter.example/v1",
+        deadline: "24h",
+      },
+    },
+    id: "openai/gpt-6.3-astra",
+    reasoning: true,
+  });
+  const deadline = {
+    type: "reasoning_deadline",
+    id: "rd_1",
+    deadline: "2026-12-12T12:00:00Z",
+    reason: "activated",
+  };
+  const host = getAiTransportHost();
+  const requests: Record<string, unknown>[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      expect(input instanceof Request ? input.url : input.toString()).toBe(
+        `${astra.baseUrl}/responses`,
+      );
+      expect(new Headers(init?.headers).get("x-request-id")).toBe(
+        `run:model:${requests.length + 1}`,
+      );
+      requests.push(await requestBody(init));
+      const output =
+        requests.length === 1
+          ? [deadline, reasoningItem("rs_1", "encrypted_1"), wireCall("lookup", "cache_probe")]
+          : [outputMessage("Done.", `msg_${requests.length}`)];
+      return sseResponse([
+        ...output.map((item, index) => outputItem("done", item, index)),
+        completedResponse<unknown>(`resp_${requests.length}`, output, { store: false }),
+      ]);
+    },
+  });
+  try {
+    const messages: Context["messages"] = [userMessage("Look up the result.", 1)];
+    const send = async (persistentReasoning?: PersistentResponsesTurn) => {
+      const stream = createOpenAIResponsesTransportStreamFn();
+      const options = {
+        apiKey: "synthetic-history-key",
+        reasoningEffort: "high",
+        persistentReasoning,
+      } satisfies OpenAIResponsesOptions;
+      const headers = { "X-Request-ID": `run:model:${requests.length + 1}` };
+      const params = persistentReasoning ? astra.params : undefined;
+      return (await stream({ ...astra, headers, params }, { messages }, options)).result();
+    };
+    const turn = new PersistentResponsesTurn();
+    const first = await send(turn);
+    expect(first.errorMessage).toBeUndefined();
+    const call = first.content.find((item) => item.type === "toolCall");
+    assert(call);
+    messages.push(first, makeTextToolResult(call.id, call.name, "Done.", false, 2));
+    const answer = await send(turn);
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request.model).toBe(astra.id);
+      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
+      expect(request.tools).toContainEqual({ type: "clock" });
+      expect(request.include).toContain("reasoning.encrypted_content");
+    }
+    expect(requests[1]?.input).toMatchObject([
+      { role: "user" },
+      deadline,
+      { type: "reasoning", encrypted_content: "encrypted_1" },
+      { type: "function_call" },
+      { type: "function_call_output" },
+    ]);
+    messages.push(answer, userMessage("Back to high.", 3));
+    expect((await send()).stopReason).toBe("stop");
+    expect(requests[2]?.input).not.toContainEqual(deadline);
+    expect(requests[2]?.reasoning).toMatchObject({ effort: "high" });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
 
 it("replays Persistent timing around encrypted reasoning after hosted search and transcript reopen", async () => {
   const sessionId = "persistent-timing-history";

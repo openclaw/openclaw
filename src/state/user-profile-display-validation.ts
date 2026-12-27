@@ -15,6 +15,9 @@ export function isProfileDisplayRow(value: unknown): value is ProfileDisplayRow 
     (value.githubAccountIds === undefined ||
       (Array.isArray(value.githubAccountIds) &&
         value.githubAccountIds.every((id) => Number.isSafeInteger(id) && id > 0))) &&
+    (value.githubLogins === undefined ||
+      (Array.isArray(value.githubLogins) &&
+        value.githubLogins.every((login) => typeof login === "string"))) &&
     (value.enterpriseGitHubAccounts === undefined ||
       (Array.isArray(value.enterpriseGitHubAccounts) &&
         value.enterpriseGitHubAccounts.every(

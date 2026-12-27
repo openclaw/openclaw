@@ -69,6 +69,19 @@ function childPidsFromProcStat(): number[] {
   return children;
 }
 
+function outsideProcessGroup(pid: number, group: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const pgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+    return Number.isSafeInteger(pgid) && pgid > 0 && pgid !== group;
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ESRCH")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function acquireLinuxChildSubreaper() {
   if (process.platform !== "linux") {
     throw new Error("Linux child ownership requires Linux");
@@ -116,7 +129,7 @@ export function acquireLinuxChildSubreaper() {
       const denied = owner.denied();
       return denied.length > 0 && childPids().every((pid) => denied.includes(pid)) ? denied : [];
     },
-    drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
+    drain(signal?: "SIGTERM" | "SIGKILL", gracefulGroup?: number): boolean {
       if (closed) {
         return true;
       }
@@ -131,7 +144,10 @@ export function acquireLinuxChildSubreaper() {
           state.kind === "running" &&
           signal &&
           previousSignal !== signal &&
-          previousSignal !== "SIGKILL"
+          previousSignal !== "SIGKILL" &&
+          (signal === "SIGKILL" ||
+            gracefulGroup === undefined ||
+            outsideProcessGroup(pid, gracefulGroup))
         ) {
           try {
             process.kill(pid, signal);

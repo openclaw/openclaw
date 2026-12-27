@@ -201,7 +201,7 @@ it("reports a rejected Inbox write and recovers the committed page notification"
       WHEN NEW.state_key LIKE 'notifications.mentions.%'
       BEGIN SELECT RAISE(ABORT, 'synthetic mention write failure'); END`);
     try {
-      await expect(notify()).rejects.toThrow(/mention notifications could not be delivered/i);
+      await expect(notify()).rejects.toThrow(/may not get an Inbox notification/);
       expect(await f.items()).toEqual([]);
     } finally {
       db.exec("DROP TRIGGER reject_page");

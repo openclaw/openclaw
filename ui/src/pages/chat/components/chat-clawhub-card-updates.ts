@@ -1,5 +1,47 @@
+import { createContext, onSettled } from "solid-js";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import type { pluginInstallOperations } from "../../plugins/install-progress.ts";
+import type { CardStatus } from "./chat-clawhub-card-status.ts";
+
+const maxPluginCards = 32;
+
+export function createTranscriptPluginCards(gateway: ApplicationGateway) {
+  const entries = new Map<string, { status?: CardStatus }>();
+  let stop: (() => void) | undefined;
+  onSettled(() => () => stop?.());
+  return {
+    watch(installations: ReturnType<typeof pluginInstallOperations>) {
+      if (!stop) {
+        const stopUpdates = subscribeClawHubCardUpdates(gateway, document, () => entries.clear());
+        const stopInstallations = installations.subscribe(({ settled }) => {
+          if (settled) {
+            entries.clear();
+          }
+        });
+        stop = () => {
+          stopUpdates();
+          stopInstallations();
+        };
+      }
+    },
+    admit(id: string, sessionKey: string, agentId: string, force: boolean) {
+      const key = JSON.stringify([sessionKey, agentId, id]);
+      const previous = entries.get(key);
+      const entry = { status: force ? undefined : previous?.status };
+      entries.delete(key);
+      entries.set(key, entry);
+      if (entries.size > maxPluginCards) {
+        entries.delete(entries.keys().next().value!);
+      }
+      return entry;
+    },
+  };
+}
+
+export const TranscriptPluginCards = createContext<ReturnType<
+  typeof createTranscriptPluginCards
+> | null>(null);
 
 type CardUpdate = (force: boolean) => void;
 type CardUpdates = {
@@ -22,6 +64,7 @@ export function subscribeClawHubCardUpdates(
   if (!owner) {
     const listeners = new Set<CardUpdate>();
     let client = gateway.snapshot.client;
+    let hello = gateway.snapshot.hello;
     let connected = gateway.snapshot.phase === "connected";
     let pluginGeneration = gateway.snapshot.pluginCapabilities?.generation;
     let pendingGatewayUpdate = false;
@@ -45,9 +88,11 @@ export function subscribeClawHubCardUpdates(
       const nextPluginGeneration = snapshot.pluginCapabilities?.generation;
       const changed =
         client !== snapshot.client ||
+        hello !== snapshot.hello ||
         connected !== nextConnected ||
         pluginGeneration !== nextPluginGeneration;
       client = snapshot.client;
+      hello = snapshot.hello;
       connected = nextConnected;
       pluginGeneration = nextPluginGeneration;
       if (changed || pendingGatewayUpdate) {

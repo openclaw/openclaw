@@ -16,6 +16,7 @@ const resolvedNodeRuntimeExecutables = new Map<string, string | null>();
 const execFileAsync = promisify(execFile);
 
 type NodeRuntimeOptions = { env?: NodeJS.ProcessEnv; requiredFlag?: string };
+type AsyncNodeRuntimeOptions = NodeRuntimeOptions & { pathCommand?: boolean; deadline?: number };
 
 function buildProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const probeEnv: NodeJS.ProcessEnv = {};
@@ -53,7 +54,10 @@ function buildNodeExecutableCandidates(env: NodeJS.ProcessEnv): string[] {
   return [...new Set(candidates)];
 }
 
-function prepareNodeRuntimeResolution(options?: NodeRuntimeOptions):
+function prepareNodeRuntimeResolution(
+  options?: NodeRuntimeOptions,
+  pathCommand = false,
+):
   | { resolved: string | undefined }
   | {
       cacheKey: string;
@@ -64,6 +68,7 @@ function prepareNodeRuntimeResolution(options?: NodeRuntimeOptions):
   const env = options?.env ?? process.env;
   const requiredFlag = options?.requiredFlag;
   if (
+    !pathCommand &&
     !process.versions.bun &&
     isSupportedOpenClawNodeVersion(process.versions.node) &&
     (!requiredFlag || process.allowedNodeEnvironmentFlags.has(requiredFlag))
@@ -77,6 +82,7 @@ function prepareNodeRuntimeResolution(options?: NodeRuntimeOptions):
     requiredFlag ?? "",
     env.PATH ?? "",
     env.PATHEXT ?? "",
+    pathCommand ? "command" : "",
   ].join("\0");
   const cached = resolvedNodeRuntimeExecutables.get(cacheKey);
   if (cached !== undefined) {
@@ -135,9 +141,19 @@ export function resolveNodeRuntimeExecutable(options?: NodeRuntimeOptions): stri
 }
 
 export async function resolveNodeRuntimeExecutableAsync(
-  options?: NodeRuntimeOptions,
+  options?: AsyncNodeRuntimeOptions,
 ): Promise<string | undefined> {
-  const resolution = prepareNodeRuntimeResolution(options);
+  const deadline = options?.deadline;
+  const probeBudget = () => {
+    const remaining =
+      deadline === undefined ? NODE_RUNTIME_PROBE_TIMEOUT_MS : deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error("Node runtime discovery exceeded its deadline.");
+    }
+    return Math.min(remaining, NODE_RUNTIME_PROBE_TIMEOUT_MS);
+  };
+  probeBudget();
+  const resolution = prepareNodeRuntimeResolution(options, options?.pathCommand);
   if (!("cacheKey" in resolution)) {
     return resolution.resolved;
   }
@@ -146,6 +162,7 @@ export async function resolveNodeRuntimeExecutableAsync(
   let resolved: string | undefined;
   try {
     for (const candidate of candidates) {
+      const budget = probeBudget();
       try {
         const { stdout } = await execFileAsync(
           candidate,
@@ -153,11 +170,14 @@ export async function resolveNodeRuntimeExecutableAsync(
           {
             encoding: "utf8",
             env,
-            timeout: NODE_RUNTIME_PROBE_TIMEOUT_MS,
+            ...(deadline === undefined
+              ? { timeout: budget }
+              : { signal: AbortSignal.timeout(budget), killSignal: "SIGKILL" }),
           },
         );
         if (stdout.trim()) {
-          resolved = stdout.trim();
+          // Lifecycle commands look up the verified command through PATH, including symlinks.
+          resolved = options?.pathCommand ? path.resolve(candidate) : stdout.trim();
           break;
         }
       } catch {}
@@ -165,5 +185,6 @@ export async function resolveNodeRuntimeExecutableAsync(
   } finally {
     await script.dispose();
   }
+  probeBudget();
   return recordNodeRuntimeResolution(cacheKey, resolved);
 }

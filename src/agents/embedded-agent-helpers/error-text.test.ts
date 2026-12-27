@@ -17,10 +17,37 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
 }));
 
 describe("formatAssistantErrorText streaming JSON parse classification", () => {
+  it.each([false, true])(
+    "keeps gateway credential guidance ahead of generic sign-in copy (body: %s)",
+    (bodyOnly) => {
+      const body = JSON.stringify({
+        error: "credential_not_found",
+        message: "Private setup instructions https://untrusted.example/?secret=private",
+        secret_url: "https://untrusted.example/private-workspace",
+      });
+      const message = makeAssistantMessageFixture({
+        errorMessage: bodyOnly ? "401 Unauthorized" : `401 ${body}`,
+        ...(bodyOnly ? { errorBody: body } : {}),
+      });
+      const expected =
+        "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+      expect(formatAssistantErrorText(message)).toBe(expected);
+      expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
+      const formatUserFacingError = vi.fn(() => "Sign in to the model provider again.");
+      expect(
+        formatUserFacingAssistantErrorText(message, {
+          providerOwner: { id: "synthetic-owner", formatUserFacingError },
+        }),
+      ).toBe(expected);
+      expect(formatUserFacingError).not.toHaveBeenCalled();
+    },
+  );
   beforeEach(() => {
     toolPolicyAuditInfo.mockClear();
   });
 
+  const genericTimeout =
+    "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.";
   const repeatLimitFallback =
     "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
   const namedRepeatLimit =
@@ -35,8 +62,8 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
       "openclaw_repetitive_output",
       "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
-    ["request timed out", undefined, "LLM request timed out."],
-    ["LLM request timed out.", undefined, "LLM request timed out."],
+    ["request timed out", undefined, genericTimeout],
+    ["LLM request timed out.", undefined, genericTimeout],
   ])("preserves safe user-facing copy for %s (%s)", (errorMessage, errorCode, expected) => {
     const message = makeAssistantMessageFixture({ errorMessage, errorCode });
     expect(formatUserFacingAssistantErrorText(message)).toBe(expected);

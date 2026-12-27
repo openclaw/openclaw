@@ -1,19 +1,30 @@
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { listAgentRoles } from "../agents/agent-roles.js";
-import { parseConfigSetPath } from "../cli/config-cli-path.js";
+import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
+import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
+import { resolveOfficialExternalProvider } from "../plugins/official-external-plugin-catalog.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { isReservedSystemAgentId } from "./agent-id.js";
 import {
+  formatSystemAgentConfigReviewPath,
   isSystemAgentSensitiveConfigPathEmbedding,
   isSystemAgentSensitiveConfigValue,
   redactSystemAgentConfigPath,
 } from "./config-redaction.js";
 import type { SystemAgentOperation, SystemAgentPluginCapabilityReview } from "./operation-types.js";
-import { INVALID_CONFIG_SET_MESSAGE, isInvalidConfigSetOperation } from "./operations-internal.js";
+import {
+  CLI_CONFIG_FLAG_MESSAGE,
+  configWriteFlagError,
+  INVALID_CONFIG_SET_MESSAGE,
+  isInvalidConfigSetOperation,
+} from "./operations-internal.js";
 import type { loadSystemAgentOverview } from "./overview.js";
 import {
   redactSystemAgentPluginInstallSpec,
@@ -39,6 +50,7 @@ export type SystemAgentCommandDeps = {
   loadOverview?: typeof loadSystemAgentOverview;
   applyPluginRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   gatewayHostLifecycle?: import("../gateway/server-public.js").GatewayHostLifecycle;
+  isChannelAccountStopped?: (channel: string, accountId: string) => boolean;
   setupSurface?: "cli" | "gateway";
 };
 
@@ -58,7 +70,7 @@ const SETUP_RE = new RegExp(
   "i",
 );
 const MODEL_SETUP_RE = new RegExp(
-  String.raw`^(?:configure\s+(?:a\s+)?model\s+provider|set\s*up\s+(?:a\s+)?model\s+provider|model\s+setup)(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?$`,
+  String.raw`^(?:configure\s+(?:a\s+)?model\s+provider|set\s*up\s+(?:a\s+)?model\s+provider|model\s+setup)(?:\s+(?<provider>[a-z0-9][a-z0-9_.-]*))?(?:\s+workspace\s+(?<workspace>${ARG_WORD}))?$`,
   "i",
 );
 const CREATE_AGENT_RE = new RegExp(
@@ -83,8 +95,8 @@ const PLUGIN_INSTALL_RE =
   /^(?:plugins?\s+install|install\s+(?:(?<source>npm|clawhub)\s+)?plugins?)\s+(?<spec>\S+)$/i;
 const PLUGIN_UNINSTALL_RE =
   /^(?:plugins?\s+(?:uninstall|remove)|(?:uninstall|remove)\s+plugins?)\s+(?<pluginId>[A-Za-z0-9_.@/-]+)$/i;
-const CHANNEL_CONNECT_RE =
-  /^(?:connect|link)\s+(?:channel\s+)?(?:to\s+)?(?<channel>[a-z0-9_-]+)(?:\s+channel)?$/i;
+const CONNECT_RE =
+  /^(?:connect|link)\s+(?<prefix>channel\s+)?(?:to\s+)?(?<id>[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)(?<suffix>\s+channel)?$/i;
 const CHANNEL_INFO_RE =
   /^(?:channel\s+info\s+(?<channel>[a-z0-9_-]+)|about\s+(?<aboutChannel>[a-z0-9_-]+)\s+channel)$/i;
 const OPEN_CHANNEL_SETUP_RE = /^open\s+channel\s+wizard(?:\s+for\s+(?<channel>[a-z0-9_-]+))?$/i;
@@ -148,6 +160,9 @@ function parseConfigWriteCommand(
     return undefined;
   }
   const body = input.slice(prefix.length);
+  if (body.startsWith("--")) {
+    return { kind: "none", message: CLI_CONFIG_FLAG_MESSAGE };
+  }
   for (const separator of body.matchAll(/\s+/gu)) {
     const path = body.slice(0, separator.index);
     const value = body.slice(separator.index).trim();
@@ -158,11 +173,15 @@ function parseConfigWriteCommand(
     }
     try {
       parseConfigSetPath(path);
-      if (isSystemAgentSensitiveConfigPathEmbedding(path)) {
-        return { kind: "none", message: INVALID_CONFIG_SET_MESSAGE };
-      }
     } catch {
       continue;
+    }
+    const error = configWriteFlagError(path, value);
+    if (error) {
+      return { kind: "none", message: error };
+    }
+    if (isSystemAgentSensitiveConfigPathEmbedding(path)) {
+      return { kind: "none", message: INVALID_CONFIG_SET_MESSAGE };
     }
     if (!args?.id) {
       return { kind: "config-set", path, value };
@@ -289,15 +308,33 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
   if (channelInfo) {
     return { kind: "channel-info", channel: channelInfo.toLowerCase() };
   }
-  const channelConnectMatch = trimmed.match(CHANNEL_CONNECT_RE);
-  if (channelConnectMatch?.groups?.channel) {
-    return { kind: "channel-setup", channel: channelConnectMatch.groups.channel.toLowerCase() };
+  const connect = trimmed.match(CONNECT_RE)?.groups;
+  if (connect?.id) {
+    const id = connect.id.toLowerCase();
+    if (!connect.prefix && !connect.suffix) {
+      const config = selectLiveRuntimeConfig();
+      const { owners } = loadManifestMetadataSnapshot({ config });
+      if (
+        !owners.channels.has(id) &&
+        (owners.providers.has(id) ||
+          owners.modelCatalogProviders.has(id) ||
+          findNormalizedProviderValue(config?.models?.providers, id) ||
+          resolveOfficialExternalProvider(id))
+      ) {
+        return { kind: "model-setup", provider: id };
+      }
+    }
+    if (!id.includes(".")) {
+      return { kind: "channel-setup", channel: id };
+    }
   }
   const modelSetupMatch = trimmed.match(MODEL_SETUP_RE);
   if (modelSetupMatch) {
+    const provider = modelSetupMatch.groups?.provider;
     const workspace = trimShellishToken(modelSetupMatch.groups?.workspace);
     return {
       kind: "model-setup",
+      ...(provider ? { provider } : {}),
       ...(workspace ? { workspace } : {}),
     };
   }
@@ -407,6 +444,7 @@ function trimShellishToken(value: string | undefined): string | undefined {
 export function isPersistentSystemAgentOperation(operation: SystemAgentOperation): boolean {
   return (
     operation.kind === "set-default-model" ||
+    operation.kind === "channel-bot-setting" ||
     operation.kind === "config-set" ||
     operation.kind === "config-unset" ||
     operation.kind === "config-set-ref" ||
@@ -431,23 +469,30 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       return operation.agentId
         ? `set agent ${operation.agentId}'s model to ${operation.model}`
         : `set agents.defaults.model.primary to ${operation.model}`;
+    case "channel-bot-setting":
+      return (
+        operation.reviewed?.description ??
+        `turn ${operation.enabled ? "on" : "off"} ${operation.setting} for the ${operation.channel} bot`
+      );
     case "config-unset":
-      return `remove config ${redactSystemAgentConfigPath(operation.path)}`;
+      return `remove config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
     case "config-set": {
       const path = redactSystemAgentConfigPath(operation.path);
-      const value = isSystemAgentSensitiveConfigValue(operation.path, operation.value)
-        ? "<redacted>"
-        : operation.value;
-      return `set config ${path} to ${value}`;
+      const value =
+        path !== operation.path ||
+        isSystemAgentSensitiveConfigValue(operation.path, operation.value)
+          ? "<redacted>"
+          : escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)));
+      return `set config ${formatSystemAgentConfigReviewPath(path)} to ${value}`;
     }
     case "config-set-ref":
       return operation.secret === undefined
-        ? `set config ${redactSystemAgentConfigPath(operation.path)} to ${operation.source} SecretRef <redacted>`
-        : `save the provided secret in the secret store and point config ${redactSystemAgentConfigPath(operation.path)} at it`;
+        ? `set config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} to ${operation.source} SecretRef <redacted>`
+        : `save the provided secret in the secret store and point config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} at it`;
     case "setup":
       return `bootstrap OpenClaw setup for workspace ${shortenHomePath(resolveUserPath(operation.workspace ?? process.cwd()))}`;
     case "model-setup":
-      return "configure a model provider and default model";
+      return "show protected model provider sign-in options";
     case "doctor-fix":
       return "run openclaw doctor --fix on the machine running OpenClaw, with OpenClaw stopped";
     case "plugin-install": {
@@ -507,7 +552,7 @@ export const SYSTEM_AGENT_OPERATOR_APPROVAL_HANDOFF =
   "The host applies the requesting session's permission policy to this exact proposal and returns the final outcome. Do not request conversational approval or claim the change was applied before that outcome.";
 
 export const SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF =
-  "Channel, model, and setup flows need a human operator in the OpenClaw app; they cannot run from a delegated agent request. Open `openclaw dashboard` or run `openclaw setup` on the Gateway host.";
+  "Interactive setup flows cannot run from a delegated agent request. Open `openclaw dashboard` or run `openclaw setup` on the Gateway host.";
 
 export function formatSystemAgentPersistentPlan(
   operation: SystemAgentOperation,
@@ -528,19 +573,31 @@ export function redactSensitiveCommandText(text: string): string {
     return "config set <invalid path> <redacted secret>";
   }
   if (operation.kind === "config-set") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const redactedPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(redactedPath);
     if (
-      displayPath !== operation.path ||
+      redactedPath !== operation.path ||
       isSystemAgentSensitiveConfigValue(operation.path, operation.value)
     ) {
       return `config set ${displayPath} <redacted secret>`;
     }
+    return `config set ${displayPath} ${escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)))}`;
+  }
+  if (operation.kind === "config-get") {
+    return `config get ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
+  }
+  if (operation.kind === "config-schema") {
+    return operation.path && operation.path !== "."
+      ? `config schema ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`
+      : "config schema .";
   }
   if (operation.kind === "config-unset") {
-    return `config unset ${redactSystemAgentConfigPath(operation.path)}`;
+    return `config unset ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
   }
   if (operation.kind === "config-set-ref") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(
+      redactSystemAgentConfigPath(operation.path),
+    );
     return `config set-ref ${displayPath} <redacted reference>`;
   }
   return text;

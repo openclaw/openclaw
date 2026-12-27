@@ -1,9 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
-import {
-  DAEMON_RUNTIME_PIN_SCHEMA_VERSION,
-  resolveDaemonRuntimePinStorePath,
-} from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { DAEMON_RUNTIME_PIN_SCHEMA_VERSION } from "../daemon/runtime-pin-store.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import { CLIENT_CREDENTIAL_SCHEMA_VERSION } from "./client-credential-schema.js";

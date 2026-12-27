@@ -5,6 +5,12 @@ import type { CreationComposer } from "../pages/new-session/creation-composer.ts
 
 type RetainedMessage = NonNullable<ReturnType<typeof buildLocalUserMessage>>;
 
+export type ChatSubmissionOrder = {
+  sequence: number;
+  afterKey: string | null;
+  targetRunId?: string;
+};
+
 type Submission = {
   message: RetainedMessage;
   pendingRunId: string;
@@ -12,7 +18,13 @@ type Submission = {
   owner: object;
 } & (
   | { kind: "initial"; sessionId?: string }
-  | { kind: "delivered"; deliveryKey: string; agentId?: string; sessionId?: string }
+  | {
+      kind: "delivered";
+      deliveryKey: string;
+      agentId?: string;
+      sessionId?: string;
+      requestOrder?: ChatSubmissionOrder;
+    }
 );
 type RetainedInitialSubmission = Omit<Extract<Submission, { kind: "initial" }>, "message"> &
   ({ pending: true; message: RetainedMessage } | { pending: false; message: null });
@@ -24,6 +36,12 @@ export function retireInitialChatSubmission(submission: RetainedInitialSubmissio
   Object.assign(submission, { pending: false, message: null });
 }
 
+export type PendingChatCreateDraft = Readonly<{
+  close: () => void;
+  unmounted: () => void;
+  focus: { current?: () => void; mount: () => boolean };
+}>;
+
 type PendingChatCreate = Readonly<{
   creation: Readonly<{ sessionKey: string; admitted: boolean }>;
   message: RetainedMessage | null;
@@ -33,11 +51,13 @@ type PendingChatCreate = Readonly<{
   avatarUrl?: string;
   category?: string;
   failure?: Readonly<{ error: string; retry: () => void }>;
+  draft?: PendingChatCreateDraft;
 }>;
-type AcceptedChatCreate = Omit<PendingChatCreate, "message" | "composer">;
+type AcceptedChatCreate = Omit<PendingChatCreate, "message" | "composer" | "draft">;
 
 export type ApplicationChatSubmissions = ReturnType<typeof createChatSubmissions>;
 export function createChatSubmissions() {
+  let nextOrder = 0;
   const initial = new Map<string, RetainedChatSubmission>();
   let pendingCreate: PendingChatCreate | undefined;
   let acceptedCreate: AcceptedChatCreate | undefined;
@@ -99,6 +119,11 @@ export function createChatSubmissions() {
   };
   return {
     retain,
+    reserveOrder: (afterKey: string | null, targetRunId?: string): ChatSubmissionOrder => ({
+      sequence: nextOrder++,
+      afterKey,
+      targetRunId,
+    }),
     beginCreate: (pending: PendingChatCreate) => {
       if (pendingCreate && pendingCreate.composer?.canRecover()) {
         backgroundCreates.set(pendingCreate.creation.sessionKey, pendingCreate);
@@ -151,7 +176,10 @@ export function createChatSubmissions() {
       return pendingCreate?.creation;
     },
     get creating(): boolean {
-      return pendingCreate?.creation.admitted === false || backgroundCreates.size > 0;
+      return (
+        pendingCreate?.creation.admitted === false ||
+        [...backgroundCreates.values()].some((pending) => !pending.draft)
+      );
     },
     creationFor: (sessionKey: string) =>
       pendingCreate?.creation.sessionKey === sessionKey

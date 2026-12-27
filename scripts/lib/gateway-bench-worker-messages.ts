@@ -90,9 +90,10 @@ const taskOperations = new Set([
   "transcript-raw-delta",
   "transcript-visible-delta",
   "transcript-latest-assistant",
+  "projection-scan",
   "projection-status",
   "trajectory-events",
-  "trajectory-retention",
+  "trajectory-log-source",
   "board-snapshot",
   "board-widget-document",
   "branch-summaries",
@@ -425,8 +426,9 @@ ${instrumented}`;
     );
   } else if (file === "worker-task-pool-core.ts") {
     replace(
-      "task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);",
-      "task.diagnosticLabel = benchmarkTaskOperation(input, this.host.describeTask?.(this.options.workerUrl, input));",
+      "            sendWorkerTaskInput({",
+      `            task.diagnosticLabel = benchmarkTaskOperation(input, task.diagnosticLabel);
+            sendWorkerTaskInput({`,
     );
     replace(
       "    const reply = message as WorkerReply<Output>;",

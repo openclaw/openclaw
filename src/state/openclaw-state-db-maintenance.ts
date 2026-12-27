@@ -77,6 +77,7 @@ import { stateWorkerRetentionMigration } from "./openclaw-state-db-schema-v39-wo
 import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { stateIndexRetirementMigration } from "./openclaw-state-db-schema-v43-indexes.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
@@ -96,7 +97,10 @@ import {
   readStateSchemaPublicationBlocker,
   resolveStateSchemaVersionToPublish,
 } from "./openclaw-state-schema-publication.js";
-import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import {
+  getOpenClawStatePredecessorSchema,
+  withLegacySubagentMaintenanceProtected,
+} from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import {
@@ -518,6 +522,7 @@ export const versionedStateMigrations = [
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
+  stateIndexRetirementMigration,
 ] as const;
 
 export function migrateBoundedStateSchema(
@@ -546,6 +551,7 @@ export function migrateBoundedStateSchema(
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
+    stateIndexRetirementMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   if (
@@ -575,6 +581,7 @@ export function migrateBoundedStateSchema(
           ...indexes.map((index) => index.name),
           "idx_acp_replay_events_session_seq",
           "idx_skill_usage_key",
+          "idx_meeting_transcript_sessions_id",
         ],
         excludedIndexes: [
           ...(STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedIndexes ?? []),
@@ -698,15 +705,33 @@ export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): 
   );
 }
 
-export function executeCanonicalStateSchema(
+export function resolveOpenClawStateCanonicalSchema(
+  database: DatabaseSync,
+  schema = OPENCLAW_STATE_SCHEMA_SQL,
+): string {
+  return tableExists(database, "subagent_runs") &&
+    !tableHasColumn(database, "subagent_runs", "maintenance_protected")
+    ? withLegacySubagentMaintenanceProtected(schema)
+    : schema;
+}
+
+export function getOpenClawStateReplaySchema(
   database: DatabaseSync,
   options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
-): void {
-  database.exec(
+): string {
+  return resolveOpenClawStateCanonicalSchema(
+    database,
     getOpenClawStateRuntimeSchema({
       ...options,
       includeAgentDeletionJournal:
         options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
     }),
   );
+}
+
+export function executeCanonicalStateSchema(
+  database: DatabaseSync,
+  options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
+): void {
+  database.exec(getOpenClawStateReplaySchema(database, options));
 }

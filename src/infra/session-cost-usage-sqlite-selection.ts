@@ -303,6 +303,32 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
             checkProgress?.();
             inherit.run(key(id), 1);
           },
+          markInheritedCopies() {
+            const copies = prepare(`
+              SELECT r.seq, n.id, r.supersedes FROM records r JOIN nodes n USING (seq)
+              WHERE r.supersedes IS NOT NULL ORDER BY r.seq
+            `);
+            const inheritedOrCopied = prepare(`
+              SELECT 1 FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND f.inherited = 1
+              UNION ALL SELECT 1 FROM membership WHERE kind = 3 AND id = ? LIMIT 1
+            `);
+            const copied = prepare(
+              "INSERT INTO membership (kind, id) VALUES (3, ?) ON CONFLICT (kind, id) DO NOTHING",
+            );
+            const inheritCopy = prepare("UPDATE reachable SET inherited = 1 WHERE seq = ?");
+            let walked = 0;
+            type Copy = { seq: number; id: string; supersedes: string };
+            // SAFETY: the walk selects INTEGER seq and non-null key(string) id and supersedes.
+            for (const row of copies.iterate() as Iterable<Copy>) {
+              if (walked++ % 1024 === 0) {
+                checkProgress?.();
+              }
+              if (inheritedOrCopied.get(row.supersedes, row.supersedes) !== undefined) {
+                copied.run(row.id);
+                inheritCopy.run(row.seq);
+              }
+            }
+          },
         }),
       );
       let timing: UsageRollupTiming | undefined;

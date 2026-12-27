@@ -60,7 +60,10 @@ export function publishNodePermissionMissing(params: {
       const emitted = owner
         ? emitAgentEventForOwner(event, owner)
         : emitAgentEventForRunContext(event, runContext);
-      shownCard = emitted && runContext.isControlUiVisible !== false;
+      shownCard =
+        emitted &&
+        (runContext.isControlUiVisible !== false ||
+          runContext.projectNodePermissionNotices === true);
     }
   }
   const names = details.capabilities.map((id) => CAPABILITY_NAMES[id] ?? id).join(", ");

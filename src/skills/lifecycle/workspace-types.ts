@@ -156,6 +156,7 @@ export type SkillSourceOrigin = {
   source: "path" | "git";
   spec: string;
   slug: string;
+  name?: string;
   installedAt: number;
   git?: {
     url: string;

@@ -1,5 +1,7 @@
+import { addAbortListener } from "node:events";
+
 type PendingUnregister = {
-  timeout: ReturnType<typeof setTimeout>;
+  cancel: () => void;
   unregister: () => void;
 };
 
@@ -7,17 +9,32 @@ const pending = new Set<PendingUnregister>();
 const closing = new Set<Promise<void>>();
 
 export const nativeHookRelayUnregisterQueue = {
-  schedule(relay: { unregister(): void; drain(): Promise<void> }, delayMs: number): void {
+  schedule(
+    relay: { childRouteSignal: AbortSignal; unregister(): void; drain(): Promise<void> },
+    delayMs: number,
+  ): void {
+    if (relay.childRouteSignal.aborted) {
+      nativeHookRelayUnregisterQueue.track(relay.drain());
+      return;
+    }
+    const cancel = () => {
+      pending.delete(entry);
+      clearTimeout(timeout);
+      listener[Symbol.dispose]();
+    };
     const unregister = () => {
-      if (!pending.delete(entry)) {
-        return;
-      }
+      cancel();
       relay.unregister();
       nativeHookRelayUnregisterQueue.track(relay.drain());
     };
-    const entry = { timeout: setTimeout(unregister, delayMs), unregister };
+    const entry = { cancel, unregister };
+    const timeout = setTimeout(unregister, delayMs);
+    const listener = addAbortListener(relay.childRouteSignal, () => {
+      cancel();
+      nativeHookRelayUnregisterQueue.track(relay.drain());
+    });
     pending.add(entry);
-    entry.timeout.unref();
+    timeout.unref();
   },
   track(operation: Promise<void>): void {
     closing.add(operation);
@@ -28,16 +45,14 @@ export const nativeHookRelayUnregisterQueue = {
   },
   async flush(): Promise<void> {
     for (const entry of pending) {
-      clearTimeout(entry.timeout);
       entry.unregister();
     }
     await nativeHookRelayUnregisterQueue.clear();
   },
   async clear(): Promise<void> {
     for (const entry of pending) {
-      clearTimeout(entry.timeout);
+      entry.cancel();
     }
-    pending.clear();
     while (closing.size > 0) {
       await Promise.allSettled(closing);
     }

@@ -1,21 +1,220 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  modelTransportRoutesMatch,
+  type ModelTransportRoute,
+} from "../agents/model-compat-catalog.js";
 import { mergeModelCost } from "./model-cost.js";
+import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
+import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
+
+type ModelThinking = Pick<ModelDefinitionConfig, "thinkingLevelMap" | "compat">;
+type ThinkingRow = ModelThinking & ModelTransportRoute & { id: string };
+type ThinkingSeed = {
+  authored?: object;
+  materialized: object;
+  providerId: string;
+  modelId: string;
+  route: ModelTransportRoute;
+};
+const catalogSeeds = new WeakMap<object, ThinkingSeed>();
+const defaultedReasoningRows = new WeakSet<object>();
+const defaultedInputValues = new WeakMap<object, readonly string[]>();
+
+export function recordDefaultedReasoning(row: object): void {
+  defaultedReasoningRows.add(row);
+}
+
+export function hasDefaultedReasoning(row: object | undefined): boolean {
+  return row !== undefined && defaultedReasoningRows.has(row);
+}
+
+export function recordDefaultedInput(row: Pick<ModelDefinitionConfig, "input">): void {
+  if (Array.isArray(row.input)) {
+    defaultedInputValues.set(row, row.input.slice());
+  }
+}
+
+function copyDefaultedInput(source: object, target: object): void {
+  const defaulted = defaultedInputValues.get(source);
+  if (defaulted) {
+    defaultedInputValues.set(target, defaulted);
+  }
+}
+
+export function hasDefaultedInput(row: object | undefined): boolean {
+  const defaulted = row ? defaultedInputValues.get(row) : undefined;
+  const input = isRecord(row) ? row.input : undefined;
+  return (
+    defaulted !== undefined &&
+    Array.isArray(input) &&
+    input.length === defaulted.length &&
+    defaulted.every((value, index) => value === input[index])
+  );
+}
+
+export function captureDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+) {
+  return Object.entries(providers ?? {}).flatMap(([provider, config]) =>
+    (config.models ?? []).flatMap((row, index) =>
+      hasDefaultedInput(row) ? [{ provider, index }] : [],
+    ),
+  );
+}
+
+export function restoreDefaultedModelInputs(
+  providers: Record<string, ModelProviderConfig> | undefined,
+  defaults: ReturnType<typeof captureDefaultedModelInputs>,
+) {
+  for (const { provider, index } of defaults) {
+    const row = providers?.[provider]?.models?.[index];
+    if (row) {
+      recordDefaultedInput(row);
+    }
+  }
+}
+
+function modelRoute(row: ThinkingRow, provider: ModelTransportRoute): ModelTransportRoute {
+  return { api: row.api ?? provider.api, baseUrl: row.baseUrl ?? provider.baseUrl };
+}
+
+function authoredField<T extends object>(value: T | undefined): T | undefined {
+  const seed = value && catalogSeeds.get(value);
+  if (!seed || !value) {
+    return value;
+  }
+  return projectRuntimeChangesOntoSource(seed.authored, seed.materialized, value, {
+    pruneUnauthoredDeletions: true,
+  }) as T | undefined; // SAFETY: The seed and edits come from the same typed field, including across clones.
+}
+
+export function authoredModelThinking(row: ModelThinking): ModelThinking {
+  return {
+    thinkingLevelMap: authoredField(row.thinkingLevelMap),
+    compat: authoredField(row.compat),
+  };
+}
+
+export function projectModelThinkingDefaults<T extends ThinkingRow>(
+  row: T,
+  providerId: string | undefined,
+  provider: ModelTransportRoute,
+): T {
+  let result = row;
+  for (const key of ["thinkingLevelMap", "compat"] as const) {
+    const field = row[key];
+    const seed = field && catalogSeeds.get(field);
+    if (
+      !seed ||
+      ((!providerId || seed.providerId === normalizeProviderId(providerId)) &&
+        seed.modelId === row.id.trim() &&
+        modelTransportRoutesMatch(seed.route, modelRoute(row, provider)))
+    ) {
+      continue;
+    }
+    if (result === row) {
+      result = { ...row };
+    }
+    const authored = authoredField(field);
+    if (authored === undefined) {
+      delete result[key];
+    } else {
+      Object.assign(result, { [key]: authored });
+    }
+  }
+  return result;
+}
+
+export function recordModelThinkingDefaults(
+  source: ModelThinking,
+  row: ThinkingRow,
+  providerId: string,
+  provider: ModelTransportRoute,
+): void {
+  for (const key of ["thinkingLevelMap", "compat"] as const) {
+    const materialized = row[key];
+    if (materialized && materialized !== source[key]) {
+      catalogSeeds.set(materialized, {
+        ...structuredClone({ authored: authoredField(source[key]), materialized }),
+        providerId: normalizeProviderId(providerId),
+        modelId: row.id.trim(),
+        route: modelRoute(row, provider),
+      });
+    }
+  }
+}
+
+function modelProviders(value: unknown) {
+  return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
+}
+
+export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
+  const providers = modelProviders(source);
+  const copies = modelProviders(clone);
+  if (!providers || !copies) {
+    return;
+  }
+  for (const [id, provider] of Object.entries(providers)) {
+    const rows = asOptionalRecord(provider)?.models;
+    const clonedRows = asOptionalRecord(copies[id])?.models;
+    if (!Array.isArray(rows) || !Array.isArray(clonedRows)) {
+      continue;
+    }
+    rows.forEach((row: unknown, i) => {
+      const copy: unknown = clonedRows[i];
+      if (!isRecord(row) || !isRecord(copy)) {
+        return;
+      }
+      copySelectedOmlxDefaults(row, copy);
+      if (defaultedReasoningRows.has(row)) {
+        defaultedReasoningRows.add(copy);
+      }
+      copyDefaultedInput(row, copy);
+      for (const field of ["thinkingLevelMap", "compat"]) {
+        const original = row[field];
+        const target = copy[field];
+        const seed = isRecord(original) ? catalogSeeds.get(original) : undefined;
+        if (seed && isRecord(target)) {
+          catalogSeeds.set(target, seed);
+        }
+      }
+    });
+  }
+}
 
 export function getProviderModelId(model: ModelDefinitionConfig): string | undefined {
   return typeof model.id === "string" && model.id.trim() ? model.id : undefined;
+}
+
+export function mergeProviderModelRows<T extends { id: string }>(existing: T, incoming: T): T {
+  const defaulted = hasDefaultedInput(existing);
+  const incomingInput = asOptionalRecord(incoming)?.input;
+  const useIncoming =
+    incomingInput !== undefined &&
+    (asOptionalRecord(existing)?.input === undefined ||
+      (defaulted && !hasDefaultedInput(incoming)));
+  const merged = { ...incoming, ...existing, ...(useIncoming ? { input: incomingInput } : {}) };
+  copyDefaultedInput(useIncoming ? incoming : existing, merged);
+  return merged;
 }
 
 export function mergeNormalizedProviderModel(
   existing: ModelDefinitionConfig,
   incoming: ModelDefinitionConfig,
 ): ModelDefinitionConfig {
+  const merged = mergeProviderModelRows(existing, incoming);
   const cost = mergeModelCost(incoming.cost, existing.cost);
-  return { ...incoming, ...existing, ...(cost ? { cost } : {}) };
+  if (cost) {
+    merged.cost = cost;
+  }
+  return merged;
 }
 
 export function materializeConfiguredProviderModelRows<
-  T extends Pick<ModelProviderConfig, "models">,
->(provider: T, normalizeModelId: (id: string) => string): T {
+  T extends Pick<ModelProviderConfig, "models"> & ModelTransportRoute,
+>(provider: T, normalizeModelId: (id: string) => string, providerId?: string): T {
   if (!Array.isArray(provider.models) || provider.models.length === 0) {
     return provider;
   }
@@ -48,7 +247,21 @@ export function materializeConfiguredProviderModelRows<
     }
     seen.add(id);
     const selected = selectedRows.get(id)!;
-    return [selected.id === id ? selected : { ...selected, id }];
+    const row = selected.id === id ? selected : { ...selected, id };
+    if (row !== selected) {
+      if (defaultedReasoningRows.has(selected)) {
+        defaultedReasoningRows.add(row);
+      }
+      copyDefaultedInput(selected, row);
+    }
+    const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
+    if (projected !== row) {
+      if (defaultedReasoningRows.has(row)) {
+        defaultedReasoningRows.add(projected);
+      }
+      copyDefaultedInput(row, projected);
+    }
+    return [projected];
   });
   return models.length === provider.models.length &&
     models.every((model, index) => model === provider.models[index])

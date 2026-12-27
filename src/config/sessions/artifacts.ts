@@ -74,6 +74,18 @@ export function isTrajectorySessionArtifactName(fileName: string): boolean {
   return isTrajectoryRuntimeArtifactName(fileName) || fileName.endsWith(".trajectory-path.json");
 }
 
+export function resolveUsageCountedPrimaryFileName(
+  fileName: string,
+  registeredSessionId?: string,
+): string | undefined {
+  const sessionId = parseUsageCountedSessionIdFromFileName(fileName);
+  // A registered ID can normalize to a different session's basename.
+  if (!sessionId || (registeredSessionId !== undefined && registeredSessionId !== sessionId)) {
+    return undefined;
+  }
+  return `${sessionId}.jsonl`;
+}
+
 export function isUsageCountedSessionTranscriptFileName(fileName: string): boolean {
   return parseUsageCountedSessionIdFromFileName(fileName) !== null;
 }

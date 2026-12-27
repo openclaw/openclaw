@@ -31,6 +31,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "../../src/state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../src/state/openclaw-state-db.js";
+import { readTrajectoryLogRows } from "../../src/trajectory/runtime-log.js";
 import { sleep } from "../../src/utils.js";
 import {
   createOpenClawTestInstance,
@@ -2155,7 +2156,7 @@ function readSqliteEvidence(dbPath: string, trackedSessionKeys: readonly string[
         db,
         "SELECT COUNT(*) AS count FROM trajectory_runtime_events",
       ),
-      trackedEntries: readTrackedEntries(db, trackedSessionKeys),
+      trackedEntries: readTrackedEntries(db, dbPath, trackedSessionKeys),
       transcriptEvents: scalarNumber(db, "SELECT COUNT(*) AS count FROM transcript_events"),
     }),
   );
@@ -2173,7 +2174,11 @@ function withReadOnlyDatabase<T>(dbPath: string, fallback: T, read: (db: Databas
   }
 }
 
-function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly string[]) {
+function readTrackedEntries(
+  db: DatabaseSync,
+  dbPath: string,
+  trackedSessionKeys: readonly string[],
+) {
   const rows = db
     .prepare(
       `SELECT session_key AS sessionKey, current_session_id AS sessionId, entry_json AS entryJson
@@ -2199,11 +2204,13 @@ function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly strin
       } = {
         sessionId,
         sessionKey: typeof row.sessionKey === "string" ? row.sessionKey : "",
-        trajectoryEvents: scalarNumber(
-          db,
-          "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
-          [sessionId],
-        ),
+        trajectoryEvents:
+          readTrajectoryLogRows(dbPath, { sessionId, storePath: dbPath })?.length ??
+          scalarNumber(
+            db,
+            "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
+            [sessionId],
+          ),
         transcriptEvents: scalarNumber(
           db,
           "SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?",

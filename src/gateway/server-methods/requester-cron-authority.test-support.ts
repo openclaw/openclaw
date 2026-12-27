@@ -19,6 +19,7 @@ import type { SessionCreatedActor } from "../../config/sessions/session-entry-pr
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import type { CronServiceDeps } from "../../cron/service/state.js";
 import { loadCronStore } from "../../cron/store.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -119,7 +120,10 @@ export async function inRun<T>(
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
   requesterOrigin?: RequesterOrigin,
-  session = { sessionKey: SESSION, sessionId: SESSION_ID },
+  session: { sessionKey: string; sessionId: string; agentId?: string } = {
+    sessionKey: SESSION,
+    sessionId: SESSION_ID,
+  },
 ) {
   const runAdmission = prepareAdmission(runId, "requester-cron-test", {
     cfg: runtimeConfig.getRuntimeConfig(),
@@ -132,8 +136,8 @@ export async function inRun<T>(
       runContext.getAdmittedRunDelegatedAuthority(admittedRun),
       "admitted run",
     );
-    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
-    registerAgentRunContext(runId, { agentId, ...session });
+    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? session.agentId ?? "main";
+    registerAgentRunContext(runId, { ...session, agentId });
     const caller = {
       agentId,
       sessionKey: session.sessionKey,
@@ -177,6 +181,9 @@ export async function inRun<T>(
 export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
+  deps: Partial<
+    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+  > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
   cron = new CronService({
@@ -189,6 +196,7 @@ export function createCronFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     listConfiguredChannels,
+    ...deps,
   });
   const context = createDirectChatContext({
     cron,
@@ -207,7 +215,7 @@ export type CreatorTransportTools = {
 };
 
 export async function createCreatorTransportTools(params: {
-  session?: { sessionKey: string; sessionId: string };
+  session?: { sessionKey: string; sessionId: string; agentId?: string };
   transport: "cli" | "embedded";
   requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
@@ -228,7 +236,7 @@ export async function createCreatorTransportTools(params: {
   const { runId } = admitted.operationalRunInstance;
   const toolsAllow = expectDefined(config.tools?.allow, "fixture tool allowlist");
   const session = params.session ?? { sessionKey: SESSION, sessionId: SESSION_ID };
-  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
+  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? session.agentId ?? "main";
   const toolContext = { ...session, runId, workspaceDir, agentAccountId: "default", senderIsOwner };
   const expectedTools = expect.arrayContaining(
     toolsAllow.map((name) => expect.objectContaining({ name })),
@@ -239,6 +247,16 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        ...(params.sessionPermissionPolicy
+          ? {
+              sessionEntry: {
+                ...session,
+                updatedAt: 1,
+                permissionMode: params.sessionPermissionPolicy.mode,
+                sessionRoot: params.sessionPermissionPolicy.root,
+              },
+            }
+          : {}),
         requesterOrigin: params.requesterOrigin,
         sessionFile: path.join(workspaceDir, "creator.jsonl"),
         provider: "claude-cli",

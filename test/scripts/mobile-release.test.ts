@@ -631,7 +631,6 @@ describe("mobile release CLI", () => {
       const toolingSha = commit(f.root, "Fix staging tooling after upload");
       const source = path.join(f.recovery, "source");
       if (destination === "testflight") {
-        // Downloaded recovery artifacts have no source checkout.
         git(f.root, "worktree", "remove", "--force", source);
       } else {
         write(source, "README.md", "Uncommitted recovery work.\n");

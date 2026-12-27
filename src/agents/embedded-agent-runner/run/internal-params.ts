@@ -8,6 +8,7 @@ import type { ReplyMessageJoinObservation } from "../../../sessions/session-cont
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
+import type { FailoverError } from "../../failover/error.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
@@ -18,8 +19,10 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import type { RunToolUsageRecorder } from "../../tool-usage-recorder.js";
 import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
+import type { prepareEmbeddedThinking } from "../utils.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
@@ -27,6 +30,11 @@ export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
 >;
+
+export type ReadOverflowSystemPrompt = (
+  model: Pick<Model, "provider" | "id" | "api" | "baseUrl">,
+  authProfileId?: string,
+) => string | undefined;
 
 export type EmbeddedContextAccountingEvent = Readonly<
   | { kind: "compaction"; tokensAfter: number | undefined }
@@ -48,7 +56,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
-  /** Host-only reservation for a primary model recovery probe. */
+  modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
@@ -57,21 +65,25 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
   onMemoryFlushModelProgress?: () => void;
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
   preparedTtsPreferences?: PreparedTtsPreferences;
-  assertModelInput?: (model: Pick<Model, "input">) => void;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;
   disableToolSearch?: true;
   sessionReadScopeKey?: string;
   requestedRouteResolution?: ModelFallbackRouteResolution;
-  onCompactionRequestBudget?: (budget: CompactionRequestBudget | undefined) => void;
+  onCompactionRequestBudget?: (
+    budget: CompactionRequestBudget | undefined,
+    readOverflowSystemPrompt?: ReadOverflowSystemPrompt,
+  ) => void;
   onCompactionAccounting?: (fact: CompactionAccountingFact | undefined) => void;
   onContextAccountingEvent?: (event: EmbeddedContextAccountingEvent) => void;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
@@ -99,6 +111,9 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
   confirmSourceProgress?: true;
 };
 
+export type SummaryHandOff = { retrying: true } | { failed: FailoverError };
+export type SummaryFallback = { handOff?: SummaryHandOff };
+
 export type EmbeddedRunAttemptInternalParams<
   TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
 > = TAttempt &
@@ -109,8 +124,12 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "beforeRecoveryCompaction"
   > & {
-    resumeAfterEngineCompaction?: true;
+    preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
+    fullAccessConsentSessionId?: string;
+    preserveActiveTurn?: true;
+    summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

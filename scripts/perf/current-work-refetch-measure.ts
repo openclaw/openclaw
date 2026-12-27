@@ -44,7 +44,7 @@ async function run() {
   });
   const owner = createSessionActivity(() => {});
   try {
-    await owner.load(client, "current");
+    await owner.load(client, { personId: null, query: "", time: "7d" });
     for (let i = 0; i < iterations; i++) {
       const row = rows[i % rows.length]!;
       Object.assign(row, {
@@ -62,7 +62,7 @@ async function run() {
         .map(({ key, label, updatedAt }) => ({ key, label, updatedAt }))
         .toSorted((a, b) => a.key.localeCompare(b.key));
     assert.deepEqual(facts(owner.result?.sessions ?? []), facts(rows));
-    assert.equal(owner.incomplete, false);
+    assert.equal(owner.loading, false);
     return { listCalls: calls, finalRows: owner.result?.sessions.length };
   } finally {
     owner.dispose();

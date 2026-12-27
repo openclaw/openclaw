@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { canAccess } from "../../infra/path-existence.js";
 import { resolveRuntimeWorkerEnv } from "../../infra/runtime-worker-url.js";
+import { createTunnelChannelOwner, type BrowserChannelOwner } from "./tunnel-channel-owner.js";
 import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
 import {
   parseTunnelToGatewayMessage,
@@ -54,6 +55,7 @@ export type TunnelSupervisorStatus =
       relayUrl: string;
       relayOnline: boolean;
       relayDenied: string | null;
+      relayError?: string | null;
       connections: number;
       restarts: number;
     }
@@ -73,6 +75,7 @@ type SupervisorLogger = { info: (message: string) => void; warn: (message: strin
 
 export function createTunnelSupervisor(params: {
   launch: TunnelChildLaunch;
+  answerBrowserChannel?: BrowserChannelOwner;
   startMessage: () => TunnelStartMessage;
   log: SupervisorLogger;
   env?: NodeJS.ProcessEnv;
@@ -83,6 +86,7 @@ export function createTunnelSupervisor(params: {
   const tuning = { ...DEFAULT_TUNNEL_SUPERVISOR_TUNING, ...params.tuning };
   let status: TunnelSupervisorStatus = { state: "stopped" };
   let child: ChildProcess | undefined;
+  let currentChannels: ReturnType<typeof createTunnelChannelOwner> | undefined;
   let launching: Promise<void> | undefined;
   let wanted = false;
   let failures = 0;
@@ -140,6 +144,10 @@ export function createTunnelSupervisor(params: {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     child = proc;
+    const channels = params.answerBrowserChannel
+      ? createTunnelChannelOwner(params.answerBrowserChannel, (reply) => send(proc, reply))
+      : undefined;
+    currentChannels = channels;
     lowerPriority(proc, tuning.niceIncrement);
     pipeLines(proc, params.log);
 
@@ -189,6 +197,16 @@ export function createTunnelSupervisor(params: {
       if (!message) {
         return;
       }
+      if (
+        message.type === "channel-hello" ||
+        message.type === "channel-response" ||
+        message.type === "channel-cancel"
+      ) {
+        if (ready && wanted && proc === child && channels) {
+          void channels.receive(message);
+        }
+        return;
+      }
       if (message.type === "ready") {
         ready = true;
         lastPongAt = Date.now();
@@ -198,6 +216,7 @@ export function createTunnelSupervisor(params: {
           relayUrl: message.relayUrl,
           relayOnline: false,
           relayDenied: null,
+          relayError: null,
           connections: 0,
           restarts,
         });
@@ -224,6 +243,7 @@ export function createTunnelSupervisor(params: {
           relayUrl: message.relayUrl ?? status.relayUrl,
           relayOnline: message.relayOnline,
           relayDenied: message.relayDenied ?? null,
+          relayError: message.relayError ?? null,
           connections: message.connections,
         });
       }
@@ -237,7 +257,9 @@ export function createTunnelSupervisor(params: {
       for (const timer of timers) {
         clearTimeout(timer);
       }
+      channels?.clear();
       if (child === proc) {
+        currentChannels = undefined;
         child = undefined;
       }
       const lastExit = signal ? `signal ${signal}` : `exit code ${code}`;
@@ -292,7 +314,7 @@ export function createTunnelSupervisor(params: {
       scheduleRestart(lastExit, recycling);
     });
 
-    send(proc, params.startMessage());
+    send(proc, { ...params.startMessage(), browserChannel: channels ? true : undefined });
   };
 
   const launch = () => {
@@ -303,6 +325,9 @@ export function createTunnelSupervisor(params: {
   };
 
   return {
+    resolveChannel(id: number, peerKey: string) {
+      return wanted ? currentChannels?.resolve(id, peerKey) : undefined;
+    },
     start(): void {
       if (wanted) {
         return;
@@ -319,6 +344,7 @@ export function createTunnelSupervisor(params: {
     },
     async stop(): Promise<void> {
       wanted = false;
+      currentChannels?.clear();
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = undefined;

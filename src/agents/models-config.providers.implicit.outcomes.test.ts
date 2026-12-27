@@ -4,15 +4,21 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { resolveApiKeyForProvider } from "../plugin-sdk/provider-auth-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { planModelsJsonForTest } from "./models-config.plan.test-support.js";
 import {
   prepareImplicitProviderStaticCatalog,
   resolveImplicitProviders,
 } from "./models-config.providers.implicit.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "./plugin-model-catalog.js";
+import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
 
 const fixture = vi.hoisted(() => ({ providers: new Array<ProviderPlugin>() }));
 vi.mock("../plugins/provider-discovery.runtime.js", () => ({
@@ -31,6 +37,248 @@ const plugin = (
   fields: Partial<ProviderPlugin> = {},
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
+
+it("keeps the automatic chat key available to discovery when audio uses it too", async () => {
+  await withOpenClawTestState(
+    { label: "shared-audio", env: { OPENAI_API_KEY: undefined } },
+    async (state) => {
+      const profile = "openai:shared";
+      const run = vi.fn<Catalog["run"]>(async (ctx) => {
+        expect(ctx.resolveProviderAuth("openai")).toMatchObject({
+          profileId: profile,
+          discoveryApiKey: "synthetic-shared",
+        });
+        return { provider: catalog("Chat") };
+      });
+      fixture.providers = [plugin("openai", "simple", run)];
+      await resolveImplicitProviders({
+        agentDir: state.agentDir(),
+        env: state.env,
+        config: {
+          agents: { defaults: { model: "openai/gpt-5.5" } },
+          tools: { media: { models: [{ provider: "openai", profile, capabilities: ["audio"] }] } },
+        },
+        authStore: {
+          version: 1,
+          profiles: { [profile]: createApiKeyCredential("openai", "synthetic-shared") },
+        },
+      });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
+    },
+  );
+});
+
+it("does not offer audio-only credentials to chat catalog hooks", async () => {
+  await withOpenClawTestState(
+    {
+      label: "audio-catalog-scope",
+      env: { OPENAI_API_KEY: undefined, BYTEPLUS_API_KEY: undefined },
+    },
+    async (state) => {
+      const config = {
+        auth: { order: { "byteplus-plan": [] } },
+        tools: {
+          media: {
+            models: [
+              { provider: "openai", profile: "audio", capabilities: ["audio" as const] },
+              { provider: "byteplus", profile: "byteplus:audio", capabilities: ["audio" as const] },
+            ],
+          },
+        },
+      };
+      const authStore = {
+        version: 1 as const,
+        profiles: {
+          audio: createApiKeyCredential("openai", "synthetic-audio"),
+          chat: createApiKeyCredential("openai", "synthetic-chat"),
+          "byteplus:audio": createApiKeyCredential("byteplus", "synthetic-audio"),
+          "byteplus:chat": createApiKeyCredential("byteplus", "synthetic-chat"),
+        },
+      };
+      const stored = { ...authStore, order: { openai: ["deleted"] } };
+      await state.writeAuthProfiles(stored);
+      const run = vi.fn<Catalog["run"]>(async (ctx) => {
+        expect(ctx.resolveProviderApiKey("openai")).toMatchObject({ profileId: "chat" });
+        expect(ctx.resolveProviderAuth("openai")).toMatchObject({ profileId: "chat" });
+        const params = { provider: "openai", cfg: ctx.config, agentDir: ctx.agentDir };
+        const chat = { profileId: "chat", mode: "api-key" };
+        await expect(resolveApiKeyForProvider({ ...params, store: stored })).resolves.toMatchObject(
+          chat,
+        );
+        await expect(resolveApiKeyForProvider(params)).resolves.toMatchObject(chat);
+        await expect(
+          resolveApiKeyForProvider({ ...params, provider: "byteplus-plan", store: authStore }),
+        ).rejects.toMatchObject({ code: "missing-provider-auth", provider: "byteplus-plan" });
+        return { provider: catalog("Chat") };
+      });
+      fixture.providers = [plugin("openai", "simple", run)];
+      const providers = await resolveImplicitProviders({
+        config,
+        authStore,
+        agentDir: state.agentDir(),
+        env: state.env,
+      });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
+      expect(providers?.openai?.models).toContainEqual(
+        expect.objectContaining({ id: "shared", name: "Chat" }),
+      );
+      await expect(
+        resolveApiKeyForProvider({
+          provider: "openai",
+          cfg: config,
+          store: stored,
+          agentDir: state.agentDir(),
+        }),
+      ).resolves.toMatchObject({ profileId: "audio", mode: "api-key" });
+    },
+  );
+});
+
+it.each([
+  "unavailable",
+  "static-fallback",
+  "ready",
+  "auth-rejected",
+  "profile-unavailable",
+] as const)(
+  "keeps saved audio only during an unavailable same-route discovery (%s)",
+  async (status) => {
+    await withOpenClawTestState({ label: "catalog-audio-reopen" }, async (state) => {
+      const id = "fixture";
+      const baseUrl = "https://fixture.invalid/v1";
+      const api = "openai-completions" as const;
+      const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id,
+            providers: [id],
+            modelCatalog: {
+              providers: { [id]: { baseUrl, api, models: [] } },
+              discovery: { [id]: "refreshable" },
+            },
+          },
+        ],
+      });
+      fixture.providers = [
+        plugin(
+          id,
+          "simple",
+          async () => {
+            if (status === "static-fallback") {
+              throw new Error("offline");
+            }
+            return {
+              providers: {},
+              outcomes: [
+                status === "profile-unavailable"
+                  ? { provider: id, status: "unavailable", profileId: "fixture:other" }
+                  : { provider: id, status },
+              ],
+            };
+          },
+          {
+            pluginId: id,
+            ...(status === "static-fallback"
+              ? {
+                  staticCatalog: {
+                    run: async () => ({
+                      provider: { baseUrl, api, models: [modelDefinition("voice")] },
+                    }),
+                  },
+                }
+              : {}),
+          },
+        ),
+      ];
+      const sparse = modelDefinition("voice");
+      Reflect.deleteProperty(sparse, "input");
+      const config = {
+        baseUrl,
+        api,
+        models: [
+          sparse,
+          modelDefinition("text", { input: ["text"] }),
+          { ...sparse, id: "moved", baseUrl: "https://other.invalid/v1" },
+        ],
+      };
+      const saved = {
+        baseUrl,
+        api,
+        models: config.models.map((m) => modelDefinition(m.id, { input: ["text", "audio"] })),
+      };
+      const result = await planModelsJsonForTest({
+        cfg: { models: { providers: { [id]: config } } },
+        agentDir: state.agentDir(),
+        env: state.env,
+        authStore: discovery().authStore,
+        pluginMetadataSnapshot,
+        providerDiscoveryProviderIds: [id],
+        pluginCatalogs: [
+          {
+            pluginId: id,
+            contents: JSON.stringify({
+              generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+              providers: { [id]: saved },
+            }),
+          },
+        ],
+      });
+      if (result.action !== "write") {
+        throw new Error("Expected a catalog plan");
+      }
+      const rows = JSON.parse(Object.values(result.pluginCatalogWrites ?? {})[0] ?? "{}").providers
+        .fixture.models;
+      expect(
+        rows
+          .filter((row: { input?: string[] }) => row.input?.includes("audio"))
+          .map((row: { id: string }) => row.id),
+      ).toEqual(status === "unavailable" || status === "static-fallback" ? ["voice"] : []);
+    });
+  },
+);
+
+it("refreshes the canonical hook for a manifest-only alias offline", async () => {
+  await withOpenClawTestState({ label: "offline-catalog-alias" }, async (state) => {
+    const pluginId = "catalog-owner";
+    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: pluginId,
+          providers: ["canonical", "sibling"],
+          modelCatalog: { aliases: { alias: { provider: "canonical" } } },
+        },
+      ],
+    });
+    const run = vi.fn<Catalog["run"]>().mockResolvedValue({
+      provider: { ...catalog("Learned", "listed"), api: "openai-completions" },
+    });
+    const sibling = vi.fn<Catalog["run"]>().mockResolvedValue(null);
+    fixture.providers = [
+      plugin("canonical", "simple", run, { pluginId }),
+      plugin("sibling", "simple", sibling, { pluginId }),
+    ];
+    const { config, authStore } = discovery();
+    const input = { agentDir: state.agentDir(), config, env: state.env };
+    const { value } = await captureProviderCatalogExpiries(
+      () =>
+        prepareAgentCatalogSource(
+          { input, env: state.env, providerIds: ["canonical", "sibling"] },
+          { pluginMetadataSnapshot },
+          "live",
+          false,
+          { authStore },
+        ),
+      { refresh: true, providerIds: ["alias"] },
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(value.pluginCatalogs[0]!.contents).providers.canonical.models).toMatchObject([
+      { id: "listed" },
+    ]);
+    expect(sibling).not.toHaveBeenCalled();
+  });
+});
 
 it("keeps canonical outcome authority when only its alias is selected", async () => {
   await withOpenClawTestState({ label: "implicit-catalog-outcomes" }, async (state) => {

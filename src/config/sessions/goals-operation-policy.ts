@@ -6,6 +6,7 @@ import {
 } from "./goals-operations.types.js";
 import {
   SessionGoalTransitionError,
+  projectSessionGoal,
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
@@ -112,6 +113,6 @@ export function createSessionGoalOperationResult(
     sessionId,
     goalId: goal?.id ?? operation.goalId,
     status: operation.action === "clear" ? "cleared" : "updated",
-    ...(goal ? { goal } : {}),
+    ...(goal ? { goal: projectSessionGoal(goal) } : {}),
   };
 }

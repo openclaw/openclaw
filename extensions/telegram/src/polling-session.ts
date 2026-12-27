@@ -290,6 +290,9 @@ export class TelegramPollingSession {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
     }
+    if (this.opts.abortSignal?.aborted) {
+      return "exit";
+    }
     const botInfo = bot.botInfo;
     const drainIntervalMs = Math.max(100, Math.floor(ingress.drainIntervalMs ?? 500));
     const ingressAbortSignal = this.opts.abortSignal

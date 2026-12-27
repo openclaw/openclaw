@@ -803,6 +803,67 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  it("keeps a confirmed DM in its original chat after a Web Chat follow-up to a subagent", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const config: OpenClawConfig = { session: { store: storePath, dmScope: "main" } };
+      const to = "telegram:12345";
+      const home = { agentId: "main", sessionKey: "agent:main:main", storePath };
+      const child = { ...home, sessionKey: "agent:main:subagent:summary" };
+      const entry = { ...sharedDmEntry(to), updatedAt: Date.now() };
+      const observe = async (scope: typeof home, sessionId: string) => {
+        const snapshot = await loadReplySessionInitializationSnapshot(scope);
+        expect(
+          await commitReplySessionInitialization({
+            ...scope,
+            activeSessionKey: scope.sessionKey,
+            expectedRevision: snapshot.revision,
+            sessionEntry: { ...entry, sessionId },
+            routeContext: { peerId: "12345" },
+          }),
+        ).toMatchObject({ ok: true });
+      };
+      const send = (text: string) =>
+        commitConfirmedVisibleMessage({
+          config,
+          channel: "telegram",
+          to,
+          payload: { text },
+          deliveryId: text,
+          payloadIndex: 0,
+        });
+      await observe(home, "home");
+      await replaceSessionEntry(child, {
+        sessionId: "summary",
+        updatedAt: entry.updatedAt,
+        spawnedBy: home.sessionKey,
+        delivery: entry.delivery,
+      });
+      await send("before follow-up");
+      await expectHistory(home, "before follow-up");
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({
+        cfg: config,
+        commandAuthorized: true,
+        ctx: finalizeInboundContext({
+          Body: "Please continue the summary",
+          SessionKey: child.sessionKey,
+          Provider: "webchat",
+          Surface: "webchat",
+          OriginatingChannel: "webchat",
+        }),
+      });
+      await send("DM receipt");
+      await send("DM receipt");
+      await expectHistory(home, "before follow-up", "DM receipt");
+      await expectHistory(child);
+      await observe(child, "summary");
+      expect(await send("ambiguous")).toMatchObject({ skipped: true });
+      await expectHistory(home, "before follow-up", "DM receipt");
+      await expectHistory(child);
+    });
+  });
+
   it("records a shared address in the conversation the caller pinned", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { params, storePath } = setup();

@@ -10,6 +10,43 @@ export type NativeI18nInventoryEntry = {
   sites: NativeI18nSite[];
 };
 
+export function expandNativeTranslations<T>(
+  locale: string,
+  version: unknown,
+  translations: Record<string, T>,
+): Record<string, T> {
+  if (version !== 3) {
+    return translations;
+  }
+  const byId = new Map<string, T>();
+  for (const [members, value] of Object.entries(translations)) {
+    for (const id of members.split(" ")) {
+      if (!id || byId.has(id)) {
+        throw new Error(
+          `invalid native locale artifact ${locale}: invalid or repeated native translation ID ${JSON.stringify(id)}`,
+        );
+      }
+      byId.set(id, value);
+    }
+  }
+  return Object.fromEntries(byId);
+}
+
+export function groupNativeTranslations(
+  translations: Record<string, string>,
+): Record<string, string> {
+  const idsByValue = new Map<string, string[]>();
+  for (const [id, value] of Object.entries(translations)) {
+    const ids = idsByValue.get(value);
+    if (ids) {
+      ids.push(id);
+    } else {
+      idsByValue.set(value, [id]);
+    }
+  }
+  return Object.fromEntries(Array.from(idsByValue, ([value, ids]) => [ids.join(" "), value]));
+}
+
 export function serializeNativeI18nInventory(entries: readonly NativeI18nInventoryEntry[]): string {
   const pathHashes = new Map<string, string>();
   const rows = entries.flatMap(({ id, source, surface, sites }) =>

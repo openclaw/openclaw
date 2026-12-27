@@ -1,4 +1,3 @@
-
 .approval-page.approval-page--unavailable {
   display: block;
   padding: 0;
@@ -141,6 +140,7 @@
 
 .approval-page__heading h1 {
   width: fit-content;
+  overflow-wrap: anywhere;
 }
 
 .approval-page__heading h1,
@@ -230,6 +230,7 @@
 }
 
 .approval-page__warning {
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--warn-subtle);
@@ -451,11 +452,6 @@
     line-height: 1.45;
   }
 
-  .approval-page__preview + .approval-page__preview {
-    margin-top: 8px;
-  }
-
-  .approval-page__warning,
   .approval-page__callout {
     padding: 10px 12px;
   }
@@ -467,12 +463,10 @@
 
   .approval-page__actions {
     grid-template-columns: 1fr;
-    gap: 8px;
     margin-top: 14px;
   }
 
   .approval-page__action {
-    min-height: 44px;
     font-size: var(--control-ui-text-md);
     font-weight: 600;
   }

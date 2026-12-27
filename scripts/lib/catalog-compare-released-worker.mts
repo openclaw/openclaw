@@ -78,7 +78,7 @@ const chunks = fs
   .readdirSync(dist)
   .filter((file) => file.endsWith(".mjs"))
   .map((file) => path.join(dist, file));
-async function releasedExport(name: string, marker?: string): Promise<unknown> {
+async function releasedExport(name: string, marker?: string, optional = false): Promise<unknown> {
   const entry = args.readerEntries[name] && path.join(dist, `${args.readerEntries[name]}.js`);
   if (entry && fs.existsSync(entry)) {
     const value = (await import(pathToFileURL(entry).href))[name];
@@ -102,6 +102,9 @@ async function releasedExport(name: string, marker?: string): Promise<unknown> {
     if (typeof value === "function") {
       return value;
     }
+  }
+  if (optional) {
+    return undefined;
   }
   throw new Error(
     `released reader entry point not found in ${dist}: ${name}${marker ? ` (chunk marker ${marker})` : ""}`,
@@ -426,13 +429,21 @@ const config = {
   },
 };
 
-type Entry = { provider: string; id: string; cost?: unknown };
+type Entry = {
+  provider: string;
+  id: string;
+  cost?: unknown;
+  inference?: { chat?: boolean };
+  params?: Record<string, unknown>;
+  compat?: { defaultThinkingLevel?: string };
+};
 type ThinkingParams = {
   provider: string;
   model: string;
   catalog: Entry[];
   agentRuntime: string;
   providerPolicySource: "active";
+  preparedModelProfile?: unknown;
 };
 type StreamResult = { stopReason?: string; errorMessage?: string };
 type StreamFn = (
@@ -447,9 +458,26 @@ type Readers = {
   }): Promise<Record<string, unknown>>;
   prepareRemoteModelCatalogStartupSnapshot(): Promise<unknown>;
   loadManifestModelCatalog(params: { config: object }): Entry[];
+  hasProfileDefaultOrigin?(compat: Entry["compat"]): boolean;
+  prepareProvisionalModelProfile?: (params: {
+    config: object;
+    provider: string;
+    modelId: string;
+    wireModelId: string;
+    selectedModel: Entry;
+    modelParams?: Entry["params"];
+    runtime: "openclaw";
+    policy: unknown;
+  }) => unknown;
+  resolveProviderModelProfilePolicy?: (params: { provider: string }) => unknown;
   ensurePluginRegistryLoaded(params: { config: object; scope: "all" }): Promise<void>;
   captureRuntimeConfigAsyncReader(): () => Promise<unknown>;
-  resolveThinkingProfile(params: ThinkingParams): { levels: Array<{ id: string }> };
+  normalizeThinkLevel?(level: string): string | undefined;
+  resolveThinkingProfile(params: ThinkingParams): { levels: Array<{ id: string; label?: string }> };
+  resolveThinkingSelectionForModel?: (params: ThinkingParams & { level?: string }) => {
+    level: string;
+    supported: boolean;
+  };
   resolveThinkingDefaultForModel(params: ThinkingParams): string | undefined;
   resolveModelAsync(
     provider: string,
@@ -460,8 +488,10 @@ type Readers = {
   ): Promise<{ model?: Entry }>;
   registerProviderStreamForModel(params: object): StreamFn | undefined;
   applyExtraParamsToAgent(agent: { streamFn: StreamFn }, ...params: unknown[]): unknown;
-  mapThinkingLevelForProvider(level: string, model: Entry): string;
-  mapThinkingLevel(level: string): string | undefined;
+  prepareEmbeddedThinking(
+    level: string,
+    model: Entry,
+  ): { providerThinkingLevel?: string; agentCoreThinkingLevel?: string };
 };
 const READERS: Array<[keyof Readers, string?]> = [
   ["refreshRemoteModelCatalog"],
@@ -474,9 +504,24 @@ const READERS: Array<[keyof Readers, string?]> = [
   ["resolveModelAsync"],
   ["registerProviderStreamForModel"],
   ["applyExtraParamsToAgent"],
-  ["mapThinkingLevelForProvider"],
-  ["mapThinkingLevel"],
 ];
+async function releasedThinkingReader(): Promise<unknown> {
+  const prepared = await releasedExport("prepareEmbeddedThinking", undefined, true);
+  if (prepared) {
+    return prepared;
+  }
+  const toProvider = (await releasedExport("mapThinkingLevelForProvider")) as (
+    level: string,
+    model: Entry,
+  ) => string | undefined;
+  const toAgentCore = (await releasedExport("mapThinkingLevel")) as (
+    level?: string,
+  ) => string | undefined;
+  return (level: string, model: Entry) => {
+    const providerThinkingLevel = toProvider(level, model);
+    return { providerThinkingLevel, agentCoreThinkingLevel: toAgentCore(providerThinkingLevel) };
+  };
+}
 const found: Partial<Record<keyof Readers, unknown>> = {};
 for (const [name, marker] of args.refreshOnly
   ? READERS.filter(([reader]) =>
@@ -484,6 +529,18 @@ for (const [name, marker] of args.refreshOnly
     )
   : READERS) {
   found[name] = await releasedExport(name, marker);
+}
+if (!args.refreshOnly) {
+  found.prepareEmbeddedThinking = await releasedThinkingReader();
+  for (const name of [
+    "resolveThinkingSelectionForModel",
+    "normalizeThinkLevel",
+    "hasProfileDefaultOrigin",
+    "prepareProvisionalModelProfile",
+    "resolveProviderModelProfilePolicy",
+  ] as const) {
+    found[name] = await releasedExport(name, undefined, true);
+  }
 }
 // SAFETY: each entry is the release's own function of that source name; released dist ships no types.
 const reader = found as Readers;
@@ -538,7 +595,10 @@ async function runtimeModel(entry: Entry): Promise<{ source: string; model: Entr
 }
 
 async function captureRequest(model: Entry, level: string) {
-  const providerThinkingLevel = reader.mapThinkingLevelForProvider(level, model);
+  const { providerThinkingLevel, agentCoreThinkingLevel } = reader.prepareEmbeddedThinking(
+    level,
+    model,
+  );
   const agent = {
     streamFn:
       reader.registerProviderStreamForModel({
@@ -571,7 +631,7 @@ async function captureRequest(model: Entry, level: string) {
       { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
       {
         apiKey: SYNTHETIC_KEY,
-        reasoning: reader.mapThinkingLevel(providerThinkingLevel),
+        reasoning: agentCoreThinkingLevel,
         sessionId: SESSION_ID,
       },
     );
@@ -585,6 +645,32 @@ async function captureRequest(model: Entry, level: string) {
   return { calls: captured.slice(first), outcome };
 }
 
+const preferences = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "adaptive",
+  ...["ultra", "persistent"].filter((level) => reader.normalizeThinkLevel?.(level) === level),
+];
+const { prepareProvisionalModelProfile, resolveProviderModelProfilePolicy } = reader;
+const prepareProfile =
+  prepareProvisionalModelProfile && resolveProviderModelProfilePolicy
+    ? (entry: Entry) =>
+        prepareProvisionalModelProfile({
+          config,
+          provider: entry.provider,
+          modelId: entry.id,
+          wireModelId: entry.id,
+          selectedModel: entry,
+          modelParams: entry.params,
+          runtime: "openclaw",
+          policy: resolveProviderModelProfilePolicy({ provider: entry.provider }),
+        })
+    : undefined;
 const rows: RowObservation[] = [];
 for (const entry of catalog) {
   const ref = `${entry.provider}/${entry.id}`;
@@ -596,16 +682,43 @@ for (const entry of catalog) {
       agentRuntime: runtime,
       providerPolicySource: "active" as const,
     };
+    const { levels } = reader.resolveThinkingProfile(params);
+    const select = runtime === "openclaw" ? reader.resolveThinkingSelectionForModel : undefined;
+    const selectionParams = {
+      ...params,
+      preparedModelProfile: select && prepareProfile?.(entry),
+    };
     return {
-      offered: reader.resolveThinkingProfile(params).levels.map((level) => level.id),
+      offered: levels.map((level) => level.id),
+      labels: Object.fromEntries(
+        levels.flatMap(({ id, label }) => (label && label !== id ? [[id, label] as const] : [])),
+      ),
       default: reader.resolveThinkingDefaultForModel(params) ?? null,
+      catalogSelection: prepareProfile ? select?.(selectionParams).level : undefined,
+      inherited:
+        select &&
+        Object.fromEntries(
+          preferences.map((level) => {
+            const selection = select({ ...selectionParams, level });
+            return [level, { level: selection.level, supported: selection.supported }];
+          }),
+        ),
     };
   };
   const row: RowObservation = {
     model: ref,
-    profiles: { openclaw: profile("openclaw"), codex: profile("codex") },
+    catalogDefault: entry.compat?.defaultThinkingLevel,
+    catalogProfileDefault: reader.hasProfileDefaultOrigin?.(entry.compat)
+      ? entry.compat?.defaultThinkingLevel
+      : undefined,
     requests: {},
   };
+  rows.push(row);
+  if (entry.inference?.chat === false) {
+    row.catalogEntry = entry;
+    continue;
+  }
+  row.profiles = { openclaw: profile("openclaw"), codex: profile("codex") };
   try {
     const { source, model } = await runtimeModel(entry);
     row.source = source;
@@ -616,10 +729,23 @@ for (const entry of catalog) {
   } catch (error) {
     row.error = error instanceof Error ? error.message : String(error);
   }
-  rows.push(row);
 }
 
-const run: ReleaseRun = { version, refresh, rows };
+const run: ReleaseRun = {
+  version,
+  refresh,
+  unavailable: [
+    ...(reader.resolveThinkingSelectionForModel ? [] : ["inherited thinking selection"]),
+    ...(reader.resolveThinkingSelectionForModel && !reader.normalizeThinkLevel
+      ? ["host-only thinking preferences"]
+      : []),
+    ...(reader.resolveThinkingSelectionForModel && prepareProfile
+      ? []
+      : ["prepared catalog selection"]),
+    ...(reader.hasProfileDefaultOrigin ? [] : ["catalog default origin"]),
+  ],
+  rows,
+};
 fs.writeFileSync(args.out, JSON.stringify(run));
 plainServer.close();
 tlsServer.close();

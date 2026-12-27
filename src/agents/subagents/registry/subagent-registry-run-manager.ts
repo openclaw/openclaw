@@ -2,10 +2,12 @@ import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
 } from "../../../infra/agent-events.js";
+import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { retireExecYieldWake } from "../../bash-process-registry.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -287,6 +289,7 @@ class SubagentRunManager extends SubagentLaunchManager {
       let updated = 0;
       const entriesByChildSessionKey = new Map<string, SubagentRunRecord>();
       const queuedCollectorRunIds: string[] = [];
+      let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
       const publishTermination = () =>
         mutateSubagentRuns(
           [...runIds],
@@ -329,13 +332,18 @@ class SubagentRunManager extends SubagentLaunchManager {
             context,
             assertCurrent,
             onPublished: (postimages) => {
+              const retiredWakes: Promise<void>[] = [];
               for (const [runId, entry] of postimages) {
                 if (entry) {
+                  retiredWakes.push(
+                    ...retireExecYieldWake(runId, entry.childSessionKey, entry.childAgentId),
+                  );
                   clearPublishedSwarmCollectorOutput(entry);
                 }
                 this.options.clearPendingLifecycleError(runId);
                 this.options.clearPendingLifecycleTimeout(runId);
               }
+              wakeSettlement = Promise.allSettled(retiredWakes);
               published = true;
               markParams.onPublished?.(updated);
             },
@@ -425,6 +433,9 @@ class SubagentRunManager extends SubagentLaunchManager {
             },
           });
         }
+      }
+      if (wakeSettlement) {
+        throwIfSettledRejected(await wakeSettlement, "Failed to persist stopped command waits");
       }
       return updated;
     } finally {

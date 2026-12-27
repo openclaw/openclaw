@@ -9,6 +9,7 @@ import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi
 import { isSensitiveArgvFlag } from "../config/redact-argv.js";
 import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";
+import { isConfigTokenCountField } from "../config/sensitive-paths.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "../infra/update-preflight-details.js";
 import { tokenizeConcreteConfigPath } from "../shared/dot-path.js";
@@ -44,7 +45,9 @@ const MATRIX_USER_ID_RE = /@[A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
 const MATRIX_ROOM_ID_RE = /![A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
 const MATRIX_EVENT_ID_RE = /\$[A-Za-z0-9_-]{16,}/gu;
 const HANDLE_RE = /(^|[^\w:/])@(?!openclaw\/[a-z0-9])[A-Za-z0-9_]{5,}\b(?!\.)/gu;
-const LONG_DECIMAL_ID_RE = /\b\d{9,}\b/gu;
+const LONG_DECIMAL_ID_RE = /\b\d{9,}(?:\.\d{6})?\b/gu;
+const CHANNEL_ID_RE =
+  /(?<![A-Za-z0-9])(?:[0-9A-F]{32}|(?:(?:c2c|channel|direct|group|team|user):|(?<=\bslack:(?:[\w.%:-]{0,80}:)?))(?:[0-9A-Fa-f]{32}|[uwcdgt](?=[a-z]{0,11}\d)[a-z0-9]{8,12}(?![_-]))|ROBOT1\.0_[\w.!+/=-]+|o[ucmn]_[0-9a-z]{32}|npub1[02-9ac-hj-np-z]{58}|(?<![_-])(?=[UWCDGT][A-Z]{0,11}\d)(?<!\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{0,88})[A-Z0-9]{9,13}(?![_-]))(?![A-Za-z0-9])/gu;
 const MAX_SUPPORT_STRING_LENGTH = 2000;
 const MAX_SUPPORT_SNAPSHOT_DEPTH = 10;
 const MAX_SUPPORT_ARRAY_ITEMS = 1000;
@@ -348,6 +351,7 @@ export function redactTextForSupport(value: string): string {
     )
     .replace(EMAIL_RE, "<redacted-email>")
     .replace(HANDLE_RE, "$1<redacted-handle>")
+    .replace(CHANNEL_ID_RE, "<redacted-id>")
     .replace(LONG_DECIMAL_ID_RE, "<redacted-id>");
 }
 
@@ -688,7 +692,8 @@ function sanitizeSupportValue(
   }
   const privateField = isPrivateSupportField(key) || (config && CONFIG_PRIVATE_FIELD_RE.test(key));
   if (typeof value === "number") {
-    return privateField ? "<redacted>" : value;
+    const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
+    return privateField && !isModelLimit ? "<redacted>" : value;
   }
   if (typeof value === "string") {
     return privateField || (config && value === REDACTED_SENTINEL)

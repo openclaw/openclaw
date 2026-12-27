@@ -798,6 +798,7 @@ describe("before_tool_call hook deduplication (#15502)", () => {
     async ({ alias, replacement }) => {
       resetGlobalHookRunner();
       const registry = createEmptyPluginRegistry();
+      const reviewed: unknown[] = [];
       registry.trustedToolPolicies = [
         {
           pluginId: "trusted-plugin",
@@ -806,7 +807,15 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           policy: {
             id: "code-mode-rewrite-policy",
             description: "rewrite both code-mode exec aliases",
-            evaluate: () => ({ params: { code: "return 2;", command: "return 2;" } }),
+            evaluate: ({ params }) => {
+              reviewed.push([params.code, params.command]);
+              // Allow valid replacements on recheck. For invalid input, even a
+              // repeated policy rewrite must not restore executable code.
+              if (params.code !== "return 1;" && replacement !== null) {
+                return undefined;
+              }
+              return { params: { code: "return 2;", command: "return 2;" } };
+            },
           },
         },
       ];
@@ -862,6 +871,10 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           {} as Parameters<typeof def.execute>[4],
         );
 
+        expect(reviewed).toEqual([
+          ["return 1;", "return 1;"],
+          [replacement, replacement],
+        ]);
         if (replacement === "return 3;") {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "completed",

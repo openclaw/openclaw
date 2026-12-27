@@ -12,6 +12,7 @@ import {
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stateDir } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { CronService } from "../service.js";
@@ -92,7 +93,7 @@ export async function withAuthorityTools<T>(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       toolConstructionPlan: {
         includeBaseCodingTools: true,
@@ -123,7 +124,7 @@ export function createAuthorityCronService(
       runCronSessionTurn({
         ...request,
         cfg: config,
-        agentId: "main",
+        agentId: request.job.agentId ?? "main",
         sessionKey: expectDefined(
           resolveCronSessionTargetSessionKey(request.job.sessionTarget),
           "explicit Cron session target",

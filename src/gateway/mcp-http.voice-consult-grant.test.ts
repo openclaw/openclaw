@@ -25,6 +25,7 @@ beforeAll(async () => {
     agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
     plugins: { enabled: false },
     tools: { toolsBySender: { "*": { deny: ["sessions_send"] }, [`id:${caller}`]: {} } },
+    channels: { telegram: { groups: { "-100500": { tools: { deny: ["sessions_list"] } } } } },
   };
   await state.writeConfig(config);
   configSnapshot.setRuntimeConfigSnapshot(config);
@@ -102,4 +103,22 @@ it("gives an identified caller their own sender policy on a delivery channel", a
   expect(await consult.list()).toEqual(
     expect.arrayContaining(["read", "sessions_list", "sessions_send", "tts"]),
   );
+});
+
+it("keeps the requesting group's deny on a consult for a call that group placed", async () => {
+  const consult = await mintConsultGrant("voice-consult-group", {
+    senderId: caller,
+    messageChannel: "telegram",
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:telegram:group:-100500",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-100500",
+    },
+  });
+
+  const listed = await consult.list();
+  expect(listed).toEqual(expect.arrayContaining(["read", "sessions_send"]));
+  expect(listed).not.toContain("sessions_list");
+  expect(await consult.call("sessions_list", {})).toMatchObject({ result: { isError: true } });
 });

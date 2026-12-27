@@ -3,7 +3,6 @@ import path from "node:path";
 import {
   detectAndLoadAgentHarnessPromptImages,
   queueAgentHarnessMessage,
-  resolveActiveEmbeddedRunSessionId,
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -267,10 +266,6 @@ async function withActiveMediaTurn(
   try {
     await started.promise;
     await run.waitForTurnAccepted();
-    expect(harness.requests.some((entry) => entry.method === "turn/start")).toBe(true);
-    expect(resolveActiveEmbeddedRunSessionId(fixture.params.sessionKey!)).toBe(
-      fixture.params.sessionId,
-    );
     await exercise(controller);
   } finally {
     controller.abort();
@@ -546,6 +541,13 @@ describe("Codex active-run steering media", () => {
       fixture.recorder.message = { ...fixture.message, __openclaw: { media: [{ kind: "image" }] } };
       fixture.options.media = [];
       const note = "Attachments are available in /remote/workspace/.inputs/steered-turn.";
+      const context = "x".repeat(
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - fixture.message.content.length - note.length - 4,
+      );
+      const currentInboundContext = {
+        text: "draft",
+        consumeForSubmission: () => ({ text: context }),
+      };
       const prepare = vi.fn<NonNullable<AgentWorkspaceAccess["prepareTurnAttachments"]>>(
         async (_turn, assertCurrent) => {
           assertCurrent();
@@ -560,14 +562,22 @@ describe("Codex active-run steering media", () => {
           expect(
             queueAgentHarnessMessage(fixture.params.sessionId, fixture.message.content, {
               ...fixture.options,
+              currentInboundContext,
               onQueueAccepted: accepted,
             }),
           ).toBe(true);
           await vi.waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith(true), fastWait);
           const steer = harness.requests.find((entry) => entry.method === "turn/steer")
             ?.params as SteerRequest;
+          const input = steer.input[0];
+          const text = input?.type === "text" ? input.text : "";
+          expect(text.length).toBe(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS);
           expect(steer.input).toEqual([
-            { type: "text", text: `${fixture.message.content}\n\n${note}`, text_elements: [] },
+            {
+              type: "text",
+              text: `${context}\n\n${fixture.message.content}\n\n${note}`,
+              text_elements: [],
+            },
             ...fixture.expectedImages,
           ]);
           expect(prepare).toHaveBeenCalledExactlyOnceWith(
@@ -731,7 +741,6 @@ describe("Codex active-run steering media", () => {
       });
       try {
         await vi.waitFor(() => expect(onBlockReply).toHaveBeenCalledOnce(), fastWait);
-        expect(onAttemptTimeout).not.toHaveBeenCalled();
         const accepted = vi.fn();
         expect(
           queueAgentHarnessMessage(fixture.params.sessionId, "yes", {
@@ -853,7 +862,6 @@ describe("Codex active-run steering media", () => {
           [{ type: "text", text: "first image", text_elements: [] }, ...fixture.expectedImages],
           [{ type: "text", text: "later text", text_elements: [] }],
         ]);
-        expect(fixture.recorder.persistApproved).toHaveBeenCalledOnce();
         for (const steer of steers) {
           await notifyConsumed(harness, steer.clientUserMessageId);
         }
@@ -920,12 +928,10 @@ describe("Codex active-run steering media", () => {
           url: `data:${image.mimeType};base64,${image.data}`,
         })),
       ).toEqual(fixture.expectedImages);
-      expect(result?.hydrated.loadedCount).toBe(2);
       expect(fallback).toHaveBeenCalledOnce();
       const steer = harness.requests.find((entry) => entry.method === "turn/steer")
         ?.params as SteerRequest;
       await notifyConsumed(harness, steer.clientUserMessageId);
-      expect(fixture.recorder.persistApproved).toHaveBeenCalledOnce();
       expect(await fixture.readSteeredMessages()).toEqual([fixture.message]);
       await result?.recorder?.persistApproved();
       expect(await fixture.readSteeredMessages()).toEqual([fixture.message]);

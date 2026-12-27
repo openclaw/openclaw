@@ -11,6 +11,7 @@ export type PreparedSessionPermissionPolicy = Readonly<{
 
 export type ToolFsPolicy = {
   workspaceOnly: boolean;
+  readOnly?: boolean;
   root?: string;
   readOnlyRoots?: string[];
 };

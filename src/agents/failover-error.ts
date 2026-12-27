@@ -206,6 +206,10 @@ function readDirectStatusCode(err: unknown): number | undefined {
   return undefined;
 }
 
+export function getFailoverHttpStatus(err: unknown): number | undefined {
+  return findErrorProperty(err, readDirectStatusCode);
+}
+
 function readStableProviderErrorType(raw: string): string | undefined {
   const value = raw.trim();
   return /^[A-Z][A-Z0-9_:-]*$/.test(value) &&
@@ -537,6 +541,8 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
@@ -561,6 +567,8 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
+      timeout: err.timeout,
+      cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
       rateLimitAccounts: err.rateLimitAccounts,

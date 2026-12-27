@@ -17,13 +17,17 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionWrite from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
 import {
   historyLane,
   rotateDatabaseWorkers,
 } from "../../config/sessions/session-transcript-worker-resources.js";
+import { registerSessionMaintenancePreserveKeysProvider } from "../../config/sessions/store-maintenance-preserve.js";
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -338,6 +342,90 @@ test.each([{ color: "purple" }, { label: "Renamed" }, { label: " Taken " }])(
   },
 );
 
+test("sessions.patch archives sibling workers in one additional transaction", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const key = "agent:main:archive-parent";
+    await seedSession(key, "parent", { updatedAt: 1 });
+    const siblings = Array.from({ length: 8 }, (_, index) => "agent:main:subagent:child-" + index);
+    const pinned = "agent:main:subagent:pinned";
+    for (const child of [...siblings, pinned]) {
+      await seedSession(child, child, {
+        spawnedBy: key,
+        updatedAt: 2,
+        ...(child === pinned ? { pinnedAt: 1 } : {}),
+      });
+    }
+    const activity = new Map(
+      siblings.map((child) => [child, loadSessionEntry(sessionScope(child))!.updatedAt]),
+    );
+    let commits = 0;
+    using _ = probe.admission(admission, (request, grant, callback) => {
+      callback(request, () => {
+        const granted = grant();
+        if (granted && request.stage === "commit") {
+          commits++;
+        }
+        return granted;
+      });
+    });
+    const respond = vi.fn();
+    const method = "sessions.patch";
+    await sessionMutationHandlers[method]!({
+      req: { type: "req", id: "archive-parent", method },
+      params: { key, archived: true, expectedSessionId: "parent" },
+      isWebchatConnect: () => false,
+      respond,
+      context: createSessionMutationContext(),
+      client: humanClient(),
+    });
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    for (const child of siblings) {
+      expect(loadSessionEntry(sessionScope(child))).toMatchObject({
+        archivedAt: expect.any(Number),
+        updatedAt: activity.get(child),
+      });
+    }
+    expect(loadSessionEntry(sessionScope(pinned))?.archivedAt).toBeUndefined();
+    expect(commits).toBe(2);
+  });
+});
+
+test("rechecks a changed pin before archiving the other siblings", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const parent = "agent:main:archived";
+    const child = "agent:main:subagent:finished";
+    const pinned = "agent:main:subagent:new-pin";
+    await seedSession(parent, "parent", { archivedAt: 1 });
+    for (const key of [child, pinned]) {
+      await seedSession(key, key, { spawnedBy: parent });
+    }
+    let changed = false;
+    const unregister = registerSessionMaintenancePreserveKeysProvider(async () => {
+      const fresh = changed;
+      return {
+        capture: () => (fresh ? [pinned] : []),
+        refreshCandidates(keys) {
+          if (!fresh && changed) {
+            throw new SqliteSessionMutationConflictError("personal session pins changed");
+          }
+          changed ||= keys.includes(pinned);
+          return fresh ? [pinned] : [];
+        },
+        dispose() {},
+      };
+    });
+    try {
+      await archiveSubagentDescendants({ cfg: {}, root: sessionScope(parent) });
+      expect(loadSessionEntry(sessionScope(child))?.archivedAt).toEqual(expect.any(Number));
+      expect(loadSessionEntry(sessionScope(pinned))?.archivedAt).toBeUndefined();
+    } finally {
+      unregister();
+    }
+  });
+});
+
 test("sessions.patchMany archives 30 human sessions without transcript hydration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await captureRuntimeConfigAsyncReader()();
@@ -388,6 +476,13 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
       }
       return originalExec(sql);
     });
+    const targetKeys = new Set(targets.map(({ key }) => key));
+    const publications = new Map<string, number>();
+    const unsubscribe = sessionChanges.subscribe((change) => {
+      if ("sessionKey" in change && targetKeys.has(change.sessionKey)) {
+        publications.set(change.sessionKey, (publications.get(change.sessionKey) ?? 0) + 1);
+      }
+    });
     try {
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
@@ -411,7 +506,9 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
       });
       expect(hostTransactions).toEqual([]);
       expect(workerGrants).toEqual(["transaction", "commit"]);
+      expect(publications).toEqual(new Map(targets.map(({ key }) => [key, 1])));
     } finally {
+      unsubscribe();
       admissionSpy.mockRestore();
       execSpy.mockRestore();
       statements.restore();

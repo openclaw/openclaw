@@ -139,7 +139,6 @@ it("keeps session prefixes reusable while extension payload handlers change", as
   configureAiTransportHost({
     ...initialHost,
     immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
-    // Managed routes replay full input instead of reducing it to previous_response_id.
     requiresManagedTransport: () => true,
   });
   const sessions: Array<Awaited<ReturnType<typeof createSession>>> = [];

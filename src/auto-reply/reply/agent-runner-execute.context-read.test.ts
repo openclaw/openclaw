@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -71,9 +72,9 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
         entry = next;
       },
     });
-    const reading = createDeferred();
+    const reading = createTestCheckpoint();
     const releaseRead = createDeferred();
-    const admitting = createDeferred();
+    const admitting = createTestCheckpoint();
     const admitUserTurn = inputAdmission.admitUserTurn;
     vi.spyOn(inputAdmission, "admitUserTurn").mockImplementation(async (pending) => {
       admitting.resolve();
@@ -85,7 +86,7 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
       await releaseRead.promise;
       return snapshot;
     });
-    await awaitGateBeforeSettlement(reading.promise, cron, "cron did not start reading context");
+    await reading.waitBefore(cron, "cron did not start reading context");
     const adopted = vi.fn();
     const inboundStarted = vi.fn();
     vi.mocked(executeAgentTurn).mockImplementation((params) => {
@@ -157,11 +158,7 @@ it("keeps a cron context prefix readable while an inbound turn waits for actor a
       traceAgentPhase: async (_name, run) => await run(),
     });
     try {
-      await awaitGateBeforeSettlement(
-        admitting.promise,
-        inbound,
-        "inbound did not request admission",
-      );
+      await admitting.waitBefore(inbound, "inbound did not request admission");
       expect(recorder.hasPersisted()).toBe(false);
       expect(inboundStarted).not.toHaveBeenCalled();
       releaseRead.resolve();
