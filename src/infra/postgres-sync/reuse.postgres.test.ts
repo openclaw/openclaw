@@ -327,18 +327,24 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     ]);
   });
 
-  it("asks the server to detect a vanished Gateway within minutes over TCP", (context) => {
-    const [{ server, ...keepalives } = {}] = query(
-      open(),
-      `SELECT host(inet_server_addr()) AS server,
+  it("asks the server to detect a vanished Gateway within minutes over TCP", async (context) => {
+    const keepalives = `SELECT host(inet_server_addr()) AS server,
       current_setting('tcp_keepalives_idle') AS idle,
       current_setting('tcp_keepalives_interval') AS interval,
-      current_setting('tcp_keepalives_count') AS count`,
-    );
+      current_setting('tcp_keepalives_count') AS count`;
+    const [{ server, ...runtime } = {}] = query(open(), keepalives);
     if (server === null) {
       context.skip("PostgreSQL ignores TCP keepalive settings on Unix-socket connections");
     }
-    expect(keepalives).toEqual({ idle: "60", interval: "30", count: "4" });
+    // A server reports 0 on every session for an option its platform cannot set
+    // (Windows has no TCP_KEEPCNT), so the admin session shows which ones apply.
+    const platform = (await admin.query<Record<string, string>>(keepalives)).rows[0]!;
+    const wanted: Record<string, string> = { idle: "60", interval: "30", count: "4" };
+    expect(runtime).toEqual(
+      Object.fromEntries(
+        Object.entries(wanted).map(([key, value]) => [key, platform[key] === "0" ? "0" : value]),
+      ),
+    );
   });
 
   function openTracedAgent() {
