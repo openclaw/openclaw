@@ -423,8 +423,9 @@ const CONFIG_LOCK_CONTENTION = /^error: could not lock config file .*: File exis
 async function attachConfigLockedBranch(
   input: CheckoutOptions,
   branch: string,
-): Promise<{ result: GitResult; commit: string } | undefined> {
+): Promise<{ result: GitResult; commit: string } | { refusal: string } | undefined> {
   const options = gitOptions(input);
+  const baseOperand = input.base === "-" ? "@{-1}" : input.base;
   const tip = await runGit(
     input.repoRoot,
     ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
@@ -432,12 +433,29 @@ async function attachConfigLockedBranch(
   );
   const base = await runGit(
     input.repoRoot,
-    ["rev-parse", "--verify", "--quiet", `${input.base === "-" ? "@{-1}" : input.base}^{commit}`],
+    ["rev-parse", "--verify", "--quiet", `${baseOperand}^{commit}`],
     options,
   );
   const commit = tip.stdout.trim();
   if (tip.code !== 0 || base.code !== 0 || commit !== base.stdout.trim()) {
     return undefined;
+  }
+  const config = path.join(input.commonDir, "config");
+  const tracked = await runGit(
+    input.repoRoot,
+    ["for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`],
+    options,
+  );
+  const requested = await runGit(
+    input.repoRoot,
+    ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", baseOperand],
+    options,
+  );
+  const upstream = tracked.stdout.trim();
+  if (tracked.code !== 0 || (upstream && upstream !== requested.stdout.trim())) {
+    return {
+      refusal: `Managed worktree branch ${branch} already tracks ${upstream || "an unknown upstream"}, so it was not attached; retry after ${config}.lock is released.`,
+    };
   }
   const result = await timeWorktreePreparationPhase("registration", () =>
     runGit(
@@ -449,7 +467,6 @@ async function attachConfigLockedBranch(
   if (result.code !== 0) {
     return undefined;
   }
-  const config = path.join(input.commonDir, "config");
   log.warn(
     `Managed worktree branch ${branch} was created while ${config} was locked, so its upstream settings may be missing or incomplete; ${config}.lock was left in place.`,
   );
@@ -525,7 +542,9 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   let attachedCommit: string | undefined;
   if (added.code !== 0 && createdBranch && CONFIG_LOCK_CONTENTION.test(added.stderr)) {
     const attached = await attachConfigLockedBranch(input, createdBranch);
-    if (attached) {
+    if (attached && "refusal" in attached) {
+      added = { ...added, stderr: `${added.stderr.trimEnd()}\n${attached.refusal}\n` };
+    } else if (attached) {
       added = attached.result;
       attachedCommit = attached.commit;
     }

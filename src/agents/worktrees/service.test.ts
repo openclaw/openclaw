@@ -411,8 +411,12 @@ exec git-upload-pack "$1"
     it("attaches the previous branch base when tracking needs the locked config", async () => {
       await addRemote(root, repo);
       await git(repo, "checkout", "-b", "previous");
+      await git(repo, "commit", "--allow-empty", "-m", "previous only");
       await git(repo, "checkout", "main");
       await git(repo, "config", "branch.autoSetupMerge", "always");
+      expect(await git(repo, "rev-parse", "previous")).not.toBe(
+        await git(repo, "rev-parse", "main"),
+      );
       const lock = await holdLock();
       const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
       try {
@@ -425,6 +429,43 @@ exec git-upload-pack "$1"
           await git(repo, "rev-parse", "previous"),
         );
         expect(registrations(command)).toEqual(["create", "attach"]);
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("refuses to attach a branch whose saved upstream is another ref", async () => {
+      await addRemote(root, repo);
+      await git(repo, "update-ref", "refs/remotes/origin/release", "HEAD");
+      await git(repo, "config", "branch.openclaw/config-conflict.remote", "origin");
+      await git(repo, "config", "branch.openclaw/config-conflict.merge", "refs/heads/release");
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        await expect(
+          service.create({ repoRoot: repo, name: "config-conflict", baseRef: "origin/main" }),
+        ).rejects.toThrow("already tracks refs/remotes/origin/release, so it was not attached");
+        expect(registrations(command)).toEqual(["create"]);
+        expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("config-conflict");
+      } finally {
+        await fs.rm(lock, { force: true });
+      }
+    });
+
+    it("attaches a branch whose saved upstream is the requested base", async () => {
+      await addRemote(root, repo);
+      await git(repo, "config", "branch.openclaw/config-same.remote", "origin");
+      await git(repo, "config", "branch.openclaw/config-same.merge", "refs/heads/main");
+      const lock = await holdLock();
+      const command = vi.spyOn(commandRunner, "runCommandWithTimeout");
+      try {
+        const created = await service.create({
+          repoRoot: repo,
+          name: "config-same",
+          baseRef: "origin/main",
+        });
+        expect(registrations(command)).toEqual(["create", "attach"]);
+        expect(await upstreamOf(created.path)).toBe("origin/main");
       } finally {
         await fs.rm(lock, { force: true });
       }
