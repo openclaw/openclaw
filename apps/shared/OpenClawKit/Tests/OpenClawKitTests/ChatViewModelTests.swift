@@ -4181,6 +4181,27 @@ struct ChatViewModelTests {
         #expect(vm.errorText == nil)
     }
 
+    @Test @MainActor func `an empty chat without live updates offers another try`() async {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        refusing.withLock { $0 = false }
+        vm.refresh()
+        await vm.bootstrapTask?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == nil)
+    }
+
     @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload()],
