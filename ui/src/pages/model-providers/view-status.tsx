@@ -125,6 +125,7 @@ function renderAuthStatus(auth: ModelProviderCard["auth"]) {
 
 export function isProviderUsable(card: ModelProviderCard): boolean {
   return (
+    (card.auth?.kind === "ok" && card.credentialProviderIds.length > 0) ||
     card.configApiKeys.length > 0 ||
     Boolean(card.apiKey) ||
     card.profiles.length > 0 ||

@@ -441,6 +441,114 @@ it.each(["ok", "expired", "catalog-only"] as const)(
   },
 );
 
+it.each(["key", "catalog", "read-only"] as const)(
+  "keeps the sign-in owner manageable with %s access despite a rejected region",
+  (access) => {
+    const onManageProvider = vi.fn();
+    const owner = "minimax";
+    const region = "minimax-cn";
+    const cards = buildModelProviderCards({
+      providerUsage: null,
+      models:
+        access === "catalog"
+          ? [{ provider: owner, id: "cedar", name: "Cedar", available: true }]
+          : null,
+      authStatus: {
+        ts: 1,
+        providers: [
+          {
+            provider: region,
+            authProvider: owner,
+            displayName: region,
+            status: "missing",
+            profiles: [{ profileId: "minimax:regional", type: "api_key", status: "missing" }],
+          },
+          ...(access === "catalog"
+            ? []
+            : [
+                {
+                  provider: owner,
+                  displayName: owner,
+                  profiles: [],
+                  ...(access === "key"
+                    ? { status: "static" as const, apiKey: { source: "env" as const } }
+                    : { status: "ok" as const }),
+                },
+              ]),
+        ],
+      },
+    });
+    const container = mount(
+      props({
+        cards,
+        canMutate: access !== "read-only",
+        canViewProfiles: access !== "read-only",
+        onManageProvider,
+        catalogProviders: [owner, region].map((id) => ({
+          id,
+          label: id,
+          choices: [],
+          authProviders: [id],
+          apiKeyProviders: [id],
+        })),
+        renderCatalog: (catalog) =>
+          createComponent(ProviderCatalog, merge(catalog, { renderLocal: () => undefined })),
+      }),
+    );
+    const action = (id: string) =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-models-catalog-provider="' + id + '"] button',
+      )!;
+    expect(text(action(region))).toBe("Connect");
+    expect(text(action(owner))).toBe("Manage");
+    action(owner).click();
+    expect(onManageProvider).toHaveBeenCalledExactlyOnceWith(owner);
+  },
+);
+
+it("opens Manage for a read-only account before its models arrive", () => {
+  const onManageProvider = vi.fn();
+  const cards = buildModelProviderCards({
+    providerUsage: null,
+    models: null,
+    authStatus: {
+      ts: 1,
+      providerCapabilities: [{ provider: "google", apiKeySupported: true, quickApiKeySetup: true }],
+      providers: [{ provider: "google", displayName: "Google", profiles: [], status: "ok" }],
+    },
+  });
+  const container = mount(
+    props({
+      cards,
+      configuredModels: [],
+      canViewProfiles: false,
+      canMutate: false,
+      initialCatalogPending: true,
+      catalogProviders: [
+        {
+          id: "google",
+          label: "Google",
+          choices: [],
+          authProviders: ["google"],
+          apiKeyProviders: ["google"],
+        },
+      ],
+      renderCatalog: (catalog) =>
+        createComponent(ProviderCatalog, merge(catalog, { renderLocal: () => undefined })),
+      onManageProvider,
+    }),
+  );
+  const action = container.querySelector<HTMLButtonElement>(
+    '[data-models-catalog-provider="google"] button',
+  )!;
+  expect(text(action)).toBe("Manage");
+  expect(text(container.querySelector(".model-providers__catalog-heading"))).toContain(
+    "1 connected",
+  );
+  action.click();
+  expect(onManageProvider).toHaveBeenCalledExactlyOnceWith("google");
+});
+
 it("names connected and unconnected provider actions with their displayed provider", () => {
   const container = mount(props({ cards: providerCards, canConnect: () => true }));
   container
@@ -545,13 +653,17 @@ it("keeps connected providers first in the default and expanded Remote lists", a
       ...(markFeatured && featured.includes(id) ? { featured: true as const } : {}),
     }));
   const [providers, setProviders] = createSignal(inventory(true));
+  const connected = ["google", "meta", "openai", "xai", "nonpopular"];
+  const [connections, setConnections] = createSignal(new Set(connected));
   const [inline, setInline] = createSignal(true);
   const { container } = mountSolid(() =>
     createComponent(ProviderCatalog, {
       get providers() {
         return providers();
       },
-      connected: new Set(["google", "meta", "openai", "xai", "nonpopular"]),
+      get connected() {
+        return connections();
+      },
       first: false,
       loading: false,
       disabled: false,
@@ -581,7 +693,6 @@ it("keeps connected providers first in the default and expanded Remote lists", a
   };
   const connectedCount = () =>
     text(container.querySelector(".model-providers__catalog-heading .settings-status--ok"));
-  const connected = ["google", "meta", "openai", "xai", "nonpopular"];
   const popular = [...connected, "anthropic", "openrouter"];
   expect(rows()).toEqual(popular);
   expect(connectedCount()).toBe("5 connected");
@@ -606,6 +717,18 @@ it("keeps connected providers first in the default and expanded Remote lists", a
   flush();
   toggle();
   expect(rows()).toEqual(popular);
+  const target = container.querySelector<HTMLButtonElement>(
+    '[data-models-catalog-provider="anthropic"] button',
+  )!;
+  target.focus();
+  setConnections(new Set([...connected, "openrouter", "other"]));
+  flush();
+  expect(document.activeElement).toBe(target);
+  expect(rows()).toEqual([...popular, "other"]);
+  expect(text(target)).toBe("Connect");
+  expect(text(container.querySelector('[data-models-catalog-provider="other"] button'))).toBe(
+    "Manage",
+  );
   setInline(false);
   flush();
   expect(rows()).toEqual(featured);

@@ -218,6 +218,17 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
       provider.apiKey?.source,
     ]),
   );
+  const signedIn = new Set(
+    input.authStatus?.providers
+      .filter(
+        (provider) =>
+          provider.status !== "missing" &&
+          (provider.apiKey ||
+            provider.profiles.length ||
+            (provider.status === "ok" && !provider.nativeAuth)),
+      )
+      .map((provider) => normalizeProviderId(provider.provider)),
+  );
   const profileOrdersByAuthProvider = new Map<string, string[]>();
   const explicitOrderProviders = new Set<string>();
   for (const capability of input.authStatus?.providerCapabilities ?? []) {
@@ -343,12 +354,22 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
         draft.card.profileOrderLocks[authProvider] ??= provider.profileOrderLocked;
       }
     }
-    if (provider.apiKey || provider.profiles.length > 0) {
+    if (
+      provider.apiKey ||
+      provider.profiles.length > 0 ||
+      signedIn.has(normalizeProviderId(provider.provider))
+    ) {
       addProviderId(draft.card.credentialProviderIds, provider.provider);
       const rejected = (draft.card.rejectedKeyProviders ??= []);
       if (provider.status === "missing" && hasMissingApiKey(provider.profiles)) {
         addProviderId(rejected, provider.provider);
-        if (provider.authProvider) {
+        const owner = normalizeProviderId(provider.authProvider ?? "");
+        if (
+          provider.authProvider &&
+          !signedIn.has(owner) &&
+          !draft.card.catalogProviderIds?.some((entry) => normalizeProviderId(entry) === owner) &&
+          !draft.card.configApiKeys.some(({ key }) => normalizeProviderId(key) === owner)
+        ) {
           addProviderId(rejected, provider.authProvider);
         }
       }

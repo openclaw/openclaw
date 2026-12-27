@@ -232,7 +232,7 @@ export function ProviderCatalog(props: {
     return ranked().filter((provider) => connectedId(provider) || defaults.has(provider));
   });
   const needle = () => query().trim().toLocaleLowerCase().normalize("NFC");
-  const shown = createMemo(() =>
+  const matching = createMemo(() =>
     needle()
       ? ranked().filter((provider) =>
           [
@@ -247,6 +247,30 @@ export function ProviderCatalog(props: {
         ? ranked()
         : popular(),
   );
+  const display = createMemo<
+    { filter: string; expanded: boolean; rows: CatalogProvider[] } | undefined
+  >((previous) => {
+    if (!props.renderLocal || props.presented === false || props.loading) {
+      return undefined;
+    }
+    const filter = needle();
+    const expanded = showAll();
+    const rows = matching();
+    if (!previous?.rows.length || previous.filter !== filter || previous.expanded !== expanded) {
+      return { filter, expanded, rows };
+    }
+    const remaining = new Map(rows.map((row) => [row.id, row]));
+    const retained: CatalogProvider[] = [];
+    for (const { id } of previous.rows) {
+      const current = remaining.get(id);
+      if (current) {
+        retained.push(current);
+        remaining.delete(id);
+      }
+    }
+    return { filter, expanded, rows: retained.concat([...remaining.values()]) };
+  });
+  const shown = () => display()?.rows ?? matching();
   const counted = () => (needle() ? shown() : providers());
   // First-run discovery keeps Connect as its add-another-account entry point.
   const manageId = (provider: LoginProvider) => props.renderLocal && connectedId(provider);
