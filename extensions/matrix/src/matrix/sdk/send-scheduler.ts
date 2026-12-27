@@ -1,4 +1,5 @@
 import type { ISendEventResponse } from "matrix-js-sdk/lib/@types/requests.js";
+import { ConnectionError, HTTPError } from "matrix-js-sdk/lib/http-api/index.js";
 import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
 import { withoutMatrixSendCurrentness } from "./send-currentness.js";
@@ -8,10 +9,17 @@ type SendOutcome =
   | { kind: "rejected"; error: unknown };
 
 export class MatrixSendScheduler extends MatrixScheduler {
-  private readonly queue = new MatrixScheduler<SendOutcome>();
+  private readonly queue = new MatrixScheduler<SendOutcome>(
+    this.retryAlgorithm,
+    this.queueAlgorithm,
+  );
 
   constructor(private readonly wasCurrentnessRejected: (event: MatrixEvent) => boolean) {
-    super();
+    // SDK 45 splits messages by room and retries connection failures. OpenClaw
+    // preserves the shared FIFO and the original retry policy across rooms.
+    super(MatrixScheduler.RETRY_BACKOFF_RATELIMIT.bind(MatrixScheduler), (event) =>
+      MatrixScheduler.QUEUE_MESSAGES(event) === null ? null : "message",
+    );
   }
 
   override setProcessFunction(
@@ -24,7 +32,12 @@ export class MatrixSendScheduler extends MatrixScheduler {
           result: await withoutMatrixSendCurrentness(() => processEvent(event)),
         };
       } catch (error) {
-        if (!this.wasCurrentnessRejected(event)) {
+        // SDK 45 prepares events inside the queue. A local failure must settle
+        // only that event because the SDK clears the whole queue on rejection.
+        if (
+          !this.wasCurrentnessRejected(event) &&
+          (error instanceof HTTPError || error instanceof ConnectionError)
+        ) {
           throw error;
         }
         return { kind: "rejected", error };
