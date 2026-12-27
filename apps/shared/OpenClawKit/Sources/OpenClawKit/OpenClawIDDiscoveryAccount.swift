@@ -237,7 +237,9 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         guard let url = URL(string: path, relativeTo: self.origin)?.absoluteURL else {
             throw OpenClawIDNodeEnrollmentError.invalidLink
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: NativeTimeouts.seconds("id.http", default: 40))
         request.httpMethod = method
         request.httpBody = body

@@ -552,6 +552,7 @@ public final class OpenClawChatViewModel {
     var pendingRunWaitTimeoutMs: Int {
         NativeTimeouts.milliseconds("chat.pendingRunWait", default: 120_000)
     }
+
     var pendingRunUnavailableRetryMs: UInt64 = 30000
     var pendingRunTerminalRetryMs: UInt64 = 2000
     var pendingRunTerminalHistoryGraceMs: UInt64 = 10000

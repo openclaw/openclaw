@@ -73,7 +73,10 @@ public actor GatewayNodeSession {
     private let logger = Logger(subsystem: "ai.openclaw", category: "node.gateway")
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
-    static var defaultInvokeTimeoutMs: Int { NativeTimeouts.milliseconds("gateway.nodeInvoke", default: 30000) }
+    static var defaultInvokeTimeoutMs: Int {
+        NativeTimeouts.milliseconds("gateway.nodeInvoke", default: 30000)
+    }
+
     static let maxInvokeTimeoutMs = Int(Int32.max)
     private static let computerInvokeReceiptLimit = 256
     private var channel: GatewayChannelActor?

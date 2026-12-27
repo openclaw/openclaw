@@ -228,8 +228,19 @@ function imported(
       return { name, module: module.replace(/\.(?:ts|js)$/u, "") };
     }
   }
-  const binding = constantInitializer(node, scope);
-  if (binding?.node) {
+  const binding = constantInitializer(id, scope);
+  if (ns && t.isMemberExpression(node) && t.isAwaitExpression(binding?.node)) {
+    const call = binding.node.argument;
+    const source = t.isImportExpression(call) ? call.source : undefined;
+    const name = literal(node.property);
+    if (name && t.isStringLiteral(source) && source.value.startsWith(".")) {
+      return {
+        name,
+        module: posix.join(posix.dirname(file), source.value).replace(/\.(?:ts|js)$/u, ""),
+      };
+    }
+  }
+  if (!ns && binding?.node) {
     return imported(binding.node, binding.scope, file, depth + 1);
   }
   if (path?.isFunctionDeclaration()) {
@@ -788,7 +799,7 @@ function native({ file, text: source }: Source, add: Add) {
   const line = (i: number) => text.slice(0, i).split("\n").length;
   if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.py") {
     const api = file.endsWith(".swift")
-      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
+      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
       : file.endsWith(".rs")
         ? /\b(?:openclaw_gateway_client|crate)::(operation_timeout|configured_timeout_ms|configured_timeout)\(\s*/gu
         : /\b(TIMEOUTS\.get)\(\s*/gu;

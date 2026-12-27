@@ -160,7 +160,10 @@ impl Default for NodeLifecycle {
     fn default() -> Self {
         Self {
             reconnect: ReconnectPolicy::default(),
-            shutdown_grace: openclaw_gateway_client::operation_timeout("native.node.shutdown", 5_000),
+            shutdown_grace: openclaw_gateway_client::operation_timeout(
+                "native.node.shutdown",
+                5_000,
+            ),
             runtime_restart_delay: DEFAULT_RUNTIME_RESTART_DELAY,
         }
     }

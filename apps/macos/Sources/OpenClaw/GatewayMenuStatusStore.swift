@@ -61,11 +61,17 @@ final class GatewayMenuStatusStore {
         try Task.checkCancellation()
         // Warm the connection before timing the round trip.
         _ = try await connection.request(
-            method: "health", params: nil, timeoutMs: AppTimeouts.rpc("macos.gateway.health", default: 3000), retryTransportFailures: false)
+            method: "health",
+            params: nil,
+            timeoutMs: AppTimeouts.rpc("macos.gateway.health", default: 3000),
+            retryTransportFailures: false)
         try Task.checkCancellation()
         let start = Date()
         _ = try await connection.request(
-            method: "health", params: nil, timeoutMs: AppTimeouts.rpc("macos.gateway.health", default: 3000), retryTransportFailures: false)
+            method: "health",
+            params: nil,
+            timeoutMs: AppTimeouts.rpc("macos.gateway.health", default: 3000),
+            retryTransportFailures: false)
         let snapshot = await connection.lastSnapshot
         return (
             snapshot?.server["version"]?.value as? String,

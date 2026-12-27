@@ -50,7 +50,9 @@ public enum OpenClawIDDeviceRoute {
         if let node {
             let path = "/v1/claws/\(previous.clawID)/node/descriptor"
             if let url = URL(string: path, relativeTo: discoveryOrigin)?.absoluteURL {
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                var request = URLRequest(
+                    url: url,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: NativeTimeouts.seconds("id.http", default: 15))
                 request.httpMethod = "GET"
                 try request.setValue(

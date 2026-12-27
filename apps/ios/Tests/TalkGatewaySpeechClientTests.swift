@@ -133,7 +133,7 @@ struct TalkGatewaySpeechClientTests {
             directive: directive))
 
         #expect(requestedMethod == "talk.speak")
-        #expect(requestedTimeout == 125000)
+        #expect(requestedTimeout == 125_000)
         #expect(requestedParams?.text == "hello")
         #expect(requestedParams?.voiceid == "resolved-voice")
         #expect(requestedParams?.modelid == "resolved-model")
@@ -248,12 +248,18 @@ struct TalkGatewaySpeechClientTests {
         manager._test_applyLoadedTalkConfig(parsed)
 
         await manager._test_playAssistant(text: "{\"voice\":\"alloy\",\"model\":\"expressive\"}\nFirst")
-        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider(" XIAOMI ", model: "new-default", voice: "new-voice"))
+        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider(
+            " XIAOMI ",
+            model: "new-default",
+            voice: "new-voice"))
         await manager._test_playAssistant(text: "Same provider refresh")
         await manager._test_playAssistant(text: "{\"voice\":\"nova\",\"model\":\"temporary\",\"once\":true}\nOnce")
         await manager._test_playAssistant(text: "Persistent overrides resume")
 
-        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider("openai", model: "gpt-4o-mini-tts", voice: "alloy"))
+        manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider(
+            "openai",
+            model: "gpt-4o-mini-tts",
+            voice: "alloy"))
         await manager._test_playAssistant(text: "New provider defaults")
         await manager._test_playAssistant(text: "{\"voice\":\"nova\",\"model\":\"tts-1\"}\nNew provider overrides")
         manager._test_applyLoadedTalkConfig(Self.parseSpeechProvider("fixture", model: nil))

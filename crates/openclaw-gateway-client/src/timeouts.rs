@@ -9,8 +9,7 @@ fn parse(raw: &str) -> HashMap<String, u64> {
         .into_iter()
         .filter_map(|(key, value)| {
             let ms = value.as_f64()?;
-            (ms.fract() == 0.0 && (1.0..=2_147_000_000.0).contains(&ms))
-                .then_some((key, ms as u64))
+            (ms.fract() == 0.0 && (1.0..=2_147_000_000.0).contains(&ms)).then_some((key, ms as u64))
         })
         .collect()
 }
@@ -42,7 +41,9 @@ mod tests {
 
     #[test]
     fn reads_only_bounded_integer_milliseconds_from_flat_objects() {
-        let valid = parse(r#"{"a":1,"b":2147000000,"c":1e3,"d":3.0,"n":null,"zero":0,"negative":-1,"high":2147000001,"str":"10","bool":true,"frac":1.5,"nested":{"a":1}}"#);
+        let valid = parse(
+            r#"{"a":1,"b":2147000000,"c":1e3,"d":3.0,"n":null,"zero":0,"negative":-1,"high":2147000001,"str":"10","bool":true,"frac":1.5,"nested":{"a":1}}"#,
+        );
         assert_eq!(valid.len(), 4);
         assert_eq!(
             (valid["a"], valid["b"], valid["c"], valid["d"]),

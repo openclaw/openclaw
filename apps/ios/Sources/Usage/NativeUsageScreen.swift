@@ -392,7 +392,7 @@ struct NativeUsageScreen: View {
             var attempt = 0
             while deadline.map({ $0.timeIntervalSinceNow > 0 }) ?? (attempt < 3) {
                 let remaining = deadline.map { max(1, Int(ceil($0.timeIntervalSinceNow * 1000))) }
-                let timeout = [remaining, readBudget].compactMap { $0 }.min() ?? 30000
+                let timeout = [remaining, readBudget].compactMap(\.self).min() ?? 30000
                 let data = try await self.requestPlans(timeoutMs: timeout)
                 let result = try await GatewayPayloadDecoding.decode(NativeUsagePlans.self, from: data)
                 try Task.checkCancellation()

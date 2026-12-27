@@ -11,7 +11,10 @@ extension OpenClawChatGatewayRequests {
     }
 
     static func sessionMenu(
-        _ method: String, session: OpenClawChatSessionEntry, fields: [String: AnyCodable], defaultTimeoutMs: Int = 15000)
+        _ method: String,
+        session: OpenClawChatSessionEntry,
+        fields: [String: AnyCodable],
+        defaultTimeoutMs: Int = 15000)
         -> OpenClawChatGatewayRequest
     {
         var params = self.sessionMenuTarget(session).merging(fields) { _, value in value }

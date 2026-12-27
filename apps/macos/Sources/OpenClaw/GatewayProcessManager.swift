@@ -819,7 +819,9 @@ final class GatewayProcessManager {
             readinessPID: instance?.pid)
         let terminal = await self.observeGatewayReadiness(
             context: context,
-            deadlinePolicy: .fixed(timeout: AppTimeouts.seconds("macos.gateway.attach", default: hasListener ? 6.5 : 2)),
+            deadlinePolicy: .fixed(timeout: AppTimeouts.seconds(
+                "macos.gateway.attach",
+                default: hasListener ? 6.5 : 2)),
             clock: self.readinessClock)
         if !hasListener, case .failed = terminal {
             guard self.isCurrentGatewayReadiness(context) else { return true }

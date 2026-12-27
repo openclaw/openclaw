@@ -1030,8 +1030,12 @@ impl GatewayClient {
         timeout_ms: u64,
     ) -> Result<Value, String> {
         let budget = (timeout_ms != 0).then(|| {
-            openclaw_gateway_client::configured_timeout("desktop.gateway.request")
-                .unwrap_or_else(|| (Duration::from_millis(timeout_ms) + Duration::from_secs(10)).max(request_timeout()))
+            openclaw_gateway_client::configured_timeout("desktop.gateway.request").unwrap_or_else(
+                || {
+                    (Duration::from_millis(timeout_ms) + Duration::from_secs(10))
+                        .max(request_timeout())
+                },
+            )
         });
         let receipt: Value = self
             .request_with_budget(
@@ -1061,7 +1065,9 @@ impl GatewayClient {
         let wait = deadline.map_or(configured, |end| {
             configured.min(end.saturating_duration_since(Instant::now()))
         });
-        let receipt = self.chat_run_result(run_id, generation, wait.as_millis() as u64).await?;
+        let receipt = self
+            .chat_run_result(run_id, generation, wait.as_millis() as u64)
+            .await?;
         Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
@@ -1132,19 +1138,19 @@ impl GatewayClient {
         request_id: String,
         route: GatewaySleepRoute,
     ) -> Result<SleepPrepareOutcome, String> {
-        let timeout = openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
+        let timeout =
+            openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
         let deadline = Instant::now() + timeout;
-        let response: SuspendPrepareResponse =
-            tokio::time::timeout_at(deadline.into(), async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendPrepare { request_id, route },
-                    Some(deadline.saturating_duration_since(Instant::now())),
-                )
-                .await
-            })
+        let response: SuspendPrepareResponse = tokio::time::timeout_at(deadline.into(), async {
+            self.wait_for_sleep_connection(&route).await?;
+            self.request_with_budget(
+                GatewayRequest::SuspendPrepare { request_id, route },
+                Some(deadline.saturating_duration_since(Instant::now())),
+            )
             .await
-            .map_err(|_| "Gateway sleep preparation timed out.".to_string())??;
+        })
+        .await
+        .map_err(|_| "Gateway sleep preparation timed out.".to_string())??;
         Ok(response.into_outcome())
     }
 
@@ -1154,22 +1160,22 @@ impl GatewayClient {
         suspension_id: String,
         route: GatewaySleepRoute,
     ) -> Result<bool, String> {
-        let timeout = openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
+        let timeout =
+            openclaw_gateway_client::operation_timeout("desktop.gateway.suspend-request", 3_000);
         let deadline = Instant::now() + timeout;
-        let response: SuspendResumeResponse =
-            tokio::time::timeout_at(deadline.into(), async {
-                self.wait_for_sleep_connection(&route).await?;
-                self.request_with_budget(
-                    GatewayRequest::SuspendResume {
-                        suspension_id,
-                        route,
-                    },
-                    Some(deadline.saturating_duration_since(Instant::now())),
-                )
-                .await
-            })
+        let response: SuspendResumeResponse = tokio::time::timeout_at(deadline.into(), async {
+            self.wait_for_sleep_connection(&route).await?;
+            self.request_with_budget(
+                GatewayRequest::SuspendResume {
+                    suspension_id,
+                    route,
+                },
+                Some(deadline.saturating_duration_since(Instant::now())),
+            )
             .await
-            .map_err(|_| "Gateway sleep resume timed out.".to_string())??;
+        })
+        .await
+        .map_err(|_| "Gateway sleep resume timed out.".to_string())??;
         Ok(response.resumed)
     }
 
@@ -1273,9 +1279,13 @@ impl GatewayClient {
             })
             .await
             .map_err(|_| "Gateway unreachable — retrying".to_string())?;
-        let command_wait = openclaw_gateway_client::configured_timeout("desktop.gateway.command").unwrap_or_else(|| {
-            budget.unwrap_or_else(request_timeout).max(request_timeout()) + Duration::from_secs(20)
-        });
+        let command_wait = openclaw_gateway_client::configured_timeout("desktop.gateway.command")
+            .unwrap_or_else(|| {
+                budget
+                    .unwrap_or_else(request_timeout)
+                    .max(request_timeout())
+                    + Duration::from_secs(20)
+            });
         tokio::time::timeout(command_wait, response)
             .await
             .map_err(|_| "Gateway request timed out.".to_string())?
@@ -1402,8 +1412,14 @@ impl GatewayClient {
         let shared_config = SharedGatewayClientConfig::new(&config.ws_url)
             .map_err(RequestFailure::from_shared)?
             .tls_trust(trust)
-            .connect_timeout(openclaw_gateway_client::operation_timeout("desktop.gateway.connect", 10_000))
-            .challenge_timeout(openclaw_gateway_client::operation_timeout("desktop.gateway.challenge", 5_000))
+            .connect_timeout(openclaw_gateway_client::operation_timeout(
+                "desktop.gateway.connect",
+                10_000,
+            ))
+            .challenge_timeout(openclaw_gateway_client::operation_timeout(
+                "desktop.gateway.challenge",
+                5_000,
+            ))
             .request_timeout(request_timeout())
             .write_timeout(
                 openclaw_gateway_client::configured_timeout("desktop.gateway.write")
@@ -3754,9 +3770,14 @@ esac
                 else {
                     panic!("expected sleep request");
                 };
-                let result =
-                    perform_request(&self.client, self.generation, &self.socket, request, deadline)
-                        .await;
+                let result = perform_request(
+                    &self.client,
+                    self.generation,
+                    &self.socket,
+                    request,
+                    deadline,
+                )
+                .await;
                 let _ = complete(result);
             }
 

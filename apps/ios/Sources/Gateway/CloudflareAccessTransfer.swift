@@ -32,7 +32,7 @@ struct CloudflareAccessTransfer: Sendable {
         try await openBrowser(Self.browserURL(application: application, publicKey: publicKey))
 
         let budgetMs = NativeTimeouts.overrideMilliseconds("ios.gateway.accessSignIn")
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(min(budgetMs ?? 300000, 300000)))
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(min(budgetMs ?? 300_000, 300_000)))
         var request = URLRequest(url: Self.transferURL(publicKey: publicKey))
         request.setValue(CloudflareAccessClient.userAgent, forHTTPHeaderField: "User-Agent")
         for _ in 0..<10 {

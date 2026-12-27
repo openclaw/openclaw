@@ -127,7 +127,9 @@ final class NativeConversationBridge: NSObject, WKNavigationDelegate, WKUIDelega
     private func armReadyTimeout() {
         self.readyTimeout?.cancel()
         self.readyTimeout = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds("macos.chat.bridgeReady", default: 10000))) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds(
+                "macos.chat.bridgeReady",
+                default: 10000))) } catch { return }
             guard let self, self.currentDocumentId == nil, self.availability == .loading else { return }
             if !self.document.hasCurrentBrowserSession || !ControlUIDocumentHost.isTrustedLinkSource(
                 self.document.webView.url,
@@ -297,7 +299,9 @@ final class NativeConversationBridge: NSObject, WKNavigationDelegate, WKUIDelega
         let generation = self.document.generation
         return await withCheckedContinuation { continuation in
             let timeout = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds("macos.chat.bridgeCommand", default: 15000))) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(AppTimeouts.milliseconds(
+                    "macos.chat.bridgeCommand",
+                    default: 15000))) } catch { return }
                 self?.reject(
                     command.requestId,
                     error: "timeout")

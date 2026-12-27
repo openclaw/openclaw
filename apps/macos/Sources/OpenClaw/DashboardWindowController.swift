@@ -1385,13 +1385,14 @@ extension DashboardWindowController {
     private func evaluateNativeNavigation(_ navigation: DashboardNativeNavigation) {
         let generation = self.navigationGeneration
         let sourceURL = self.currentURL
+        let pathLiteral = WebViewJavaScriptSupport.jsValue(navigation.path)
         let hashLiteral = navigation.fragment.map { WebViewJavaScriptSupport.jsValue($0) } ?? "undefined"
         let searchLiteral = navigation.search.map { WebViewJavaScriptSupport.jsValue($0) } ?? "undefined"
         let script =
             """
             return !window.dispatchEvent(new CustomEvent('openclaw:native-navigate', {
               cancelable: true,
-              detail: {path: \(WebViewJavaScriptSupport.jsValue(navigation.path)), search: \(searchLiteral), hash: \(hashLiteral)}
+              detail: {path: \(pathLiteral), search: \(searchLiteral), hash: \(hashLiteral)}
             }));
             """
         Task { @MainActor [weak self] in

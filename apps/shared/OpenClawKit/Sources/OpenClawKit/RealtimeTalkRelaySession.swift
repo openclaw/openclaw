@@ -251,10 +251,12 @@ public final class RealtimeTalkRelaySession {
     private nonisolated static var startupReadyTimeoutSeconds: Double {
         NativeTimeouts.seconds("talk.startupReady", default: 12)
     }
+
     nonisolated static let maxPendingInputAudioMs: Double = 3000
     nonisolated static var audioAppendLivenessTimeoutMs: Double {
         Double(NativeTimeouts.milliseconds("talk.session.appendAudio", default: 30000))
     }
+
     nonisolated static let maxBufferedOutputChunks = 3000
 
     private let transport: RealtimeTalkRelayTransport
@@ -1068,7 +1070,7 @@ extension RealtimeTalkRelaySession {
                 return ChatCompletionResult(text: nil, failed: true)
             }
             group.addTask {
-                let budget = NativeTimeouts.milliseconds("talk.toolChatCompletion", default: 120000)
+                let budget = NativeTimeouts.milliseconds("talk.toolChatCompletion", default: 120_000)
                 try? await Task.sleep(for: .milliseconds(budget))
                 return ChatCompletionResult(text: nil, failed: true)
             }
@@ -1170,7 +1172,8 @@ extension RealtimeTalkRelaySession {
             ]
             do {
                 let response = try await transport.request(
-                    "talk.session.cancelOutput", payload,
+                    "talk.session.cancelOutput",
+                    payload,
                     Double(NativeTimeouts.milliseconds("talk.session.cancelOutput", default: 8000)))
                 let result = try JSONDecoder().decode(TalkSessionCancelOutputResult.self, from: response)
                 guard result.ok else { throw URLError(.badServerResponse) }

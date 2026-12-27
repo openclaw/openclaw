@@ -38,7 +38,7 @@ public actor OpenClawIDNodeHTTPStream {
         let task = Task {
             if let previous { try await previous.value }
             try Task.checkCancellation()
-            let budget = NativeTimeouts.milliseconds("id.httpWriteBody", default: 120000)
+            let budget = NativeTimeouts.milliseconds("id.httpWriteBody", default: 120_000)
             try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) { try await stream.write(frame) }
         }
         self.writer = task
@@ -68,7 +68,7 @@ public actor OpenClawIDNodeHTTPStream {
         if let head = self.head { return try await self.waitForHead(head) }
         let reader = self.reader
         let task = Task {
-            let budget = NativeTimeouts.milliseconds("id.httpReadHead", default: 120000)
+            let budget = NativeTimeouts.milliseconds("id.httpReadHead", default: 120_000)
             return try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                 guard let bytes = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHeadBytes) else {
                     throw OpenClawIDNodeTransportError.truncatedFrame
@@ -104,7 +104,7 @@ public actor OpenClawIDNodeHTTPStream {
         _ = try await self.responseHead()
         let reader = self.reader
         do {
-            let budget = NativeTimeouts.milliseconds("id.httpReadBody", default: 120000)
+            let budget = NativeTimeouts.milliseconds("id.httpReadBody", default: 120_000)
             return try await openClawIDNodeDeadline(.milliseconds(budget), clock: .init()) {
                 try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHTTPDataBytes)
             }

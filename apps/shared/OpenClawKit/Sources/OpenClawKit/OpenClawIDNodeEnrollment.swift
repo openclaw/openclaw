@@ -247,7 +247,9 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         }
         let method = mail == nil ? "GET" : "POST"
         let body = mail ?? Data()
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: NativeTimeouts.seconds("id.http", default: 15))
         request.httpMethod = method
         request.httpBody = mail

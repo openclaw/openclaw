@@ -225,14 +225,13 @@ struct OpenClawWatchApp: App {
                 let read: @Sendable () async -> WatchExecApprovalSnapshotRequestToken? = {
                     await receiver.requestExecApprovalSnapshot(gatewayStableID: gatewayStableID, heldApprovals: held)
                 }
-                let token: WatchExecApprovalSnapshotRequestToken?
-                if let deadline {
-                    token = try? await AsyncTimeout.withTimeout(
+                let token: WatchExecApprovalSnapshotRequestToken? = if let deadline {
+                    try? await AsyncTimeout.withTimeout(
                         seconds: max(0, deadline.timeIntervalSinceNow),
                         onTimeout: { CancellationError() },
                         operation: read)
                 } else {
-                    token = await read()
+                    await read()
                 }
                 guard !Task.isCancelled else { return }
                 if let token {

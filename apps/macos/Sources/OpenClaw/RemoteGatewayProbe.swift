@@ -157,7 +157,9 @@ struct RemoteGatewayProbeSuccess: Equatable {
 }
 
 enum RemoteGatewayProbe {
-    private static var gatewayProbeTimeoutMs: Double { AppTimeouts.rpc("macos.remote.gatewayProbe", default: 10000) }
+    private static var gatewayProbeTimeoutMs: Double {
+        AppTimeouts.rpc("macos.remote.gatewayProbe", default: 10000)
+    }
 
     @MainActor
     static func run() async -> RemoteGatewayProbeResult {

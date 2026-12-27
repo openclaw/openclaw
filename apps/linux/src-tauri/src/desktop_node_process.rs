@@ -119,8 +119,10 @@ impl DesktopNodeProcess {
         signal_group(self.child.id(), libc::SIGTERM)?;
         #[cfg(windows)]
         self.job.stop()?;
-        let force_at = Instant::now() + openclaw_gateway_client::operation_timeout("desktop.node.stop", 30_000);
-        let deadline = force_at + openclaw_gateway_client::operation_timeout("desktop.node.force-stop", 10_000);
+        let force_at = Instant::now()
+            + openclaw_gateway_client::operation_timeout("desktop.node.stop", 30_000);
+        let deadline = force_at
+            + openclaw_gateway_client::operation_timeout("desktop.node.force-stop", 10_000);
         let mut forced = false;
         loop {
             let leader_done = self.exited()?;
@@ -163,7 +165,8 @@ impl DesktopNodeProcess {
         }
         *owner = Some(Self::spawn(command)?);
         let process = owner.as_mut().expect("owned CLI probe");
-        let deadline = Instant::now() + openclaw_gateway_client::operation_timeout("desktop.node.probe", 120_000);
+        let deadline = Instant::now()
+            + openclaw_gateway_client::operation_timeout("desktop.node.probe", 120_000);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut bytes = 0;

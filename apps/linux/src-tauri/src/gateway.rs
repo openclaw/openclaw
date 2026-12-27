@@ -160,7 +160,8 @@ fn status_before(cli: &OpenClawCli, deadline: Option<Instant>) -> Result<Gateway
     let mut args = vec!["gateway", "status", "--json"];
     let remaining;
     if let Some(deadline) = deadline {
-        let time = deadline.checked_duration_since(Instant::now())
+        let time = deadline
+            .checked_duration_since(Instant::now())
             .filter(|time| !time.is_zero())
             .ok_or("Gateway did not become reachable.")?;
         remaining = time.as_millis().max(1).to_string();
@@ -274,7 +275,9 @@ fn wait_until_reachable(cli: &OpenClawCli) -> Result<GatewaySnapshot, String> {
         }
         let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
         if remaining.map_or(attempt >= START_ATTEMPTS, |time| time.is_zero()) {
-            return Err(snapshot.detail.unwrap_or_else(|| "Gateway did not become reachable.".into()));
+            return Err(snapshot
+                .detail
+                .unwrap_or_else(|| "Gateway did not become reachable.".into()));
         }
         thread::sleep(START_POLL_INTERVAL.min(remaining.unwrap_or(START_POLL_INTERVAL)));
         attempt += 1;

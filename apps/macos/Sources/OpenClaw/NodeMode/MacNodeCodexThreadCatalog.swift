@@ -102,7 +102,10 @@ enum MacNodeCodexThreadCatalog {
     static let defaultUserMacOSBetaAppExecutable = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Applications/Codex Beta.app/Contents/Resources/codex")
         .path
-    static var defaultTimeoutSeconds: Double { AppTimeouts.seconds("macos.node.threadCatalog", default: 60) }
+    static var defaultTimeoutSeconds: Double {
+        AppTimeouts.seconds("macos.node.threadCatalog", default: 60)
+    }
+
     static let defaultIdleTimeoutSeconds: Double = 30
     private static let maxSessionIdLength = 256
     private static let maxSessionNameLength = 500

@@ -74,7 +74,9 @@ public final class RealtimeTalkVoiceSelection {
         self.pending = pending
         pending.timeout = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds("talk.voiceChange", default: 60000)))
+                try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                    "talk.voiceChange",
+                    default: 60000)))
             } catch { return }
             self?.cancelChange(pending, error: CancellationError())
         }

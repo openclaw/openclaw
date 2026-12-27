@@ -47,7 +47,7 @@ struct ChatChangesRead: Hashable {
                 params: wireParams,
                 timeoutMs: deadline.map { max(1, $0.timeIntervalSinceNow * 1000) },
                 ifCurrentRoute: route),
-                  let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
+                let result = try? await GatewayPayloadDecoding.decode(SessionsDiffResult.self, from: data)
             else { return .failed }
             guard result.computing == true else {
                 return result.unavailablereason == nil ? .loaded(result) : .failed

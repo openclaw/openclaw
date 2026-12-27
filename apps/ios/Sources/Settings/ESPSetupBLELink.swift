@@ -68,7 +68,10 @@ final class ESPSetupBLELink: NSObject, ESPSetupLink {
         guard plaintext.count <= 464, let device = self.device, device.isSessionEstablished() else {
             throw ESPSetupError.unavailable("The secure device connection is closed.")
         }
-        return try await self.perform(milliseconds: NativeTimeouts.milliseconds("ios.esp.exchange", default: 20000)) { id in
+        return try await self.perform(milliseconds: NativeTimeouts.milliseconds(
+            "ios.esp.exchange",
+            default: 20000))
+        { id in
             device.sendData(path: "oc-setup", data: plaintext) { @Sendable [weak self] data, error in
                 let validData = error == nil ? data : nil
                 Task { @MainActor [weak self] in

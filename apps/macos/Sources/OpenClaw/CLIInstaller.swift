@@ -243,7 +243,9 @@ enum CLIInstaller {
                 installedCLI: installedCLI,
                 profile: serviceProfile)
             let response = await ShellExecutor.runDetailed(
-                command: installedCLI.prefix + ["--version"], cwd: nil, env: environment, timeout: AppTimeouts.seconds("macos.cli.version", default: 15))
+                command: installedCLI.prefix + ["--version"], cwd: nil, env: environment, timeout: AppTimeouts.seconds(
+                    "macos.cli.version",
+                    default: 15))
             return response.success
                 ? self.classifyVersion(location: location, output: response.stdout, expectedVersion: expectedVersion)
                 : .unusable(location: location)

@@ -366,7 +366,9 @@ final class StatusMenuSummaries: NSObject {
         while self.isCurrent(refresh) {
             do {
                 let data = try await self.control.request(
-                    method: "usage.status", timeoutMs: AppTimeouts.rpc("macos.gateway.usage", default: 5000), ifCurrentServerLease: lease)
+                    method: "usage.status",
+                    timeoutMs: AppTimeouts.rpc("macos.gateway.usage", default: 5000),
+                    ifCurrentServerLease: lease)
                 guard self.isCurrent(refresh) else { return }
                 self.usageState?.usage = try JSONDecoder().decode(GatewayUsageSummary.self, from: data)
             } catch {
@@ -397,7 +399,11 @@ final class StatusMenuSummaries: NSObject {
         do {
             let dates = CostUsageMenuDateParser(timeZone: .current)
             let data = try await self.control.request(
-                method: "usage.cost", params: dates.requestParameters, timeoutMs: AppTimeouts.rpc("macos.gateway.usage", default: 7000), ifCurrentServerLease: lease)
+                method: "usage.cost",
+                params: dates.requestParameters,
+                timeoutMs: AppTimeouts.rpc(
+                    "macos.gateway.usage",
+                    default: 7000), ifCurrentServerLease: lease)
             guard self.isCurrent(refresh) else { return }
             // Cached buckets retain the request's day boundaries if the Mac changes time zones.
             self.usageState?.cost = try (JSONDecoder().decode(GatewayCostUsageSummary.self, from: data), dates)

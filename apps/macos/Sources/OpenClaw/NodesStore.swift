@@ -231,7 +231,10 @@ final class NodesStore {
             guard self.isCurrent(refresh), self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             refresh.lease = lease
             let data = try await self.gateway.request(
-                method: "node.list", params: nil, timeoutMs: AppTimeouts.rpc("macos.gateway.nodes", default: 8000), ifCurrentServerLease: lease)
+                method: "node.list",
+                params: nil,
+                timeoutMs: AppTimeouts.rpc("macos.gateway.nodes", default: 8000),
+                ifCurrentServerLease: lease)
             guard self.isCurrent(refresh) else { return }
             let decoded = try JSONDecoder().decode(NodeListResponse.self, from: data)
             self.gatewayState = GatewayState(revision: refresh.revision, lease: lease, nodes: decoded.nodes)

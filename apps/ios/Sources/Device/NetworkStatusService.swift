@@ -3,7 +3,9 @@ import Network
 import OpenClawKit
 
 final class NetworkStatusService: Sendable {
-    func currentStatus(timeoutMs: Int = NativeTimeouts.milliseconds("ios.device.networkStatus", default: 1500)) async throws -> OpenClawNetworkStatusPayload {
+    func currentStatus(timeoutMs: Int = NativeTimeouts
+        .milliseconds("ios.device.networkStatus", default: 1500)) async throws -> OpenClawNetworkStatusPayload
+    {
         guard timeoutMs > 0 else { throw URLError(.timedOut) }
 
         return try await AsyncTimeout.withTimeoutMs(

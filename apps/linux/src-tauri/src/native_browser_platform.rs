@@ -78,10 +78,13 @@ pub async fn configure_browser(
 async fn response<T>(
     response: tokio::sync::oneshot::Receiver<Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(openclaw_gateway_client::operation_timeout("desktop.browser.response", 30_000), response)
-        .await
-        .map_err(|_| "The browser did not respond. Try again after the page loads.".to_string())?
-        .map_err(|_| "The browser tab closed before the operation completed.".to_string())?
+    tokio::time::timeout(
+        openclaw_gateway_client::operation_timeout("desktop.browser.response", 30_000),
+        response,
+    )
+    .await
+    .map_err(|_| "The browser did not respond. Try again after the page loads.".to_string())?
+    .map_err(|_| "The browser tab closed before the operation completed.".to_string())?
 }
 
 type Reply<T = Value> = tokio::sync::oneshot::Sender<Result<T, String>>;

@@ -31,7 +31,9 @@ struct WatchVoiceTurnTracker: Codable, Equatable {
 }
 
 struct WatchVoiceTurnState: Codable, Equatable {
-    static var timeoutMs: Int64 { Int64(NativeTimeouts.milliseconds("ios.watch.spokenReply", default: 90000)) }
+    static var timeoutMs: Int64 {
+        Int64(NativeTimeouts.milliseconds("ios.watch.spokenReply", default: 90000))
+    }
 
     private(set) var tracker = WatchVoiceTurnTracker()
     private(set) var completion: WatchChatCompletionMessage?

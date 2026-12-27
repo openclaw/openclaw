@@ -117,7 +117,10 @@ enum ConfigStore {
             guard origin.selectionIsCurrent else { throw self.sourceChanged() }
             origin.lease = lease
             let snapshot: ConfigSnapshot = try await gateway.requestDecoded(
-                method: .configGet, params: nil, timeoutMs: AppTimeouts.rpc("macos.gateway.config", default: 8000), ifCurrentRoute: lease.route)
+                method: .configGet,
+                params: nil,
+                timeoutMs: AppTimeouts.rpc("macos.gateway.config", default: 8000),
+                ifCurrentRoute: lease.route)
             guard origin.isCurrent else { throw self.sourceChanged() }
             return Document(
                 root: snapshot.config?.mapValues { $0.foundationValue } ?? [:],

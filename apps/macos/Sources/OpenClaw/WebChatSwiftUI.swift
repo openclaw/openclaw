@@ -302,7 +302,11 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
             agentID: agentID,
             request: { method, params in
                 try await connection.request(
-                    method: method, params: params, timeoutMs: AppTimeouts.rpc("macos.chat.backgroundRequest", default: 26 * 60 * 1000), ifCurrentServerLease: lease)
+                    method: method,
+                    params: params,
+                    timeoutMs: AppTimeouts.rpc(
+                        "macos.chat.backgroundRequest",
+                        default: 26 * 60 * 1000), ifCurrentServerLease: lease)
             },
             isCurrent: { await connection.isCurrentServerLease(lease) })
     }

@@ -95,7 +95,7 @@ final class TalkGatewaySpeechClient: TalkGatewaySpeechSynthesizing {
         let responseData = try await request(
             "talk.speak",
             paramsJSON,
-            NativeTimeouts.milliseconds("ios.talk.speech", default: 125000))
+            NativeTimeouts.milliseconds("ios.talk.speech", default: 125_000))
         let response = try JSONDecoder().decode(TalkSpeakResult.self, from: responseData)
         guard let audioData = Data(base64Encoded: response.audiobase64), !audioData.isEmpty else {
             throw TalkGatewaySpeechError.emptyAudio

@@ -2290,7 +2290,11 @@ final class TalkModeManager {
         streamingOwner.task?.cancel()
         if let params = streamingOwner.liveMessageSubscription {
             _ = try? await context.gateway.request(
-                method: "sessions.messages.unsubscribe", params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.talk.sessionSubscription", default: 5000)), ifCurrentRoute: context.route)
+                method: "sessions.messages.unsubscribe",
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds(
+                    "ios.talk.sessionSubscription",
+                    default: 5000)), ifCurrentRoute: context.route)
         }
         if let streamingTask = streamingOwner.task {
             await streamingTask.value
@@ -2504,7 +2508,9 @@ final class TalkModeManager {
                 context: context,
                 runId: runId,
                 since: Self.chatSendHistorySince(response: acknowledgement, startedAt: startedAt),
-                timeoutSeconds: NativeTimeouts.seconds("ios.talk.history", default: completion.state == .final ? 12 : 25))
+                timeoutSeconds: NativeTimeouts.seconds(
+                    "ios.talk.history",
+                    default: completion.state == .final ? 12 : 25))
             guard self.isCurrentTranscriptProcessing(generation) else { return nil }
         }
         guard let assistantText else {
@@ -3380,7 +3386,10 @@ final class TalkModeManager {
         since: Double? = nil,
         timeoutMs: Int) async throws -> String?
     {
-        let request = OpenClawChatGatewayRequests.history(sessionKey: context.sessionKey, agentID: nil, timeoutMs: timeoutMs)
+        let request = OpenClawChatGatewayRequests.history(
+            sessionKey: context.sessionKey,
+            agentID: nil,
+            timeoutMs: timeoutMs)
         let res = try await context.gateway.request(
             request,
             ifCurrentRoute: context.route)

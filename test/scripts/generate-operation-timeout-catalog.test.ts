@@ -82,7 +82,7 @@ describe("operation timeout catalog", () => {
       },
       {
         file: "apps/ios/Sources/Transfer.swift",
-        text: 'NativeTimeouts.seconds(\n "share.http", default: 2.5)\nNativeTimeouts.overrideMilliseconds("share.wait")',
+        text: 'NativeTimeouts.seconds(\n "share.http", default: 2.5)\nNativeTimeouts\n  .overrideMilliseconds("share.wait")',
       },
       {
         file: "apps/android/wear-shared/OperationTimeout.kt",
@@ -97,6 +97,10 @@ describe("operation timeout catalog", () => {
       {
         file: "scripts/install.sh",
         text: 'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then wait="$(openclaw_timeout_seconds install.stop 6)"; fi',
+      },
+      {
+        file: "apps/linux/scripts/stage-runtime.mjs",
+        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-runtime", 300_000);',
       },
       {
         file: "ui/src/pages/probe.ts",
@@ -114,6 +118,7 @@ describe("operation timeout catalog", () => {
       ["config", "plugins.entries.search.config.requestTimeoutSeconds", "s", 3],
       ["env", "OPENCLAW_HEALTH_TIMEOUT", "s", 5],
       ["env", "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS", "s", "set by caller or enclosing policy"],
+      ["environment operation", "build.linux.stage-runtime", "ms", 300_000],
       ["environment operation", "install.stop", "s", 6],
       ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
       ["ios", "share.http", "s", 2.5],

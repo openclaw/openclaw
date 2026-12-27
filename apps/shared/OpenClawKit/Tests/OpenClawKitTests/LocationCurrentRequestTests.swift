@@ -53,10 +53,10 @@ struct LocationCurrentRequestTests {
     @Test(arguments: [
         (nil as Int?, nil as Int?, 10000),
         (250, nil, 250),
-        (180000, nil, 180000),
+        (180_000, nil, 180_000),
         (-10, nil, 10000),
-        (180000, 120, 120),
-        (180000, 0, 0),
+        (180_000, 120, 120),
+        (180_000, 0, 0),
     ])
     @MainActor
     func `a fresh fix passes the resolved budget to the timeout runner`(

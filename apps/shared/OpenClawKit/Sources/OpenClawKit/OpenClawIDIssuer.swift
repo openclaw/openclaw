@@ -45,7 +45,8 @@ public struct OpenClawIDIssuer: Sendable {
             throw OpenClawIDIssuerError.malformed
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        if let timeout = NativeTimeouts.overrideMilliseconds("id.http") { request.timeoutInterval = Double(timeout) / 1000 }
+        if let timeout = NativeTimeouts
+            .overrideMilliseconds("id.http") { request.timeoutInterval = Double(timeout) / 1000 }
         let response = try await self.http.send(request)
         guard response.status == 200,
               let metadata = try? JSONDecoder().decode(Metadata.self, from: response.body)
@@ -111,7 +112,9 @@ public struct OpenClawIDIssuer: Sendable {
     {
         var form = URLComponents()
         form.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData,
+        var request = URLRequest(
+            url: endpoint,
+            cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: NativeTimeouts.seconds("id.http", default: 15))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "content-type")

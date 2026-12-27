@@ -26,7 +26,9 @@ public enum LocationCurrentRequest {
         }
 
         manager.desiredAccuracy = self.accuracyValue(desiredAccuracy)
-        let timeout = max(0, timeoutMs ?? NativeTimeouts.milliseconds("location.current", default: 10000, defaults: defaults))
+        let timeout = max(
+            0,
+            timeoutMs ?? NativeTimeouts.milliseconds("location.current", default: 10000, defaults: defaults))
         return try await withTimeout(timeout, request)
     }
 

@@ -1606,9 +1606,18 @@ final class NodeAppModel {
     /// Apple allows a background wake about 30 s; silent pushes have no expiration handler.
     private static let backgroundWakeBudgetMs = 25000
     /// Upper bound for holding a wake open for queued chat sends; a slow reconnect leaves less.
-    private static var backgroundWakeChatOutboxDrainTimeoutMs: Int { NativeTimeouts.milliseconds("ios.background.outboxDrain", default: 8000) }
+    private static var backgroundWakeChatOutboxDrainTimeoutMs: Int {
+        NativeTimeouts.milliseconds(
+            "ios.background.outboxDrain",
+            default: 8000)
+    }
+
     private static let preferredCameraFacingKey = "camera.preferredFacing"
-    private static var foregroundResumeHealthTimeoutMs: Int { NativeTimeouts.milliseconds("ios.gateway.foregroundHealth", default: 1000) }
+    private static var foregroundResumeHealthTimeoutMs: Int {
+        NativeTimeouts.milliseconds(
+            "ios.gateway.foregroundHealth",
+            default: 1000)
+    }
 
     var cameraFlashNonce: Int = 0
     var screenRecordActive: Bool = false
@@ -2307,7 +2316,9 @@ final class NodeAppModel {
                   GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
                   let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
             else { return }
-            let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: Double(NativeTimeouts.milliseconds("ios.gateway.agentsList", default: 8000)))
+            let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: Double(NativeTimeouts.milliseconds(
+                "ios.gateway.agentsList",
+                default: 8000)))
             let res = try await operatorGateway.request(
                 request,
                 ifCurrentRoute: sourceRoute)
@@ -3223,7 +3234,10 @@ final class NodeAppModel {
             return Self.failedInvokeResponse(req, code: .unavailable, message: "NOT_AUTHORIZED: notifications")
         }
 
-        let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.post", default: 2)) { [notificationCenter] in
+        let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds(
+            "ios.notifications.post",
+            default: 2))
+        { [notificationCenter] in
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
@@ -3265,7 +3279,10 @@ final class NodeAppModel {
 
         let messageId = UUID().uuidString
         if notificationsAllowed {
-            let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.post", default: 2)) { [notificationCenter] in
+            let addResult = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds(
+                "ios.notifications.post",
+                default: 2))
+            { [notificationCenter] in
                 let content = UNMutableNotificationContent()
                 content.title = "OpenClaw"
                 content.body = text
@@ -3300,7 +3317,10 @@ final class NodeAppModel {
     }
 
     private func notificationAuthorizationStatus() async -> NotificationAuthorizationStatus {
-        let result = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds("ios.notifications.status", default: 1.5)) { [notificationCenter] in
+        let result = await NotificationOperationRunner.run(timeoutSeconds: NativeTimeouts.seconds(
+            "ios.notifications.status",
+            default: 1.5))
+        { [notificationCenter] in
             await notificationCenter.authorizationStatus()
         }
         switch result {
@@ -8567,7 +8587,9 @@ extension NodeAppModel {
         self.locationWakeLogger.info("\(triggerMessage, privacy: .public)")
 
         guard result.applied else { return }
-        let connected = await waitForGatewayConnection(timeoutMs: NativeTimeouts.milliseconds("ios.background.locationConnect", default: 5000), pollMs: 250)
+        let connected = await waitForGatewayConnection(
+            timeoutMs: NativeTimeouts.milliseconds("ios.background.locationConnect", default: 5000),
+            pollMs: 250)
         self.locationWakeLogger.info(
             "Location wake post-check wakeId=\(wakeId, privacy: .public) connected=\(connected, privacy: .public)")
     }
@@ -9466,7 +9488,9 @@ extension NodeAppModel {
                 routeGeneration: routeGeneration,
                 gatewayStableID: gatewayStableID)
         } else {
-            await self.ensureOperatorApprovalConnection(timeoutMs: NativeTimeouts.milliseconds("ios.watch.operatorConnect", default: 12000))
+            await self.ensureOperatorApprovalConnection(timeoutMs: NativeTimeouts.milliseconds(
+                "ios.watch.operatorConnect",
+                default: 12000))
         }
         guard shouldContinue(), connected,
               self.isCurrentGatewayRoute(generation: routeGeneration, stableID: gatewayStableID)

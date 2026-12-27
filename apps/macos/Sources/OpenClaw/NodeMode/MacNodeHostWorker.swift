@@ -75,6 +75,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
     nonisolated static var defaultStartupTimeout: TimeInterval {
         AppTimeouts.seconds("macos.node.startup", default: 300)
     }
+
     private static let maxPendingInvokeControlIDs = 32
     private static let maxPendingInvokeControlsPerID = 64
 

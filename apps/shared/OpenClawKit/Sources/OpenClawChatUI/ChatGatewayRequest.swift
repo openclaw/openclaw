@@ -553,7 +553,9 @@ public enum OpenClawChatGatewayRequests {
 
     public static func setSessionObserverVisibility(
         _ visible: Bool,
-        timeoutMs: Double = Double(NativeTimeouts.milliseconds("chat.rpc.sessions.observer.visibility", default: 10000)))
+        timeoutMs: Double = Double(NativeTimeouts.milliseconds(
+            "chat.rpc.sessions.observer.visibility",
+            default: 10000)))
         -> OpenClawChatGatewayRequest
     {
         OpenClawChatGatewayRequest(

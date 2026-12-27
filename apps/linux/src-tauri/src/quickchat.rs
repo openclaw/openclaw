@@ -32,8 +32,10 @@ pub(crate) const QUICKCHAT_COMPACT_WINDOW_HEIGHT: f64 = 152.0;
 pub(crate) const QUICKCHAT_TEXT_WINDOW_HEIGHT: f64 = 520.0;
 pub(crate) const QUICKCHAT_WIDGET_WINDOW_HEIGHT: f64 = 560.0;
 fn recovery_timeout() -> Duration {
-    openclaw_gateway_client::configured_timeout("desktop.quickchat.recovery")
-        .unwrap_or_else(|| (crate::gateway_ws::terminal_receipt_wait() + Duration::from_secs(10)).max(Duration::from_secs(15)))
+    openclaw_gateway_client::configured_timeout("desktop.quickchat.recovery").unwrap_or_else(|| {
+        (crate::gateway_ws::terminal_receipt_wait() + Duration::from_secs(10))
+            .max(Duration::from_secs(15))
+    })
 }
 const RECOVERY_MAX_BYTES: usize = 256 * 1024;
 
@@ -438,8 +440,11 @@ impl QuickChatState {
                     }
                     match tokio::time::timeout_at(
                         deadline.into(),
-                        gateway
-                            .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation, Some(deadline)),
+                        gateway.confirm_terminal_reply(
+                            run_id.to_owned(),
+                            result.gateway_generation,
+                            Some(deadline),
+                        ),
                     )
                     .await
                     .map_err(|_| "Reply recovery timed out.")??

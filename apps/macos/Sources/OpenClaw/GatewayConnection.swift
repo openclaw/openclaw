@@ -1709,7 +1709,9 @@ extension GatewayConnection {
 
     // MARK: - Health
 
-    func healthOK(timeoutMs: Int = AppTimeouts.milliseconds("macos.gateway.health", default: 8000)) async throws -> Bool {
+    func healthOK(timeoutMs: Int = AppTimeouts
+        .milliseconds("macos.gateway.health", default: 8000)) async throws -> Bool
+    {
         let data = try await requestRaw(method: .health, timeoutMs: Double(timeoutMs))
         return (try? self.decoder.decode(OpenClawGatewayHealthOK.self, from: data))?.ok ?? true
     }
@@ -1750,7 +1752,11 @@ extension GatewayConnection {
 
     // MARK: - Chat
 
-    func agentIdentity(sessionKey: String, timeoutMs: Double = AppTimeouts.rpc("macos.gateway.agentIdentity", default: 10000)) async throws -> AgentIdentityResult {
+    func agentIdentity(
+        sessionKey: String,
+        timeoutMs: Double = AppTimeouts
+            .rpc("macos.gateway.agentIdentity", default: 10000)) async throws -> AgentIdentityResult
+    {
         // Identity and chat.send must resolve aliases to the same canonical session target.
         try await self.requestDecoded(
             method: .agentIdentityGet,

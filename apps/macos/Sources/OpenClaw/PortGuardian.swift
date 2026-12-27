@@ -424,7 +424,10 @@ actor PortGuardian {
         return reports
     }
 
-    func probeGatewayHealth(port: Int, timeout: TimeInterval = AppTimeouts.seconds("macos.port.health", default: 2)) async -> Bool {
+    func probeGatewayHealth(
+        port: Int,
+        timeout: TimeInterval = AppTimeouts.seconds("macos.port.health", default: 2)) async -> Bool
+    {
         let url = URL(string: "http://127.0.0.1:\(port)/")!
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout

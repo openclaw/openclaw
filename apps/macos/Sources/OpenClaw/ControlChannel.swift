@@ -295,7 +295,10 @@ final class ControlChannel {
         self.setStateThrottled(.connecting)
         do {
             try await self.gateway.refresh()
-            guard try await self.gateway.healthOK(timeoutMs: AppTimeouts.milliseconds("macos.gateway.health", default: 5000)) else {
+            guard try await self.gateway.healthOK(timeoutMs: AppTimeouts.milliseconds(
+                "macos.gateway.health",
+                default: 5000))
+            else {
                 throw NSError(
                     domain: "Gateway",
                     code: 0,

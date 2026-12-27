@@ -165,7 +165,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let mediaStreamID = "openclaw-ios-realtime"
     private static let audioTrackID = "openclaw-ios-audio"
     private static let dataChannelLabel = "oai-events"
-    private static var toolCallTimeoutMs: Int { NativeTimeouts.milliseconds("ios.talk.toolCall", default: 12000) }
+    private static var toolCallTimeoutMs: Int {
+        NativeTimeouts.milliseconds("ios.talk.toolCall", default: 12000)
+    }
+
     private static let agentWaitSliceSeconds = 3
     private static let stillWorkingDelaySeconds = 6
     private static let assistantPlaybackDrainGraceSeconds = 1.8
@@ -983,7 +986,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
         let request = OpenClawChatGatewayRequests.agentWait(
             runID: runId,
             timeoutMs: timeoutMs,
-            requestGraceMs: min(remainingMs - timeoutMs, NativeTimeouts.milliseconds("ios.talk.toolWaitGrace", default: 15000)))
+            requestGraceMs: min(
+                remainingMs - timeoutMs,
+                NativeTimeouts.milliseconds("ios.talk.toolWaitGrace", default: 15000)))
         let response = try await gateway.request(request)
         return try JSONDecoder().decode(AgentWaitResponse.self, from: response)
     }
@@ -1093,7 +1098,9 @@ extension TalkRealtimeWebRTCSession {
                 }
                 self.readinessWaiter = continuation
                 self.readinessTimeout = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds("ios.talk.mediaReady", default: 30000))) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                        "ios.talk.mediaReady",
+                        default: 30000))) } catch { return }
                     self?.finishReadiness(error: Self.failure(21, "Realtime audio did not become ready"))
                 }
                 self.observeReadiness()

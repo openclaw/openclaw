@@ -16,7 +16,7 @@ struct OpenClawNativeTimeoutDefaultsTests {
         defaults.set(["test": 1501, "other": 1], forKey: "timeouts")
         defaults.set(["timeouts": ["other": Int(Int32.max)]], forKey: "com.apple.configuration.managed")
         #expect(OpenClawNativeTimeoutDefaults.seconds("test", default: 0.75, defaults: defaults) == 1.501)
-        #expect(OpenClawNativeTimeoutDefaults.milliseconds("other", default: 5, defaults: defaults) == 2147483647)
+        #expect(OpenClawNativeTimeoutDefaults.milliseconds("other", default: 5, defaults: defaults) == 2_147_483_647)
         #expect(OpenClawNativeTimeoutDefaults.overrideMilliseconds("missing", defaults: defaults) == nil)
     }
 }

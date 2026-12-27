@@ -37,7 +37,7 @@ enum TailscaleServeGatewayDiscovery {
         let deadline = Date().addingTimeInterval(timeout)
         guard let statusJson = await context.tailscaleStatus(
             deadline, timeouts.seconds("macos.discovery.status", default: 1.0)),
-              let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))
+            let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))
         else {
             return []
         }

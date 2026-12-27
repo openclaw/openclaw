@@ -42,7 +42,11 @@ extension ShareGatewayRelaySettings {
 
         let response = try await operatorGateway.request(
             method: "device.pair.setupCode",
-            params: ["includeQr": .init(false), "bootstrapProfile": .init("node"), "publicUrl": .init(url.absoluteString)],
+            params: [
+                "includeQr": .init(false),
+                "bootstrapProfile": .init("node"),
+                "publicUrl": .init(url.absoluteString),
+            ],
             timeoutMs: Double(NativeTimeouts.milliseconds("share.setupCode", default: 20000)),
             ifCurrentRoute: route)
         struct SetupCodeResponse: Decodable {

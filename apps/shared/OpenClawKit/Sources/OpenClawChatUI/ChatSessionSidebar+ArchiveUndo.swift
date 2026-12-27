@@ -187,7 +187,9 @@ extension ChatSessionSidebarBatch {
                 fields["pinned"] = .init(pinned)
             }
             let request = OpenClawChatGatewayRequests.sessionMenu(
-                "sessions.patch", session: row, fields: fields,
+                "sessions.patch",
+                session: row,
+                fields: fields,
                 defaultTimeoutMs: archived ? OpenClawChatGatewayRequests.archiveMutationTimeoutMs : 15000)
             let data = try await connection.request(request)
             var confirmed = try JSONDecoder().decode(OpenClawChatSessionPatchReceipt.self, from: data)

@@ -1078,7 +1078,10 @@ pub(crate) fn start_tunnel(
         "ControlPersist=no",
         "ForkAfterAuthentication=no",
         &format!("ServerAliveInterval={interval_seconds}"),
-        &format!("ServerAliveCountMax={}", liveness.as_millis().div_ceil(1000 * interval_seconds)),
+        &format!(
+            "ServerAliveCountMax={}",
+            liveness.as_millis().div_ceil(1000 * interval_seconds)
+        ),
     ] {
         command.args(["-o", option]);
     }
@@ -1111,7 +1114,12 @@ pub(crate) fn start_tunnel(
                 "SSH connection failed: {detail}. Verify the host key and SSH key authentication."
             ));
         }
-        if TcpStream::connect_timeout(&local_address, probe.min(deadline.saturating_duration_since(Instant::now()))).is_ok() {
+        if TcpStream::connect_timeout(
+            &local_address,
+            probe.min(deadline.saturating_duration_since(Instant::now())),
+        )
+        .is_ok()
+        {
             let url = Url::parse(&format!("ws://127.0.0.1:{local_port}"))
                 .map_err(|_| "Could not construct local SSH tunnel URL.".to_string())?;
             return Ok((tunnel, url));
@@ -1121,7 +1129,9 @@ pub(crate) fn start_tunnel(
                 "SSH tunnel did not become ready. Verify the host and SSH key.".to_string(),
             );
         }
-        thread::sleep(Duration::from_millis(75).min(deadline.saturating_duration_since(Instant::now())));
+        thread::sleep(
+            Duration::from_millis(75).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 

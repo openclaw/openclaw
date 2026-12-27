@@ -183,7 +183,10 @@ impl Default for CommandRuntimeBuilder {
             max_concurrency: DEFAULT_MAX_CONCURRENCY,
             max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-            default_timeout: openclaw_gateway_client::operation_timeout("native.node.handler", 30_000),
+            default_timeout: openclaw_gateway_client::operation_timeout(
+                "native.node.handler",
+                30_000,
+            ),
             max_timeout: DEFAULT_MAX_HANDLER_TIMEOUT,
             result_grace: DEFAULT_RESULT_GRACE,
         }

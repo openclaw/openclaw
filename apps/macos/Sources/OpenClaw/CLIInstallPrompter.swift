@@ -320,7 +320,8 @@ final class CLIInstallPrompter {
                 return Double(value.seconds) + Double(value.attoseconds) / 1e18
             }
             if let remaining, remaining <= 0 { return false }
-            let currentPID = await GatewayLaunchAgentManager.runningGatewayPID(timeout: remaining.map { min(probe, $0) })
+            let currentPID = await GatewayLaunchAgentManager
+                .runningGatewayPID(timeout: remaining.map { min(probe, $0) })
             if Self.didManagedGatewayRestart(previousPID: previousPID, currentPID: currentPID) {
                 return true
             }

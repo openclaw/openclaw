@@ -1,19 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
-source "$(dirname "${BASH_SOURCE[0]}")/lib/host-timeout.sh"
-
-
-
-
-
-
-
-
-
-
-
-
+openclaw_timeout_seconds() {
+  local seconds=""
+  if [[ -n "${OPENCLAW_TIMEOUTS:-}" ]]; then
+    seconds="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000) | . / 1000 | ceil' 2>/dev/null)" || seconds=""
+  fi
+  printf '%s\n' "${seconds:-$2}"
+}
 
 ARTIFACT=""
 SUBMISSION_FILE=""

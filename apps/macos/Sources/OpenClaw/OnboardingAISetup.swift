@@ -1340,7 +1340,7 @@ extension OnboardingAISetupModel {
                 let data = try await self.gateway.request(
                     method: kind.startMethod,
                     params: requestParams,
-                    timeoutMs: AppTimeouts.rpc("macos.wizard.start", default: 600000),
+                    timeoutMs: AppTimeouts.rpc("macos.wizard.start", default: 600_000),
                     ifCurrentServerLease: serverLease)
                 let result = try JSONDecoder().decode(WizardStartResult.self, from: data)
                 guard token == self.attemptToken, authAttemptID == self.authAttemptID else {
@@ -1450,7 +1450,9 @@ extension OnboardingAISetupModel {
         self.authBusy = true
         self.authError = nil
         return Task {
-            let lease = try? await self.gateway.acquireServerLease(ifSameRouteAs: previous, timeoutMs: Double(self.leaseTimeoutMs))
+            let lease = try? await self.gateway.acquireServerLease(
+                ifSameRouteAs: previous,
+                timeoutMs: Double(self.leaseTimeoutMs))
             guard self.authAttemptID == attempt else { return }
             self.authBusy = false
             self.authError = failure

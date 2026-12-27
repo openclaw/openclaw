@@ -291,7 +291,9 @@ final class WatchRealtimeCallController {
         self.becomeActiveIfReady(attempt)
         if self.state != .active {
             attempt.deadlineTask = Task { [weak self, weak attempt] in
-                do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds("ios.watch.mediaReady", default: 20000))) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(NativeTimeouts.milliseconds(
+                    "ios.watch.mediaReady",
+                    default: 20000))) } catch { return }
                 guard let self, let attempt, self.attempt === attempt, self.state != .active else { return }
                 self.fail(
                     WatchRealtimeMediaFailure(

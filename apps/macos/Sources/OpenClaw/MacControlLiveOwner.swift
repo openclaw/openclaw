@@ -189,7 +189,9 @@ final class MacControlLiveOwner: MacControlOwner {
         var result = gateway
         do {
             try Task.checkCancellation()
-            let remaining = deadline?.timeIntervalSinceNow ?? AppTimeouts.seconds("macos.cli.gatewayConnect", default: 310)
+            let remaining = deadline?.timeIntervalSinceNow ?? AppTimeouts.seconds(
+                "macos.cli.gatewayConnect",
+                default: 310)
             guard remaining > 0 else { throw CancellationError() }
             result.connection = try await AsyncTimeout.withTimeout(
                 seconds: remaining,

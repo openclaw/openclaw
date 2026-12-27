@@ -229,7 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let ownership = AppInstanceLock.acquire(
             url: AppProfile.current.instanceLockURL(),
-            waitMilliseconds: isReplacementHandoff ? AppTimeouts.milliseconds("macos.app.handoffLock", default: 5000) : 0)
+            waitMilliseconds: isReplacementHandoff ? AppTimeouts
+                .milliseconds("macos.app.handoffLock", default: 5000) : 0)
         if let exitCode = Self.processExitCode(for: ownership) {
             fputs("OpenClaw profile is already running.\n", stderr)
             Darwin.exit(exitCode)

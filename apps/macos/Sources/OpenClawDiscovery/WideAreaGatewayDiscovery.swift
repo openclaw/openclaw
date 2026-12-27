@@ -46,8 +46,8 @@ enum WideAreaGatewayDiscovery {
 
         guard let statusJson = await context.tailscaleStatus(
             deadline, timeouts.seconds("macos.discovery.status", default: 0.7)),
-              hasTailnetIPv4(statusJson: statusJson),
-              let domain = OpenClawBonjour.wideAreaGatewayServiceDomain
+            hasTailnetIPv4(statusJson: statusJson),
+            let domain = OpenClawBonjour.wideAreaGatewayServiceDomain
         else { return [] }
 
         let domainTrimmed = domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))

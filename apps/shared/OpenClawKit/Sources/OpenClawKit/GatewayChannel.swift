@@ -62,11 +62,13 @@ public actor GatewayChannelActor {
     private var acceptedHTTPBearer: (generation: UInt64, token: String?)?
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
-    private var connectTimeoutOverride = NativeTimeouts.overrideMilliseconds("gateway.connect").map { Double($0) / 1000 }
+    private var connectTimeoutOverride = NativeTimeouts.overrideMilliseconds("gateway.connect")
+        .map { Double($0) / 1000 }
     var connectTimeoutSeconds: Double {
         get { self.connectTimeoutOverride ?? 30 }
         set { self.connectTimeoutOverride = newValue }
     }
+
     #if DEBUG
     var testConnectAttemptFinishedHandler: (@Sendable () -> Void)?
     var testConnectRunFinishedHandler: (@Sendable () -> Void)?
@@ -77,7 +79,10 @@ public actor GatewayChannelActor {
     var testNetworkPathRecoveryFinished: (@Sendable () -> Void)?
     var testKeepaliveSleep: (@Sendable (Duration) async throws -> Void)?
     #endif
-    private var connectChallengeTimeoutSeconds: Double { NativeTimeouts.seconds("gateway.challenge", default: 6) }
+    private var connectChallengeTimeoutSeconds: Double {
+        NativeTimeouts.seconds("gateway.challenge", default: 6)
+    }
+
     private let keepaliveIntervalSeconds: Double = 15.0
     private static let keepaliveMissLimit = 2
     private let networkPathUpdates: (@Sendable () -> AsyncStream<GatewayNetworkPath>)?

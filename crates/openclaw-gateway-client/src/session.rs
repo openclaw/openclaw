@@ -1687,7 +1687,10 @@ mod tests {
         if let Ok(case) = std::env::var(CASE) {
             let cfg = GatewayClientConfig::new("ws://127.0.0.1:18789").unwrap();
             let defaults = [
-                cfg.connect_timeout, cfg.challenge_timeout, cfg.request_timeout, cfg.write_timeout,
+                cfg.connect_timeout,
+                cfg.challenge_timeout,
+                cfg.request_timeout,
+                cfg.write_timeout,
             ];
             let expected = match case.as_str() {
                 "short" => [1, 2, 3, 4],
@@ -1696,17 +1699,36 @@ mod tests {
                 _ => unreachable!(),
             };
             assert_eq!(defaults, expected.map(Duration::from_millis));
-            assert_eq!(cfg.request_timeout(Duration::ZERO).request_timeout, Duration::ZERO);
+            assert_eq!(
+                cfg.request_timeout(Duration::ZERO).request_timeout,
+                Duration::ZERO
+            );
             return;
         }
         for (case, raw) in [
             ("omitted", None),
-            ("invalid", Some(r#"{"native.gateway.connect":0,"native.gateway.challenge":-1,"native.gateway.request":"200","native.gateway.write":2147000001}"#)),
-            ("short", Some(r#"{"native.gateway.connect":1,"native.gateway.challenge":2,"native.gateway.request":3,"native.gateway.write":4}"#)),
-            ("long", Some(r#"{"native.gateway.connect":60000,"native.gateway.challenge":90000,"native.gateway.request":120000,"native.gateway.write":180000}"#)),
+            (
+                "invalid",
+                Some(
+                    r#"{"native.gateway.connect":0,"native.gateway.challenge":-1,"native.gateway.request":"200","native.gateway.write":2147000001}"#,
+                ),
+            ),
+            (
+                "short",
+                Some(
+                    r#"{"native.gateway.connect":1,"native.gateway.challenge":2,"native.gateway.request":3,"native.gateway.write":4}"#,
+                ),
+            ),
+            (
+                "long",
+                Some(
+                    r#"{"native.gateway.connect":60000,"native.gateway.challenge":90000,"native.gateway.request":120000,"native.gateway.write":180000}"#,
+                ),
+            ),
         ] {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", "session::tests::transport_timeout_precedence"])
+            child
+                .args(["--exact", "session::tests::transport_timeout_precedence"])
                 .env_remove("OPENCLAW_TIMEOUTS")
                 .env(CASE, case);
             if let Some(raw) = raw {

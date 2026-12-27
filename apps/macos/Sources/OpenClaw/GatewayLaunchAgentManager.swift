@@ -89,6 +89,7 @@ enum GatewayLaunchAgentManager {
     static var startupMigrationTolerance: TimeInterval {
         AppTimeouts.seconds("macos.gateway.startup", default: 120)
     }
+
     /// A launchd PID started at login has no install evidence, and a cold start after reboot can
     /// outlast the first-run budget (a real reboot measured about 139s on Apple silicon).
     static var reusedLaunchdColdStartTolerance: TimeInterval {
@@ -674,7 +675,9 @@ extension GatewayLaunchAgentManager {
         return service["loaded"] as? Bool == false && (service["command"] == nil || service["command"] is NSNull)
     }
 
-    private static func readDaemonStatus(installedCLI: InstalledServiceCLI? = nil, timeout: TimeInterval? = nil) async throws
+    private static func readDaemonStatus(
+        installedCLI: InstalledServiceCLI? = nil,
+        timeout: TimeInterval? = nil) async throws
         -> (service: [String: Any], lastError: String?)?
     {
         let result = await self.runDaemonCommandResult(

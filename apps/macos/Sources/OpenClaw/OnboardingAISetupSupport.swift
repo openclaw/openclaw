@@ -8,7 +8,9 @@ extension OnboardingAISetupModel {
 
     /// Device-code providers advertise windows up to 15 minutes. Keep transport
     /// alive long enough for approval plus the post-login inference probe.
-    static var providerAuthRequestTimeoutMs: Double { AppTimeouts.rpc("macos.wizard.next", default: 1200000) }
+    static var providerAuthRequestTimeoutMs: Double {
+        AppTimeouts.rpc("macos.wizard.next", default: 1_200_000)
+    }
 
     enum SetupIntent {
         case inspectOnly

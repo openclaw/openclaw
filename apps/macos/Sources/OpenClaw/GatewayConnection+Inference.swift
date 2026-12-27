@@ -18,7 +18,8 @@ extension GatewayConnection {
 
     func configuredInferenceModels(
         ifCurrentRoute route: Route,
-        timeoutMs: Double = AppTimeouts.rpc("macos.gateway.models", default: 15000)) async throws -> ConfiguredInferenceModels
+        timeoutMs: Double = AppTimeouts
+            .rpc("macos.gateway.models", default: 15000)) async throws -> ConfiguredInferenceModels
     {
         let data = try await request(
             OpenClawChatGatewayRequests.agentsList(timeoutMs: timeoutMs),

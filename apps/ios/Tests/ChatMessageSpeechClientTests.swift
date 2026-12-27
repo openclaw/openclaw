@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Chat message speech client")
 struct ChatMessageSpeechClientTests {
-    @Test(arguments: [nil, -1, 57, 120001] as [Int?])
+    @Test(arguments: [nil, -1, 57, 120_001] as [Int?])
     func `requests tts speak and preserves playback metadata`(_ configured: Int?) async throws {
         let suite = "ChatMessageSpeechClientTests-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

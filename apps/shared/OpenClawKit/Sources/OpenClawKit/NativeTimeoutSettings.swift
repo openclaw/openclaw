@@ -14,7 +14,10 @@ public struct NativeTimeoutSettings: View {
         self.defaults = NativeTimeouts.localPreferences
     }
 
-    private var name: String { self.key.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var name: String {
+        self.key.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var duration: Int? {
         guard let value = Int32(self.milliseconds), value > 0 else { return nil }
         return Int(value)

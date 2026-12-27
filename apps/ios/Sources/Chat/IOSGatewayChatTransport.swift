@@ -44,7 +44,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
         return try await self.gateway.request(
-            .init(method: method, params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
+            .init(
+                method: method,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
             ifCurrentRoute: route)
     }
 
@@ -59,7 +62,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
         let data = try await self.gateway.request(
-            .init(method: method, params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
+            .init(
+                method: method,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestDetail", default: 12000))),
             ifCurrentRoute: route)
         // Some readers return the author image only from preview. Keep usable overview data if it isn't available.
         guard var doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any], doc["url"] as? String == url,
@@ -69,7 +75,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         guard await self.gateway.supportsServerMethod(preview, ifCurrentRoute: route) == true else { return data }
         params.removeValue(forKey: "section")
         guard let bytes = try? await self.gateway.request(
-            .init(method: preview, params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestPreview", default: 8000))),
+            .init(
+                method: preview,
+                params: params,
+                timeoutMs: Double(NativeTimeouts.milliseconds("ios.chat.pullRequestPreview", default: 8000))),
             ifCurrentRoute: route),
             let profile = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
             profile["url"] as? String == url, profile["author"] as? String == author,
@@ -490,7 +499,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             canCheckConnection: scopes.contains("operator.admin") && probe == true,
             request: { method, params in
                 try await gateway.request(
-                    OpenClawChatGatewayRequest(method: method, params: params, timeoutMs: Double(NativeTimeouts.milliseconds("ios.model.signIn", default: 1560000))),
+                    OpenClawChatGatewayRequest(
+                        method: method,
+                        params: params,
+                        timeoutMs: Double(NativeTimeouts.milliseconds("ios.model.signIn", default: 1_560_000))),
                     ifCurrentRoute: route)
             },
             isCurrent: { await gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true })
@@ -1073,7 +1085,10 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
         do {
             let request = if let requestGraceMs {
-                OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs, requestGraceMs: requestGraceMs)
+                OpenClawChatGatewayRequests.agentWait(
+                    runID: runId,
+                    timeoutMs: timeoutMs,
+                    requestGraceMs: requestGraceMs)
             } else {
                 OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
             }

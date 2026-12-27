@@ -461,8 +461,9 @@ fn perform(
     check_current(is_current)?;
     let result = install(cli, runtime, confirmed).and_then(|()| {
         let deadline = Instant::now() + health_timeout;
-        let probe_deadline = openclaw_gateway_client::configured_timeout("desktop.gateway.activation-health")
-            .map(|_| deadline);
+        let probe_deadline =
+            openclaw_gateway_client::configured_timeout("desktop.gateway.activation-health")
+                .map(|_| deadline);
         loop {
             check_current(is_current)?;
             let observed = capture(cli, true, probe_deadline)?;
@@ -472,7 +473,9 @@ fn perform(
             if Instant::now() >= deadline {
                 return Err(UNHEALTHY.into());
             }
-            thread::sleep(Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())));
+            thread::sleep(
+                Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     });
     result.map_err(|error| match error {
@@ -633,14 +636,19 @@ fn container_refusal(stdout: &[u8]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn capture(cli: &OpenClawCli, probe: bool, deadline: Option<Instant>) -> Result<Observation, String> {
+fn capture(
+    cli: &OpenClawCli,
+    probe: bool,
+    deadline: Option<Instant>,
+) -> Result<Observation, String> {
     let mut command = cli
         .command(["gateway", "status", "--deep", "--json"])
         .map_err(|error| error.to_string())?;
     if !probe {
         command.arg("--no-probe");
     } else if let Some(end) = deadline {
-        let remaining = end.checked_duration_since(Instant::now())
+        let remaining = end
+            .checked_duration_since(Instant::now())
             .filter(|time| !time.is_zero())
             .ok_or(UNHEALTHY)?;
         command.args(["--timeout", &remaining.as_millis().max(1).to_string()]);

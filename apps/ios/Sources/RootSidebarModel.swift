@@ -732,7 +732,10 @@ final class RootSidebarModel {
                 return current.events
             },
             subscribe: {
-                let request = OpenClawChatGatewayRequests.subscribeSessions(timeoutMs: Double(NativeTimeouts.milliseconds("ios.sidebar.observe", default: 12000)))
+                let request = OpenClawChatGatewayRequests
+                    .subscribeSessions(timeoutMs: Double(NativeTimeouts.milliseconds(
+                        "ios.sidebar.observe",
+                        default: 12000)))
                 _ = try await appModel.operatorSession.request(request)
             },
             onEvent: { [weak self] frame in

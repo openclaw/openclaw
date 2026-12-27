@@ -66,7 +66,8 @@ actor TalkMLXSpeechSynthesizer {
         voicePreset: String?,
         referenceAudioPath: String?,
         referenceText: String?,
-        stallTimeoutSeconds: Double = AppTimeouts.seconds("macos.talk.synthesis", default: 90)) async throws -> MLXTTSPlaybackStream
+        stallTimeoutSeconds: Double = AppTimeouts
+            .seconds("macos.talk.synthesis", default: 90)) async throws -> MLXTTSPlaybackStream
     {
         #if !arch(arm64)
         throw SynthesizeError.modelLoadFailed("MLX TTS requires Apple silicon")

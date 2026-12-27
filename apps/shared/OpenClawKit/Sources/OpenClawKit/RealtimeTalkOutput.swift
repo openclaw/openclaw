@@ -203,7 +203,8 @@ final class RealtimeTalkOutput: @unchecked Sendable {
                 ]
                 do {
                     _ = try await transport.request(
-                        "talk.session.acknowledgeMark", payload,
+                        "talk.session.acknowledgeMark",
+                        payload,
                         Double(NativeTimeouts.milliseconds("talk.session.acknowledgeMark", default: 8000)))
                 } catch {
                     let message = String(error.localizedDescription.prefix(180))

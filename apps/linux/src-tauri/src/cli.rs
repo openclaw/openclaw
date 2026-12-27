@@ -241,35 +241,35 @@ impl OpenClawCli {
             .stderr(Stdio::null());
         let mut child = spawn(&mut command).map_err(CliError::Spawn)?;
         let deadline = Instant::now() + timeout;
-        let result = loop {
-            if output
-                .file
-                .metadata()
-                .map(|metadata| metadata.len() > 1024 * 1024)
-                .unwrap_or(true)
-            {
-                break Err(CliError::InvalidJson(
-                    "Chrome setup output exceeded its limit.".into(),
-                ));
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Err(error) => {
-                    break Err(CliError::Spawn(format!(
-                        "Could not wait for Chrome setup: {error}"
-                    )))
+        let result =
+            loop {
+                if output
+                    .file
+                    .metadata()
+                    .map(|metadata| metadata.len() > 1024 * 1024)
+                    .unwrap_or(true)
+                {
+                    break Err(CliError::InvalidJson(
+                        "Chrome setup output exceeded its limit.".into(),
+                    ));
                 }
-                Ok(None) if Instant::now() < deadline => thread::sleep(
-                    Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
-                ),
-                Ok(None) => {
-                    break Err(CliError::CommandFailed(
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(status),
+                    Err(error) => {
+                        break Err(CliError::Spawn(format!(
+                            "Could not wait for Chrome setup: {error}"
+                        )))
+                    }
+                    Ok(None) if Instant::now() < deadline => thread::sleep(
+                        Duration::from_millis(50)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    ),
+                    Ok(None) => break Err(CliError::CommandFailed(
                         "Chrome setup timed out; retry with openclaw browser extension install."
                             .into(),
-                    ))
+                    )),
                 }
-            }
-        };
+            };
         // Seekable output avoids an orphaned reader when a descendant retains stdout.
         let _ = child.kill();
         let _ = child.wait();

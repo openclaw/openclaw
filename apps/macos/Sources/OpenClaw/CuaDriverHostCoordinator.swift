@@ -284,10 +284,14 @@ final class CuaDriverHostCoordinator {
         await self.beforeDaemonStop()
         self.stoppingGenerations.insert(child.generation)
         child.process.closeLiveness()
-        await Self.waitUntilStopped(child.process, timeout: .seconds(AppTimeouts.seconds("macos.cua.drain", default: 2)))
+        await Self.waitUntilStopped(
+            child.process,
+            timeout: .seconds(AppTimeouts.seconds("macos.cua.drain", default: 2)))
         for stop in [child.process.terminate, child.process.forceKill] where child.process.isRunning {
             stop()
-            await Self.waitUntilStopped(child.process, timeout: .seconds(AppTimeouts.seconds("macos.cua.stop", default: 1)))
+            await Self.waitUntilStopped(
+                child.process,
+                timeout: .seconds(AppTimeouts.seconds("macos.cua.stop", default: 1)))
         }
         if self.runningChild?.generation == child.generation {
             self.runningChild = nil
