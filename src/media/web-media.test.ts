@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { expectDefined } from "@openclaw/normalization-core";
+import JSZip from "jszip";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer, createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -432,6 +433,14 @@ describe("loadWebMedia", () => {
   ] as const)("allows validated host-read %s", async (name, body, contentType) => {
     const result = await loadWithHostRead(await writeFile(name, body));
     expect(result).toMatchObject({ kind: "document", contentType });
+  });
+
+  it("keeps byte-verified ZIP data named .patch on the ZIP path", async () => {
+    const zip = new JSZip();
+    zip.file("update.bin", "payload");
+    const body = await zip.generateAsync({ type: "nodebuffer" });
+    const result = await loadWithHostRead(await writeFile("update.patch", body));
+    expect(result).toMatchObject({ kind: "document", contentType: "application/zip" });
   });
 
   it.each([

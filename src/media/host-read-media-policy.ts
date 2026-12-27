@@ -12,7 +12,6 @@ const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
   "text/markdown",
   "text/plain",
-  "text/x-diff",
   "application/json",
   "application/yaml",
 ]);
@@ -32,6 +31,7 @@ const HOST_READ_ALLOWED_DOCUMENT_MIMES = new Set([
   ...HOST_READ_TEXT_PLAIN_ALIASES,
 ]);
 const HOST_READ_DECLARED_TEXT_MIMES = new Set([...HOST_READ_TEXT_PLAIN_ALIASES, "text/html"]);
+const HOST_READ_SNIFF_FIRST_TEXT_MIMES = new Set(["text/x-diff"]);
 export const HOST_READ_DECLARED_TEXT_ERROR =
   "hostReadCapability permits only validated plain-text documents " +
   "and validated HTML reports with generated provenance or explicit publication for local reads";
@@ -170,6 +170,15 @@ export function assertHostReadMediaAllowed(params: {
       return;
     }
     throw new HostReadMediaTypeError(HOST_READ_DECLARED_TEXT_ERROR);
+  }
+  if (
+    declaredMime &&
+    HOST_READ_SNIFF_FIRST_TEXT_MIMES.has(declaredMime) &&
+    !params.sniffedContentType &&
+    params.buffer &&
+    getValidatedHostReadText(params.buffer) !== undefined
+  ) {
+    return;
   }
   const sniffedKind = kindFromMime(params.sniffedContentType);
   if (sniffedKind === "image" || sniffedKind === "audio" || sniffedKind === "video") {

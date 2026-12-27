@@ -265,8 +265,14 @@ export async function handleFileFetch(
     const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
     const base64 = buffer.toString("base64");
     const detectedMime = await detectMime({ buffer, filePath: opened.realPath });
+    const plainText = isLikelyPlainText(buffer);
+    const nameOnlyDiff = detectedMime === "text/x-diff" && !plainText;
     const mimeType =
-      detectedMime || (isLikelyPlainText(buffer) ? "text/plain" : "application/octet-stream");
+      detectedMime && !nameOnlyDiff
+        ? detectedMime
+        : plainText
+          ? "text/plain"
+          : "application/octet-stream";
 
     return {
       ok: true as const,
