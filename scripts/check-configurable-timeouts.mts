@@ -18,13 +18,18 @@ function rustCallArguments(text: string) {
   const offsets = new Set<number>();
   const tokens = Array.from(
     text.matchAll(
-      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:let|for)\b|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
+      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:fn|let|for|if|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
     ),
   ).filter(([token]) => !token.startsWith("//") && !token.startsWith("/*"));
   const at = (i: number) => tokens[i]?.[0] ?? "";
+  type Locals = Map<string, Set<number>>;
   type Group = {
     kind: "call" | "argument-block" | "other";
-    locals: Map<string, Set<number>>;
+    locals: Locals;
+    header?: Locals;
+    pattern?: boolean;
+    matchBody?: boolean;
+    arms?: Locals;
     fields?: Set<number>;
     binding?: string;
   };
@@ -35,35 +40,64 @@ function rustCallArguments(text: string) {
     const group = groups.at(-1)!;
     const prev = at(i - 1);
     const next = at(i + 1);
-    if (token === "for" || (token === "let" && at(i + 2) !== "=")) {
-      group.locals.clear();
+    if (token === "if" && group.arms && group.pattern) {
+      group.pattern = false;
+    } else if (/^(?:fn|if|while|for|match)$/u.test(token)) {
+      group.header = new Map(token === "fn" ? undefined : (group.header ?? group.locals));
+      group.matchBody = token === "match";
+    }
+    const locals = group.header ?? group.locals;
+    if (token === "for" || token === "let") {
+      group.pattern = true;
+    } else if (token === "=" || token === "in" || token === "=>") {
+      group.pattern = false;
     }
     if (token.endsWith("(") || token === "[") {
       groups.push({
-        kind: token !== "(" && token.endsWith("(") ? "call" : "other",
-        locals: prev === "fn" ? new Map() : group.locals,
+        kind: !group.pattern && token !== "(" && token.endsWith("(") ? "call" : "other",
+        locals,
+        pattern: group.pattern,
       });
     } else if (token.endsWith("{")) {
       const argument = group.kind === "call" && startsArgument(prev);
       const binding = token !== "{" && prev === "=" && at(i - 3) === "let" ? at(i - 2) : undefined;
       groups.push({
         kind: argument && token === "{" ? "argument-block" : "other",
-        locals: new Map(),
+        locals: group.pattern ? locals : new Map(locals),
+        pattern: group.matchBody || group.pattern,
+        arms: group.matchBody ? locals : undefined,
         fields: binding ? new Set() : argument && token !== "{" ? offsets : undefined,
         binding,
       });
+      if (!group.pattern) {
+        group.header = undefined;
+        group.matchBody = false;
+      }
     } else if (token === "]" || token === "}" || token === ")") {
       if (groups.length > 1) {
         groups.pop();
+        const parent = groups.at(-1)!;
         if (group.binding && group.fields && next === ";") {
-          groups.at(-1)!.locals.set(group.binding, group.fields);
+          parent.locals.set(group.binding, group.fields);
+        }
+        if (parent.arms && !parent.pattern && token === "}" && next !== ",") {
+          parent.pattern = true;
+          parent.locals = new Map(parent.arms);
         }
       }
     } else {
       if (next === ":") {
         group.fields?.add(index);
       }
-      const fields = group.locals.get(token);
+      if (group.arms && token === ",") {
+        group.pattern = true;
+        group.locals = new Map(group.arms);
+      }
+      if (token === ";") {
+        group.header = undefined;
+        group.pattern = false;
+      }
+      const fields = locals.get(token);
       if (fields) {
         const direct =
           group.kind === "call" &&
@@ -74,12 +108,14 @@ function rustCallArguments(text: string) {
           prev === ";" &&
           next === "}" &&
           endsArgument(at(i + 2));
-        if (direct || tail) {
+        if (!group.pattern && (direct || tail)) {
           for (const field of fields) {
             offsets.add(field);
           }
         }
-        group.locals.delete(token);
+        if (group.pattern || (!direct && !tail && next !== ".")) {
+          locals.delete(token);
+        }
       }
     }
   }
@@ -90,7 +126,7 @@ function nativeCallArguments(text: string) {
   const offsets = new Set<number>();
   const groups: boolean[] = [];
   const tokens =
-    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+)?\w+\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
+    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
     if (/^["'#/]/u.test(token)) {
       continue;
@@ -117,7 +153,7 @@ function nativeTimeouts(file: string, text: string) {
       : undefined;
   let offset = 0;
   const fixed =
-    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:--(?:connect-timeout|max-time|timeout)|-TimeoutSec)\s+[1-9][0-9]*(?=\s|$)/gu;
+    /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
@@ -125,7 +161,7 @@ function nativeTimeouts(file: string, text: string) {
       continue;
     }
     for (const hit of line.matchAll(fixed)) {
-      if (hit[1] !== undefined && !(Number.parseFloat(hit[1].replaceAll("_", "")) > 0)) {
+      if (!(Number.parseFloat((hit[1] ?? hit[2]!).replaceAll("_", "")) > 0)) {
         continue;
       }
       const advisory =

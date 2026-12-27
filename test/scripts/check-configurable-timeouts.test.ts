@@ -229,8 +229,24 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "apps/android/Client.kt",
     "withTimeout(2_000L) { fetch() }\nsend(\n    timeout = 13\n)\nsend(Runnable {\n    val timeout = 14\n})",
   );
-  write("apps/linux/worker.py", "request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)");
-  write("apps/linux/config.py", "timeout = 5\ndef poll(timeout=6):\n    return timeout");
+  write(
+    "apps/android/Generic.kt",
+    [
+      "client.request<Response>(timeout = 5000)",
+      "client.request<Map<String, List<Response?>>>(",
+      "    timeout = 5100,",
+      ")",
+      "fun <T> request(timeout: Int = 5200) = timeout",
+    ].join("\n"),
+  );
+  write(
+    "apps/linux/worker.py",
+    "request(url, timeout=3)\nrequest(\n    url,\n    timeout=4,\n)\nClient[Response](timeout=8)",
+  );
+  write(
+    "apps/linux/config.py",
+    "timeout = 5\ndef poll(timeout=6):\n    return timeout\ndef probe[T](timeout=7): return timeout",
+  );
   const tmuxScript = "skills/tmux/scripts/wait-for-text.sh";
   write(tmuxScript, readFileSync(new URL(`../../${tmuxScript}`, import.meta.url), "utf8"));
   write(
@@ -264,9 +280,34 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       "let opts = RequestOptions { timeout: 39 }; client.send(route, &opts);",
       "let opts = RequestOptions { timeout: 40 }.with_timeout(configured); client.send(opts);",
       "let opts = RequestOptions { timeout: 41 }; for Wrapped(opts) in rows { client.send(opts); }",
+      "fn nested(client: Client, ready: bool) {",
+      "    let opts = RequestOptions { timeout: 42 };",
+      "    if ready { if enabled { client.send(&opts); } }",
+      "    let scoped = RequestOptions { timeout: 43 };",
+      "    { let scoped = configured; client.send(scoped); }",
+      "    for route in routes { client.send(route, &scoped); }",
+      "    let separate = RequestOptions { timeout: 44 };",
+      "    fn other<T>(client: Client, separate: Options<T>) -> Reply { client.send(separate) }",
+      "    let unused = RequestOptions { timeout: 45 };",
+      "    if let Some(unused) = configured { client.send(unused); }",
+      "    let hidden = RequestOptions { timeout: 46 };",
+      "    if let Settings { hidden } = configured { client.send(hidden); }",
+      "    match configured { Settings { hidden } => client.send(hidden) }",
+      "    let inherited = RequestOptions { timeout: 47 };",
+      "    match choice { Some(inherited) => client.send(inherited), None => client.send(inherited) }",
+      "}",
     ].join("\n"),
   );
-  write("scripts/download.sh", "curl --max-time 60 example.test");
+  write(
+    "scripts/download.sh",
+    [
+      "curl --max-time 60 example.test",
+      "wget --read-timeout=30",
+      "wget --read-timeout 31 --dns-timeout=32 example.test",
+      "curl --max-time=0.5 --connect-timeout=4 example.test",
+      "tool --timeout-ms 250 --write-timeout=0 --timeout=$configured",
+    ].join("\n"),
+  );
   write("apps/android/Other.kt", "withTimeout(settings.timeoutMs ?: 5000) { fetch() }");
   write(
     "src/extra.ts",
@@ -290,8 +331,12 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
         "crates/client/src/request.rs:24 fixed timeout: 38",
         "crates/client/src/request.rs:27 fixed timeout: 40",
         "crates/client/src/request.rs:28 fixed timeout: 41",
+        "crates/client/src/request.rs:35 fixed timeout: 44",
+        "crates/client/src/request.rs:37 fixed timeout: 45",
+        "crates/client/src/request.rs:39 fixed timeout: 46",
         "apps/linux/config.py:1 fixed timeout = 5",
         "apps/linux/config.py:2 fixed timeout=6",
+        "apps/linux/config.py:4 fixed timeout=7",
         "src/remapped.ts:1 fixed timeoutMs: 2450",
         "src/unknown-filter.ts:1 fixed timeoutMs: 2500",
         "src/unknown-filter.ts:2 fixed timeoutMs: 2550",
@@ -313,10 +358,13 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/android/Client.kt:3 fixed timeout = 13",
+    "apps/android/Generic.kt:1 fixed timeout = 5000",
+    "apps/android/Generic.kt:3 fixed timeout = 5100",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
     "apps/ios/Client.swift:3 fixed timeout: 12",
     "apps/linux/worker.py:1 fixed timeout=3",
     "apps/linux/worker.py:4 fixed timeout=4",
+    "apps/linux/worker.py:6 fixed timeout=8",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "crates/client/src/request.rs:2 fixed timeout: 30",
     "crates/client/src/request.rs:6 fixed timeout: 31",
@@ -324,7 +372,16 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "crates/client/src/request.rs:13 fixed timeout: 34",
     "crates/client/src/request.rs:17 fixed timeout: 35",
     "crates/client/src/request.rs:26 fixed timeout: 39",
+    "crates/client/src/request.rs:30 fixed timeout: 42",
+    "crates/client/src/request.rs:32 fixed timeout: 43",
+    "crates/client/src/request.rs:42 fixed timeout: 47",
     "scripts/download.sh:1 fixed --max-time 60",
+    "scripts/download.sh:2 fixed --read-timeout=30",
+    "scripts/download.sh:3 fixed --read-timeout 31",
+    "scripts/download.sh:3 fixed --dns-timeout=32",
+    "scripts/download.sh:4 fixed --max-time=0.5",
+    "scripts/download.sh:4 fixed --connect-timeout=4",
+    "scripts/download.sh:5 fixed --timeout-ms 250",
     "src/array.ts:1 fixed timeoutMs: 3300",
     "src/axios.ts:1 fixed timeout: 5000",
     "src/browser.ts:1 fixed timeout: 9000",
