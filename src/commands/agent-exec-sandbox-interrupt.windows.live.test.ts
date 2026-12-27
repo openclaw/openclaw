@@ -29,7 +29,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_LIVE_WINDOWS_RELEASE_C
     );
     expect(stdout.trim(), "Windows client edition").toBe("1");
 
-    const { cli, commit, version, files } = await verifyReleaseCli(
+    const { cli, commit, version, layout, files } = await verifyReleaseCli(
       process.env.OPENCLAW_TEST_RELEASE_CLI_PATH ?? "",
       process.env.OPENCLAW_TEST_RELEASE_COMMIT ?? "",
     );
@@ -39,6 +39,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_LIVE_WINDOWS_RELEASE_C
         JSON.stringify({
           commit,
           version,
+          layout,
           node: process.version,
           platform: process.platform,
           arch: process.arch,

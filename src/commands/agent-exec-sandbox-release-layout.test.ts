@@ -31,11 +31,41 @@ it("binds the public release launcher to its physical build and screened revisio
     fs.writeFile(path.join(dist, "entry.js"), ""),
     fs.writeFile(path.join(dist, "plugin-sdk", "sandbox.js"), ""),
   ]);
-  await expect(verifyReleaseCli(cli, commit)).resolves.toMatchObject({ cli, commit, version });
+  await expect(verifyReleaseCli(cli, commit)).resolves.toMatchObject({
+    cli,
+    commit,
+    version,
+    layout: "package",
+  });
+  for (const name of [".openclaw-lifecycle-pending", "dist/openclaw-install-guard"]) {
+    const marker = path.join(root, name);
+    await fs.writeFile(marker, "");
+    await expect(verifyReleaseCli(cli, commit)).rejects.toThrow(
+      `Unsettled package lifecycle: ${name}`,
+    );
+    await fs.unlink(marker);
+  }
+  await fs.mkdir(path.join(root, "src"));
+  const sourceEntry = path.join(root, "src", "entry.ts");
+  await fs.writeFile(sourceEntry, "");
+  await expect(verifyReleaseCli(cli, commit)).resolves.toMatchObject({ layout: "built-source" });
+  await fs.unlink(sourceEntry);
   await expect(verifyReleaseCli("", commit)).rejects.toThrow("absolute public launcher");
   await expect(verifyReleaseCli(cli, "b".repeat(40))).rejects.toThrow("revision differs");
   const alternateSpelling = cli.replaceAll(path.sep, "/");
   await expect(verifyReleaseCli(alternateSpelling, commit)).resolves.toMatchObject({ cli });
+  const forwardingTarget = path.join(root, "active-slot.mjs");
+  await fs.writeFile(forwardingTarget, "");
+  await fs.mkdir(path.join(root, ".git"));
+  await expect(verifyReleaseCli(cli, commit)).resolves.toMatchObject({ layout: "built-source" });
+  for (const name of [".openclaw-launcher", ".git/openclaw-launcher"]) {
+    const marker = path.join(root, name);
+    await fs.writeFile(marker, forwardingTarget);
+    await expect(verifyReleaseCli(cli, commit)).rejects.toThrow(
+      `Release launcher forwarding marker: ${name}`,
+    );
+    await fs.unlink(marker);
+  }
   const moved = path.join(root, "other-dist");
   await fs.rename(dist, moved);
   // A directory junction works on Windows without requiring symbolic-link privilege.
