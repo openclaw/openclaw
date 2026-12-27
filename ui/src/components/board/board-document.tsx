@@ -475,6 +475,7 @@ function BoardDocumentContent(
     }>();
     const pluginId = key.slice(0, key.lastIndexOf("/"));
     const back = () => setPage(undefined);
+    const panelStyle = { flex: "1 1 0", "min-width": "0", overflow: "auto" };
     return (
       <PluginNavigation
         value={{
@@ -505,12 +506,12 @@ function BoardDocumentContent(
           },
         }}
       >
-        <div class="board-document__panel" hidden={Boolean(page())}>
+        <div style={panelStyle} hidden={Boolean(page())}>
           <EmbeddedPluginPanel contributionKey={key} props={session()} presentation={!page()} />
         </div>
         <Show when={page()}>
           {(target) => (
-            <div class="board-document__panel">
+            <div style={panelStyle}>
               <button class="btn btn--ghost board-document__action" type="button" onClick={back}>
                 <Icon name="chevronLeft" /> {t("common.back")}
               </button>
@@ -551,15 +552,17 @@ function BoardDocumentContent(
         </button>
       ) : null}
       <Show when={state().kind === "ready" && tabs().length > 0}>
-        <HubTabs
-          id="session-panels"
-          panelId="session-panel-content"
-          ariaLabel={t("board.label")}
-          tabs={tabs()}
-          active={activeTab() ?? null}
-          onSelect={selectSurface}
-          carapace
-        />
+        <div style={{ margin: "8px 12px", flex: "none" }}>
+          <HubTabs
+            id="session-panels"
+            panelId="session-panel-content"
+            ariaLabel={t("board.label")}
+            tabs={tabs()}
+            active={activeTab() ?? null}
+            onSelect={selectSurface}
+            carapace
+          />
+        </div>
       </Show>
       <div
         class="board-document__content"
@@ -622,6 +625,7 @@ function BoardDocumentContent(
               </Show>
               <BoardView
                 active={!panel()}
+                style={{ display: panel() ? "none" : undefined }}
                 bridgeEnabled={!props.passive}
                 fitAutoContent={true}
                 session={board().session}

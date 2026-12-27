@@ -41,20 +41,6 @@ openclaw-board-document > .board-document {
   overflow: hidden;
 }
 
-.board-document > .session-panels-hub-tabs {
-  margin: 8px 12px;
-}
-
-.board-document__panel {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: auto;
-}
-
-.board-document__panel ~ openclaw-board-view {
-  display: none;
-}
-
 .board-document__state {
   display: grid;
   flex: 1 1 0;
