@@ -794,104 +794,110 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).not.toContain("Answer.");
   });
 
-  it.each(["two direct replies", "delayed talkback", "idle before final"] as const)(
-    "keeps the original answer for %s",
-    async (mode) => {
-      const direct = mode !== "delayed talkback";
-      const { once } = await import("node:events");
-      const answer = createDeferred<{ payloads: { text: string }[] }>();
-      const batch = createDeferred<void>();
-      let output:
-        | import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceAudioOutputPort
-        | undefined;
+  it.each([
+    "two direct replies",
+    "delayed talkback",
+    "forced consult",
+    "idle before final",
+  ] as const)("keeps the original answer for %s", async (mode) => {
+    const direct = mode === "two direct replies" || mode === "idle before final";
+    const { once } = await import("node:events");
+    const answer = createDeferred<{ payloads: { text: string }[] }>();
+    const batch = createDeferred<void>();
+    let output:
+      | import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceAudioOutputPort
+      | undefined;
+    if (direct) {
+      harness.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => {
+        const session = harness.createRealtimeSessionMock("continuous");
+        Object.assign(session, {
+          setAudioOutputPort: (port: NonNullable<typeof output>) => {
+            output = port;
+          },
+        });
+        return session;
+      });
+    } else {
+      agentCommandMock.mockReturnValueOnce(answer.promise);
+    }
+    const f = await fixture(
+      direct ? "bidi" : "agent-proxy",
+      false,
+      {},
+      false,
+      mode === "delayed talkback",
+    );
+    await startTranscripts(f.manager, f.sink);
+    const send = async (marker: number) => {
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96000, marker));
+      await receiving;
+    };
+    const queueAudio = async () => {
+      const port = output!.port;
+      const ack = once(port, "message");
+      port.postMessage({ type: "audio", audio: Buffer.alloc(9600, 32) });
+      await ack;
+    };
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    try {
       if (direct) {
-        harness.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => {
-          const session = harness.createRealtimeSessionMock("continuous");
-          Object.assign(session, {
-            setAudioOutputPort: (port: NonNullable<typeof output>) => {
-              output = port;
-            },
-          });
-          return session;
-        });
-      } else {
-        agentCommandMock.mockReturnValueOnce(answer.promise);
-      }
-      const f = await fixture(direct ? "bidi" : "agent-proxy", false, {}, false, !direct);
-      await startTranscripts(f.manager, f.sink);
-      const send = async (marker: number) => {
-        const previous = f.streams.get(OWNER);
-        const receiving = f.begin(OWNER);
-        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
-        f.streams.get(OWNER)!.end(Buffer.alloc(96000, marker));
-        await receiving;
-      };
-      const queueAudio = async () => {
-        const port = output!.port;
-        const ack = once(port, "message");
-        port.postMessage({ type: "audio", audio: Buffer.alloc(9600, 32) });
-        await ack;
-      };
-      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
-      await f.audio(OWNER, 1);
-      const provider = lastRealtimeBridgeParams();
-      try {
-        if (direct) {
-          f.entry.audio.send({ type: "output-hold", hold: true });
-          await queueAudio();
-          provider.onTranscript?.("assistant", "First answer.", true);
-          await vi.waitFor(() => expect(texts()).toContain("First answer."));
-          await send(2);
-          await f.entry.processingQueue;
-          await queueAudio();
-          if (mode === "idle before final") {
-            const idle = vi.fn();
-            f.entry.audio.on("event", (event) => {
-              if (event.type === "continuous-idle") {
-                idle();
-              }
-            });
-            f.entry.audio.send({ type: "output-hold", hold: false });
-            await vi.waitFor(() => expect(harness.getLastAudioPlayer().play).toHaveBeenCalled());
-            harness.getLastAudioPlayer().emit("idle");
-            await vi.waitFor(() => expect(idle).toHaveBeenCalled(), { timeout: 3000 });
-          }
-        } else {
-          provider.onTranscript?.("user", "OpenClaw, question?", true);
-          await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
-        }
-        transcribeAudioFileMock.mockImplementationOnce(async () => {
-          await batch.promise;
-          return { text: "Later?" };
-        });
-        await send(3);
-        await vi.waitFor(() =>
-          expect(transcribeAudioFileMock).toHaveBeenCalledTimes(direct ? 3 : 2),
-        );
-        if (!direct) {
-          answer.resolve({ payloads: [{ text: "Pending answer." }] });
-          await vi.waitFor(() =>
-            expect(
-              harness
-                .sentUserMessages(harness.lastRealtimeBridge().session)
-                .some((text) => text.includes("Pending answer.")),
-            ).toBe(true),
-          );
-        }
-        provider.onTranscript?.("assistant", "Pending answer.", true);
-        await f.manager.leave({ guildId: "g1" });
-        expect(texts()).toEqual(
-          direct
-            ? ["audio-1-96000", "First answer.", "audio-2-96000", "Pending answer."]
-            : ["audio-1-96000", "Pending answer."],
-        );
-      } finally {
-        answer.resolve({ payloads: [] });
-        batch.resolve();
+        f.entry.audio.send({ type: "output-hold", hold: true });
+        await queueAudio();
+        provider.onTranscript?.("assistant", "First answer.", true);
+        await vi.waitFor(() => expect(texts()).toContain("First answer."));
+        await send(2);
         await f.entry.processingQueue;
+        await queueAudio();
+        if (mode === "idle before final") {
+          const idle = vi.fn();
+          f.entry.audio.on("event", (event) => {
+            if (event.type === "continuous-idle") {
+              idle();
+            }
+          });
+          f.entry.audio.send({ type: "output-hold", hold: false });
+          await vi.waitFor(() => expect(harness.getLastAudioPlayer().play).toHaveBeenCalled());
+          harness.getLastAudioPlayer().emit("idle");
+          await vi.waitFor(() => expect(idle).toHaveBeenCalled(), { timeout: 3000 });
+        }
+      } else {
+        provider.onTranscript?.("user", "OpenClaw, question?", true);
+        await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
       }
-    },
-  );
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Later?" };
+      });
+      await send(3);
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(direct ? 3 : 2));
+      if (!direct) {
+        answer.resolve({ payloads: [{ text: "Pending answer." }] });
+        await vi.waitFor(() =>
+          expect(
+            harness
+              .sentUserMessages(harness.lastRealtimeBridge().session)
+              .some((text) => text.includes("Pending answer.")),
+          ).toBe(true),
+        );
+      }
+      provider.onTranscript?.("assistant", "Pending answer.", true);
+      await f.manager.leave({ guildId: "g1" });
+      expect(texts()).toEqual(
+        direct
+          ? ["audio-1-96000", "First answer.", "audio-2-96000", "Pending answer."]
+          : ["audio-1-96000", "Pending answer."],
+      );
+    } finally {
+      answer.resolve({ payloads: [] });
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+  });
 
   it.each(["missing final", "coalesced fragments"] as const)(
     "preserves talkback for %s",

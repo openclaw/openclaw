@@ -53,6 +53,7 @@ type AgentProxyProviderDelivery = ReturnType<typeof createDeferred<void>> & {
 
 export type AgentProxyConsultState = {
   speaker: DiscordRealtimeSpeakerContext;
+  recordingInput?: DiscordRealtimeRecordingInput;
   providerEpoch: number;
   delivery:
     | "provider-pending"
@@ -293,7 +294,7 @@ export class DiscordRealtimeConsults {
       : undefined;
     const pendingForcedConsult =
       this.params.isAgentProxy() && usesRealtimeAgentHandoff
-        ? this.prepareForcedAgentProxyConsult(acceptedText, forcedSpeakerContext)
+        ? this.prepareForcedAgentProxyConsult(acceptedText, forcedSpeakerContext, recordingInput)
         : undefined;
     let control: Awaited<ReturnType<typeof maybeControlDiscordVoiceAgentRun>> | undefined;
     try {
@@ -426,6 +427,7 @@ export class DiscordRealtimeConsults {
   private prepareForcedAgentProxyConsult(
     transcript: string,
     speakerContext?: DiscordRealtimeSpeakerContext,
+    recordingInput?: DiscordRealtimeRecordingInput,
   ): AgentProxyConsultHandle | undefined {
     if (this.params.consultPolicy() !== "always" && this.params.wakeNamePolicy() === "never") {
       return undefined;
@@ -457,6 +459,7 @@ export class DiscordRealtimeConsults {
     return this.params.harness.forcedConsults.prepare(question, {
       context: {
         speaker: context,
+        recordingInput,
         providerEpoch: this.params.providerEpoch(),
         delivery: "provider",
       },
@@ -495,7 +498,7 @@ export class DiscordRealtimeConsults {
     const text = "text" in result ? result.text : DISCORD_REALTIME_FALLBACK_TEXT;
     if (text.trim() && state.delivery === "forced-pending") {
       state.delivery = "playback";
-      this.params.playback.enqueueExactSpeechMessage(text);
+      this.params.playback.enqueueExactSpeechMessage(text, state.recordingInput);
     }
   }
 
@@ -645,6 +648,7 @@ export class DiscordRealtimeConsults {
     if (!("status" in result)) {
       this.params.playback.deliverRetainedSpeech(
         "text" in result ? result.text : DISCORD_REALTIME_FALLBACK_TEXT,
+        state.recordingInput,
       );
     }
   }
