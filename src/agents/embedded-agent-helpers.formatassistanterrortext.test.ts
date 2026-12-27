@@ -765,6 +765,24 @@ describe("formatAssistantErrorText", () => {
     expect(signal.message).toContain("HTTP 429");
   });
 
+  it.each(["ultra", "HTTP 503", "too many requests"])(
+    "keeps a field-specific validation failure terminal on a 503 with rejected value %s",
+    (value) => {
+      const message = "Invalid value for 'mode': " + JSON.stringify(value) + ".";
+      const errorType = "invalid_request_error";
+      const error = new APIError(503, { type: errorType, message }, undefined, new Headers());
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      for (const signal of [
+        { status: 503, errorType, message },
+        buildAssistantFailoverSignal(assistant),
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+      }
+    },
+  );
+
   it.each([429, 503])("retains HTTP %i outside an echoed input", (status) => {
     const message = 'Invalid request: {"status":"HTTP 503"}. Supported values are: low.';
     for (const type of [undefined, "invalid_request_error"]) {

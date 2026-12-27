@@ -275,7 +275,7 @@ export function classifyFailoverSignalCore(
   // A specific rejection code or a provider verdict still takes precedence.
   const requireSpecificFormat =
     (signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)) ||
-    (rejectedInput &&
+    (rejectedInput === "request" &&
       inferredStatus !== undefined &&
       inferredStatus >= 500 &&
       inferredStatus < 600);

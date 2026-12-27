@@ -341,10 +341,15 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
 // Classifiers, provider hooks and retry checks must see the same evidence.
 // Keep the original signal intact for diagnostics and effort negotiation.
 export function resolveFailoverEvidence(input: FailoverSignal) {
-  let rejectedInput = false;
+  let rejectedInput: "request" | "value" | undefined;
   function clean(text: string) {
     const filtered = withoutRejectedInput(text);
-    rejectedInput ||= filtered !== text;
+    // Only a generic request label can be stale after a proxy retry. A
+    // specific rejection in either the message or its details still counts.
+    if (filtered !== text && rejectedInput !== "value") {
+      rejectedInput =
+        REQUEST_LABEL.test(filtered) && !REJECTED_LABEL.test(filtered) ? "request" : "value";
+    }
     return filtered;
   }
   const message = input.message && clean(input.message);
