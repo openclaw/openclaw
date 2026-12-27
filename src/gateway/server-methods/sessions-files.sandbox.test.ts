@@ -459,7 +459,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             await expectContent("host-only.txt", "host private bytes", admin, adminKey);
             defaults.sandbox.workspaceAccess = "none";
             await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
-              /would change the container user/u,
+              /would change the container user.*agents\.defaults\.sandbox\.docker\.user/u,
             );
           } finally {
             workspaceOwnerStat.mockRestore();

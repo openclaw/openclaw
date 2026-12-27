@@ -91,7 +91,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
     ) {
       throw new Error(
-        `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set sandbox.docker.user explicitly and give that account access to the workspace.`,
+        `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
       );
     }
   }
