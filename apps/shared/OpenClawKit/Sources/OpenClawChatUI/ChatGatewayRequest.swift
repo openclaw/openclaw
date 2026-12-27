@@ -332,13 +332,6 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: Double(requestTimeoutMs))
     }
 
-    public static func stopReply(sessionKey: String, agentID: String?) -> OpenClawChatGatewayRequest {
-        OpenClawChatGatewayRequest(
-            method: "sessions.abort",
-            params: self.sessionParams(sessionKey: sessionKey, agentID: agentID),
-            timeoutMs: self.mutationTimeoutMs)
-    }
-
     public static func patchSessionSettings(
         sessionKey: String,
         agentID: String?,

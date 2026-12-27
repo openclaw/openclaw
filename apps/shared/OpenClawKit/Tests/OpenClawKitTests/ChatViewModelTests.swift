@@ -873,7 +873,6 @@ private struct ChatTransportRecords: Sendable {
     var commandSessionKeys: [String] = []
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
-    var stoppedReplySessionKeys: [String] = []
     var waitCompletionRunIds: [String] = []
     var patchedModels: [String?] = []
     var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
@@ -1184,10 +1183,6 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func abortRun(sessionKey _: String, runId: String) async throws {
         await self.state.record { $0.abortedRunIds.append(runId) }
-    }
-
-    func stopReply(sessionKey: String) async throws {
-        await self.state.record { $0.stoppedReplySessionKeys.append(sessionKey) }
     }
 
     func isSwarmEnabled(sessionKey: String) async throws -> Bool {
@@ -13342,27 +13337,32 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
-    @Test(arguments: [
-        (own: ["reply", "waiting"], advertised: []),
-        (own: ["reply"], advertised: ["reply", "waiting"]),
-        (own: [], advertised: ["reply", "waiting", "waiting-too"]),
-    ] as [(own: Set<String>, advertised: [String])])
-    func `stop leaves the messages waiting behind the reply`(own: Set<String>, advertised: [String]) async throws {
+    @Test(arguments: ["followed", "started", "earliest"])
+    func `stop leaves the messages waiting behind the reply`(known: String) async throws {
         let sessionId = "sess-main"
-        let history = historyPayload(sessionId: sessionId)
+        let sent = [("z-reply", "First"), ("a-waiting", "Second")].enumerated().map { index, message in
+            AnyCodable([
+                "role": "user",
+                "content": [["type": "text", "text": message.1]],
+                "timestamp": Double(index + 1),
+                "idempotencyKey": "\(message.0):user",
+            ] as [String: Any])
+        }
+        let history = historyPayload(sessionId: sessionId, messages: known == "earliest" ? sent : [])
         let (transport, vm) = try await bootstrapped(
             makeViewModel(historyResponses: [history, history]),
             sessionId: sessionId)
 
         await MainActor.run {
-            vm.pendingRuns = own
-            vm.updateActiveSessionRunIDs(advertised)
+            // The Gateway lists queued inputs with the reply, in ID order.
+            vm.updateActiveSessionRunIDs(["a-waiting", "z-reply"])
+            if known == "followed" { vm.pendingRuns = ["z-reply"] }
+            if known == "started" { vm.acceptLiveRunSequence(runID: "z-reply", sequence: 1) }
             vm.abort()
         }
         await waitForObservedState { !vm.isAborting }
 
-        #expect(await transport.calls.abortedRunIds.isEmpty)
-        #expect(await transport.calls.stoppedReplySessionKeys == ["main"])
+        #expect(await transport.calls.abortedRunIds == ["z-reply"])
     }
 
     @Test func `abort requests do not clear pending until aborted event`() async throws {

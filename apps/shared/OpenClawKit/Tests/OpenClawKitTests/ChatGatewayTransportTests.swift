@@ -69,10 +69,9 @@ struct ChatGatewayTransportTests {
         try await transport.deleteSession(key: " main ")
         try await transport.resetSession(sessionKey: "global")
         try await transport.abortRun(sessionKey: "agent:other:main", runId: "run-1")
-        try await transport.stopReply(sessionKey: "global")
 
         let requests = await recorder.requests
-        #expect(requests.map(\.method) == ["sessions.delete", "sessions.reset", "chat.abort", "sessions.abort"])
+        #expect(requests.map(\.method) == ["sessions.delete", "sessions.reset", "chat.abort"])
         let bareKey = switch policy {
         case .preserveBareKeys: "main"
         case .scopeBareKeysToSelectedAgent: "agent:reviewer:main"
@@ -84,9 +83,6 @@ struct ChatGatewayTransportTests {
         #expect(requests[2].params["sessionKey"]?.value as? String == "agent:other:main")
         #expect(requests[2].params["agentId"] == nil)
         #expect(requests[2].params["runId"]?.value as? String == "run-1")
-        #expect(Set(requests[3].params.keys) == ["key", "agentId"])
-        #expect(requests[3].params["key"]?.value as? String == "global")
-        #expect(requests[3].params["agentId"]?.value as? String == "reviewer")
     }
 
     @Test func `branch operations use the platform authority hook and propagate its rejection`() async throws {

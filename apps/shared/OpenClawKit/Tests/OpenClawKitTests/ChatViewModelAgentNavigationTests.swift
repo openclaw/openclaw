@@ -99,10 +99,6 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         await self.recordAbort(.init(sessionKey: sessionKey, agentID: nil))
     }
 
-    func stopReply(sessionKey: String) async throws {
-        await self.recordAbort(.init(sessionKey: sessionKey, agentID: nil))
-    }
-
     func recordAbort(_ target: OpenClawChatSessionTarget) async {
         self.abortTargets.append(target)
         await self.abortRequestsGate.arrive()
@@ -229,10 +225,6 @@ private struct AgentScopedNavigationTransport: OpenClawChatTransport {
     }
 
     func abortRun(sessionKey: String, runId _: String) async throws {
-        await self.base.recordAbort(.init(sessionKey: sessionKey, agentID: self.agentID))
-    }
-
-    func stopReply(sessionKey: String) async throws {
         await self.base.recordAbort(.init(sessionKey: sessionKey, agentID: self.agentID))
     }
 
@@ -549,21 +541,25 @@ struct ChatViewModelAgentNavigationTests {
         #expect(vm.input == "Ordinary global draft")
     }
 
-    @Test(arguments: [["reply"], ["reply", "waiting"]] as [Set<String>])
-    func `an abort keeps its captured global owner across navigation`(runs: Set<String>) async {
-        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())])
+    @Test func `an abort keeps its captured global owner across navigation between runs`() async {
+        let gate = AgentNavigationGate()
+        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
         let fixture = AgentNavigationFixture(transport: transport)
         defer { fixture.close() }
         let vm = fixture.viewModel
         vm.switchSession(to: "global", agentID: "research")
         await vm.bootstrapTask?.value
-        vm.pendingRuns = runs
+        vm.pendingRuns = ["run-one", "run-two"]
         vm.abort()
+        await gate.waitUntilStarted()
+        #expect(await transport.abortTargets.count == 1)
         vm.switchSession(to: "global", agentID: "main")
-        await transport.abortRequestsGate.waitUntilStarted()
-        #expect(await transport.abortTargets == [
-            OpenClawChatSessionTarget(sessionKey: "global", agentID: "research"),
-        ])
+        await gate.release()
+        await transport.abortRequestsGate.waitUntilStarted(count: 2)
+        #expect(await transport.abortTargets.count == 2)
+        #expect(await transport.abortTargets.allSatisfy {
+            $0 == OpenClawChatSessionTarget(sessionKey: "global", agentID: "research")
+        })
     }
 
     @Test(arguments: [
