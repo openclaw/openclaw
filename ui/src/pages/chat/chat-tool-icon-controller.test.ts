@@ -210,6 +210,9 @@ describe("chat tool icon ownership", () => {
   it("retires unverifiable artwork without looking up unknown names until opened", async () => {
     const { icon, request, context, update, revoke, setInventory, fetch } = setup();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(icon("unseen_status", "cached")).toBeUndefined();
+    await vi.dynamicImportSettled();
+    expect(fetch).toHaveBeenCalledOnce();
     setInventory([{ ...namedTool("meeting_status"), pluginId: "unused" }]);
     const snapshot = context.gateway.snapshot;
     snapshot.hello = { ...snapshot.hello! };

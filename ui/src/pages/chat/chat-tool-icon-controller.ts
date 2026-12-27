@@ -96,6 +96,7 @@ export function createChatToolIcons(
       setToolKeys,
       urls,
       artwork,
+      opened: new Set<string>(),
       loader: () => loader,
       ensureLoader: (module: Awaited<ReturnType<typeof loadToolArtwork>>) =>
         (loader ??= start(module)),
@@ -115,7 +116,7 @@ export function createChatToolIcons(
     } = { ...current, controller: new AbortController() };
     let disposed = false;
     const known = new Set<string>();
-    const requested = new Set<string>();
+    const requested = state.opened;
     const pending = new Set<string>();
     const isCurrent = () => !disposed && valid() && hello === socket();
     onCleanup(() => {
@@ -133,7 +134,7 @@ export function createChatToolIcons(
         return;
       }
       for (const name of pending) {
-        requested.add(name);
+        known.add(name);
       }
       pending.clear();
       active.loading = true;
@@ -154,7 +155,7 @@ export function createChatToolIcons(
           }
           const currentLoader = ensureLoader(module);
           const keys = module.resolveToolArtwork(tools, plugins, artwork);
-          requested.forEach((name) => known.add(name));
+          known.forEach((name) => keys.set(name, keys.get(name) ?? []));
           for (const key of keys.keys()) {
             pending.delete(key);
           }
@@ -184,16 +185,13 @@ export function createChatToolIcons(
       get(name: string, mode?: "cached" | "open") {
         const keys = toolKeys();
         const images = urls();
-        if (!isCurrent() || !isPresented()) {
+        const cached = mode === "cached";
+        if (!isCurrent() || !isPresented() || (cached && !requested.has(name))) {
           return undefined;
         }
+        requested.add(name);
         const retry = mode === "open" && !owner.loading;
-        if (
-          mode !== "cached" &&
-          (retry || !requested.has(name)) &&
-          !known.has(name) &&
-          !keys.has(name)
-        ) {
+        if (!cached && !keys.has(name) && (retry || !known.has(name))) {
           const scheduled = pending.size > 0;
           pending.add(name);
           if (!scheduled) {
