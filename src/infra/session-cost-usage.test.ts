@@ -7,11 +7,14 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-marker.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
+import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import { appendSessionTranscriptMessageByIdentity } from "../plugin-sdk/session-transcript-runtime.js";
 import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import { createUsageCostPublicationDeadline } from "./session-cost-usage-cache-runtime.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
 import { readSessionCostUsageRollupRows } from "./session-cost-usage-cache.test-support.js";
 import { selectUsageCostSources } from "./session-cost-usage-collection.js";
@@ -448,21 +451,67 @@ it("prices usage from the caller's state directory instead of the process state 
   }
   const callerSessionsDir = path.join(callerRoot, "agents", "main", "sessions");
   await fs.mkdir(callerSessionsDir, { recursive: true });
-  const now = new Date().toISOString();
-  await writeTranscript(
-    "caller-state",
-    assistant(
-      now,
-      { input: 1_000_000, output: 1_000_000, totalTokens: 2_000_000 },
-      { provider, model },
-    ),
-    callerSessionsDir,
-  );
+  const now = Date.now();
+  const sessionId = "caller-state";
+  const scope = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId,
+    storePath: path.join(callerSessionsDir, "sessions.json"),
+  };
+  vi.stubEnv("OPENCLAW_STATE_DIR", callerRoot);
+  await upsertSessionEntry({ ...scope, entry: { sessionId, updatedAt: now } });
+  await appendSessionTranscriptMessageByIdentity({
+    ...scope,
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "fixture" }],
+      timestamp: now,
+      provider,
+      model,
+      api: "openai-completions",
+      stopReason: "stop",
+      usage: {
+        input: 1_000_000,
+        output: 1_000_000,
+        totalTokens: 2_000_000,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+    },
+  });
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
   const params = {
     agentId: "main",
     config: defaultConfig,
     env: { OPENCLAW_STATE_DIR: callerRoot },
   };
+  const explicit = { ...params, agentDir: path.join(root, "agents", "main", "agent") };
+  const range = { startMs: now - 60_000, endMs: now + 60_000 };
+  await loadCostUsageSummaryFromCache({ ...params, ...range, requestRefresh: false });
+  const databasePath = path.join(callerRoot, "agents", "main", "agent", "openclaw-agent.sqlite");
+  const lock = await prepareSessionCostUsageRefreshLock("main", databasePath, { env: params.env });
+  expect(await lock.acquire()).toBe(true);
+  const concurrent = async (pricingScope: typeof params & { agentDir?: string }) =>
+    loadCostUsageSummaryFromCache({
+      ...pricingScope,
+      ...range,
+      publicationDeadline: createUsageCostPublicationDeadline(),
+      requestRefresh: true,
+    });
+  const first = concurrent(params);
+  let second: ReturnType<typeof concurrent> | undefined;
+  try {
+    await delay(100);
+    second = concurrent(explicit);
+    await delay(100);
+  } finally {
+    await lock.release();
+  }
+  const [callerReport, overrideReport] = await Promise.all([first, expectDefined(second)]);
+  expect(callerReport.totals).toMatchObject({ totalTokens: 2_000_000, totalCost: 27 });
+  expect(overrideReport.totals).toMatchObject({ totalTokens: 2_000_000, totalCost: 3 });
+
   const summary = await loadCostUsageSummary(params);
   expect(summary.totals).toMatchObject({
     totalTokens: 2_000_000,
@@ -471,9 +520,17 @@ it("prices usage from the caller's state directory instead of the process state 
   });
   expect(summary.cacheStatus).toMatchObject({ status: "fresh" });
 
-  const explicit = { ...params, agentDir: path.join(root, "agents", "main", "agent") };
   const overridden = await loadCostUsageSummary(explicit);
   expect(overridden.totals).toMatchObject({ totalTokens: 2_000_000, totalCost: 3 });
+  const recovered = await loadCostUsageSummaryFromCache({
+    ...params,
+    startMs: now - 60_000,
+    endMs: now + 60_000,
+    publicationDeadline: createUsageCostPublicationDeadline(),
+    requestRefresh: true,
+  });
+  expect(recovered.totals).toMatchObject({ totalTokens: 2_000_000, totalCost: 27 });
+  expect(recovered.cacheStatus).toMatchObject({ status: "fresh" });
 });
 
 it("excludes untimestamped entries from direct bounded session ranges", async () => {
