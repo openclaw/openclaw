@@ -3696,7 +3696,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       notice: generationExhausted,
       error: {
         message:
-          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts",
+          "Fixture ACP generation failed: A response attempt was discarded due to a generation error. Output retries exhausted after 4 attempts. Choose another model, and check what this turn already did before you send the message again.",
       },
     },
     {
@@ -3744,6 +3744,53 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     const result = await runAttempt(makeInput(), runtime);
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.assistantTexts).toEqual([reply]);
+  });
+
+  it.each([
+    "⚠ agent executor error: is how this warning starts.\n",
+    `⚠ ${generationExhausted.split("\n")[0]}\n`,
+  ])("streams the ordinary text that follows a quoted executor error: %j", async (quoted) => {
+    const onPartialReply = vi.fn();
+    const shownBeforeEnd: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const text of [quoted, "Try another model."]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        shownBeforeEnd.push(...onPartialReply.mock.calls.map(([reply]) => reply.text));
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput({ onPartialReply }), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(shownBeforeEnd.at(-1)).toBe(`${quoted}Try another model.`);
+  });
+
+  it.each([
+    "⚠ agent executor error: is how this warning starts.",
+    `⚠ ${generationExhausted.split("\n")[0]}`,
+  ])("still fails on a coded error that follows an executor line: %j", async (line) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `${line}\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: { status: 403, code: "PERMISSION_DENIED" },
+    });
   });
 
   it.each(["permission", "question", "steer", "tool", "host tool"] as const)(
