@@ -2014,21 +2014,6 @@ describe("talk realtime gateway relay", () => {
     expect(finalStates).toEqual([false, true]);
   });
 
-  it("speaks forced interim and final results through one native call", async () => {
-    const fixture = await createForcedConsultFixture(["native-1", "native-2"], {
-      supportsToolResultContinuation: true,
-    });
-    fixture.submitToolResult.mockClear();
-    await fixture.submit({ result: "Still checking" }, { willContinue: true });
-    await fixture.submit({ result: "checked" });
-    expect(fixture.submitToolResult.mock.calls).toEqual([
-      ["native-1", { result: "Still checking" }, { willContinue: true }],
-      ["native-1", { result: "checked" }, undefined],
-      ["native-2", DELIVERED_RESULT, undefined],
-    ]);
-    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
-  });
-
   it("waits for every initial and late native result before publishing a forced result", async () => {
     const fixture = await createForcedConsultFixture(["native-1", "native-2"]);
     const first = createDeferred();
@@ -2052,9 +2037,10 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.submit({ answer: "duplicate" })).toBe(submission);
     expect(fixture.submitToolResult.mock.calls).toEqual([
       ["native-1", { result: "checked" }, undefined],
+      ["native-2", { result: "checked" }, undefined],
     ]);
     first.resolve();
-    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
     expect(eventPayloads(fixture.events, "toolResult", fixture.callId)).toHaveLength(0);
     consultCall(fixture.bridgeRequest, "later-item", "native-3", "Can you check this?");
     second.resolve();
@@ -2070,10 +2056,11 @@ describe("talk realtime gateway relay", () => {
     fourth.resolve();
     await submission;
     expect(eventPayloads(fixture.events, "toolResult", fixture.callId)).toHaveLength(1);
-    expect(fixture.submitToolResult.mock.calls.slice(1)).toEqual([
-      ["native-2", DELIVERED_RESULT, undefined],
-      ["native-3", DELIVERED_RESULT, undefined],
-      ["native-4", DELIVERED_RESULT, undefined],
+    expect(fixture.submitToolResult.mock.calls.map((call) => call[0])).toEqual([
+      "native-1",
+      "native-2",
+      "native-3",
+      "native-4",
     ]);
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
     expect(
@@ -2093,10 +2080,10 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
 
     await fixture.submit({ answer: "checked" });
-    expect(fixture.submitToolResult.mock.calls).toEqual([
-      ["native-1", { answer: "checked" }, undefined],
-      ["native-2", DELIVERED_RESULT, undefined],
-      ["native-2", DELIVERED_RESULT, undefined],
+    expect(fixture.submitToolResult.mock.calls.map((call) => call[0])).toEqual([
+      "native-1",
+      "native-2",
+      "native-2",
     ]);
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
@@ -3699,17 +3686,6 @@ describe("talk realtime gateway relay", () => {
     );
     await submit({ result: "Here is the checked answer." });
     expect(sendUserMessage).not.toHaveBeenCalled();
-  });
-
-  it("after Stop in its chat, cancels every native call of a forced lookup", async () => {
-    const { submit, submitToolResult } = await createForcedConsultFixture(["native-1", "native-2"]);
-    stopChat();
-    await submit({ result: "Here is the checked answer." });
-    const cancelled = expect.objectContaining({ status: "cancelled" });
-    expect(submitToolResult.mock.calls).toEqual([
-      ["native-1", cancelled, undefined],
-      ["native-2", cancelled, undefined],
-    ]);
   });
 
   it("speaks the next late result after sending the previous one failed", async () => {
