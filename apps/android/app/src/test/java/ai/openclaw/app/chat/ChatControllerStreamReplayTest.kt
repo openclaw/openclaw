@@ -193,7 +193,7 @@ class ChatControllerStreamReplayTest {
 
         fun visible(): List<String> {
           val live = controller.streamingAssistant.value
-          return prepareChatHistory(withStreamingNotes(controller.messages.value, live?.notes.orEmpty()), owner.sessionKey, owner.sessionKey)
+          return prepareChatHistory(live?.transcript(controller.messages.value) ?: controller.messages.value, owner.sessionKey, owner.sessionKey)
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
             .items
             .asReversed()
@@ -208,12 +208,17 @@ class ChatControllerStreamReplayTest {
 
         assertTrue(send("first"))
         val full = "Starting." + "x".repeat(8991)
-        assistant("Starting")
+        assistant("[[tts:text]]Spoken only.[[/tts:text]]Starting")
+        assertEquals(listOf("first"), visible())
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, "Starting"))
         tool("first", "edit-1", "input_delta")
-        assistant(full)
+        assistant("[[tts:text]]Spoken only.[[/tts:text]]$full")
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 2, null, " $full"))
         tool("first", "edit-1")
         assertTrue(send("followup"))
-        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 1, null, " $full"))
+        text("followup")
+        assertEquals(listOf("first", full, "followup", "Original output"), visible())
+        controller.handleGatewayEvent("chat", chatDeltaPayload(owner.sessionKey, "first", 3, null, " $full"))
         assistant("$full\n\nHalfway.")
         assertEquals(listOf("first", full, "followup", "Halfway."), visible())
 
@@ -226,7 +231,7 @@ class ChatControllerStreamReplayTest {
         ) {
           gateway.respondWith(
             "chat.history",
-            """{"sessionId":"session-concurrent","inFlightRun":{"runId":"first","textFromMessage":$source,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
+            """{"sessionId":"session-concurrent","olderCursor":"older","inFlightRun":{"runId":"first","textFromMessage":$source,"text":${JsonPrimitive(tail)}},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["first","followup"]},"messages":[
               {"role":"user","content":"first","idempotencyKey":"first:user","timestamp":1000},
               {"role":"assistant","runId":"first","timestamp":1001,"__openclaw":{"truncated":${saved == preview}},"content":[
                 {"type":"text","text":${JsonPrimitive(saved)}},{"type":"toolCall","id":"edit-1","name":"edit","arguments":{}}
@@ -264,6 +269,24 @@ class ChatControllerStreamReplayTest {
         assertEquals(expected + full, visible())
         refresh(full, "\n\nHalfway. Finishing.")
         assertEquals(listOf("first", full, "followup", "Halfway.", "Finishing."), visible())
+        gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","messages":[{"role":"user","content":"older","timestamp":1}]}""")
+        controller.loadHistoryPage(older = true)
+        runCurrent()
+        assertEquals(
+          "older",
+          controller.messages.value
+            .first()
+            .content
+            .first()
+            .text,
+        )
+        assertEquals(
+          noteId,
+          controller.messages.value
+            .first { it.role == "assistant" }
+            .id,
+        )
+        gateway.respond("chat.history") { kotlinx.coroutines.awaitCancellation() }
         terminal("first", "chat-final")
         runCurrent()
         assertEquals(
