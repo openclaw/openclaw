@@ -108,6 +108,38 @@ it("preserves existing custom bf16 settings and agent aliases across connection-
   ]);
 });
 
+it("publishes the starter catalog with live pricing without credentials", async () => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const catalog = await provider.staticCatalog?.run({} as never);
+  assert(catalog && "provider" in catalog, "Missing static bf16.ai catalog");
+  expect(catalog.provider.models).toHaveLength(11);
+  expect(catalog.provider.models[0]?.id).toBe("deepseek/deepseek-v4.1-flash-uncensored");
+  expect(
+    catalog.provider.models.find((model) => model.id === "deepseek/deepseek-v4.1-flash-uncensored"),
+  ).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 131_072,
+    cost: { input: 0.0765, output: 0.342, cacheRead: 0.03, cacheWrite: 0 },
+  });
+  expect(
+    catalog.provider.models.find(
+      (model) => model.id === "deepseek/deepseek-v4.1-flash-uncensored-fast",
+    ),
+  ).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 131_072,
+    cost: { input: 0.108, output: 0.405, cacheRead: 0.05, cacheWrite: 0 },
+  });
+  expect(catalog.provider.models.find((model) => model.id === "bf16/auto")).toMatchObject({
+    cost: { input: 0.0765, output: 0.342, cacheRead: 0.03, cacheWrite: 0 },
+  });
+  expect(catalog.provider.models.find((model) => model.id === "bf16/auto:fast")).toMatchObject({
+    cost: { input: 0.108, output: 0.405, cacheRead: 0.05, cacheWrite: 0 },
+  });
+});
+
 it("builds stateless Chat Completions requests with max_tokens", () => {
   const provider = buildBf16Provider();
   const model = provider.models.find(

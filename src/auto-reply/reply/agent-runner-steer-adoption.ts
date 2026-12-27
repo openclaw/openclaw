@@ -20,7 +20,10 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -456,7 +459,12 @@ export async function runActiveReplySteer(
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
       queueIdentity,
-      abortSignal: resolveFollowupAbortSignal(followupRun),
+      abortSignal: followupRun.controllerInput
+        ? resolveSessionControllerInjectionSignal(
+            followupRun.controllerInput,
+            resolveFollowupAbortSignal(followupRun),
+          )
+        : resolveFollowupAbortSignal(followupRun),
       onInputSubmitted: () => parked.submitted(),
       onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),

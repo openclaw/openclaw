@@ -54,9 +54,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.14,
-              "output": 0.55,
-              "cacheRead": 0.045,
+              "input": 0.0765,
+              "output": 0.342,
+              "cacheRead": 0.03,
               "cacheWrite": 0
             },
             "compat": {
@@ -73,9 +73,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.28,
-              "output": 1.12,
-              "cacheRead": 0.055,
+              "input": 0.108,
+              "output": 0.405,
+              "cacheRead": 0.05,
               "cacheWrite": 0
             },
             "compat": {
@@ -187,9 +187,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.14,
-              "output": 0.55,
-              "cacheRead": 0.045,
+              "input": 0.0765,
+              "output": 0.342,
+              "cacheRead": 0.03,
               "cacheWrite": 0
             },
             "compat": {
@@ -206,9 +206,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.28,
-              "output": 1.12,
-              "cacheRead": 0.055,
+              "input": 0.108,
+              "output": 0.405,
+              "cacheRead": 0.05,
               "cacheWrite": 0
             },
             "compat": {
@@ -225,9 +225,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.14,
-              "output": 0.55,
-              "cacheRead": 0.045,
+              "input": 0.0765,
+              "output": 0.342,
+              "cacheRead": 0.03,
               "cacheWrite": 0
             },
             "compat": {
@@ -244,9 +244,9 @@
             "contextWindow": 1048576,
             "maxTokens": 131072,
             "cost": {
-              "input": 0.14,
-              "output": 0.55,
-              "cacheRead": 0.045,
+              "input": 0.0765,
+              "output": 0.342,
+              "cacheRead": 0.03,
               "cacheWrite": 0
             },
             "compat": {
