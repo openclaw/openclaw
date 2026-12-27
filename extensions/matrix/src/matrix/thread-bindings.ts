@@ -169,16 +169,14 @@ async function persistBindingsSnapshot(params: {
     }
   }
   const overCapacity = params.bindings.length + nonAccountRowCount > THREAD_BINDINGS_MAX_ENTRIES;
-  let rewriteTail = false;
   for (const [key, record] of nextByKey) {
     const storeKey = buildThreadBindingStoreKey(record);
-    const needsWrite =
-      !presentAccountStoreKeys.has(storeKey) || params.committedBindings.get(key) !== record;
-    if (rewriteTail || needsWrite) {
+    if (
+      overCapacity ||
+      !presentAccountStoreKeys.has(storeKey) ||
+      params.committedBindings.get(key) !== record
+    ) {
       await store.register(storeKey, toPluginJsonValue(record));
-      if (overCapacity) {
-        rewriteTail = true;
-      }
     }
   }
   return { bindings: params.bindings, nonAccountRowCount };

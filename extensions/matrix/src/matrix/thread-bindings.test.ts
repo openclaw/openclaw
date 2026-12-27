@@ -1189,92 +1189,11 @@ describe("matrix thread bindings", () => {
     }
   });
 
-  it("restores an evicted thread binding via snapshot reconciliation when capacity returns at the 10,000-row limit", async () => {
+  async function seedBindingsAtCapacity(params: {
+    owned: Array<{ conversationId: string; targetSessionKey: string }>;
+  }): Promise<string> {
     const capacity = 10_000;
-    const bindingsPath = await resolveBindingsFilePath();
-    const sqliteStateDir = path.dirname(bindingsPath);
-    const seedStore = createPluginStateKeyedStoreForTests("matrix", {
-      namespace: "thread-bindings",
-      maxEntries: capacity,
-      env: { ...process.env, OPENCLAW_STATE_DIR: sqliteStateDir },
-    });
-    await seedStore.register("seed:init", { init: true });
-    await seedStore.delete("seed:init");
-    resetPluginStateStoreForTests();
-
-    const dbPath = path.join(sqliteStateDir, "state", "openclaw.sqlite");
-    const db = new DatabaseSync(dbPath);
-    const baseTime = 1_700_000_000_000;
-    try {
-      db.exec("BEGIN IMMEDIATE");
-      const insert = db.prepare(
-        "INSERT OR REPLACE INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
-      );
-      for (let index = 0; index < capacity; index += 1) {
-        const conversationId = `$thread-${index}`;
-        const parentConversationId = "!room:example";
-        const entryKey = `${accountId}:${sha256Hex(`${accountId}\0${parentConversationId}\0${conversationId}`)}`;
-        const record = {
-          accountId,
-          conversationId,
-          parentConversationId,
-          targetKind: "subagent",
-          targetSessionKey: `agent:ops:subagent:child-${index}`,
-          boundAt: baseTime + index,
-          lastActivityAt: baseTime + index,
-          idleTimeoutMs,
-          maxAgeMs: 0,
-        };
-        insert.run("matrix", "thread-bindings", entryKey, JSON.stringify(record), baseTime + index);
-      }
-      db.exec("COMMIT");
-    } finally {
-      db.close();
-    }
-
-    const manager = await createBindingManager();
-    expect(manager.listBindings()).toHaveLength(capacity);
-    expect(manager.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
-      "agent:ops:subagent:child-0",
-    );
-
-    const overflowBinding = await bindCurrentThread({
-      conversationId: "$thread-10000",
-      targetSessionKey: "agent:ops:subagent:child-10000",
-    });
-    expect(manager.listBindings()).toHaveLength(capacity + 1);
-    const duringOverflow = await readPersistedBindings(bindingsPath);
-    expect(duringOverflow.bindings).toHaveLength(capacity);
-    expect(duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-0")).toBe(
-      false,
-    );
-    expect(
-      duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-10000"),
-    ).toBe(true);
-
-    await getSessionBindingService().unbind({
-      bindingId: overflowBinding.bindingId,
-      reason: "manual",
-    });
-
-    await manager.stop();
-    trackedManagers.delete(manager);
-
-    const reloaded = await createBindingManager();
-    expect(reloaded.listBindings()).toHaveLength(capacity);
-    expect(reloaded.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
-      "agent:ops:subagent:child-0",
-    );
-    expect(reloaded.getByConversation({ conversationId: "$thread-9999" })?.targetSessionKey).toBe(
-      "agent:ops:subagent:child-9999",
-    );
-    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toBeUndefined();
-  }, 30_000);
-
-  it("preserves a newly bound thread at the 10,000-row limit during an unrelated session timeout flush", async () => {
-    const capacity = 10_000;
-    const ownedCount = 2;
-    const otherAccountCount = capacity - ownedCount;
+    const otherAccountCount = capacity - params.owned.length;
     const bindingsPath = await resolveBindingsFilePath();
     const sqliteStateDir = path.dirname(bindingsPath);
     const seedStore = createPluginStateKeyedStoreForTests("matrix", {
@@ -1295,16 +1214,15 @@ describe("matrix thread bindings", () => {
       const insert = db.prepare(
         "INSERT OR REPLACE INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, NULL)",
       );
-      for (let index = 0; index < ownedCount; index += 1) {
-        const conversationId = `$thread-${index}`;
+      for (const [index, item] of params.owned.entries()) {
         const parentConversationId = "!room:example";
-        const entryKey = `${accountId}:${sha256Hex(`${accountId}\0${parentConversationId}\0${conversationId}`)}`;
+        const entryKey = `${accountId}:${sha256Hex(`${accountId}\0${parentConversationId}\0${item.conversationId}`)}`;
         const record = {
           accountId,
-          conversationId,
+          conversationId: item.conversationId,
           parentConversationId,
           targetKind: "subagent",
-          targetSessionKey: "agent:ops:subagent:shared-owner",
+          targetSessionKey: item.targetSessionKey,
           boundAt: baseTime + index,
           lastActivityAt: baseTime + index,
           idleTimeoutMs,
@@ -1340,31 +1258,108 @@ describe("matrix thread bindings", () => {
     } finally {
       db.close();
     }
+    return bindingsPath;
+  }
+
+  it("restores an evicted thread binding via snapshot reconciliation when capacity returns at the 10,000-row limit", async () => {
+    const bindingsPath = await seedBindingsAtCapacity({
+      owned: [
+        { conversationId: "$thread-0", targetSessionKey: "agent:ops:subagent:child-0" },
+        { conversationId: "$thread-1", targetSessionKey: "agent:ops:subagent:child-1" },
+      ],
+    });
 
     const manager = await createBindingManager();
-    expect(manager.listBindings()).toHaveLength(ownedCount);
+    expect(manager.listBindings()).toHaveLength(2);
+    expect(manager.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-0",
+    );
 
-    await bindCurrentThread({
+    const overflowBinding = await bindCurrentThread({
       conversationId: "$thread-10000",
-      targetSessionKey: "agent:ops:subagent:new-owner",
+      targetSessionKey: "agent:ops:subagent:child-10000",
     });
-    expect(manager.listBindings()).toHaveLength(ownedCount + 1);
+    expect(manager.listBindings()).toHaveLength(3);
+    const duringOverflow = await readPersistedBindings(bindingsPath);
+    expect(duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-0")).toBe(
+      false,
+    );
+    expect(duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-1")).toBe(
+      true,
+    );
+    expect(
+      duringOverflow.bindings.some((binding) => binding.conversationId === "$thread-10000"),
+    ).toBe(true);
 
-    await manager.setIdleTimeoutBySessionKeyAsync({
-      targetSessionKey: "agent:ops:subagent:shared-owner",
-      idleTimeoutMs: 7_200_000,
+    await getSessionBindingService().unbind({
+      bindingId: overflowBinding.bindingId,
+      reason: "manual",
     });
 
     await manager.stop();
     trackedManagers.delete(manager);
 
     const reloaded = await createBindingManager();
-    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toMatchObject({
-      targetSessionKey: "agent:ops:subagent:new-owner",
+    expect(reloaded.listBindings()).toHaveLength(2);
+    expect(reloaded.getByConversation({ conversationId: "$thread-0" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-0",
+    );
+    expect(reloaded.getByConversation({ conversationId: "$thread-1" })?.targetSessionKey).toBe(
+      "agent:ops:subagent:child-1",
+    );
+    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toBeUndefined();
+  }, 30_000);
+
+  it("preserves eviction order on first overflow after a timeout update on the oldest binding and retains new threads across later over-capacity flushes", async () => {
+    const bindingsPath = await seedBindingsAtCapacity({
+      owned: [
+        { conversationId: "$thread-0", targetSessionKey: "agent:ops:subagent:session-oldest" },
+        { conversationId: "$thread-1", targetSessionKey: "agent:ops:subagent:session-next" },
+      ],
     });
-    expect(reloaded.getByConversation({ conversationId: "$thread-1" })).toMatchObject({
-      targetSessionKey: "agent:ops:subagent:shared-owner",
+
+    const manager = await createBindingManager();
+    expect(manager.listBindings()).toHaveLength(2);
+
+    await manager.setIdleTimeoutBySessionKeyAsync({
+      targetSessionKey: "agent:ops:subagent:session-oldest",
       idleTimeoutMs: 7_200_000,
+    });
+
+    await bindCurrentThread({
+      conversationId: "$thread-10000",
+      targetSessionKey: "agent:ops:subagent:session-new",
+    });
+    expect(manager.listBindings()).toHaveLength(3);
+
+    const afterFirstOverflow = await readPersistedBindings(bindingsPath);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-0"),
+    ).toBe(false);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-1"),
+    ).toBe(true);
+    expect(
+      afterFirstOverflow.bindings.some((binding) => binding.conversationId === "$thread-10000"),
+    ).toBe(true);
+
+    await manager.setIdleTimeoutBySessionKeyAsync({
+      targetSessionKey: "agent:ops:subagent:session-next",
+      idleTimeoutMs: 3_600_000,
+    });
+
+    await manager.stop();
+    trackedManagers.delete(manager);
+
+    const reloaded = await createBindingManager();
+    expect(reloaded.listBindings()).toHaveLength(2);
+    expect(reloaded.getByConversation({ conversationId: "$thread-0" })).toBeUndefined();
+    expect(reloaded.getByConversation({ conversationId: "$thread-1" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:session-next",
+      idleTimeoutMs: 3_600_000,
+    });
+    expect(reloaded.getByConversation({ conversationId: "$thread-10000" })).toMatchObject({
+      targetSessionKey: "agent:ops:subagent:session-new",
     });
   }, 30_000);
 });
