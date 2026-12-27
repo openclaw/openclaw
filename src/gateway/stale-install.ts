@@ -138,6 +138,10 @@ export function getGatewayInstallationReplacement(): GatewayInstallationReplacem
   return installationState.observer?.replacement;
 }
 
+function identityText({ version, buildId }: InstallationIdentity): string {
+  return `${version} build ${buildId ?? "unknown"}`;
+}
+
 function recordReplacement(observer: InstallationObserver, onDisk?: InstallationIdentity): void {
   if (
     installationState.observer !== observer ||
@@ -146,9 +150,7 @@ function recordReplacement(observer: InstallationObserver, onDisk?: Installation
   ) {
     return;
   }
-  const identity = ({ version, buildId }: InstallationIdentity) =>
-    `${version} build ${buildId ?? "unknown"}`;
-  const message = `Installation replaced: running ${identity(observer.running)}; on-disk ${onDisk ? identity(onDisk) : "runtime chunks unavailable"}.`;
+  const message = `Installation replaced: running ${identityText(observer.running)}; on-disk ${onDisk ? identityText(onDisk) : "runtime chunks unavailable"}.`;
   const fact: GatewayInstallationReplacement = {
     running: observer.running,
     ...(onDisk ? { onDisk } : {}),
@@ -407,19 +409,26 @@ export function classifyGatewayStaleInstall(error: unknown): {
     settleMissingChunkReplacement(observer);
   }
   const replacement = observer?.replacement;
+  // Report the known running build immediately, without declaring a replacement
+  // before the asynchronous manifest and lifecycle checks settle.
+  const diagnostic =
+    replacement?.message ??
+    (observer
+      ? `Running ${identityText(observer.running)}; on-disk runtime chunks unavailable.`
+      : undefined);
   const restartCommand = formatCliCommand("openclaw gateway restart");
   return {
     error: errorShape(
       ErrorCodes.UNAVAILABLE,
-      `The running Gateway can no longer load part of its OpenClaw installation. The installation may have changed while the Gateway was running.${replacement ? ` ${replacement.message}` : ""} Restart it with: ${restartCommand}`,
+      `The running Gateway can no longer load part of its OpenClaw installation. The installation may have changed while the Gateway was running.${diagnostic ? ` ${diagnostic}` : ""} Restart it with: ${restartCommand}`,
       {
         details: {
           code: "STALE_INSTALL",
           restartCommand,
-          ...(replacement
+          ...(observer
             ? {
-                runningBuildId: replacement.running.buildId,
-                onDiskBuildId: replacement.onDisk?.buildId ?? null,
+                runningBuildId: observer.running.buildId,
+                onDiskBuildId: replacement?.onDisk?.buildId ?? null,
               }
             : {}),
         },

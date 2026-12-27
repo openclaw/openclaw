@@ -617,20 +617,21 @@ describe("running installation replacement", () => {
     expect(classified?.error.message).toContain(classified?.restartCommand ?? "");
   });
 
-  it("annotates a missing chunk with the running build even when the on-disk identity is unreadable", () => {
-    const handoff = vi.fn();
-    dispose = owner.registerGatewayInstallationReplacementHandler(handoff);
+  it("annotates a missing chunk with the running build even when the on-disk identity is unreadable", async () => {
+    const handoff = registerReplacement();
     const classified = owner.classifyGatewayStaleInstall(
-      Object.assign(new Error("chunk unavailable"), {
-        code: "ENOENT",
-        path: path.join(fixture.root, "dist", "subagent-registry-old.mjs"),
-      }),
+      missingChunk("dist/subagent-registry-old.mjs"),
     );
     expect(classified?.error.details).toMatchObject({
       code: "STALE_INSTALL",
       runningBuildId: "build-before",
       onDiskBuildId: null,
     });
-    expect(classified?.error.message).toContain("on-disk runtime chunks unavailable");
+    expect(classified?.error.message).toContain(
+      "Running 2026.9.4 build build-before; on-disk runtime chunks unavailable",
+    );
+    expect(classified?.error.message).not.toContain("Installation replaced");
+    await settleObservation();
+    expectPending(handoff);
   });
 });
