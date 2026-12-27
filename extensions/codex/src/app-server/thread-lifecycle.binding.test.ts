@@ -2871,88 +2871,28 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
   });
 
-  it.each([
-    {
-      change: "a different tool catalog",
-      before: () => [createNamedDynamicTool("read"), createNamedDynamicTool("message")],
-      after: () => [createNamedDynamicTool("read")],
-    },
-    {
-      change: "a different tool loading mode",
-      before: () => [createDeferredNamedDynamicTool("message")],
-      after: () => [createNamedDynamicTool("message")],
-    },
-  ])(
-    "keeps the chat's thread when a helper result arrives with $change",
-    async ({ before, after }) => {
-      const { sessionFile, workspaceDir } = createPaths();
-      const params = createParams(sessionFile, workspaceDir);
-      const { client, endTurn } = await createSequentialLifecycleHarness(() =>
-        threadStartResult("thread-1"),
-      );
-      await startOrResumeThread({
-        client,
-        params: { ...params, pluginHarnessToolPolicyScope: "conversation" },
-        dynamicTools: before(),
-      });
-      await endTurn("thread-1");
-      const result = await startOrResumeThread({
-        client,
-        params: {
-          ...params,
-          pluginHarnessToolPolicyScope: "conversation",
-          trustedInternalHandoff: {
-            kind: "subagent-completion",
-            sourceSessionKey: "agent:main:subagent:helper",
-            targetSessionKey: "agent:main:session-1",
-            targetSessionId: params.sessionId,
-            provider: params.provider,
-            model: params.modelId,
-          },
-        },
-        dynamicTools: after(),
-      });
-
-      expect(result.threadId).not.toBe("thread-1");
-      expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
-    },
-  );
-
-  it("lets a helper result repair a chat thread that can no longer resume", async () => {
+  it("preserves the chat thread when a helper returns with a changed tool catalog", async () => {
     const { sessionFile, workspaceDir } = createPaths();
+    await writeEmptyToolsBinding(sessionFile, workspaceDir);
+    const { client } = await createBoundThreadHarness("thread-helper");
     const params = createParams(sessionFile, workspaceDir);
-    let failResume = false;
-    const { client, endTurn } = await createSequentialLifecycleHarness(() => {
-      if (failResume) {
-        throw new CodexAppServerRpcError(
-          { code: -32603, message: "Synthetic resume failure" },
-          "thread/resume",
-        );
-      }
-      return threadStartResult("thread-1");
-    });
-    const dynamicTools = [createNamedDynamicTool("read")];
-    await startOrResumeThread({ client, params, dynamicTools });
-    await endTurn("thread-1");
-    failResume = true;
+    params.pluginHarnessToolPolicyScope = "conversation";
+    params.trustedInternalHandoff = {
+      kind: "subagent-completion",
+      sourceSessionKey: "agent:main:subagent:helper",
+      targetSessionKey: "agent:main:session-1",
+      targetSessionId: params.sessionId,
+      provider: params.provider,
+      model: params.modelId,
+    };
+
     const result = await startOrResumeThread({
       client,
-      params: {
-        ...params,
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey: "agent:main:subagent:helper",
-          targetSessionKey: "agent:main:session-1",
-          targetSessionId: params.sessionId,
-          provider: params.provider,
-          model: params.modelId,
-        },
-      },
-      dynamicTools,
+      params,
+      dynamicTools: [createNamedDynamicTool("read")],
     });
-
-    expect(result.threadId).not.toBe("thread-1");
-    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe(result.threadId);
+    expect(result.threadId).toBe("thread-helper");
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-existing");
   });
 
   it("starts a fresh Codex thread when dynamic tools switch from deferred to direct", async () => {

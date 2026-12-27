@@ -47,7 +47,7 @@ export async function preparePluginHarnessParams<
       ? params
       : { ...params, model, resolvedApiKey, currentInboundContext };
   const policies = await preparePluginHarnessToolPolicies(
-    preparedParams,
+    { ...preparedParams, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -79,7 +79,8 @@ export async function preparePluginHarnessParams<
     effectiveParams.pluginHarnessToolPolicyScope === "conversation" &&
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
-    effectiveParams.pluginHarnessToolPolicyScope !== "conversation" ||
+    harness.id !== "codex" ||
+      effectiveParams.pluginHarnessToolPolicyScope !== "conversation" ||
       effectiveParams.requireWorkspaceOnly === true ||
       effectiveParams.delegationCapability === "host_only" ||
       effectiveParams.delegationCapability === "report_only" ||

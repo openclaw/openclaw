@@ -68,20 +68,6 @@ import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
 
-const HELPER_RESULT_TOOL_SURFACE_REPLACEMENTS = new Set([
-  "changing dynamic tool catalog",
-  "changing dynamic tool loading",
-  "changing plugin app config",
-  "changing MCP config",
-  "changing user MCP config",
-  "changing web search config",
-  "changing configured MCP ownership",
-  "rotating a host-policy-restricted thread binding",
-  "rotating a native-tool-disabled thread binding",
-  "transitioning an unattested restricted binding",
-  "rotating changed restricted thread configuration",
-]);
-
 export async function startOrResumeThread(
   input: CodexStartOrResumeThreadParams,
 ): Promise<CodexAppServerThreadLifecycleBinding> {
@@ -287,7 +273,10 @@ export async function startOrResumeThread(
         }),
       );
     }
-    const stageBindingReplacement = (operation: string) => {
+    const stageBindingReplacement = (
+      operation: string,
+      reason: "tools" | "runtime" = "runtime",
+    ) => {
       const current = binding;
       if (!current?.threadId) {
         return;
@@ -296,8 +285,8 @@ export async function startOrResumeThread(
       assert();
       binding = undefined;
       if (
-        params.params.trustedInternalHandoff?.kind === "subagent-completion" &&
-        HELPER_RESULT_TOOL_SURFACE_REPLACEMENTS.has(operation)
+        reason === "tools" &&
+        params.params.trustedInternalHandoff?.kind === "subagent-completion"
       ) {
         preserveExistingBinding = true;
         return;
@@ -307,13 +296,14 @@ export async function startOrResumeThread(
     const rotateStaleBinding = (
       current: CodexAppServerThreadBinding,
       changed: string,
+      reason: "tools" | "runtime",
       details?: Record<string, unknown>,
     ) => {
       embeddedAgentLog.info(`codex app-server ${changed} changed; starting a new thread`, {
         threadId: current.threadId,
         ...details,
       });
-      stageBindingReplacement(`changing ${changed}`);
+      stageBindingReplacement(`changing ${changed}`, reason);
     };
     const transientDelegationRestriction =
       params.params.delegationCapability === "report_only" ||
@@ -381,7 +371,7 @@ export async function startOrResumeThread(
           binding: binding.appServerRuntimeFingerprint,
         })
       ) {
-        rotateStaleBinding(binding, "runtime identity", {
+        rotateStaleBinding(binding, "runtime identity", "runtime", {
           connectionClass: params.appServer.connectionClass,
         });
       } else if (
@@ -409,7 +399,7 @@ export async function startOrResumeThread(
       !restrictedToolSurface &&
       binding.nativeToolPolicyRestricted === true
     ) {
-      stageBindingReplacement("rotating a host-policy-restricted thread binding");
+      stageBindingReplacement("rotating a host-policy-restricted thread binding", "tools");
     }
     if (binding?.threadId && (transientNativeToolRestriction || transientWebSearchRestriction)) {
       assertReplacementAllowed("starting a turn-restricted thread");
@@ -468,21 +458,19 @@ export async function startOrResumeThread(
           binding.configuredMcpOwnershipVersion === 1));
     if (configuredMcpOwnershipChanged && binding?.threadId) {
       const predecessorBinding = binding;
-      stageBindingReplacement("changing configured MCP ownership");
+      preserveExistingBinding = false;
+      stageBindingReplacement("changing configured MCP ownership", "tools");
       embeddedAgentLog.debug(
         "codex app-server configured MCP ownership changed; starting a new thread",
         { threadId: predecessorBinding.threadId },
       );
-      if (replacementPredecessor) {
-        preserveExistingBinding = false;
-      }
     }
     if (binding?.restrictedThreadConfigFingerprint && params.nativeCodeModeEnabled !== false) {
-      stageBindingReplacement("rotating a native-tool-disabled thread binding");
+      stageBindingReplacement("rotating a native-tool-disabled thread binding", "tools");
     }
     if (binding?.threadId && params.nativeCodeModeEnabled === false && !ringZeroActive) {
       if (!binding.restrictedThreadConfigFingerprint) {
-        stageBindingReplacement("transitioning an unattested restricted binding");
+        stageBindingReplacement("transitioning an unattested restricted binding", "tools");
       } else {
         restrictedResumeCandidate = true;
       }
@@ -507,7 +495,7 @@ export async function startOrResumeThread(
         );
         preserveExistingBinding = true;
       } else {
-        rotateStaleBinding(binding, "MCP config");
+        rotateStaleBinding(binding, "MCP config", "tools");
       }
       binding = undefined;
     }
@@ -539,7 +527,7 @@ export async function startOrResumeThread(
         );
         preserveExistingBinding = true;
       } else {
-        rotateStaleBinding(binding, "web search config");
+        rotateStaleBinding(binding, "web search config", "tools");
       }
       binding = undefined;
     }
@@ -563,12 +551,12 @@ export async function startOrResumeThread(
           nextLegacy: legacyUserMcpServersFingerprint,
         })
       ) {
-        rotateStaleBinding(binding, "user MCP config");
+        rotateStaleBinding(binding, "user MCP config", "tools");
       } else if (
         binding.networkProxyConfigFingerprint !== networkProxyConfigFingerprint ||
         binding.networkProxyProfileName !== params.appServer.networkProxy?.profileName
       ) {
-        rotateStaleBinding(binding, "network proxy config");
+        rotateStaleBinding(binding, "network proxy config", "runtime");
       } else if (
         isCodexPluginThreadBindingStale({
           codexPluginsEnabled: params.pluginThreadConfig?.enabled ?? false,
@@ -578,14 +566,14 @@ export async function startOrResumeThread(
           hasBindingPolicyContext: Boolean(binding.pluginAppPolicyContext),
         })
       ) {
-        rotateStaleBinding(binding, "plugin app config");
+        rotateStaleBinding(binding, "plugin app config", "tools");
       } else if (
         binding.dynamicToolsFingerprint &&
         params.dynamicTools.length > 0 &&
         binding.dynamicToolsContainDeferred !== dynamicToolsContainDeferred &&
         (binding.dynamicToolsContainDeferred !== undefined || !dynamicToolsContainDeferred)
       ) {
-        rotateStaleBinding(binding, "dynamic tool loading");
+        rotateStaleBinding(binding, "dynamic tool loading", "tools");
       }
     }
     if (binding?.threadId && (binding.contextEngine || contextEngineBinding)) {
@@ -601,7 +589,7 @@ export async function startOrResumeThread(
           buildLoadedPluginThreadConfig,
         );
         retainBackgroundPredecessor = backgroundRetentionReason === "retained";
-        rotateStaleBinding(binding, "context-engine binding", {
+        rotateStaleBinding(binding, "context-engine binding", "runtime", {
           backgroundRetentionReason,
           engineId: contextEngineBinding?.engineId,
           previousEngineId: binding.contextEngine?.engineId,
@@ -640,7 +628,7 @@ export async function startOrResumeThread(
             },
           );
         } else {
-          rotateStaleBinding(binding, "dynamic tool catalog");
+          rotateStaleBinding(binding, "dynamic tool catalog", "tools");
         }
       } else {
         const requestContext = await prepareRequestContext();
@@ -668,6 +656,7 @@ export async function startOrResumeThread(
             incognito
               ? "rotating an unavailable ephemeral thread binding"
               : "rotating a stale plugin app binding",
+            incognito ? "runtime" : "tools",
           );
         } else {
           const resumeBinding = binding;

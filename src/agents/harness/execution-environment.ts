@@ -432,6 +432,7 @@ const PLUGIN_HARNESS_RUNTIME_DENY_ALL_PROMPT =
 
 type PluginHarnessToolPolicyContext = Pick<
   EmbeddedRunAttemptParams,
+  | "agentHarnessId"
   | "config"
   | "sessionKey"
   | "sandboxSessionKey"
@@ -505,7 +506,7 @@ export async function prepareAgentHarnessNativeToolPolicies(
   harness: AgentHarnessExecutionMetadata,
 ): Promise<ResolvedPluginHarnessToolPolicies> {
   return preparePluginHarnessToolPolicies(
-    params,
+    { ...params, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -614,7 +615,7 @@ function resolveAgentHarnessNativeToolPolicyRestricted(
   harness: AgentHarnessExecutionMetadata,
 ): boolean {
   return resolvePluginHarnessToolPolicies(
-    params,
+    { ...params, agentHarnessId: harness.id },
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
@@ -752,31 +753,42 @@ export function resolvePluginHarnessToolPolicies(
     currentPolicies.some((explicitPolicy) =>
       toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
     );
-  const senderRoleDenies = new Set([
-    ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
-    ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
-  ]);
-  const currentSafeDenies = new Set(
-    collectHarnessSafeDeniedToolNames(currentPolicies, safeDenyToolNameSet),
-  );
-  const helperLimitsFollowConversation =
-    safeDenyToolNameSet !== undefined &&
-    policy.requesterPolicySource === "completion-handoff" &&
-    (policy.inheritedToolPolicyScope === "conversation" ||
-      (policy.inheritedToolPolicyScope === "restricted-conversation" &&
-        currentRestricted &&
-        !toolPolicyRestrictsTools({ allow: policy.inheritedToolPolicy?.allow }))) &&
-    expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
+  function canReuseCodexConversation() {
+    if (
+      params.agentHarnessId !== "codex" ||
+      !safeDenyToolNameSet ||
+      policy.requesterPolicySource !== "completion-handoff" ||
+      !policy.inheritedToolPolicyScope
+    ) {
+      return false;
+    }
+    if (
+      policy.inheritedToolPolicyScope === "restricted-conversation" &&
+      (!currentRestricted || toolPolicyRestrictsTools({ allow: policy.inheritedToolPolicy?.allow }))
+    ) {
+      return false;
+    }
+    const senderRoleDenies = new Set([
+      ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
+      ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
+    ]);
+    const currentSafeDenies = collectHarnessSafeDeniedToolNames(
+      currentPolicies,
+      safeDenyToolNameSet,
+    );
+    return expandToolGroups(policy.inheritedToolPolicy?.deny ?? []).every((entry) => {
       const name = normalizeToolPolicyName(entry);
       return (
-        (policy.inheritedToolPolicyScope === "conversation" &&
-          !currentRestricted &&
-          senderRoleDenies.has(name)) ||
+        (!currentRestricted && senderRoleDenies.has(name)) ||
         (name !== "*" &&
           !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]) &&
-          (!currentRestricted || !safeDenyToolNameSet.has(name) || currentSafeDenies.has(name)))
+          (!currentRestricted ||
+            !safeDenyToolNameSet.has(name) ||
+            currentSafeDenies.includes(name)))
       );
     });
+  }
+  const helperLimitsFollowConversation = canReuseCodexConversation();
   const scopePolicy = helperLimitsFollowConversation
     ? { ...policy, inheritedToolPolicy: undefined }
     : policy;
