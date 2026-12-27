@@ -884,7 +884,23 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       method === "spawn" ||
       method === "spawnSync"
     ) {
-      return last === 0 && method.startsWith("spawn") ? 0 : [1, 2];
+      if (last !== 0 || !method.startsWith("spawn")) {
+        return [1, 2];
+      }
+      if (!ts.isPropertyAccessExpression(callee)) {
+        return -1;
+      }
+      const owner = unwrapExpression(callee.expression);
+      const runtime =
+        ts.isPropertyAccessExpression(owner) && owner.name.text === "Bun"
+          ? owner.expression
+          : owner;
+      const expected = runtime === owner ? "Bun" : "globalThis";
+      return ts.isIdentifier(runtime) &&
+        runtime.text === expected &&
+        !checker.getSymbolAtLocation(runtime)?.declarations?.length
+        ? 0
+        : -1;
     }
     if (ts.isPropertyAccessExpression(callee)) {
       const owner = unwrapExpression(callee.expression);
