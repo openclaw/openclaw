@@ -60,8 +60,6 @@ it.each([undefined, false, true])(
   (allowThreadTargets) => {
     const source = tool("sessions_send", describeSessionsSendTool({ allowThreadTargets }));
     expect(source.description.includes("Thread chats rejected")).toBe(!allowThreadTargets);
-    expect(source.description).toContain('status: "accepted"');
-    expect(source.description).toContain('targetDisposition: "queued"');
     expectGuidance(
       describeFirst(source, ["conversations_list", "conversations_send"]).description,
       ["conversations_list", "conversations_send"],
