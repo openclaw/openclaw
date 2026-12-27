@@ -45,7 +45,7 @@ import {
   selectAppGuidedOllamaModelFromDiscovery,
 } from "./setup-model-selection.js";
 import { pullOllamaModel, pullOllamaModelNonInteractive } from "./setup-pull.js";
-import { resolveOllamaConfiguredNumCtx, shouldInjectOllamaCompatNumCtx } from "./stream-compat.js";
+import { resolveOllamaConfiguredNumCtx } from "./stream-compat.js";
 
 export { buildOllamaProvider, resolveOllamaSetupDefaultBaseUrl };
 
@@ -402,30 +402,20 @@ function isUsableOllamaFallback(
   if (isOllamaNonChatModel(model)) {
     return false;
   }
-  const projected = applyOllamaProviderConfig(
+  const configured = applyOllamaProviderConfig(
     cfg,
     baseUrl,
     [model.name],
     new Map([[model.name, model]]),
-  );
-  const configured = projected.models?.providers?.ollama?.models[0];
-  if (typeof configured?.contextWindow !== "number") {
-    return false;
-  }
-  const configuredNumCtx =
-    (configured.api ?? "ollama") === "ollama" ||
-    shouldInjectOllamaCompatNumCtx({
-      model: { api: configured.api, provider: "ollama" },
-      config: projected,
-      providerId: "ollama",
-    })
-      ? resolveOllamaConfiguredNumCtx(configured)
-      : undefined;
+  ).models?.providers?.ollama?.models[0];
   return (
+    typeof configured?.contextWindow === "number" &&
     Math.min(
       configured.contextWindow,
       configured.contextTokens ?? configured.contextWindow,
-      configuredNumCtx ?? configured.contextWindow,
+      ((configured.api ?? "ollama") === "ollama"
+        ? resolveOllamaConfiguredNumCtx(configured)
+        : undefined) ?? configured.contextWindow,
     ) >= CONTEXT_WINDOW_HARD_MIN_TOKENS
   );
 }

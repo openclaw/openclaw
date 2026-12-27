@@ -87,6 +87,9 @@ sidebarTitle: "Setup"
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
 
+    These setup checks do not validate `num_ctx` overrides in
+    [OpenAI-compatible mode](/providers/ollama/advanced).
+
     Running Ollama onboarding again replaces the model list in
     `models.providers.ollama`. Save any custom model entries first.
 
