@@ -165,7 +165,7 @@ function formatNodeServiceConfigMismatch(
   managed: GatewayServiceCommandSnapshot,
   effective: Pick<
     GatewayServiceCommandConfig,
-    "programArguments" | "workingDirectory" | "managedOverrides"
+    "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
 ): { message: string; hints: string[] } | undefined {
   const effectiveWorkingDirectory = effective?.workingDirectory;
@@ -203,11 +203,20 @@ function formatNodeServiceConfigMismatch(
   if (canonical(serviceConfig) === canonical(shellConfig)) {
     return undefined;
   }
+  const installed = effective?.environment ?? managed.environment ?? {};
+  const carried = (
+    ["OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const
+  ).flatMap((key) => {
+    const value = installed[key];
+    const active =
+      key === "OPENCLAW_ALLOW_INSECURE_PRIVATE_WS" ? value === "1" : Boolean(value?.trim());
+    return value && active ? [`${key}=${quoteCliArg(value)}`] : [];
+  });
   return {
     message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
     hints: [
       `To keep the service's config, ${process.platform === "win32" ? `run $env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(serviceConfig)} in PowerShell, or set "OPENCLAW_CONFIG_PATH=${serviceConfig}" in Command Prompt,` : `set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)}`} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
-      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
+      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}${carried.length ? ` with ${carried.join(" ")} set, as the current service has` : ""}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
     ],
   };
 }

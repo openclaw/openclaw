@@ -427,6 +427,23 @@ describe("runNodeDaemonInstall", () => {
     await expect(findNodeServiceConfigMismatch()).resolves.toBeUndefined();
   });
 
+  it("names the service-only settings a fresh install would drop", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: directLaunch,
+      environment: {
+        OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json",
+        OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
+      },
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
+      "openclaw node install with OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1 set",
+    );
+  });
+
   it("gives PowerShell and Command Prompt forms in the Windows refusal", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("Node Data", "openclaw.json");
