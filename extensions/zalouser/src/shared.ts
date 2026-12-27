@@ -84,8 +84,8 @@ export function createZalouserPluginBase(params: {
     config: {
       ...zalouserConfigAdapter,
       isConfigured: (account) => Boolean(account.profile),
-      isLinked: async (account) =>
-        (await checkZcaAuthenticated(account.profile)) ? "linked" : "not-linked",
+      isLinked: async (account, cfg) =>
+        (await checkZcaAuthenticated(account.profile, { cfg })) ? "linked" : "not-linked",
       unconfiguredReason: () => "not configured",
       unlinkedReason: () => "not authenticated",
       describeAccount: (account) =>

@@ -43,7 +43,11 @@ export default defineSingleProviderPluginEntry({
         }
         const run = async () => ({
           provider: {
-            ...(await buildVercelAiGatewayProvider({ discoveryMode: "strict", discoveryApiKey })),
+            ...(await buildVercelAiGatewayProvider({
+              discoveryMode: "strict",
+              discoveryApiKey,
+              config: ctx.config,
+            })),
             apiKey,
           },
         });

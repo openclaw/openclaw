@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asFiniteNumber,
   normalizeOptionalString,
@@ -29,8 +30,6 @@ import type { CodexServerNotification, CodexThread, CodexTurn, JsonObject } from
 import { isJsonObject } from "./protocol.js";
 import { CodexThreadHistory } from "./thread-history.js";
 
-const THREAD_READ_TIMEOUT_MS = 30_000;
-
 type HistoryReadOptions = {
   isCurrent?: () => boolean;
   savedAssignments?: readonly Pick<
@@ -47,7 +46,7 @@ type HistoryReadOptions = {
 
 export class CodexNativeSubagentHistoryRecovery {
   constructor(
-    private readonly client: Pick<NativeSubagentMonitorClient, "request">,
+    private readonly client: Pick<NativeSubagentMonitorClient, "request" | "timeoutConfig">,
     private readonly knownChildren: ReadonlyMap<string, KnownChild>,
     private readonly children: ReadonlyMap<string, ChildState>,
     private readonly hasSubmission: (
@@ -56,6 +55,10 @@ export class CodexNativeSubagentHistoryRecovery {
       interrupted: ReadonlySet<string> | undefined,
     ) => boolean,
   ) {}
+
+  private threadReadTimeoutMs(): number {
+    return resolveTimeoutMs("plugin.codex.thread.history-read", 30_000, this.client.timeoutConfig);
+  }
 
   private async firstTurn(childThreadId: string, itemsView: "notLoaded" | "full") {
     const page = await this.client
@@ -67,7 +70,7 @@ export class CodexNativeSubagentHistoryRecovery {
           limit: 1,
           itemsView,
         },
-        { timeoutMs: THREAD_READ_TIMEOUT_MS },
+        { timeoutMs: this.threadReadTimeoutMs() },
       )
       .catch(() => undefined);
     const [first] = Array.isArray(page?.data) && page.data.length === 1 ? page.data : [];
@@ -81,7 +84,7 @@ export class CodexNativeSubagentHistoryRecovery {
     const response = await this.client.request(
       "thread/read",
       { threadId, includeTurns: false },
-      { timeoutMs: THREAD_READ_TIMEOUT_MS },
+      { timeoutMs: this.threadReadTimeoutMs() },
     );
     return response.thread.id === threadId && Boolean(readThreadParentThreadId(response.thread));
   }
@@ -385,7 +388,7 @@ export class CodexNativeSubagentHistoryRecovery {
               .request(
                 "thread/turns/list",
                 { threadId: childThreadId, limit: 1, sortDirection: "desc", itemsView: "full" },
-                { timeoutMs: THREAD_READ_TIMEOUT_MS },
+                { timeoutMs: this.threadReadTimeoutMs() },
               )
               .catch(() => undefined)
           )?.data?.[0];

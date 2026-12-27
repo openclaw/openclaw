@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -184,7 +185,10 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       onAbort: () => {},
       onTimeout: () => failStartup("session-start timeout"),
       timeoutError: () => new Error(projectOpenAIQuicksilverErrorMessage("transport")),
-      timeoutMs: OPENAI_QUICKSILVER_READY_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.openai.quicksilver-ready",
+        OPENAI_QUICKSILVER_READY_TIMEOUT_MS,
+      ),
       ref: false,
     });
     const settleReady = () => ready.resolve(true);

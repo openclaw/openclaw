@@ -3,6 +3,7 @@ import type {
   ExecApprovalDecision,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isApprovalNotFoundError, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
@@ -12,6 +13,13 @@ type AgentHarnessHostCapabilities = Pick<
 >;
 
 const DEFAULT_CODEX_APPROVAL_TIMEOUT_MS = 120_000;
+function approvalTransportTimeoutMs(config: EmbeddedRunAttemptParams["config"]): number {
+  return addSafeTimeoutDelayGraceMs(
+    DEFAULT_CODEX_APPROVAL_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.codex.approval.transport-grace", 10_000, config),
+  );
+}
+
 const MAX_PLUGIN_APPROVAL_TITLE_LENGTH = 80;
 const MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH = 512;
 const ANSI_OSC_SEQUENCE_RE = new RegExp(
@@ -54,6 +62,7 @@ export type PluginApprovalOutcome = AppServerApprovalOutcome | "timed-out";
 
 export async function requestPluginApproval(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
+  config?: EmbeddedRunAttemptParams["config"];
   signal?: AbortSignal;
   title: string;
   description: string;
@@ -81,13 +90,14 @@ export async function requestPluginApproval(params: {
       ? { mcpTool: params.mcpTool, isMcpToolApprovalActive: params.isMcpToolApprovalActive }
       : {}),
     timeoutMs,
-    transportTimeoutMs: timeoutMs + 10_000,
+    transportTimeoutMs: approvalTransportTimeoutMs(params.config),
     ...(params.allowedDecisions ? { allowedDecisions: params.allowedDecisions } : {}),
   });
 }
 
 export async function waitForPluginApprovalDecision(params: {
   hostCapabilities: AgentHarnessHostCapabilities;
+  config?: EmbeddedRunAttemptParams["config"];
   approvalId: string;
   signal?: AbortSignal;
 }): ReturnType<AgentHarnessHostCapabilities["waitForApproval"]> {
@@ -96,7 +106,7 @@ export async function waitForPluginApprovalDecision(params: {
     .waitForApproval({
       approvalId: params.approvalId,
       timeoutMs,
-      transportTimeoutMs: timeoutMs + 10_000,
+      transportTimeoutMs: approvalTransportTimeoutMs(params.config),
       signal: params.signal,
     })
     .catch((error: unknown) => {

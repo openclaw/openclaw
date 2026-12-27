@@ -29,6 +29,7 @@ type Call = {
 const SDK_MODULES = [
   "openclaw/plugin-sdk/feature-contract",
   "openclaw/plugin-sdk/file-access-runtime",
+  "openclaw/plugin-sdk/number-runtime",
   "openclaw/plugin-sdk/routing",
   "openclaw/plugin-sdk/sqlite-worker-runtime",
   "openclaw/plugin-sdk/text-utility-runtime",

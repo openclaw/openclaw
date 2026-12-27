@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveLlamaCppPresetPath } from "./defaults.js";
@@ -17,11 +18,12 @@ let owner: AbortSignal | undefined;
 export async function startDirectIoProbe(
   provider: ModelProviderConfig,
   signal: AbortSignal,
+  config?: OpenClawConfig,
 ): Promise<void> {
   owner = signal;
   const service = provider.localService;
   if (service && resolveLlamaCppPresetPath(service)) {
-    await lookupDirectIoDefault({ command: service.command, localService: service });
+    await lookupDirectIoDefault({ config, command: service.command, localService: service });
   }
 }
 
@@ -48,6 +50,7 @@ async function hasNativeChoice(env: NodeJS.ProcessEnv, cwd = ""): Promise<boolea
 // true: write `load-mode = dio`; false: keep llama.cpp's default; undefined: not known yet.
 // Only filesystem checks are awaited, never the child processes.
 export async function lookupDirectIoDefault(params: {
+  config?: OpenClawConfig;
   command: string;
   asset?: LlamaServerAsset;
   localService?: ModelProviderConfig["localService"];
@@ -80,7 +83,7 @@ export async function lookupDirectIoDefault(params: {
     probes.set(key, probe);
     const launch = { cwd, env, killSignal: "SIGKILL" as const };
     const run = (flag: string) =>
-      runServerCommand(command, [flag], signal, undefined, undefined, launch);
+      runServerCommand(command, [flag], { config: params.config, signal, launch });
     void (async () => {
       const devices = await run("--list-devices");
       probe.answer =

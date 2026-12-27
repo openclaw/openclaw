@@ -1,5 +1,6 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildRemoteCommand,
   prepareSandboxProcessCleanup,
@@ -422,7 +423,10 @@ async function terminateManagedProcess(managed: ManagedProcess): Promise<JsonObj
 
 function waitForProcessUpdate(managed: ManagedProcess, waitMs: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(done, Math.min(waitMs, 30_000));
+    const timer = setTimeout(
+      done,
+      Math.min(waitMs, resolveTimeoutMs("plugin.codex.sandbox.process-read-cap", 30_000)),
+    );
     function done() {
       clearTimeout(timer);
       managed.waiters = managed.waiters.filter((waiter) => waiter !== done);

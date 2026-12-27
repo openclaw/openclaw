@@ -87,7 +87,11 @@ describe("pixverse video generation provider", () => {
     );
   });
 
-  it("names the submitted task when generation times out", async () => {
+  it.each([
+    { timeoutMs: 7_000 },
+    { cfg: { timeouts: { "plugin.pixverse.video-generation": 7_000 } } },
+    { timeoutMs: 7_000, cfg: { timeouts: { "plugin.pixverse.video-generation": 500_000 } } },
+  ])("names the submitted task when generation times out (%j)", async (options) => {
     let monotonicMs = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
     onTestFinished(() => clock.mockRestore());
@@ -97,7 +101,7 @@ describe("pixverse video generation provider", () => {
       return successfulResponse({ id: 123, status: 5 });
     });
 
-    await expect(generateVideo({ timeoutMs: 7_000 })).rejects.toThrow(
+    await expect(generateVideo(options)).rejects.toThrow(
       "PixVerse video generation task 123 timed out after 7000ms",
     );
   });

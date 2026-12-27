@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sendLengthFramedJson as writeJson } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusPollInput,
   QaBusSearchMessagesInput,
@@ -330,9 +331,12 @@ export async function closeQaHttpServer(server: Server, state?: QaBusState): Pro
       server.close((error) => (error ? reject(error) : resolve()));
       state?.reset(true);
       server.closeIdleConnections?.();
-      forceCloseTimer = setTimeout(() => {
-        server.closeAllConnections?.();
-      }, 250);
+      forceCloseTimer = setTimeout(
+        () => {
+          server.closeAllConnections?.();
+        },
+        resolveTimeoutMs("plugin.qa-lab.bus.http-close", 250),
+      );
     });
   } finally {
     if (forceCloseTimer) {

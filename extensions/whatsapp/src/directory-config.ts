@@ -4,6 +4,7 @@ import {
   type ChannelDirectoryEntry,
   type DirectoryConfigParams,
 } from "openclaw/plugin-sdk/directory-config-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMergedWhatsAppAccountConfig } from "./account-config.js";
 import type { WhatsAppAccountConfig } from "./account-types.js";
@@ -123,6 +124,7 @@ function unavailable(
 type StandaloneSocket = Awaited<ReturnType<typeof createWaDirectorySocket>>;
 
 type ManagedStandaloneCleanup = {
+  cfg: DirectoryConfigParams["cfg"];
   authDir: string;
   ownerLease: WhatsAppConnectionOwnerLease;
   sock: StandaloneSocket | null;
@@ -136,11 +138,16 @@ async function completeStandaloneCleanup(cleanup: ManagedStandaloneCleanup): Pro
     await closeWhatsAppSocketAndWait(
       cleanup.sock,
       "OpenClaw WhatsApp standalone directory socket close",
+      cleanup.cfg,
     );
     cleanup.socketClosed = true;
   }
   if (cleanup.sock) {
-    const queueResult = await waitForCredsSaveQueueWithTimeout(cleanup.authDir);
+    const queueResult = await waitForCredsSaveQueueWithTimeout(
+      cleanup.authDir,
+      undefined,
+      cleanup.cfg,
+    );
     if (queueResult === "timed_out") {
       throw new Error("WhatsApp credential persistence did not drain before socket release");
     }
@@ -194,7 +201,7 @@ async function listGroupsThroughStandaloneOwner(
   await finishPriorStandaloneCleanup(authDir);
   let ownerLease: WhatsAppConnectionOwnerLease;
   try {
-    ownerLease = await acquireWhatsAppStandaloneConnectionOwner(authDir);
+    ownerLease = await acquireWhatsAppStandaloneConnectionOwner(authDir, params.cfg);
   } catch (error) {
     if (error instanceof WhatsAppConnectionOwnerBusyError) {
       throw unavailable(
@@ -211,6 +218,7 @@ async function listGroupsThroughStandaloneOwner(
   }
 
   const cleanup: ManagedStandaloneCleanup = {
+    cfg: params.cfg,
     authDir,
     ownerLease,
     sock: null,
@@ -242,9 +250,11 @@ async function listGroupsThroughStandaloneOwner(
     }
 
     try {
-      cleanup.sock = await createWaDirectorySocket(authDir);
+      cleanup.sock = await createWaDirectorySocket(authDir, params.cfg);
       cleanup.socketClosed = false;
-      await waitForWaConnection(cleanup.sock, { timeoutMs: 30_000 });
+      await waitForWaConnection(cleanup.sock, {
+        timeoutMs: resolveTimeoutMs("plugin.whatsapp.socket.connect", 30_000, params.cfg),
+      });
     } catch (error) {
       throw unavailable(
         "connection_failed",

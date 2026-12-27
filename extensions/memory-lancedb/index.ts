@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readFiniteNumberParam, readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import { resolveLivePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
@@ -60,8 +61,6 @@ const loadMemoryHostCoreModule = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/memory-host-core"),
 );
 
-const DEFAULT_TOOL_RECALL_TIMEOUT_MS = 15_000;
-const AUTO_RECALL_TIMEOUT_MS = 15_000;
 const AUTO_RECALL_OVERFETCH_LIMIT = 10;
 const AUTO_RECALL_RESULT_CAP = 3;
 const DEFAULT_RECALL_COOLDOWN_MS = 60_000;
@@ -242,6 +241,7 @@ export default definePluginEntry({
           return await readMemoryStats(
             { dbPath: resolvedDbPath, storageOptions: cfg.storageOptions },
             agentId,
+            api.config,
           );
         },
         lastEmbeddingFailure: embeddingHealth.lastFailure,
@@ -285,18 +285,23 @@ export default definePluginEntry({
         if (cooldown) {
           return buildMemoryRecallUnavailableResult(cooldown.error);
         }
+        const timeoutMs = resolveTimeoutMs(
+          "plugin.memory-lancedb.tool-recall",
+          15_000,
+          ctx.runtimeConfig ?? ctx.config ?? api.config,
+        );
         const recallOperation = startMemoryRecall({
-          timeoutMs: DEFAULT_TOOL_RECALL_TIMEOUT_MS,
-          embed: (timeoutMs) =>
+          timeoutMs,
+          embed: (remainingMs) =>
             embeddings.embed(
               agentId,
               normalizeRecallQuery(query, recallMaxChars),
               currentCfg.embedding,
-              timeoutMs(),
+              remainingMs(),
             ),
-          search: (vector, timeoutMs) =>
+          search: (vector, remainingMs) =>
             db.search(agentId, vector, limit + DEFAULT_TOOL_RECALL_OVERFETCH_EXTRA, 0.1, {
-              timeoutMs,
+              timeoutMs: remainingMs,
             }),
         });
         let recall: Awaited<typeof recallOperation.result>;
@@ -316,12 +321,12 @@ export default definePluginEntry({
           return buildMemoryRecallUnavailableResult(message);
         }
         if (recall.status === "timeout") {
-          const message = `memory_recall timed out after ${Math.round(DEFAULT_TOOL_RECALL_TIMEOUT_MS / 1000)}s`;
+          const message = `memory_recall timed out after ${Math.round(timeoutMs / 1000)}s`;
           if (recallOperation.phase === "embedding") {
             recordMemoryRecallCooldown(agentId, message);
           }
           api.logger.warn?.(
-            `memory-lancedb: memory_recall timed out after ${DEFAULT_TOOL_RECALL_TIMEOUT_MS}ms; returning unavailable memory result`,
+            `memory-lancedb: memory_recall timed out after ${timeoutMs}ms; returning unavailable memory result`,
           );
           return buildMemoryRecallUnavailableResult(message);
         }
@@ -527,13 +532,20 @@ export default definePluginEntry({
             return undefined;
           }
           toolAuthority.assertActive();
+          const timeoutMs = resolveTimeoutMs(
+            "plugin.memory-lancedb.auto-recall",
+            15_000,
+            api.config,
+          );
           const recallOperation = startMemoryRecall({
-            timeoutMs: AUTO_RECALL_TIMEOUT_MS,
-            embed: (timeoutMs) =>
-              embeddings.embed(agentId, recallQuery, currentCfg.embedding, timeoutMs()),
+            timeoutMs,
+            embed: (remainingMs) =>
+              embeddings.embed(agentId, recallQuery, currentCfg.embedding, remainingMs()),
             beforeSearch: () => toolAuthority.assertActive(),
-            search: (vector, timeoutMs) =>
-              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, { timeoutMs }),
+            search: (vector, remainingMs) =>
+              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, {
+                timeoutMs: remainingMs,
+              }),
           });
           const recall = await recallOperation.result;
           toolAuthority.assertActive();
@@ -541,11 +553,11 @@ export default definePluginEntry({
             if (recallOperation.phase === "embedding") {
               recordMemoryRecallCooldown(
                 agentId,
-                `auto-recall timed out after ${Math.round(AUTO_RECALL_TIMEOUT_MS / 1000)}s`,
+                `auto-recall timed out after ${Math.round(timeoutMs / 1000)}s`,
               );
             }
             api.logger.warn?.(
-              `memory-lancedb: auto-recall timed out after ${AUTO_RECALL_TIMEOUT_MS}ms; skipping memory injection to avoid stalling agent startup`,
+              `memory-lancedb: auto-recall timed out after ${timeoutMs}ms; skipping memory injection to avoid stalling agent startup`,
             );
             return undefined;
           }

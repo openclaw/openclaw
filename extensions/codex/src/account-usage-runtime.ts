@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { listAgentIds, resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import {
   isUserModelAuthProfileId,
@@ -75,7 +76,7 @@ export async function handleCodexAccountUsage({
       const usage = await readCodexAppServerUsage({
         agentDir,
         config,
-        timeoutMs: 20_000,
+        timeoutMs: resolveTimeoutMs("plugin.codex.account.usage", 20_000, config),
         preparedAuth: { kind: "profile", profileId, store },
         authRequirement: "subscription",
         assertCurrent: assertPrepared,

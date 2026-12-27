@@ -22,6 +22,7 @@ import type { StoredConversationReference } from "./conversation-store.js";
 import { formatUnknownError } from "./errors.js";
 import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } from "./inbound.js";
 import { resolveMSTeamsReplyPolicy, resolveMSTeamsRouteConfig } from "./policy.js";
+import { pickMSTeamsTimeoutSettings } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import { createMSTeamsPersonalConversation } from "./sdk-proactive.js";
 import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
@@ -104,7 +105,10 @@ export async function resolveMSTeamsSendContext(params: {
     return finalize("user", trimmed);
   })();
   const sdkCloudOptions = resolveMSTeamsSdkCloudOptions(msteamsCfg);
-  const { app } = await loadMSTeamsSdkWithAuth(creds, sdkCloudOptions);
+  const { app } = await loadMSTeamsSdkWithAuth(creds, {
+    ...sdkCloudOptions,
+    ...pickMSTeamsTimeoutSettings(params.cfg),
+  });
   const found = await (async (): Promise<{
     conversationId: string;
     ref: StoredConversationReference;

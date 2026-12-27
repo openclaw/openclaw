@@ -1,6 +1,7 @@
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { canonicalizeBase64 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs, addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawConfig,
   OpenClawPluginApi,
@@ -229,16 +230,22 @@ export class LogbookService {
           return;
         }
         const node = resolved.node;
+        const snapshotMs = resolveTimeoutMs(
+          "plugin.logbook.snapshot",
+          25_000,
+          this.deps.fullConfig,
+        );
         const invoked = await this.deps.runtime.nodes.invoke({
           nodeId: node.nodeId,
           command: node.command,
           params: {
+            ...(node.command === "logbook.snapshot" ? { timeoutMs: snapshotMs } : {}),
             screenIndex: this.config.screenIndex,
             maxWidth: this.config.maxWidth,
             quality: JPEG_QUALITY,
             format: "jpeg",
           },
-          timeoutMs: 30_000,
+          timeoutMs: addTimerTimeoutGraceMs(snapshotMs, 5_000) ?? snapshotMs,
         });
         const raw = unwrapInvokePayload(invoked);
         if (raw?.error) {
@@ -450,7 +457,7 @@ export class LogbookService {
           schemaName: "logbook.observations",
           jsonSchema: OBSERVATION_JSON_SCHEMA,
           cfg: this.deps.fullConfig,
-          timeoutMs: 180_000,
+          timeoutMs: resolveTimeoutMs("plugin.logbook.vision", 180_000, this.deps.fullConfig),
         });
       const segments = parseObservationSegments({
         raw: observationResult.text ?? "",

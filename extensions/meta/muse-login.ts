@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/provider-auth";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -37,7 +38,7 @@ async function loginAttempt(ctx: ProviderAuthContext, binaryPath: string): Promi
   const abort = () => stop(ctx.signal?.reason ?? new Error("Muse sign-in cancelled."));
   const timer = setTimeout(
     () => stop(new Error("Muse sign-in timed out. Start sign-in again.")),
-    10 * 60_000,
+    resolveTimeoutMs("plugin.meta.muse-login", 10 * 60_000, ctx.config),
   );
   timer.unref();
   if (ctx.assertCurrent) {

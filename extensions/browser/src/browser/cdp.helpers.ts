@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   SsrFBlockedError,
@@ -404,7 +405,7 @@ type CdpFetchResult = {
 
 export async function fetchJson<T>(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy?: SsrFPolicy,
 ): Promise<T> {
@@ -418,7 +419,7 @@ export async function fetchJson<T>(
 
 export async function fetchCdpChecked(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy: SsrFPolicy = {},
 ): Promise<CdpFetchResult> {
@@ -489,7 +490,7 @@ export async function fetchCdpChecked(
 
 export async function fetchOk(
   url: string,
-  timeoutMs = CDP_HTTP_REQUEST_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.cdp.http-request", CDP_HTTP_REQUEST_TIMEOUT_MS),
   init?: RequestInit,
   ssrfPolicy?: SsrFPolicy,
 ): Promise<void> {

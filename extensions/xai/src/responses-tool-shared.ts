@@ -1,3 +1,4 @@
+import { resolveTimeoutSeconds as resolveConfiguredTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   buildResponsesSearchRequest,
@@ -15,7 +16,13 @@ export const XAI_RESPONSES_ENDPOINT = `${XAI_RESPONSES_BASE_URL}/responses`;
 const XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS = 60;
 
 export function resolveXaiResponsesTimeoutSeconds(configured: unknown): number {
-  return resolveTimeoutSeconds(configured, XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS);
+  return resolveTimeoutSeconds(
+    configured,
+    resolveConfiguredTimeoutSeconds(
+      "plugin.xai.responses-tool",
+      XAI_RESPONSES_DEFAULT_TIMEOUT_SECONDS,
+    ),
+  );
 }
 
 class XaiResponsesTimeoutError extends Error {

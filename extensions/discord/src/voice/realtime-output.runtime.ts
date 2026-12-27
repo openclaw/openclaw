@@ -1,5 +1,6 @@
 import { PassThrough, pipeline } from "node:stream";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createRealtimeVoiceOutputActivityTracker } from "openclaw/plugin-sdk/realtime-voice-playback";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -110,10 +111,17 @@ export class DiscordRealtimeOutput {
     if (this.activity.snapshot().sinkAudioBytes >= DISCORD_RAW_PCM_FRAME_BYTES * prerollFrames) {
       this.startPlayback();
     } else if (this.params.continuous && !this.ready && !this.startupTimer) {
-      this.startupTimer = setTimeout(() => {
-        this.startupTimer = undefined;
-        this.startPlayback();
-      }, DISCORD_CONTINUOUS_START_DEADLINE_MS);
+      this.startupTimer = setTimeout(
+        () => {
+          this.startupTimer = undefined;
+          this.startPlayback();
+        },
+        resolveTimeoutMs(
+          "plugin.discord.voice-continuous-preroll",
+          DISCORD_CONTINUOUS_START_DEADLINE_MS,
+          this.params.player.timeoutConfig,
+        ),
+      );
       this.startupTimer.unref();
     }
   }
@@ -382,19 +390,24 @@ export class DiscordRealtimeOutput {
 
   private scheduleWatchdog(reason: string): void {
     this.clearTimer("watchdog");
-    const timeoutMs = this.activity.playbackWatchdogDelayMs({
-      marginMs: DISCORD_REALTIME_OUTPUT_PLAYBACK_WATCHDOG_MARGIN_MS,
-      minMs: DISCORD_REALTIME_OUTPUT_PLAYBACK_WATCHDOG_MARGIN_MS,
-    });
+    const marginMs = resolveTimeoutMs(
+      "plugin.discord.voice-playback-watchdog-margin",
+      DISCORD_REALTIME_OUTPUT_PLAYBACK_WATCHDOG_MARGIN_MS,
+      this.params.player.timeoutConfig,
+    );
+    const timeoutMs = this.activity.playbackWatchdogDelayMs({ marginMs, minMs: marginMs });
     if (timeoutMs === undefined) {
       return;
     }
-    this.watchdog = setTimeout(() => {
-      this.watchdog = undefined;
-      logger.warn(
-        `discord voice: realtime audio playback watchdog fired reason=${reason} ${this.params.logContext} audioMs=${Math.floor(this.activity.snapshot().audioMs)} elapsedMs=${this.activity.elapsedPlaybackMs()}`,
-      );
-      this.close("playback-watchdog");
-    }, timeoutMs);
+    this.watchdog = setTimeout(
+      () => {
+        this.watchdog = undefined;
+        logger.warn(
+          `discord voice: realtime audio playback watchdog fired reason=${reason} ${this.params.logContext} audioMs=${Math.floor(this.activity.snapshot().audioMs)} elapsedMs=${this.activity.elapsedPlaybackMs()}`,
+        );
+        this.close("playback-watchdog");
+      },
+      Math.min(MAX_TIMER_TIMEOUT_MS, timeoutMs),
+    );
   }
 }

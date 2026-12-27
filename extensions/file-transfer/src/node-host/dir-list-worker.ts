@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { createCanonicalDirListCommand } from "./dir-list-worker-command.js";
 
@@ -22,7 +23,7 @@ export async function listCanonicalDirectory(
   const result = await runCommandBuffered(createCanonicalDirListCommand(input), {
     discardOutput: { stderr: true },
     maxOutputBytes: { stdout: DIR_LIST_MAX_OUTPUT_BYTES, stderr: 64 * 1024 },
-    timeoutMs: 60_000,
+    timeoutMs: resolveTimeoutMs("plugin.file-transfer.directory-list-worker", 60_000),
   }).catch(() => null);
   if (result?.termination === "exit" && result.code === CANONICAL_PATH_CHANGED_EXIT_CODE) {
     return { ok: false, code: "CANONICAL_PATH_CHANGED" };

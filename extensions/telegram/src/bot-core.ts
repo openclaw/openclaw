@@ -63,7 +63,7 @@ import {
   settleTelegramPollAnswerContext,
 } from "./poll-answer-context.js";
 import {
-  TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+  resolveTelegramClientBackstopSeconds,
   telegramUploadTimeoutTransformer,
 } from "./request-timeouts.js";
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
@@ -101,16 +101,18 @@ export async function createTelegramBotCore(
     opts.telegramTransport ??
     resolveTelegramTransport(opts.proxyFetch, {
       network: telegramCfg.network,
+      cfg,
     });
   const finalFetch = createTelegramClientFetch({
     fetchImpl: asTelegramClientFetch(telegramTransport.fetch),
+    cfg,
     shutdownSignal: opts.fetchAbortSignal,
     transport: telegramTransport,
   });
 
   const client: ApiClientOptions = {
     fetch: asTelegramClientFetch(finalFetch),
-    timeoutSeconds: TELEGRAM_CLIENT_TIMEOUT_BACKSTOP_SECONDS,
+    timeoutSeconds: resolveTelegramClientBackstopSeconds(cfg),
     ...(normalizedApiRoot ? { apiRoot: normalizedApiRoot } : {}),
   };
   const bot = new Bot(opts.token, {

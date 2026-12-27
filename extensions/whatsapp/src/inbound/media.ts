@@ -1,6 +1,8 @@
 import type { Transform } from "node:stream";
 import type { proto, WAMessage } from "baileys";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveMediaStream, type SavedMedia } from "openclaw/plugin-sdk/media-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { identitiesOverlap } from "../identity.js";
 import type { createWaSocket } from "../session.js";
@@ -20,6 +22,7 @@ export async function downloadInboundMedia(
   sock: Awaited<ReturnType<typeof createWaSocket>>,
   maxBytes = 50 * 1024 * 1024,
   normalizedMessage?: proto.IMessage,
+  cfg?: OpenClawConfig,
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizedMessage ?? normalizeMessageContent(msg.message);
   if (!message) {
@@ -39,9 +42,12 @@ export async function downloadInboundMedia(
   }
   const urlHost = media.url ? URL.parse(media.url)?.hostname : undefined;
   // Baileys takes no abort signal, so the deadline ends the read by destroying its stream.
-  const timeoutError = new Error(
-    `WhatsApp media download did not finish within ${INBOUND_MEDIA_DOWNLOAD_TIMEOUT_MS}ms`,
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.whatsapp.inbound-media-download",
+    INBOUND_MEDIA_DOWNLOAD_TIMEOUT_MS,
+    cfg,
   );
+  const timeoutError = new Error(`WhatsApp media download did not finish within ${timeoutMs}ms`);
   timeoutError.name = "TimeoutError";
   let stream: Transform | undefined;
   let expired = false;
@@ -63,7 +69,7 @@ export async function downloadInboundMedia(
       const saved = await saveMediaStream(stream, mimetype, "inbound", maxBytes, fileName);
       return { saved, mimetype, fileName };
     },
-    INBOUND_MEDIA_DOWNLOAD_TIMEOUT_MS,
+    timeoutMs,
     () => {
       expired = true;
       stream?.destroy();
@@ -76,6 +82,7 @@ export async function downloadQuotedInboundMedia(
   msg: proto.IWebMessageInfo,
   sock: Awaited<ReturnType<typeof createWaSocket>>,
   maxBytes = 50 * 1024 * 1024,
+  cfg?: OpenClawConfig,
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizeMessageContent(msg.message);
   const contextInfo = extractContextInfo(message);
@@ -101,5 +108,7 @@ export async function downloadQuotedInboundMedia(
     },
     sock,
     maxBytes,
+    undefined,
+    cfg,
   );
 }

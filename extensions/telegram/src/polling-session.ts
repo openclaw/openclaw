@@ -3,6 +3,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { formatDurationPrecise, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -17,7 +18,6 @@ import {
 } from "./polling-session-restart-policy.js";
 import { TelegramPollingTransportState } from "./polling-transport-state.js";
 import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
-import { resolveTelegramAdoptionStallTimeoutMs } from "./telegram-ingress-drain.js";
 import { resolveTelegramUpdateId } from "./telegram-ingress-spool.js";
 import {
   createTelegramIngressWorker,
@@ -28,12 +28,10 @@ import { createTelegramStatusPublisher } from "./transport-status.js";
 const TELEGRAM_GET_UPDATES_CONFLICT_HINT =
   " Another OpenClaw gateway, script, or Telegram poller may be using this bot token; stop the duplicate poller or switch this account to webhook mode.";
 
-const DEFAULT_POLL_STALL_THRESHOLD_MS = 120_000;
 const MIN_POLL_STALL_THRESHOLD_MS = 30_000;
 const TELEGRAM_DELIVERY_DRAIN_INTERVAL_MS = 5_000;
 const MAX_POLL_STALL_THRESHOLD_MS = 600_000;
 const POLL_WATCHDOG_INTERVAL_MS = 30_000;
-const POLL_STOP_GRACE_MS = 15_000;
 
 function normalizeTelegramAccountId(accountId?: string | null): string {
   return accountId?.trim() || "default";
@@ -41,14 +39,11 @@ function normalizeTelegramAccountId(accountId?: string | null): string {
 
 type TelegramBot = Awaited<ReturnType<typeof createTelegramBot>>;
 
-const waitForGracefulStop = async (stop: () => Promise<void>) => {
-  await raceWithTimeout(stop(), POLL_STOP_GRACE_MS, () => undefined, { ref: false });
-};
-
-const resolvePollingStallThresholdMs = (value: number | undefined): number => {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return DEFAULT_POLL_STALL_THRESHOLD_MS;
-  }
+const resolvePollingStallThresholdMs = (opts: TelegramPollingSessionOpts): number => {
+  const value =
+    typeof opts.stallThresholdMs === "number" && Number.isFinite(opts.stallThresholdMs)
+      ? opts.stallThresholdMs
+      : resolveTimeoutMs("plugin.telegram.polling-stall", 120_000, opts.config);
   return Math.min(
     MAX_POLL_STALL_THRESHOLD_MS,
     Math.max(MIN_POLL_STALL_THRESHOLD_MS, Math.floor(value)),
@@ -91,7 +86,6 @@ export class TelegramPollingSession {
   #transportState: TelegramPollingTransportState;
   #status: ReturnType<typeof createTelegramStatusPublisher>;
   #stallThresholdMs: number;
-  #spooledUpdateHandlerTimeoutMs: number;
   #deliveryDrainInFlight = false;
   #nextDeliveryDrainAt = 0;
 
@@ -102,13 +96,15 @@ export class TelegramPollingSession {
       createTelegramTransport: opts.createTelegramTransport,
     });
     this.#status = createTelegramStatusPublisher("polling", opts.setStatus);
-    this.#stallThresholdMs = resolvePollingStallThresholdMs(opts.stallThresholdMs);
-    this.#spooledUpdateHandlerTimeoutMs = resolveTelegramAdoptionStallTimeoutMs({
-      ...(opts.ingress.spooledUpdateHandlerTimeoutMs !== undefined
-        ? { configured: opts.ingress.spooledUpdateHandlerTimeoutMs }
-        : {}),
-      env: process.env,
-    });
+    this.#stallThresholdMs = resolvePollingStallThresholdMs(opts);
+  }
+
+  #stopGraceMs() {
+    return resolveTimeoutMs("plugin.telegram.polling-stop", 15_000, this.opts.config);
+  }
+
+  async #waitForGracefulStop(stop: () => Promise<void>) {
+    await raceWithTimeout(stop(), this.#stopGraceMs(), () => undefined, { ref: false });
   }
 
   async runUntilAbort(): Promise<void> {
@@ -132,7 +128,7 @@ export class TelegramPollingSession {
           }
         } finally {
           cycleAbortController.abort();
-          await waitForGracefulStop(() =>
+          await this.#waitForGracefulStop(() =>
             Promise.resolve(bot.stop())
               .then(() => undefined)
               .catch(() => undefined),
@@ -303,7 +299,8 @@ export class TelegramPollingSession {
       bot,
       accountId: this.opts.accountId,
       botInfo,
-      adoptionStallTimeoutMs: this.#spooledUpdateHandlerTimeoutMs,
+      cfg: this.opts.config,
+      adoptionStallTimeoutMs: ingress.spooledUpdateHandlerTimeoutMs,
       pollIntervalMs: drainIntervalMs,
       ...(ingressAbortSignal ? { abortSignal: ingressAbortSignal } : {}),
       onLog: (message) => this.opts.log(message),
@@ -319,6 +316,7 @@ export class TelegramPollingSession {
       initialUpdateId: this.opts.getCommittedUpdateId(),
       apiRoot: ingress.apiRoot,
       timeoutSeconds: ingress.timeoutSeconds,
+      timeoutConfig: { timeouts: this.opts.config.timeouts },
       network: ingress.network,
       proxy: ingress.proxy,
     });
@@ -464,16 +462,17 @@ export class TelegramPollingSession {
       abortMedia();
       void stopWorker();
       if (!forceCycleTimer) {
+        const graceMs = this.#stopGraceMs();
         forceCycleTimer = setTimeout(() => {
           if (this.opts.abortSignal?.aborted) {
             return;
           }
           this.opts.log(
-            `[telegram] Isolated polling ingress stop timed out after ${formatDurationPrecise(POLL_STOP_GRACE_MS)}; forcing restart cycle.`,
+            `[telegram] Isolated polling ingress stop timed out after ${formatDurationPrecise(graceMs)}; forcing restart cycle.`,
           );
           stopTimedOut = true;
           forceCycleResolve();
-        }, POLL_STOP_GRACE_MS);
+        }, graceMs);
       }
     };
     ingressMonitor.start();
@@ -553,7 +552,7 @@ export class TelegramPollingSession {
       this.opts.abortSignal?.removeEventListener("abort", stopOnAbort);
       abortMedia();
       await stopWorker();
-      await waitForGracefulStop(() => ingressMonitor.stop());
+      await this.#waitForGracefulStop(() => ingressMonitor.stop());
       await ingressMonitor.waitForDeferredClaims();
     }
   }

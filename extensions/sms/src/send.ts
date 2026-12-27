@@ -3,6 +3,7 @@ import {
   createMessageReceiptFromOutboundResults,
   type ChannelMessageSendResult,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   formatErrorMessage,
   PlatformMessageNotDispatchedError,
@@ -125,6 +126,7 @@ function prepareSmsTextChunks(params: { text: string; configuredLimit: number })
 }
 
 type SmsSendContext = {
+  cfg?: OpenClawConfig;
   account: ResolvedSmsAccount;
   to: string;
   onPlatformSendDispatch?: () => Promise<void>;
@@ -160,6 +162,7 @@ async function sendSmsMessages(
       let result: SmsSendResult;
       try {
         result = await sendSmsViaTwilio({
+          cfg: params.cfg,
           account: params.account,
           to: params.to,
           ...(message.text !== undefined ? { text: message.text } : {}),

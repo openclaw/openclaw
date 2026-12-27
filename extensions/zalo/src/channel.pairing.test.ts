@@ -47,21 +47,18 @@ describe("zaloPlugin pairing.notifyApproval", () => {
   it("uses the approved account's configured proxy", async () => {
     const fetcher = vi.fn();
     hoisted.proxyFetch.mockReturnValue(fetcher);
-    await zaloPlugin.pairing!.notifyApproval!({
-      cfg: {
-        channels: {
-          zalo: {
-            ...PAIRING_CFG.channels.zalo,
-            accounts: {
-              ...PAIRING_CFG.channels.zalo.accounts,
-              beta: { botToken: "token-beta", proxy: "http://proxy-beta.test:8080" },
-            },
+    const cfg = {
+      channels: {
+        zalo: {
+          ...PAIRING_CFG.channels.zalo,
+          accounts: {
+            ...PAIRING_CFG.channels.zalo.accounts,
+            beta: { botToken: "token-beta", proxy: "http://proxy-beta.test:8080" },
           },
         },
       },
-      id: "paired-user",
-      accountId: "beta",
-    });
+    };
+    await zaloPlugin.pairing!.notifyApproval!({ cfg, id: "paired-user", accountId: "beta" });
     expect(hoisted.proxyFetch).toHaveBeenCalledExactlyOnceWith("http://proxy-beta.test:8080");
     expect(hoisted.sendMessage).toHaveBeenCalledExactlyOnceWith(
       "token-beta",
@@ -71,6 +68,7 @@ describe("zaloPlugin pairing.notifyApproval", () => {
       },
       fetcher,
       undefined,
+      cfg,
     );
   });
 
@@ -86,6 +84,7 @@ describe("zaloPlugin pairing.notifyApproval", () => {
       { chat_id: "paired-user", text: expect.any(String) },
       undefined,
       undefined,
+      PAIRING_CFG,
     );
   });
 });

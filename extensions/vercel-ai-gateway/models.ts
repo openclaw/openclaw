@@ -1,5 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
-import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   type LiveModelCatalogFetchGuard,
@@ -182,9 +183,12 @@ function buildDiscoveredModelDefinition(value: unknown): ModelDefinitionConfig |
   };
 }
 
-export async function discoverVercelAiGatewayModels(
-  options: { discoveryMode?: "strict"; discoveryApiKey?: string } = {},
-): Promise<ModelDefinitionConfig[]> {
+export async function discoverVercelAiGatewayModels({
+  config,
+  ...options
+}: { config?: OpenClawConfig; discoveryMode?: "strict"; discoveryApiKey?: string } = {}): Promise<
+  ModelDefinitionConfig[]
+> {
   const provider = await buildLiveModelProviderConfig({
     ...options,
     providerId: VERCEL_AI_GATEWAY_PROVIDER_ID,
@@ -194,7 +198,11 @@ export async function discoverVercelAiGatewayModels(
       api: "anthropic-messages",
     },
     models: getStaticVercelAiGatewayModelCatalog(),
-    timeoutMs: VERCEL_AI_GATEWAY_DISCOVERY_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.vercel-ai-gateway.model-discovery",
+      VERCEL_AI_GATEWAY_DISCOVERY_TIMEOUT_MS,
+      config,
+    ),
     ttlMs: VERCEL_AI_GATEWAY_DISCOVERY_CACHE_TTL_MS,
     auditContext: "vercel-ai-gateway.models",
     fetchGuard: vercelAiGatewayFetchGuard,

@@ -70,6 +70,7 @@ export type ZaloSendHandoff = Pick<
 >;
 
 export type ZaloSendOptions = ZaloSendHandoff & {
+  cfg?: ChannelMessageSendTextContext["cfg"];
   mediaMaxBytes?: number;
   profile?: string;
   mediaUrl?: string;

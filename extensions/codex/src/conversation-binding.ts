@@ -1,8 +1,9 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginHookInboundClaimEvent } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,
   interruptCodexTurnAndWaitBestEffort,
   retireUnsafeCodexTurnClientBestEffort,
@@ -75,8 +76,6 @@ import {
   createCodexConversationTurnCollector,
 } from "./conversation-turn-collector.js";
 import { buildCodexConversationTurnInput } from "./conversation-turn-input.js";
-
-const DEFAULT_BOUND_TURN_TIMEOUT_MS = 20 * 60_000;
 
 class CodexConversationUnloadedThreadError extends Error {
   constructor(
@@ -432,7 +431,9 @@ async function runBoundTurn(params: {
         turnCollector.setTurnId(activeTurnId);
         await turnRoute.bindTurn(activeTurnId);
         const completion = await turnCollector.wait({
-          timeoutMs: params.timeoutMs ?? DEFAULT_BOUND_TURN_TIMEOUT_MS,
+          timeoutMs:
+            params.timeoutMs ??
+            resolveTimeoutMs("plugin.codex.conversation.bound-turn", 20 * 60_000, params.config),
         });
         const replyText = completion.replyText.trim();
         turnSucceeded = true;
@@ -451,7 +452,7 @@ async function runBoundTurn(params: {
           if (incognito && ownsNativeSubscription) {
             const released = await unsubscribeCodexThreadBestEffort(client, {
               threadId,
-              timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+              timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
             });
             if (!released) {
               await retireUnsafeCodexTurnClientBestEffort(
@@ -483,7 +484,7 @@ async function runBoundTurn(params: {
           if (bindingReleased && isolatedSubscriptionClient !== client) {
             const unsubscribed = await unsubscribeCodexThreadBestEffort(client, {
               threadId,
-              timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+              timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
             });
             if (!unsubscribed) {
               await retireUnsafeCodexTurnClientBestEffort(client, "thread unsubscribe");
@@ -524,7 +525,7 @@ async function runBoundTurn(params: {
                 ? await currentLiveThreadOwnership.release(threadId).then(() => true)
                 : await unsubscribeCodexThreadBestEffort(client, {
                     threadId,
-                    timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+                    timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config),
                   });
               if (!released) {
                 await closeCodexStartupClientBestEffort(client);

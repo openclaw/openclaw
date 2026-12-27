@@ -42,7 +42,14 @@ export class MuseCatalogReader {
       ctx.signal.throwIfAborted();
       ctx.assertCurrent();
     }
-    const lease = await this.current.pool.acquire(undefined, undefined, true, ctx.signal);
+    const lease = await this.current.pool.acquire(
+      undefined,
+      undefined,
+      true,
+      ctx.signal,
+      undefined,
+      ctx.config,
+    );
     try {
       ctx.signal.throwIfAborted();
       ctx.assertCurrent();

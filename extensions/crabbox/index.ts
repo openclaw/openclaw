@@ -93,6 +93,7 @@ export default definePluginEntry({
       const backendDependencies = {
         openclawRoot: resolveOpenClawRoot(api.rootDir),
         pluginConfig: sandboxConfig,
+        cfg: api.config,
       };
       const unregister = registerSandboxBackend(CRABBOX_SANDBOX_BACKEND_ID, {
         factory: createCrabboxSandboxBackendFactory(backendDependencies),

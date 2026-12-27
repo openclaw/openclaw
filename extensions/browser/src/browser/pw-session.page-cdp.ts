@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CDPSession, ElementHandle, Frame, Page } from "playwright-core";
@@ -107,7 +107,10 @@ export async function readDocumentIdentitiesForPage(
   return await withPageScopedCdpClient({
     page,
     fn: readCdpDocumentIdentities,
-    timeoutMs: resolveTimerTimeoutMs(timeoutMs, 5_000),
+    timeoutMs: resolveTimerTimeoutMs(
+      timeoutMs,
+      resolveTimeoutMs("plugin.browser.cdp.command", 5_000),
+    ),
     signal,
   });
 }

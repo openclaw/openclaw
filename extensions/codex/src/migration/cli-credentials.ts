@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { decodeOpenAICodexJwtPayload } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { readSecretFile } from "openclaw/plugin-sdk/secret-file";
@@ -32,6 +34,7 @@ export type CodexCliCredentials = {
 };
 export type CodexCredentialReadOptions = {
   codexHome: string;
+  config?: OpenClawConfig;
   allowKeychainPrompt: boolean;
   credentialKind?: "oauth" | "api_key";
   signal?: AbortSignal;
@@ -50,11 +53,12 @@ async function readAuthFile(home: string): Promise<Record<string, unknown> | und
 async function readDirectKeyring(
   home: string,
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<Record<string, unknown> | undefined> {
   const account = `cli|${createHash("sha256").update(home).digest("hex").slice(0, 16)}`;
   const result = await runCommandBuffered(
     ["security", "find-generic-password", "-s", "Codex Auth", "-a", account, "-w"],
-    { timeoutMs: 60_000, maxCombinedOutputBytes: 16 * 1024, signal },
+    { timeoutMs, maxCombinedOutputBytes: 16 * 1024, signal },
   );
   if (result.termination !== "exit" || result.code !== 0) {
     return undefined;
@@ -84,8 +88,13 @@ export async function readCodexCliCredentialsAsync(
   if (!command) {
     return undefined;
   }
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.codex.migration.credential-read",
+    process.platform === "darwin" ? 60_000 : 5_000,
+    options.config,
+  );
   const signal = AbortSignal.any([
-    AbortSignal.timeout(process.platform === "darwin" ? 60_000 : 5_000),
+    AbortSignal.timeout(timeoutMs),
     ...(options.signal ? [options.signal] : []),
   ]);
   const client = await CodexAppServerClient.start(
@@ -111,10 +120,21 @@ export async function readCodexCliCredentialsAsync(
   signal.addEventListener("abort", abort, { once: true });
   let credential: CodexCliCredentials | undefined;
   try {
-    credential = await readNativeCredential(client, home, options, signal);
+    credential = await readNativeCredential(client, home, options, signal, timeoutMs);
   } catch {}
   signal.removeEventListener("abort", abort);
-  const closed = await client.closeAndWait({ forceKillDelayMs: 6_000, exitTimeoutMs: 7_000 });
+  const closed = await client.closeAndWait({
+    forceKillDelayMs: resolveTimeoutMs(
+      "plugin.codex.migration.credential-termination-grace",
+      6_000,
+      options.config,
+    ),
+    exitTimeoutMs: resolveTimeoutMs(
+      "plugin.codex.migration.credential-exit",
+      7_000,
+      options.config,
+    ),
+  });
   if (!closed.exited || closed.cleanup !== "closed") {
     throw new Error("The Codex credential reader could not stop. No credential was imported.", {
       cause: options.signal?.reason,
@@ -129,6 +149,7 @@ async function readNativeCredential(
   home: string,
   options: CodexCredentialReadOptions,
   signal: AbortSignal,
+  timeoutMs: number,
 ): Promise<CodexCliCredentials | undefined> {
   signal.throwIfAborted();
   await client.initialize();
@@ -165,7 +186,7 @@ async function readNativeCredential(
       if (encrypted !== false) {
         return undefined;
       }
-      record = await readDirectKeyring(home, signal);
+      record = await readDirectKeyring(home, signal, timeoutMs);
     }
     signal.throwIfAborted();
     if (!record) {

@@ -149,8 +149,15 @@ describe("nostr gateway lifecycle", () => {
 
   it("becomes ready on connection and recovers only after the last relay disconnects", async () => {
     const profile = { name: "Synthetic profile" };
-    const h = await startGateway({ account: buildResolvedNostrAccount({ profile }) });
-    expect(h.context.getStatus()).toMatchObject({ lifecycle: "starting", profile });
+    const h = await startGateway({
+      cfg: { timeouts: { "plugin.nostr.profile-request": 67_000 } },
+      account: buildResolvedNostrAccount({ profile }),
+    });
+    expect(h.context.getStatus()).toMatchObject({
+      lifecycle: "starting",
+      profile,
+      profileRequestTimeoutMs: 67_000,
+    });
     h.options.onConnect?.("wss://relay-one.example/");
     expect(h.context.getStatus()).toMatchObject({
       running: true,
@@ -276,13 +283,14 @@ describe("nostr outbound", () => {
     expect(h.bus.sendDm).toHaveBeenCalledWith(
       TEST_HEX_PUBLIC_KEY,
       "Table: docs (https://example.com)",
-      expect.any(Object),
+      expect.objectContaining({ cfg }),
     );
     expect(result.messageId).toBe(eventId);
     await nostrPlugin.pairing!.notifyApproval!({ cfg, id: TEST_HEX_PUBLIC_KEY });
     expect(h.bus.sendDm).toHaveBeenLastCalledWith(
       TEST_HEX_PUBLIC_KEY,
       "Your pairing request has been approved!",
+      { cfg },
     );
   });
 });

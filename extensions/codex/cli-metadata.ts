@@ -2,9 +2,9 @@ import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/p
 
 export function registerCodexCliMetadata(api: OpenClawPluginApi): void {
   api.registerCli(
-    async ({ program }) => {
+    async ({ program, config }) => {
       const { registerCodexSessionCli } = await import("./src/session-cli.js");
-      registerCodexSessionCli(program);
+      registerCodexSessionCli(program, config);
     },
     {
       descriptors: [

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -150,7 +152,9 @@ const OLLAMA_FAILED_SHOW_INFO: OllamaModelShowInfo = Object.freeze({
 type OllamaModelRequestOptions = {
   apiKey?: string;
   headers?: Record<string, string>;
+  config?: OpenClawConfig;
   timeoutMs?: number;
+  remainingBudgetMs?: number;
   signal?: AbortSignal;
   discoveryMode?: "strict";
 };
@@ -263,6 +267,14 @@ function parseOllamaNumCtxParameter(parameters: unknown): number | undefined {
   return lastValue;
 }
 
+function resolveModelShowTimeoutMs(opts?: OllamaModelRequestOptions): number {
+  return Math.min(
+    opts?.remainingBudgetMs ?? Infinity,
+    opts?.timeoutMs ??
+      resolveTimeoutMs("plugin.ollama.model-inspect", OLLAMA_SHOW_TIMEOUT_MS, opts?.config),
+  );
+}
+
 export async function readOllamaModelShowInfo(
   apiBase: string,
   modelName: string,
@@ -271,6 +283,7 @@ export async function readOllamaModelShowInfo(
   const normalizedApiBase = resolveOllamaApiBase(apiBase);
   const auditContext = opts?.auditContext ?? "ollama-provider-models.show";
   const headers = buildOllamaModelRequestHeaders(normalizedApiBase, opts, true);
+  const timeoutMs = resolveModelShowTimeoutMs(opts);
   const { response, release } = await fetchWithSsrFGuard({
     url: `${normalizedApiBase}/api/show`,
     init: {
@@ -278,7 +291,7 @@ export async function readOllamaModelShowInfo(
       headers,
       body: JSON.stringify({ model: modelName }),
     },
-    timeoutMs: Math.min(opts?.timeoutMs ?? OLLAMA_SHOW_TIMEOUT_MS, OLLAMA_SHOW_TIMEOUT_MS),
+    timeoutMs,
     ...(opts?.signal ? { signal: opts.signal } : {}),
     policy: buildOllamaBaseUrlSsrFPolicy(normalizedApiBase),
     auditContext,
@@ -294,7 +307,10 @@ export async function readOllamaModelShowInfo(
       capabilities?: unknown;
       parameters?: unknown;
       thinking?: unknown;
-    }>(response, auditContext);
+    }>(response, auditContext, {
+      chunkTimeoutMs: timeoutMs > 0 ? timeoutMs : undefined,
+      signal: opts?.signal,
+    });
 
     let contextWindow: number | undefined;
     if (data.model_info) {
@@ -363,13 +379,19 @@ export async function queryOllamaModelShowInfoCached(
 ): Promise<OllamaModelShowInfo> {
   const normalizedApiBase = resolveOllamaApiBase(apiBase);
   const cacheKey = buildOllamaModelShowCacheKey(normalizedApiBase, model, opts);
-  if (!cacheKey || opts?.timeoutMs !== undefined || opts?.signal) {
+  if (
+    !cacheKey ||
+    opts?.timeoutMs !== undefined ||
+    opts?.remainingBudgetMs !== undefined ||
+    opts?.signal
+  ) {
     return await queryOllamaModelShowInfo(normalizedApiBase, model.name, opts);
   }
 
+  const timeoutMs = resolveModelShowTimeoutMs(opts);
   const { value } = await ollamaModelShowInfoCache.read(
-    cacheKey,
-    () => queryOllamaModelShowInfo(normalizedApiBase, model.name, opts),
+    `${cacheKey}|${timeoutMs}`,
+    () => queryOllamaModelShowInfo(normalizedApiBase, model.name, { ...opts, timeoutMs }),
     { allowStale: false },
   );
   return value;
@@ -587,12 +609,17 @@ async function fetchOllamaModelRows(params: {
   try {
     const apiBase = resolveOllamaApiBase(params.baseUrl);
     const auditContext = `ollama-provider-models.${params.endpoint}`;
+    const timeoutMs = Math.min(
+      params.opts?.remainingBudgetMs ?? Infinity,
+      params.opts?.timeoutMs ??
+        resolveTimeoutMs("plugin.ollama.model-list", OLLAMA_TAGS_TIMEOUT_MS, params.opts?.config),
+    );
     const { response, release } = await fetchWithSsrFGuard({
       url: `${apiBase}/api/${params.endpoint}`,
       init: {
         headers: buildOllamaModelRequestHeaders(apiBase, params.opts),
       },
-      timeoutMs: Math.min(params.opts?.timeoutMs ?? OLLAMA_TAGS_TIMEOUT_MS, OLLAMA_TAGS_TIMEOUT_MS),
+      timeoutMs,
       ...(params.opts?.signal ? { signal: params.opts.signal } : {}),
       policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
       auditContext,
@@ -608,6 +635,7 @@ async function fetchOllamaModelRows(params: {
       const data = await readProviderJsonResponse<{ models?: OllamaModelRow[] }>(
         response,
         auditContext,
+        { chunkTimeoutMs: timeoutMs > 0 ? timeoutMs : undefined, signal: params.opts?.signal },
       );
       const models = Array.isArray(data.models) ? data.models : undefined;
       if (params.opts?.discoveryMode === "strict" && !models) {
@@ -665,6 +693,7 @@ export type OllamaListingObserver = (
 export async function buildOllamaProvider(
   configuredBaseUrl?: string,
   opts?: {
+    config?: OpenClawConfig;
     apiKey?: string;
     headers?: Record<string, string>;
     quiet?: boolean;
@@ -688,6 +717,7 @@ export async function buildOllamaProvider(
   const candidates = opts?.selectModel ? (match ? [match] : []) : models;
   const discovered = await enrichOllamaCompletionModels(apiBase, candidates, {
     ...auth,
+    config: opts?.config,
     onChatEligibility(name, eligible) {
       if (eligible) {
         excluded?.delete(name);

@@ -1,5 +1,6 @@
 import fsPromises from "node:fs/promises";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asNullableRecord,
   normalizeStringEntries,
@@ -172,6 +173,7 @@ function isWsBackedBrowserProxyPath(path: string): boolean {
 }
 
 async function readBrowserProxyStatus(params: {
+  cfg: Parameters<typeof resolveTimeoutMs>[2];
   dispatcher: ReturnType<typeof createBrowserRouteDispatcher>;
   profile?: string;
 }): Promise<Record<string, unknown> | null> {
@@ -185,7 +187,7 @@ async function readBrowserProxyStatus(params: {
           query,
           signal,
         }),
-      BROWSER_PROXY_STATUS_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.browser.proxy.status", BROWSER_PROXY_STATUS_TIMEOUT_MS, params.cfg),
       "browser proxy status",
     );
     if (response.status >= 400 || !response.body || typeof response.body !== "object") {
@@ -316,7 +318,7 @@ export async function runBrowserProxyCommand(
   };
   assertCurrent();
 
-  const timeoutMs = resolveBrowserProxyTimeoutMs(params.timeoutMs);
+  const timeoutMs = resolveBrowserProxyTimeoutMs(params.timeoutMs, cfg);
   const deadlineAt = performance.now() + timeoutMs;
   const timeoutDetails = {
     method,
@@ -422,6 +424,7 @@ export async function runBrowserProxyCommand(
     }
     const profileForStatus = requestedProfile || resolved.defaultProfile;
     const status = await readBrowserProxyStatus({
+      cfg,
       dispatcher,
       profile: path === "/profiles" ? undefined : profileForStatus,
     });

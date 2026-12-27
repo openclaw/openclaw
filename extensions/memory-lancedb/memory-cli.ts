@@ -114,7 +114,7 @@ export function registerMemoryCli(
   statsSource: MemoryStatsSource,
 ): void {
   api.registerCli(
-    ({ program }) => {
+    ({ program, config }) => {
       const memory = program
         .command("ltm")
         .description("LanceDB memory plugin commands")
@@ -166,11 +166,11 @@ export function registerMemoryCli(
           try {
             const agentId = resolveCliAgentId(opts.agent);
             const limit = parseLimit(opts.limit);
-            const config = resolveConfig();
+            const currentConfig = resolveConfig();
             const vector = await embeddings.embed(
               agentId,
-              normalizeRecallQuery(query, config.recallMaxChars),
-              config.embedding,
+              normalizeRecallQuery(query, currentConfig.recallMaxChars),
+              currentConfig.embedding,
             );
             const results = await db.search(agentId, vector, limit, 0.3);
             defaultRuntime.writeJson(results.map(projectMemorySearchResult));
@@ -237,7 +237,7 @@ export function registerMemoryCli(
         .action(async (opts) => {
           const { readMemoryStats } = await import("./memory-stats.js");
           const agentId = resolveCliAgentId(opts.agent);
-          const count = await readMemoryStats(statsSource, agentId);
+          const count = await readMemoryStats(statsSource, agentId, config);
           console.log(`Total memories: ${count}`);
         });
     },

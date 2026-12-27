@@ -3,11 +3,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveRuntimeDependencyEntrypointUrl,
   runCommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import type { MatrixTimeoutConfig } from "../types.js";
 
 const REQUIRED_MATRIX_PACKAGES = [
   "matrix-js-sdk",
@@ -123,8 +125,8 @@ function removeIncompleteMatrixCryptoNativeBinding(bindingPath: string | null): 
   }
 }
 
-export async function ensureMatrixCryptoRuntime(): Promise<void> {
-  defaultMatrixCryptoRuntimeEnsurePromise ??= ensureMatrixCryptoRuntimeOnce().catch(
+export async function ensureMatrixCryptoRuntime(cfg?: MatrixTimeoutConfig): Promise<void> {
+  defaultMatrixCryptoRuntimeEnsurePromise ??= ensureMatrixCryptoRuntimeOnce(cfg).catch(
     (error: unknown) => {
       defaultMatrixCryptoRuntimeEnsurePromise = null;
       throw error;
@@ -133,7 +135,7 @@ export async function ensureMatrixCryptoRuntime(): Promise<void> {
   await defaultMatrixCryptoRuntimeEnsurePromise;
 }
 
-async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
+async function ensureMatrixCryptoRuntimeOnce(cfg?: MatrixTimeoutConfig): Promise<void> {
   const nativeBindingPath = resolveMatrixCryptoNativeBindingPath();
   removeIncompleteMatrixCryptoNativeBinding(nativeBindingPath);
   try {
@@ -150,17 +152,18 @@ async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
   );
   let failure: string | undefined;
   try {
+    const timeoutMs = resolveTimeoutMs("plugin.matrix.native-runtime-download", 300_000, cfg);
     const result = await runCommandWithTimeout([process.execPath, scriptPath], {
       cwd: path.dirname(scriptPath),
       env: { COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
       killProcessTree: true,
       maxOutputBytes: MATRIX_COMMAND_OUTPUT_TAIL_BYTES,
       outputCapture: "tail",
-      timeoutMs: 300_000,
+      timeoutMs,
     });
     const timedOut = result.termination === "timeout";
     if (timedOut || (result.code ?? 1) !== 0) {
-      const stderr = result.stderr || (timedOut ? "command timed out after 300000ms" : "");
+      const stderr = result.stderr || (timedOut ? `command timed out after ${timeoutMs}ms` : "");
       failure = stderr.trim() || result.stdout.trim();
     }
   } catch (error) {

@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SignalTransportConfig } from "./account-types.js";
 import { containerCheck, containerRpcRequest, streamContainerEvents } from "./client-container.js";
 import type { SignalRpcOptions, SignalSseEvent } from "./client-types.js";
@@ -29,19 +30,26 @@ export async function signalRpcRequest<T = unknown>(
 
 export async function signalCheck(
   baseUrl: string,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  options: { transportKind?: SignalTransportKind; account?: string } = {},
+  timeoutMs?: number,
+  options: {
+    cfg?: SignalRpcOptions["cfg"];
+    transportKind?: SignalTransportKind;
+    account?: string;
+  } = {},
 ): Promise<{ ok: boolean; status?: number | null; error?: string | null }> {
   try {
+    const budget =
+      timeoutMs ?? resolveTimeoutMs("plugin.signal.probe", DEFAULT_TIMEOUT_MS, options.cfg);
     return options.transportKind === "container"
-      ? await containerCheck(baseUrl, timeoutMs, options.account)
-      : await nativeCheck(baseUrl, timeoutMs);
+      ? await containerCheck(baseUrl, budget, options.account)
+      : await nativeCheck(baseUrl, budget);
   } catch (error) {
     return { ok: false, status: null, error: formatErrorMessage(error) };
   }
 }
 
 export async function streamSignalEvents(params: {
+  cfg?: SignalRpcOptions["cfg"];
   baseUrl: string;
   account?: string;
   abortSignal?: AbortSignal;

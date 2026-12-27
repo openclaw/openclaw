@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { callGatewayTool, listNodes } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import {
+  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -10,7 +11,6 @@ import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { CANVAS_PRESENT_COMMAND, resolveCanvasNodeFromList } from "./node-eligibility.js";
 import { canvasToolDefinition } from "./tool-schema.js";
 
-const DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS = 30_000;
 const CANVAS_NODE_INVOKE_TRANSPORT_GRACE_MS = 10_000;
 
 export function createCanvasTool(options?: { agentSessionKey?: string }): AnyAgentTool {
@@ -24,10 +24,9 @@ export function createCanvasTool(options?: { agentSessionKey?: string }): AnyAge
 
       const invoke = async (command: string, invokeParams?: Record<string, unknown>) => {
         const nodeId = resolveCanvasNodeFromList(await listNodes(gatewayOpts), nodeQuery).nodeId;
+        const defaultInvokeMs = resolveTimeoutMs("plugin.canvas.node-invoke", 30_000);
         const timeoutMs =
-          clampPositiveTimerTimeoutMs(
-            gatewayOpts.timeoutMs ?? DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS,
-          ) ?? DEFAULT_CANVAS_NODE_INVOKE_TIMEOUT_MS;
+          clampPositiveTimerTimeoutMs(gatewayOpts.timeoutMs ?? defaultInvokeMs) ?? defaultInvokeMs;
         const transportTimeoutMs =
           addTimerTimeoutGraceMs(timeoutMs, CANVAS_NODE_INVOKE_TRANSPORT_GRACE_MS) ?? timeoutMs;
         await callGatewayTool(

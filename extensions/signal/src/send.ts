@@ -10,6 +10,7 @@ import {
   type OutboundMediaAccess,
   resolveOutboundAttachmentFromUrl,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   asPositiveSafeInteger,
@@ -230,10 +231,17 @@ export async function sendMessageSignal(
         }
       : undefined;
   const sendOpts = {
+    cfg,
     baseUrl,
     timeoutMs:
       opts.timeoutMs ??
-      (attachments?.length ? resolveSignalMediaSendTimeoutMs(maxBytes) : undefined),
+      (attachments?.length
+        ? resolveTimeoutMs(
+            "plugin.signal.media-send",
+            resolveSignalMediaSendTimeoutMs(maxBytes),
+            cfg,
+          )
+        : undefined),
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
     maxAttachmentBytes: maxBytes,
     assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
@@ -322,6 +330,7 @@ export async function sendTypingSignal(
   }
   await signalRpcRequest("sendTyping", params, {
     baseUrl,
+    cfg: opts.cfg,
     timeoutMs: opts.timeoutMs,
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
   });
@@ -352,6 +361,7 @@ export async function sendReadReceiptSignal(
   }
   await signalRpcRequest("sendReceipt", params, {
     baseUrl,
+    cfg: opts.cfg,
     timeoutMs: opts.timeoutMs,
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
   });

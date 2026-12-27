@@ -3,6 +3,7 @@ import path from "node:path";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
 import { getImageMetadata } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -215,7 +216,9 @@ async function runScreenshotOperation<T>(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS;
+  const timeoutMs =
+    opts.timeoutMs ??
+    resolveTimeoutMs("plugin.browser.screenshot", DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS);
   return await withTimeout(
     runPageEmulationTransition({ state: ensurePageState(page), signal, run: () => run(signal) }),
     timeoutMs,
@@ -273,7 +276,9 @@ async function capturePageScreenshot(
   const emulation = ensurePageState(page).emulation;
   const owner = emulation?.metricsOwner;
   const preparation = {
-    timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+    timeout:
+      opts.timeoutMs ??
+      resolveTimeoutMs("plugin.browser.screenshot", DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS),
     signal: opts.signal,
   };
   const element = await locator?.elementHandle({ timeout: preparation.timeout });
@@ -396,7 +401,9 @@ export async function screenshotWithLabelsViaPlaywright(opts: LabeledScreenshotO
     );
     await locator?.waitFor({
       state: "attached",
-      timeout: opts.timeoutMs ?? DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
+      timeout:
+        opts.timeoutMs ??
+        resolveTimeoutMs("plugin.browser.screenshot", DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS),
     });
     return await withPageDocumentRead(page, { ...opts, signal }, () =>
       screenshotWithLabelsOnPage(page, { ...opts, signal }),
@@ -577,7 +584,10 @@ export async function setInputFilesViaPlaywright(
     opts,
     async (signal) =>
       await locator.setInputFiles(resolvedFiles, {
-        timeout: normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+        timeout: normalizeTimeoutMs(
+          opts.timeoutMs,
+          resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
+        ),
         signal,
       }),
     inputRef || element,

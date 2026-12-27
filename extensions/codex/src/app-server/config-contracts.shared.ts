@@ -1,3 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+
+export type CodexTimeoutConfig = Pick<OpenClawConfig, "timeouts">;
 export type OpenClawExecMode = "deny" | "allowlist" | "ask" | "auto" | "full";
 export type OpenClawExecSecurity = "deny" | "allowlist" | "full";
 export type OpenClawExecAsk = "off" | "on-miss" | "always";

@@ -52,30 +52,36 @@ describe("Zalo reply-once lifecycle", () => {
 
   afterAll(resetLifecycleTestState);
 
-  function startMonitor() {
+  async function startMonitor(timeoutMs?: number) {
     const setup = createLifecycleMonitorSetup({
       accountId: "acct-zalo-lifecycle",
       dmPolicy: "open",
     });
-    return startWebhookLifecycleMonitor({
+    const config = {
+      ...setup.config,
+      session: { dmScope: "per-channel-peer" as const },
+      ...(timeoutMs === undefined ? {} : { timeouts: { "plugin.zalo.api-request": timeoutMs } }),
+    };
+    const monitor = await startWebhookLifecycleMonitor({
       ...setup,
       cacheKey: "zalo-reply-once-lifecycle",
-      config: {
-        ...setup.config,
-        session: { dmScope: "per-channel-peer" as const },
-      },
+      config,
     });
+    return { ...monitor, config };
   }
 
-  it.each(["message.text.received", "message.unsupported.received"])(
+  it.each([
+    ["message.text.received", 1_000],
+    ["message.unsupported.received", 55_000],
+  ] as const)(
     "routes %s text to one visible reply across duplicate replay",
-    async (eventName) => {
+    async (eventName, timeoutMs) => {
       dispatchReply.mockImplementation(async ({ dispatcherOptions, replyOptions }) => {
         await replyOptions.turnAdoptionLifecycle?.onAdopted();
         await dispatcherOptions.deliver({ text: "zalo reply once" });
       });
 
-      const monitor = await startMonitor();
+      const monitor = await startMonitor(timeoutMs);
 
       await withStoppedMonitor(monitor, async () => {
         await replayLifecycleWebhook(monitor, { ...textUpdate, event_name: eventName });
@@ -94,13 +100,13 @@ describe("Zalo reply-once lifecycle", () => {
             To: "zalo:dm-chat-1",
           },
         });
-        expect(sendMessageMock.mock.calls).toEqual([
-          [
-            "zalo-token",
-            expect.objectContaining({ chat_id: "dm-chat-1", text: "zalo reply once" }),
-            undefined,
-          ],
-        ]);
+        expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(
+          "zalo-token",
+          expect.objectContaining({ chat_id: "dm-chat-1", text: "zalo reply once" }),
+          undefined,
+          undefined,
+          monitor.config,
+        );
       });
     },
   );

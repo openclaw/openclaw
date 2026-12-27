@@ -340,8 +340,8 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
               } as const,
             ];
           }),
-        probeAccount: async ({ account, timeoutMs }) =>
-          await probeNextcloudTalkBotResponseFeature({ account, timeoutMs }),
+        probeAccount: async ({ account, timeoutMs, cfg }) =>
+          await probeNextcloudTalkBotResponseFeature({ account, timeoutMs, cfg }),
         resolveAccountSnapshot: ({ account }) => ({
           accountId: account.accountId,
           name: account.name,

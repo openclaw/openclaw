@@ -1,4 +1,5 @@
 import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { createSetupTranslator } from "openclaw/plugin-sdk/setup";
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -12,8 +13,6 @@ import {
 } from "./probe.js";
 
 const t = createSetupTranslator();
-const POLL_SECONDS = 5;
-const REQUEST_TIMEOUT_MS = 20_000;
 const UPDATE_BATCH_LIMIT = 100;
 
 type WizardPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
@@ -65,17 +64,28 @@ export async function linkTelegramOwner(params: {
   const url = `https://t.me/${botUsername}?start=${code}`;
   const fetcher = resolveProbeTransport(token, connection).fetch;
   const findSender = async () => {
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.telegram.owner-link-request",
+      20_000,
+      connection.cfg,
+    );
     const response = await fetchWithTimeout(
       `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/getUpdates`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ timeout: POLL_SECONDS, limit: UPDATE_BATCH_LIMIT }),
+        body: JSON.stringify({
+          timeout: Math.min(
+            Math.max(0, Math.floor(timeoutMs / 1000)),
+            resolveTimeoutSeconds("plugin.telegram.owner-link-long-poll", 5, connection.cfg),
+          ),
+          limit: UPDATE_BATCH_LIMIT,
+        }),
       },
-      REQUEST_TIMEOUT_MS,
+      timeoutMs,
       fetcher,
     );
-    const reply = await readTelegramDiagnosticJson(response, REQUEST_TIMEOUT_MS);
+    const reply = await readTelegramDiagnosticJson(response, timeoutMs);
     if (!isRecord(reply) || !Array.isArray(reply.result)) {
       const reason = isRecord(reply) && typeof reply.description === "string" && reply.description;
       return { problem: reason || `HTTP ${response.status}` };

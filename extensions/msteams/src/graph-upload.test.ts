@@ -168,12 +168,13 @@ function createHangingFetch(): ReturnType<typeof vi.fn> {
   return createGraphFetch(hangingGraphRoute(""));
 }
 
-function createHangingBodyFetch(): ReturnType<typeof vi.fn> {
+function createHangingBodyFetch(onStart?: () => void): ReturnType<typeof vi.fn> {
   return vi.fn(async (_url: string, init?: RequestInit) => {
     const signal = init?.signal;
     if (!signal) {
       throw new Error("Expected fetch AbortSignal");
     }
+    onStart?.();
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -226,6 +227,7 @@ async function uploadToSharePoint(params: UploadToSharePointParams = {}) {
   );
   vi.stubGlobal("fetch", fetchFn);
   const result = await uploadAndShareSharePoint({
+    cfg: params.cfg,
     buffer: params.buffer ?? DEFAULT_BUFFER,
     filename: params.filename ?? DEFAULT_UPLOAD_RESULT.name,
     siteId: params.siteId ?? "site-123",
@@ -377,6 +379,26 @@ describe("graph upload request timeouts", () => {
     expect(hangingTokenProvider.getAccessToken).toHaveBeenCalledOnce();
     expect(fetchFn).not.toHaveBeenCalled();
   });
+
+  it.each([120, 900_000])(
+    "applies the configured %i ms upload deadline to the body",
+    async (timeoutMs) => {
+      vi.useFakeTimers();
+      const started = createDeferred<void>();
+      const fetchFn = createHangingBodyFetch(() => started.resolve());
+      const upload = uploadToSharePoint({
+        cfg: { timeouts: { "plugin.msteams.sharepoint-upload": timeoutMs } },
+        fetchFn: fetchFn as unknown as typeof fetch,
+      });
+      await started.promise;
+      const signal = fetchSignal(fetchFn);
+      const assertion = expectMSTeamsTimeout(upload, "MS Teams SharePoint upload", timeoutMs);
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(signal.aborted).toBe(false);
+      await Promise.all([assertion, vi.advanceTimersByTimeAsync(1)]);
+      expect(signal.aborted).toBe(true);
+    },
+  );
 
   it("keeps the SharePoint timeout active while reading the response body", async () => {
     vi.useFakeTimers();

@@ -380,8 +380,26 @@ describe("web session", () => {
     },
   );
 
+  it("passes configured connection and query deadlines to Baileys", async () => {
+    await createWaSocket(false, false, {
+      cfg: {
+        timeouts: {
+          "plugin.whatsapp.socket.connect": 125_000,
+          "plugin.whatsapp.socket.query": 200,
+        },
+      },
+    });
+    expect(readLastSocketOptions()).toMatchObject({
+      connectTimeoutMs: 125_000,
+      defaultQueryTimeoutMs: 200,
+    });
+  });
+
   it("passes explicit Baileys socket timing overrides", async () => {
     await createWaSocket(false, false, {
+      cfg: {
+        timeouts: { "plugin.whatsapp.socket.connect": 100, "plugin.whatsapp.socket.query": 100 },
+      },
       keepAliveIntervalMs: 10_000,
       connectTimeoutMs: 90_000,
       defaultQueryTimeoutMs: 120_000,

@@ -11,6 +11,8 @@ import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import type { MSTeamsSdkCloudOptions } from "./cloud.js";
 import type { StoredConversationReference } from "./conversation-store.js";
 import {
+  MSTEAMS_REQUEST_TIMEOUT_MS,
+  type MSTeamsTimeoutSettings,
   resolveMSTeamsSharePointUploadTimeoutMs,
   withMSTeamsAbortableRequestTimeout,
   withMSTeamsRequestDeadline,
@@ -34,7 +36,7 @@ export async function resolveMSTeamsSharePointSiteId(
     conversationRef: StoredConversationReference;
     tokenProvider: MSTeamsAccessTokenProvider;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSendHandoff & { cfg?: MSTeamsTimeoutSettings },
 ): Promise<string> {
   if (params.siteId !== undefined) {
     const siteId = params.siteId.trim();
@@ -57,6 +59,7 @@ export async function resolveMSTeamsSharePointSiteId(
   }
   assertMSTeamsSendHandoff(params);
   const teamId = await resolveTeamGroupId({
+    cfg: params.cfg,
     conversationTeamId: ref.teamId,
     getTeamDetails: (conversationTeamId) =>
       getMSTeamsTeamDetailsWithReference(
@@ -112,7 +115,7 @@ const GRAPH_TOKEN_TIMEOUT_LABEL = "MS Teams Graph token acquisition";
 async function requestSharePointJson<T>(
   params: {
     tokenProvider: MSTeamsAccessTokenProvider;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSendHandoff & { cfg?: MSTeamsTimeoutSettings },
   request: {
     path: string;
     beta?: boolean;
@@ -123,14 +126,18 @@ async function requestSharePointJson<T>(
   },
 ): Promise<T> {
   return await withMSTeamsAbortableRequestTimeout({
+    cfg: params.cfg,
     label:
       request.timeoutMs !== undefined
         ? SHAREPOINT_UPLOAD_TIMEOUT_LABEL
         : SHAREPOINT_REQUEST_TIMEOUT_LABEL,
     timeoutMs: request.timeoutMs,
-    work: async (signal) => {
+    work: async (signal, timeoutMs) => {
+      const chunkTimeoutMs =
+        request.timeoutMs ?? (timeoutMs !== MSTEAMS_REQUEST_TIMEOUT_MS ? timeoutMs : undefined);
       assertMSTeamsSendHandoff(params);
       const token = await withMSTeamsRequestDeadline({
+        cfg: params.cfg,
         label: GRAPH_TOKEN_TIMEOUT_LABEL,
         work: () => params.tokenProvider.getAccessToken(GRAPH_SCOPE),
       });
@@ -147,6 +154,7 @@ async function requestSharePointJson<T>(
           },
           signal,
         },
+        streamTimeoutMs: chunkTimeoutMs,
         mode: "trusted_env_proxy",
         beforeRequest: () => assertMSTeamsSendHandoff(params),
         maxRedirects: 20,
@@ -161,7 +169,7 @@ async function requestSharePointJson<T>(
         );
       }
       return await readProviderJsonResponse<T>(res, request.label, {
-        chunkTimeoutMs: request.timeoutMs,
+        chunkTimeoutMs,
       });
     },
   });
@@ -178,7 +186,7 @@ export async function getDriveItemProperties(
     siteId: string;
     itemId: string;
     tokenProvider: MSTeamsAccessTokenProvider;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSendHandoff & { cfg?: MSTeamsTimeoutSettings },
 ): Promise<DriveItemProperties> {
   const data = await requestSharePointJson<Partial<DriveItemProperties>>(params, {
     path: `/sites/${params.siteId}/drive/items/${params.itemId}?$select=eTag,webDavUrl,name`,
@@ -206,10 +214,10 @@ export async function uploadAndShareSharePoint(
     siteId: string;
     chatId?: string;
     usePerUserSharing?: boolean;
-  } & MSTeamsSendHandoff,
+  } & MSTeamsSendHandoff & { cfg?: MSTeamsTimeoutSettings },
 ) {
   const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
-  const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
+  const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length, params.cfg);
   const data = await requestSharePointJson<{ id?: string }>(params, {
     path: `/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,
     timeoutMs,

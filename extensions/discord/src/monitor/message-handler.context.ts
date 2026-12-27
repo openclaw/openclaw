@@ -50,10 +50,7 @@ import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./me
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
-import {
-  DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-  DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
-} from "./timeouts.js";
+import { resolveDiscordAttachmentTimeouts } from "./timeouts.js";
 
 function normalizeDiscordDmOwnerEntry(entry: string): string | undefined {
   const normalized = normalizeDiscordAllowList([entry], ["discord:", "user:", "pk:"]);
@@ -540,8 +537,7 @@ export async function buildDiscordMessageProcessContext(params: {
                 {
                   fetchImpl: discordRestFetch,
                   ssrfPolicy: cfg.browser?.ssrfPolicy,
-                  readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-                  totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+                  ...resolveDiscordAttachmentTimeouts(cfg),
                   abortSignal,
                 },
               );

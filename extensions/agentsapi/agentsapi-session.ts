@@ -2,6 +2,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { APIUserAbortError } from "openai";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import {
   AgentsApiClient,
   isAgentsApiTerminalTurn,
@@ -21,6 +23,7 @@ import {
 import type { AgentsApiToolExecutionResult } from "./agentsapi-tools.js";
 
 export function createAgentsApiSession(options: {
+  config?: OpenClawConfig;
   client: AgentsApiClient;
   cleanupClient: AgentsApiClient;
   sessionId: string;
@@ -66,6 +69,15 @@ export function createAgentsApiSession(options: {
   let terminatedByTool = false;
   let reconciliationPending = options.initialInputSubmitted ?? false;
 
+  const submissionSignal = () =>
+    AbortSignal.timeout(resolveTimeoutMs("plugin.agentsapi.submission", 60_000, options.config));
+  const cancelRemote = () =>
+    cleanupClient.cancel(
+      sessionId,
+      AbortSignal.timeout(
+        resolveTimeoutMs("plugin.agentsapi.cancellation", 30_000, options.config),
+      ),
+    );
   const isAvailable = () =>
     submitted && !inputAdmissionClosed && !stopped && !settled && !rootTurn && !signal.aborted;
   const submit = (text: string, persistInput?: () => Promise<void>) => {
@@ -87,7 +99,7 @@ export function createAgentsApiSession(options: {
       }
       admittedMessageCount++;
       submitted = true;
-      admittedSubmission = client.message(sessionId, text, AbortSignal.timeout(60_000));
+      admittedSubmission = client.message(sessionId, text, submissionSignal());
       return admittedSubmission;
     });
     void submission.catch(() => {});
@@ -106,7 +118,7 @@ export function createAgentsApiSession(options: {
       } catch (error) {
         submissionError = error;
       }
-      await cleanupClient.cancel(sessionId, AbortSignal.timeout(30_000));
+      await cancelRemote();
       settled = true;
       if (submissionError !== undefined) {
         throw submissionError instanceof Error
@@ -149,6 +161,7 @@ export function createAgentsApiSession(options: {
   };
 
   const history = createAgentsApiSessionHistory({
+    config: options.config,
     sessionId,
     cleanupClient,
     getBaselineTurnId: () => baselineTurnId,
@@ -233,7 +246,12 @@ export function createAgentsApiSession(options: {
         latestInputTurnId = latestTurn.id;
         const admittedCount = admittedMessageCount;
         let itemsByTurn: Map<string, AgentsApiItem[]> | undefined;
-        const prefixSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+        const prefixSignal = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(
+            resolveTimeoutMs("plugin.agentsapi.history-prefix", 5_000, options.config),
+          ),
+        ]);
         try {
           itemsByTurn = await history.readItemsByTurn(client, prefixSignal);
           assertCurrent();
@@ -300,12 +318,7 @@ export function createAgentsApiSession(options: {
           submission = submission.then(() => {
             assertCurrent();
             signal.throwIfAborted();
-            admittedSubmission = client.toolResult(
-              sessionId,
-              call,
-              result,
-              AbortSignal.timeout(60_000),
-            );
+            admittedSubmission = client.toolResult(sessionId, call, result, submissionSignal());
             return admittedSubmission;
           });
           void submission.catch(() => {});
@@ -319,7 +332,7 @@ export function createAgentsApiSession(options: {
               inputAdmissionClosed = false;
               return relayFunctions();
             }
-            await cleanupClient.cancel(sessionId, AbortSignal.timeout(30_000));
+            await cancelRemote();
             terminatedByTool = true;
             await settleFromSavedState();
             if (

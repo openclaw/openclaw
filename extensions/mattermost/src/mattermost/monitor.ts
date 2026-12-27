@@ -86,7 +86,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     channel: "mattermost",
     accountId: account.accountId,
   });
-  const { client, baseUrl, botToken } = createMattermostAccountClient(account, opts);
+  const { client, baseUrl, botToken } = createMattermostAccountClient(account, { ...opts, cfg });
 
   let botUser!: MattermostUser;
   await runWithReconnect(
@@ -162,6 +162,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     log: logVerboseMessage,
   });
   const resources = createMattermostMonitorResources({
+    cfg,
     accountId: account.accountId,
     callbackUrl,
     client,
@@ -329,6 +330,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   });
   let sequence = 1;
   const connectOnce = createMattermostConnectOnce({
+    cfg,
     wsUrl: `${baseUrl.replace(/^http/i, "ws")}/api/v4/websocket`,
     botToken,
     abortSignal: opts.abortSignal,

@@ -63,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 it("never echoes connection JSON from a failed inspection", async () => {
@@ -81,6 +82,19 @@ it("never echoes connection JSON from a failed inspection", async () => {
 it("distinguishes idle expiry from total TTL without extending an adequate lease", async () => {
   const f = fixture({ ttlSeconds: 14400 });
   await f.prepare();
+  expect(f.writes()).toEqual([]);
+});
+
+it("does not admit a long native wait under a short checkpoint command timeout", async () => {
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({
+      "plugin.crabbox.checkpoint-capture": 10_000,
+      "plugin.crabbox.warm-image-native-wait": 5 * 3_600_000,
+    }),
+  );
+  const f = fixture({ ttlSeconds: 14_400 }, "inspect");
+  await expect(f.prepare()).rejects.toThrow("required source window exceeds the configured TTL");
   expect(f.writes()).toEqual([]);
 });
 

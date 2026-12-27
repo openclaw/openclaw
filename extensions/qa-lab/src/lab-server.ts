@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveDebugProxySettings } from "openclaw/plugin-sdk/proxy-capture";
 import type { QaRunnerModelOption } from "../runner-contract.js";
 import {
@@ -792,7 +793,17 @@ export async function startQaLabServer(
         }
 
         const asset = tryResolveUiAsset(url.pathname, params?.uiDistDir, repoRoot);
-        const body = asset ? fs.readFileSync(asset) : missingUiHtml();
+        const body =
+          asset && path.basename(asset) === "index.html"
+            ? fs
+                .readFileSync(asset, "utf8")
+                .replace(
+                  "__QA_LAB_HTTP_TIMEOUT_MS__",
+                  String(resolveTimeoutMs("plugin.qa-lab.dashboard-http", 30_000)),
+                )
+            : asset
+              ? fs.readFileSync(asset)
+              : missingUiHtml();
         res.writeHead(200, {
           "content-type": asset ? detectContentType(asset) : "text/html; charset=utf-8",
           "content-length": Buffer.byteLength(body),

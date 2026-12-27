@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   callGoogleMeetGateway,
   parseOptionalNumber,
@@ -43,7 +44,8 @@ export type GoogleMeetCliCommandContext = {
   root: Command;
   config: GoogleMeetConfig;
   ensureRuntime: () => Promise<GoogleMeetRuntime>;
-  operationTimeoutMs: number;
+  fullConfig?: OpenClawConfig;
+  operationTimeoutMs: () => number;
   oauthRuntime?: GoogleMeetOAuthRuntime;
 };
 
@@ -71,6 +73,7 @@ export async function callGoogleMeetRuntime<Result>(
 ): Promise<Result> {
   const delegated = await callGoogleMeetGateway({
     method,
+    fullConfig: context.fullConfig,
     payload,
     timeoutMs,
   });

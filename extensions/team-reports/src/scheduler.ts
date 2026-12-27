@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginServiceContextV2 } from "openclaw/plugin-sdk/plugin-entry";
 import type { TeamReportsConfig } from "./config.js";
 import { DAY_MS, describePeriod } from "./periods.js";
-import { REPORT_RUN_TIMEOUT_MS, type ReportRunRequest } from "./run-worker-contract.js";
+import type { ReportRunRequest } from "./run-worker-contract.js";
 import type { ResolvedTeamReportsConfig } from "./run.js";
 import type { TeamReportsStore } from "./store.js";
 import type { SummaryLlm } from "./summaries.js";
+import { reportRunTimeoutMs, sourceRequestTimeoutMs } from "./timeouts.js";
 import type { Person, PeriodDescriptor, SourceStatus } from "./types.js";
 
-const STOP_TIMEOUT_MS = 30_000;
 const STARTUP_GRACE_MS = 5 * 60_000;
 const DEFERRED_RETRY_MS = 60_000;
 type RunKind = "closed-day" | "intraday" | "manual";
@@ -62,7 +63,8 @@ export class TeamReportsScheduler {
       resolved: ResolvedTeamReportsConfig;
       store: TeamReportsStore;
       llm: SummaryLlm;
-      context: Pick<OpenClawPluginServiceContextV2, "logger" | "serviceHealth" | "scheduler">;
+      context: Pick<OpenClawPluginServiceContextV2, "logger" | "serviceHealth" | "scheduler"> &
+        Partial<Pick<OpenClawPluginServiceContextV2, "config">>;
       runReports: (params: ReportRunRequest) => Promise<Record<string, SourceStatus>>;
       closeRunner: () => Promise<void>;
     },
@@ -157,10 +159,18 @@ export class TeamReportsScheduler {
     this.options.context.scheduler.beginClose();
     this.deferred.clear();
     const active = this.active;
+    const stopMs = resolveTimeoutMs(
+      "plugin.team-reports.stop",
+      30_000,
+      this.options.context.config,
+    );
     const timeout = active
       ? setTimeout(
-          () => active.controller.abort(new Error("Team Reports stopped after 30 seconds")),
-          STOP_TIMEOUT_MS,
+          () =>
+            active.controller.abort(
+              new Error(`Team Reports stopped after ${stopMs / 1000} seconds`),
+            ),
+          stopMs,
         )
       : undefined;
     try {
@@ -263,9 +273,13 @@ export class TeamReportsScheduler {
       startedAtMs: Date.now(),
       periods: periods.map(({ period, key }) => ({ period, key })),
     });
+    const timeoutMs = reportRunTimeoutMs(this.options.context.config);
     const deadline = setTimeout(
-      () => controller.abort(new Error("Team Reports run exceeded its 45-minute deadline")),
-      REPORT_RUN_TIMEOUT_MS,
+      () =>
+        controller.abort(
+          new Error(`Team Reports run exceeded its ${timeoutMs / 60_000}-minute deadline`),
+        ),
+      timeoutMs,
     );
     const done = Promise.resolve().then(async () => {
       let stats: Record<string, SourceStatus> | undefined;
@@ -278,7 +292,12 @@ export class TeamReportsScheduler {
           ...this.options,
           periods,
           reuseCollectedDays,
-          runtime: { logger: this.options.context.logger, signal: controller.signal },
+          timeoutMs,
+          runtime: {
+            logger: this.options.context.logger,
+            signal: controller.signal,
+            requestTimeoutMs: sourceRequestTimeoutMs(this.options.context.config),
+          },
           onRoster: (people) => {
             this.roster = people;
           },

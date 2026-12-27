@@ -1,6 +1,10 @@
 import fsSync from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createOpenShellPluginConfigSchema, resolveOpenShellPluginConfig } from "./config.js";
+import {
+  createOpenShellPluginConfigSchema,
+  resolveOpenShellCreateTimeoutMs,
+  resolveOpenShellPluginConfig,
+} from "./config.js";
 import { createWorkerFixture } from "./worker.test-support.js";
 
 const parse = (config: unknown) => createOpenShellPluginConfigSchema().safeParse?.(config).success;
@@ -27,6 +31,26 @@ describe("openshell plugin config", () => {
       timeoutMs: 120_000,
     });
   });
+
+  it.each([45_000, 450_000])(
+    "resolves command and sandbox creation budgets at use: %i",
+    (timeout) => {
+      const config = {
+        timeouts: {
+          "plugin.openshell.command": timeout,
+          "plugin.openshell.sandbox-create": timeout,
+        },
+      };
+      const plugin = resolveOpenShellPluginConfig({}, config);
+      expect(plugin.timeoutMs).toBe(timeout);
+      expect(resolveOpenShellCreateTimeoutMs(config, plugin)).toBe(timeout);
+      const specific = { timeoutSeconds: 480 };
+      const fullConfig = { ...config, plugins: { entries: { openshell: { config: specific } } } };
+      const explicitlyTimedPlugin = resolveOpenShellPluginConfig(specific, fullConfig);
+      expect(explicitlyTimedPlugin.timeoutMs).toBe(480_000);
+      expect(resolveOpenShellCreateTimeoutMs(fullConfig, explicitlyTimedPlugin)).toBe(480_000);
+    },
+  );
 
   it.each([
     ["sandbox", "must be absolute"],

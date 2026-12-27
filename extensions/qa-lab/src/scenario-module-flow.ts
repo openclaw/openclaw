@@ -46,8 +46,8 @@ type QaScenarioSharedFlow = z.infer<typeof qaSharedFlowSchema>;
 type QaScenarioFlowShape = { steps: unknown[] };
 
 const qaSharedFlowPreparationActions = [
-  { call: "waitForGatewayHealthy", args: [{ ref: "env" }, 60_000] },
-  { call: "waitForTransportReady", args: [{ ref: "env" }, 60_000] },
+  { call: "waitForGatewayHealthy", args: [{ ref: "env" }, { defaultMs: 60_000 }] },
+  { call: "waitForTransportReady", args: [{ ref: "env" }, { defaultMs: 60_000 }] },
   { resetTransport: true },
 ] as const;
 const qaSharedFlowPositiveBranch = ["th", "en"].join("");
@@ -145,8 +145,8 @@ const qaSharedFlows = {
               },
             ],
           },
-          { call: "waitForGatewayHealthy", args: [{ ref: "env" }, 60_000] },
-          { call: "waitForTransportReady", args: [{ ref: "env" }, 60_000] },
+          { call: "waitForGatewayHealthy", args: [{ ref: "env" }, { defaultMs: 60_000 }] },
+          { call: "waitForTransportReady", args: [{ ref: "env" }, { defaultMs: 60_000 }] },
           setSharedFlowMarker("secondMarker", "secondPrefix"),
           sendSharedFlowMarker("secondMarker"),
           waitForSharedFlowMarker("secondMarker"),

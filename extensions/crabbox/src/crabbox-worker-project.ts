@@ -9,10 +9,10 @@ import {
 } from "./crabbox-worker-provision-commands.js";
 import { runCrabboxSetupEgress } from "./crabbox-worker-setup-egress.js";
 import {
-  CRABBOX_PROJECT_PREPARATION_TIMEOUT_MS,
-  CRABBOX_SETUP_TIMEOUT_MS,
+  resolveCrabboxProjectPreparationTimeoutMs,
+  resolveCrabboxSetupTimeoutMs,
   resolveCrabboxNodeEnrollmentTimeoutMs,
-  WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS,
+  resolveCrabboxWarmImageCommandRoundTripTimeoutMs,
 } from "./crabbox-worker-timeouts.js";
 import type { RecipePreparation } from "./crabbox-worker-warm-image-recipe.js";
 
@@ -33,14 +33,14 @@ export function createCrabboxPreparedProjectRefresh(params: {
     assertCurrent();
     const { context, profile } = await params.resolveLeaseContext({ ...lease, signal });
     assertCurrent();
-    const deadline = performance.now() + CRABBOX_PROJECT_PREPARATION_TIMEOUT_MS;
+    const deadline = performance.now() + resolveCrabboxProjectPreparationTimeoutMs();
     await prepareCrabboxProjectFiles({
       ...context,
       project,
       signal,
       setupSecrets: profile.setupSecrets,
       assertCurrent,
-      timeoutMs: () => remainingProvisionTimeout(deadline, CRABBOX_SETUP_TIMEOUT_MS),
+      timeoutMs: () => remainingProvisionTimeout(deadline, resolveCrabboxSetupTimeoutMs()),
     });
     assertCurrent();
   };
@@ -85,7 +85,8 @@ export async function prepareCrabboxWorkerRuntime(params: {
             ? `${setup.command}\nunset ${Object.keys(setup.forwardedEnv).join(" ")}\n${scrubScript}`
             : setup.command,
           forwardedEnv: setup.forwardedEnv,
-          timeoutMs: timeoutMs + (scrubScript ? WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS : 0),
+          timeoutMs:
+            timeoutMs + (scrubScript ? resolveCrabboxWarmImageCommandRoundTripTimeoutMs() : 0),
           signal:
             runtime.signal && params.preparationSignal
               ? AbortSignal.any([params.preparationSignal, runtime.signal])

@@ -29,14 +29,17 @@ export type MatrixConfig = MatrixAccountConfig & {
   accounts?: Record<string, MatrixAccountConfig>;
 };
 
-export type CoreConfig = Pick<OpenClawConfig, "commands" | "messages" | "tools" | "secrets"> & {
-  channels?: {
-    matrix?: MatrixConfig;
-    defaults?: Pick<
-      NonNullable<NonNullable<OpenClawConfig["channels"]>["defaults"]>,
-      "groupPolicy" | "contextVisibility" | "botLoopProtection"
-    >;
+export type MatrixTimeoutConfig = Pick<OpenClawConfig, "timeouts">;
+
+export type CoreConfig = MatrixTimeoutConfig &
+  Pick<OpenClawConfig, "commands" | "messages" | "tools" | "secrets"> & {
+    channels?: {
+      matrix?: MatrixConfig;
+      defaults?: Pick<
+        NonNullable<NonNullable<OpenClawConfig["channels"]>["defaults"]>,
+        "groupPolicy" | "contextVisibility" | "botLoopProtection"
+      >;
+    };
+    session?: Pick<NonNullable<OpenClawConfig["session"]>, "store" | "dmScope">;
+    [key: string]: unknown;
   };
-  session?: Pick<NonNullable<OpenClawConfig["session"]>, "store" | "dmScope">;
-  [key: string]: unknown;
-};

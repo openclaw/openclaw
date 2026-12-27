@@ -83,6 +83,8 @@ export async function discoverLmstudioProvider(
       !options && explicit?.models?.length
         ? explicit.models
         : await discoverLmstudioModels({
+            config: ctx.config,
+            signal: ctx.signal,
             onListedModels: (rows) => {
               modelIdCatalog = {
                 baseUrl,

@@ -61,6 +61,29 @@ it.each(["maintenance", "query"] as const)("owns %s cancellation", async (phase)
   }
 });
 
+it.each([125, 45_000])("honors the configured search deadline of %i ms", async (budget) => {
+  vi.useFakeTimers();
+  const finish = Promise.withResolvers<void>();
+  let signal: AbortSignal | undefined;
+  work.sync.mockImplementation(async (params: { signal: AbortSignal }) => {
+    signal = params.signal;
+    await finish.promise;
+  });
+  const tool = createWikiSearchTool({} as ResolvedMemoryWikiConfig, {
+    timeouts: { "plugin.memory-wiki.search": budget },
+  });
+  const pending = tool.execute("search", { query: "alpha" }).catch((error: unknown) => error);
+  try {
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toBe(signal?.reason);
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    finish.resolve();
+  }
+});
+
 it("answers from the current index while the service refreshes", async () => {
   vi.useFakeTimers();
   const hit = { corpus: "wiki", kind: "entity", title: "Alpha", path: "a.md", snippet: "alpha" };

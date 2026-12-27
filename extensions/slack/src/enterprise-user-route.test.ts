@@ -12,6 +12,7 @@ const { createClient, usersInfo, teamsList } = vi.hoisted(() => ({
 vi.mock("./client.js", () => ({ createSlackLookupClient: createClient }));
 
 const cfg: OpenClawConfig = {
+  timeouts: { "plugin.slack.web-api.read": 8_765 },
   channels: { slack: { botToken: "sending-fixture", userToken: "read-only-fixture" } },
 };
 const userId = "U12345678";
@@ -60,7 +61,7 @@ describe("resolveSlackEnterpriseUserTeamId", () => {
       .mockResolvedValueOnce({ ok: true, teams: [{ id: "T11111111" }] });
 
     expect(await resolveSlackEnterpriseUserTeamId({ cfg, userId })).toBe("T11111111");
-    expect(createClient).toHaveBeenCalledExactlyOnceWith("sending-fixture");
+    expect(createClient).toHaveBeenCalledExactlyOnceWith("sending-fixture", { cfg });
     expect(usersInfo).toHaveBeenCalledExactlyOnceWith({ user: userId });
     expect(teamsList.mock.calls).toEqual([
       [{ limit: 1000, cursor: undefined }],

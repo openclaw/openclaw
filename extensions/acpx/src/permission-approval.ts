@@ -1,6 +1,8 @@
 import type { AcpPermissionDecision, AcpPermissionRequest } from "acpx/runtime";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { AcpRuntimeTurnInput } from "../runtime-api.js";
 
 export type AcpTurnApprovals = NonNullable<NonNullable<AcpRuntimeTurnInput["host"]>["approvals"]>;
@@ -69,9 +71,15 @@ export function hostCapabilityApprovals(
     AgentHarnessAttemptParamsV2["hostCapabilities"],
     "requestApproval" | "waitForApproval"
   >,
+  config?: Pick<OpenClawConfig, "timeouts">,
 ): AcpTurnApprovals {
   return {
     request: async (request) => {
+      const transportTimeoutMs = resolveTimeoutMs(
+        "plugin.acpx.approval-transport",
+        DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+        config,
+      );
       const requested = await host.requestApproval({
         title: request.title,
         description: request.warning
@@ -84,13 +92,13 @@ export function hostCapabilityApprovals(
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         allowedDecisions: request.canAllow ? ["allow-once", "deny"] : ["deny"],
         timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-        transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+        transportTimeoutMs,
       });
       const result = requested?.id
         ? await host.waitForApproval({
             approvalId: requested.id,
             timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-            transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+            transportTimeoutMs,
             signal: request.signal,
           })
         : undefined;

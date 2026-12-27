@@ -3,6 +3,7 @@ import { resolveAcpSessionAvailability } from "openclaw/plugin-sdk/acp-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createSessionCatalogFamily,
@@ -143,7 +144,9 @@ export function createPiSessionCatalogRuntime(api: OpenClawPluginApi) {
         listCommand: PI_SESSIONS_LIST_COMMAND,
         readCommand: PI_SESSION_READ_COMMAND,
         terminalCommand: PI_TERMINAL_RESUME_COMMAND,
-        timeoutMs: NODE_TIMEOUT_MS,
+        get timeoutMs() {
+          return resolveTimeoutMs("plugin.acpx.pi-catalog-node", NODE_TIMEOUT_MS, api.config);
+        },
         maxHosts: PI_SESSION_CATALOG_MAX_HOSTS,
         maxPageLimit: PI_SESSION_CATALOG_MAX_PAGE_LIMIT,
         sessionIdPattern: PI_SESSION_ID_PATTERN,

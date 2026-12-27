@@ -1,20 +1,34 @@
-import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { BROWSER_STARTUP_TIMEOUT_MS } from "./browser/constants.js";
+import {
+  resolveTimeoutMs,
+  MAX_TIMER_TIMEOUT_MS,
+  resolveTimerTimeoutMs,
+} from "openclaw/plugin-sdk/number-runtime";
+import { resolveBrowserStartupTimeoutMs } from "./browser/startup-timeout.js";
 
 const DEFAULT_BROWSER_PROXY_TIMEOUT_MS = 20_000;
 const BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS = 5_000;
 
-export function resolveBrowserProxyTimeoutMs(timeoutMs?: number): number {
-  return resolveTimerTimeoutMs(timeoutMs, DEFAULT_BROWSER_PROXY_TIMEOUT_MS);
+type TimeoutConfig = Parameters<typeof resolveTimeoutMs>[2];
+
+export function resolveBrowserProxyTimeoutMs(timeoutMs?: number, cfg?: TimeoutConfig): number {
+  return resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs("plugin.browser.proxy.request", DEFAULT_BROWSER_PROXY_TIMEOUT_MS, cfg),
+  );
 }
 
-export function resolveBrowserProxyTimeouts(timeoutMs?: number) {
-  const proxyTimeoutMs = Math.min(
-    resolveBrowserProxyTimeoutMs(timeoutMs),
-    MAX_TIMER_TIMEOUT_MS - BROWSER_STARTUP_TIMEOUT_MS - 2 * BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS,
+export function resolveBrowserProxyTimeouts(timeoutMs?: number, cfg?: TimeoutConfig) {
+  const startupMs = resolveBrowserStartupTimeoutMs(cfg);
+  const slackMs = resolveTimeoutMs(
+    "plugin.browser.proxy.transport-grace",
+    BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS,
+    cfg,
   );
-  const nodeInvokeTimeoutMs =
-    proxyTimeoutMs + BROWSER_STARTUP_TIMEOUT_MS + BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS;
-  const gatewayTimeoutMs = nodeInvokeTimeoutMs + BROWSER_PROXY_GATEWAY_TIMEOUT_SLACK_MS;
+  const proxyTimeoutMs = Math.min(
+    resolveBrowserProxyTimeoutMs(timeoutMs, cfg),
+    Math.max(1, MAX_TIMER_TIMEOUT_MS - startupMs - 2 * slackMs),
+  );
+  const nodeInvokeTimeoutMs = Math.min(MAX_TIMER_TIMEOUT_MS, proxyTimeoutMs + startupMs + slackMs);
+  const gatewayTimeoutMs = Math.min(MAX_TIMER_TIMEOUT_MS, nodeInvokeTimeoutMs + slackMs);
   return { proxyTimeoutMs, nodeInvokeTimeoutMs, gatewayTimeoutMs };
 }

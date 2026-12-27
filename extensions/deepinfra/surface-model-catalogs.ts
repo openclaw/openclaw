@@ -36,7 +36,13 @@ async function listDeepInfraGenerationCatalog(
   if (!discoveryApiKey) {
     return null;
   }
-  const catalog = await discoverDeepInfraSurfaces({ hasApiKey: true, env: ctx.env });
+  const catalog = await discoverDeepInfraSurfaces({
+    hasApiKey: true,
+    env: ctx.env,
+    config: ctx.config,
+    timeoutMs: ctx.timeoutMs,
+    signal: ctx.signal,
+  });
   if (!catalog) {
     return null;
   }

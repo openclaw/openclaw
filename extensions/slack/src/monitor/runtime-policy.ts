@@ -194,7 +194,11 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
     try {
       const entries = Object.keys(channelsConfig).filter((key) => key !== "*");
       if (entries.length > 0) {
-        const resolved = await resolveSlackChannelAllowlist({ token: resolveToken, entries });
+        const resolved = await resolveSlackChannelAllowlist({
+          cfg: ctx.cfg,
+          token: resolveToken,
+          entries,
+        });
         const mapping: string[] = [];
         const unresolved: string[] = [];
         for (const entry of resolved) {
@@ -237,7 +241,9 @@ async function resolveWorkspacePolicy(ctx: SlackRuntimePolicyContext, resolveTok
   });
   if (allowNameMatching && entries.length > 0) {
     try {
-      resolved.push(...(await resolveSlackUserAllowlist({ token: resolveToken, entries })));
+      resolved.push(
+        ...(await resolveSlackUserAllowlist({ cfg: ctx.cfg, token: resolveToken, entries })),
+      );
     } catch (err) {
       runtime.log?.(`slack user resolve failed; using config entries. ${formatSlackError(err)}`);
     }

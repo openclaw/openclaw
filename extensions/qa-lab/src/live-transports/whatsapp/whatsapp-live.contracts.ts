@@ -3,7 +3,7 @@ import type {
   WhatsAppQaDriverSession,
 } from "@openclaw/whatsapp/api.js";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
-import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import type { QaGatewayChild } from "../../gateway-child.js";
 
 export type WhatsAppQaRuntimeEnv = {
@@ -31,6 +31,7 @@ type WhatsAppQaMessageSendMode =
 export type WhatsAppQaGatewayRuntime = Pick<QaGatewayChild, "call" | "restart" | "workspaceDir"> &
   Partial<Pick<QaGatewayChild, "logs" | "token" | "wsUrl">>;
 export type WhatsAppQaGatewayCallContext = {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   gateway: Pick<WhatsAppQaGatewayRuntime, "call">;
   gatewayTarget: string;
   scenarioId: string;
@@ -41,6 +42,7 @@ export type WhatsAppQaDriverQuotedMessageKey = NonNullable<
 >;
 
 export type WhatsAppQaMessageScenarioContext = {
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   driver: WhatsAppQaDriverSession;
   driverPhoneE164: string;
   gateway: WhatsAppQaGatewayRuntime;

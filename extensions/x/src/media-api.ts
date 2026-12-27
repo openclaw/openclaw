@@ -1,12 +1,11 @@
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { XAssertActive } from "./fetch.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
-const PROCESSING_TIMEOUT_MS = 5 * 60_000;
 
 export type XMediaUploadParams = {
   buffer: Buffer;
@@ -86,7 +85,7 @@ export async function uploadXMedia(
     await readUploadResponse(await send(path + "/append", "POST", body), true);
   }
   let data = await readUploadResponse(await send(path + "/finalize", "POST"));
-  const deadline = performance.now() + PROCESSING_TIMEOUT_MS;
+  const deadline = performance.now() + resolveTimeoutMs("plugin.x.media-processing", 5 * 60_000);
   let polling = false;
   for (;;) {
     params.signal?.throwIfAborted();

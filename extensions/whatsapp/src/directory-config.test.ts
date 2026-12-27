@@ -137,7 +137,7 @@ it("orders standalone socket closure, credential drain, and ownership release", 
     order.push("owner-released");
   });
   await expect(listGroups(params())).resolves.toEqual([entry(third, "Three")]);
-  expect(mocks.acquireOwner).toHaveBeenCalledWith(root);
+  expect(mocks.acquireOwner).toHaveBeenCalledWith(root, cfg);
   expect(mocks.waitForConnection).toHaveBeenCalledWith(sock, { timeoutMs: 30_000 });
   expect(order).toEqual(["socket-ended", "creds-drained", "owner-released"]);
 });
@@ -160,7 +160,7 @@ it("resolves the selected account and releases ownership when unlinked", async (
     },
   );
   expect(mocks.resolveAuthDir).toHaveBeenCalledWith({ cfg: namedCfg, accountId: "secondary" });
-  expect(mocks.acquireOwner).toHaveBeenCalledWith("/tmp/secondary-wa-auth");
+  expect(mocks.acquireOwner).toHaveBeenCalledWith("/tmp/secondary-wa-auth", namedCfg);
   expect(mocks.releaseOwner).toHaveBeenCalledOnce();
 });
 
@@ -170,7 +170,7 @@ it("cleans up a socket whose connection fails", async () => {
   mocks.waitForConnection.mockRejectedValueOnce(new Error("offline"));
   await unavailable("connection_failed");
   expect(sock.end).toHaveBeenCalledOnce();
-  expect(mocks.waitForCreds).toHaveBeenCalledWith(root);
+  expect(mocks.waitForCreds).toHaveBeenCalledWith(root, undefined, cfg);
   expect(mocks.releaseOwner).toHaveBeenCalledOnce();
 });
 

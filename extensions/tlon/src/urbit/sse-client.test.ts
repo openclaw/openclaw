@@ -27,9 +27,11 @@ describe("UrbitSSEClient", () => {
   let client: UrbitSSEClient;
   let handler: ReturnType<typeof vi.fn<(data: unknown) => void | Promise<void>>>;
   const mockUrbitFetch = vi.mocked(urbitFetch);
+  let timeouts: Record<string, number>;
   beforeEach(() => {
+    timeouts = {};
     vi.clearAllMocks();
-    client = new UrbitSSEClient("https://example.com", "urbauth-~zod=123");
+    client = new UrbitSSEClient("https://example.com", "urbauth-~zod=123", { cfg: { timeouts } });
     handler = vi.fn();
     client.eventHandlers.set(1, { event: handler });
   });
@@ -189,16 +191,23 @@ describe("UrbitSSEClient", () => {
     expect(mockUrbitFetch).toHaveBeenCalledTimes(2);
     expect(client).toMatchObject({ lastAcknowledgedEventId: 20 });
   });
-  it("ends a stream that stops delivering heartbeats", async () => {
+  it.each([
+    [undefined, 60_000],
+    [5_000, 5_000],
+    [90_000, 90_000],
+  ] as const)("ends a stalled stream at its %s ms setting", async (configured, expected) => {
+    if (configured !== undefined) {
+      timeouts["plugin.tlon.sse-idle"] = configured;
+    }
     vi.useFakeTimers();
     const { guarded, reconnect, done } = await openStream(
       'id: 1\ndata: {"id":1,"json":{"ok":true}}\n\n',
     );
     await vi.advanceTimersByTimeAsync(0);
     expect(handler).toHaveBeenCalledWith({ ok: true });
-    await vi.advanceTimersByTimeAsync(55_000);
+    await vi.advanceTimersByTimeAsync(expected - 1);
     expect(reconnect).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(5_001);
     expect(reconnect).toHaveBeenCalledOnce();
     await expect(done).rejects.toThrow("Tlon Urbit SSE stream stalled");
     expect(guarded.release).toHaveBeenCalledOnce();

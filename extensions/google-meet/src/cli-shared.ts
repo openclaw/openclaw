@@ -3,6 +3,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { format } from "node:util";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   callGatewayFromCli,
   isGatewayClientRequestError,
@@ -11,6 +12,7 @@ import {
 import {
   clampTimerTimeoutMs,
   parseStrictPositiveInteger,
+  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
@@ -115,7 +117,6 @@ type GoogleMeetGatewayMethod =
 
 type GoogleMeetGatewayCallResult = { ok: true; payload: unknown } | { ok: false };
 
-const GOOGLE_MEET_GATEWAY_DEFAULT_TIMEOUT_MS = 5000;
 const PLAIN_DECIMAL_NUMBER_RE = /^\d+(?:\.\d+)?$/;
 
 export type DoctorOptions = OAuthOptions & {
@@ -244,16 +245,21 @@ export function parsePositiveNumber(value: string | undefined, label: string): n
   return parsed;
 }
 
-function resolveGoogleMeetGatewayTimeoutMs(timeoutMs: unknown): number {
+function resolveGoogleMeetGatewayTimeoutMs(timeoutMs: unknown, cfg?: OpenClawConfig): number {
   return typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
     ? (clampTimerTimeoutMs(Math.ceil(timeoutMs)) ?? 1)
-    : GOOGLE_MEET_GATEWAY_DEFAULT_TIMEOUT_MS;
+    : resolveTimeoutMs("plugin.google-meet.gateway.request", 5_000, cfg);
 }
 
-export function resolveGoogleMeetOAuthCallbackTimeoutMs(timeoutSec: string | undefined): number {
-  return (
-    clampTimerTimeoutMs((parsePositiveNumber(timeoutSec, "timeout-sec") ?? 300) * 1000) ?? 300_000
-  );
+export function resolveGoogleMeetOAuthCallbackTimeoutMs(
+  timeoutSec: string | undefined,
+  cfg?: OpenClawConfig,
+): number {
+  const seconds = parsePositiveNumber(timeoutSec, "timeout-sec");
+  if (seconds === undefined) {
+    return resolveTimeoutMs("plugin.google-meet.oauth.callback", 300_000, cfg);
+  }
+  return clampTimerTimeoutMs(seconds * 1000) ?? 300_000;
 }
 
 export function parsePositiveIntegerOption(
@@ -272,6 +278,7 @@ export function parsePositiveIntegerOption(
 
 export async function callGoogleMeetGateway(params: {
   method: GoogleMeetGatewayMethod;
+  fullConfig?: OpenClawConfig;
   payload?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<GoogleMeetGatewayCallResult> {
@@ -280,7 +287,7 @@ export async function callGoogleMeetGateway(params: {
       ? getAsyncWorkSignal()
       : undefined;
   try {
-    const timeoutMs = resolveGoogleMeetGatewayTimeoutMs(params.timeoutMs);
+    const timeoutMs = resolveGoogleMeetGatewayTimeoutMs(params.timeoutMs, params.fullConfig);
     const payload = await callGatewayFromCli(
       params.method,
       { json: true, timeout: String(timeoutMs) },

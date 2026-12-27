@@ -67,6 +67,29 @@ describe("nextcloud talk room info", () => {
     },
   );
 
+  it.each([undefined, 1_200, 65_000])(
+    "uses the configured room lookup deadline (%s)",
+    async (timeoutMs) => {
+      mockResponse(
+        Response.json({ ocs: { meta: { status: "ok" }, data: { token: "shared-room", type: 2 } } }),
+      );
+      await expect(
+        resolveNextcloudTalkRoomKind({
+          account: lookupAccount("timeout"),
+          roomToken: "shared-room",
+          verifyGroupRoom: true,
+          cfg:
+            timeoutMs === undefined
+              ? {}
+              : { timeouts: { "plugin.nextcloud-talk.room-info": timeoutMs } },
+        }),
+      ).resolves.toBe("group");
+      expect(fetchWithSsrFGuard).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: timeoutMs ?? 30_000 }),
+      );
+    },
+  );
+
   it("refreshes inbound room classification after verifying a group route", async () => {
     const account = lookupAccount("changed-to-group");
     mockResponse(

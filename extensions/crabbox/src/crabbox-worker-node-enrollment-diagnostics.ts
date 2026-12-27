@@ -1,4 +1,5 @@
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { crabboxCommandOutput, leaseRunArgs, runCrabboxCommand } from "./crabbox-worker-command.js";
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
@@ -58,7 +59,10 @@ process.stdout.write("node-runtime=" + runtime + " node-pid=" + (alive ? "alive"
         params.target,
       ),
       ...(params.signal ? { signal: params.signal } : {}),
-      timeoutMs: CRABBOX_NODE_ENROLLMENT_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.crabbox.node-enrollment-diagnostics",
+        CRABBOX_NODE_ENROLLMENT_DIAGNOSTIC_TIMEOUT_MS,
+      ),
     });
     detail = crabboxCommandOutput("enrollment diagnostics", result).trim();
     if (!detail) {

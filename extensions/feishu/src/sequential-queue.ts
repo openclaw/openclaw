@@ -1,9 +1,10 @@
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-
-const DEFAULT_TASK_TIMEOUT_MS = 5 * 60 * 1000;
+import type { FeishuTimeoutConfig } from "./types.js";
 
 interface SequentialQueueOptions {
+  cfg?: FeishuTimeoutConfig;
   onTaskTimeout?: (key: string, timeoutMs: number) => void;
 }
 
@@ -15,9 +16,9 @@ export function createSequentialQueue(options: SequentialQueueOptions = {}) {
     enqueueKeyedTask({
       tails: queues,
       key,
-      task: () =>
-        raceWithTimeout(task, DEFAULT_TASK_TIMEOUT_MS, () => {
-          onTaskTimeout?.(key, DEFAULT_TASK_TIMEOUT_MS);
-        }),
+      task: () => {
+        const timeoutMs = resolveTimeoutMs("plugin.feishu.chat-task", 300_000, options.cfg);
+        return raceWithTimeout(task, timeoutMs, () => onTaskTimeout?.(key, timeoutMs));
+      },
     });
 }

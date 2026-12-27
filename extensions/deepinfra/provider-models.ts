@@ -1,5 +1,7 @@
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { fetchLiveProviderModelRows } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { getCachedLiveCatalogValue } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -24,11 +26,13 @@ const DEEPINFRA_PRICING_URL = "https://api.deepinfra.com/models/list";
 
 const DEEPINFRA_DEFAULT_CONTEXT_WINDOW = 128000;
 
-const DISCOVERY_TIMEOUT_MS = 5000;
 const DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000;
 
 type DeepInfraDiscoveryOptions = {
   hasApiKey?: boolean;
+  config?: OpenClawConfig;
+  signal?: AbortSignal;
+  timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
   discoveryMode?: "strict" | "advisory";
@@ -112,7 +116,7 @@ export async function discoverDeepInfraSurfaces(
 ): Promise<DeepInfraDiscoveredCatalog | null> {
   if (await canDiscoverDeepInfra(options)) {
     try {
-      return await loadDeepInfraSurfaces();
+      return await loadDeepInfraSurfaces(options);
     } catch (error) {
       log.warn(`Model metadata discovery unavailable: ${String(error)}`);
     }
@@ -120,7 +124,9 @@ export async function discoverDeepInfraSurfaces(
   return null;
 }
 
-async function loadDeepInfraSurfaces(): Promise<DeepInfraDiscoveredCatalog> {
+async function loadDeepInfraSurfaces(
+  options?: DeepInfraDiscoveryOptions,
+): Promise<DeepInfraDiscoveredCatalog> {
   return getCachedLiveCatalogValue({
     keyParts: ["deepinfra", "surfaces", DEEPINFRA_MODELS_URL],
     ttlMs: DISCOVERY_CACHE_TTL_MS,
@@ -128,7 +134,10 @@ async function loadDeepInfraSurfaces(): Promise<DeepInfraDiscoveredCatalog> {
       const data = await fetchLiveProviderModelRows({
         providerId: "deepinfra",
         endpoint: DEEPINFRA_MODELS_URL,
-        timeoutMs: DISCOVERY_TIMEOUT_MS,
+        timeoutMs:
+          options?.timeoutMs ??
+          resolveTimeoutMs("plugin.deepinfra.model-discovery", 5_000, options?.config),
+        signal: options?.signal,
         auditContext: "deepinfra-model-discovery",
         fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
       });
@@ -167,7 +176,7 @@ async function loadDeepInfraSurfaces(): Promise<DeepInfraDiscoveredCatalog> {
   });
 }
 
-async function discoverDeepInfraPricing() {
+async function discoverDeepInfraPricing(options?: DeepInfraDiscoveryOptions) {
   return await getCachedLiveCatalogValue({
     keyParts: ["deepinfra", "native-pricing", DEEPINFRA_PRICING_URL],
     ttlMs: DISCOVERY_CACHE_TTL_MS,
@@ -175,7 +184,10 @@ async function discoverDeepInfraPricing() {
       const rows = await fetchLiveProviderModelRows({
         providerId: "deepinfra",
         endpoint: DEEPINFRA_PRICING_URL,
-        timeoutMs: DISCOVERY_TIMEOUT_MS,
+        timeoutMs:
+          options?.timeoutMs ??
+          resolveTimeoutMs("plugin.deepinfra.pricing-discovery", 5_000, options?.config),
+        signal: options?.signal,
         auditContext: "deepinfra-pricing-discovery",
         fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
         readRows: (body) => {
@@ -202,8 +214,8 @@ export async function discoverDeepInfraModels(
   }
   const strict = options?.discoveryMode !== "advisory";
   const [metadata, pricing] = await Promise.allSettled([
-    loadDeepInfraSurfaces(),
-    discoverDeepInfraPricing(),
+    loadDeepInfraSurfaces(options),
+    discoverDeepInfraPricing(options),
   ]);
   if (metadata.status === "rejected") {
     if (strict) {

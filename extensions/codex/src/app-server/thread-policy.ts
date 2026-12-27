@@ -4,6 +4,7 @@ import {
   embeddedAgentLog,
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isCodexAppServerLiveThreadProtected } from "./client-runtime.js";
 import { isEphemeralThreadPolicy, type CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
@@ -249,7 +250,13 @@ export async function assertAdoptedCodexThreadResumeAllowed(
   const provenance = params.params.inputProvenance;
   const restartInput =
     provenance?.kind === "internal_system" && provenance.sourceTool === "restart";
-  const deadline = Date.now() + CODEX_RESTART_ACTIVE_THREAD_WAIT_MS;
+  const deadline =
+    Date.now() +
+    resolveTimeoutMs(
+      "plugin.codex.thread.restart-active-wait",
+      CODEX_RESTART_ACTIVE_THREAD_WAIT_MS,
+      params.params.config,
+    );
   return await context.lifecycleTiming.measure("thread-read-adoption-status", async () => {
     for (;;) {
       const { thread } = await params.client.request(

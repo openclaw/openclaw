@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { createMatrixQaClient, type MatrixQaRoomObserver } from "../substrate/client.js";
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
@@ -32,6 +33,7 @@ type MatrixQaActorSyncParams = {
 };
 
 export type MatrixQaScenarioContext = {
+  timeouts?: Record<string, number>;
   baseUrl: string;
   canary?: MatrixQaCanaryArtifact;
   driverAccessToken: string;
@@ -80,7 +82,6 @@ export type MatrixQaScenarioContext = {
   ) => Promise<void>;
 };
 
-const NO_REPLY_WINDOW_MS = 8_000;
 const NO_REPLY_WINDOW_ENV = "OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS";
 const MATRIX_QA_PREVIEW_LIMIT = 200;
 
@@ -90,11 +91,16 @@ export function truncateMatrixQaPreview(value: string | null | undefined) {
     : truncateUtf16Safe(value, MATRIX_QA_PREVIEW_LIMIT);
 }
 
-export function resolveMatrixQaNoReplyWindowMs(timeoutMs: number) {
+export function resolveMatrixQaNoReplyWindowMs(
+  timeoutMs: number,
+  cfg?: Pick<MatrixQaScenarioContext, "timeouts">,
+) {
   const raw = process.env[NO_REPLY_WINDOW_ENV]?.trim();
-  const parsed =
-    raw === undefined ? NO_REPLY_WINDOW_MS : /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
-  const windowMs = Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : NO_REPLY_WINDOW_MS;
+  const parsed = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  const windowMs =
+    Number.isSafeInteger(parsed) && parsed >= 1
+      ? parsed
+      : resolveTimeoutMs("plugin.qa-lab.matrix.observation.no-reply", 8_000, cfg);
   return Math.min(windowMs, timeoutMs);
 }
 
@@ -261,7 +267,7 @@ export async function assertNoSutReplyWindow(params: {
   unexpectedLines?: string[];
   unexpectedMessage: string;
 }) {
-  const noReplyWindowMs = resolveMatrixQaNoReplyWindowMs(params.context.timeoutMs);
+  const noReplyWindowMs = resolveMatrixQaNoReplyWindowMs(params.context.timeoutMs, params.context);
   const result = await params.client.waitForOptionalRoomEvent({
     observedEvents: params.context.observedEvents,
     predicate: (event) =>

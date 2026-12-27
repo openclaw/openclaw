@@ -1,6 +1,7 @@
 import { toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -11,6 +12,7 @@ import { ReefRelayUnavailableError, redactReefRelayErrorMessage } from "./transp
 import type { InboxEntry, ReefKeys, RelayFriend } from "./types.js";
 
 type FetchLike = typeof fetch;
+type TimeoutConfig = { timeouts?: Record<string, number> };
 
 const REEF_RELAY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const REEF_RELAY_ERROR_JSON_MAX_BYTES = 64 * 1024;
@@ -18,9 +20,7 @@ const REEF_RELAY_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
 const REEF_RELAY_WEBSOCKET_MAX_PAYLOAD_BYTES = 64 * 1024;
 const REEF_INBOX_LIVE_BUFFER_MAX_ENTRIES = 256;
 const REEF_INBOX_REST_PAGE_SIZE = 200;
-const REEF_WS_HANDSHAKE_MS = 30_000;
 const REEF_INBOX_KEEPALIVE_MS = 45_000;
-const REEF_RELAY_REQUEST_TIMEOUT_MS = 15_000;
 
 export class ReefRelayError extends Error {
   constructor(
@@ -87,15 +87,20 @@ async function readReefRelaySuccessJson<T>(response: Response, signal?: AbortSig
 
 export class ReefTransportClient {
   private lastTs = 0;
+  readonly fetcher: FetchLike;
+  readonly timeoutConfig?: TimeoutConfig;
 
   constructor(
     readonly relayUrl: string,
     readonly handle: string,
     readonly keys: ReefKeys,
-    readonly fetcher: FetchLike = fetch,
+    fetchOrOptions: FetchLike | { config?: TimeoutConfig } = fetch,
     readonly clock: () => number = () => Math.floor(Date.now() / 1000),
-    readonly requestTimeoutMs: number = REEF_RELAY_REQUEST_TIMEOUT_MS,
-  ) {}
+    readonly requestTimeoutMs?: number,
+  ) {
+    this.fetcher = typeof fetchOrOptions === "function" ? fetchOrOptions : fetch;
+    this.timeoutConfig = typeof fetchOrOptions === "function" ? undefined : fetchOrOptions.config;
+  }
 
   async authStart(email: string): Promise<{ status: string; magicLink?: string }> {
     return await this.unsigned("POST", "/v1/auth/start", { email });
@@ -295,7 +300,9 @@ export class ReefTransportClient {
     const effect = captureEffectAuthority();
     const url = new URL(path, this.relayUrl).toString();
     const timeout = buildTimeoutAbortSignal({
-      timeoutMs: this.requestTimeoutMs,
+      timeoutMs:
+        this.requestTimeoutMs ??
+        resolveTimeoutMs("plugin.reef.relay-request", 15_000, this.timeoutConfig),
       signal,
       operation: "reef.relay",
       url,
@@ -390,11 +397,13 @@ interface ReefInboxConnectionOptions {
 
 export function createReefWebSocket(
   url: string,
-  options: { handshakeTimeoutMs?: number } = {},
+  options: { handshakeTimeoutMs?: number; config?: TimeoutConfig } = {},
 ): WebSocketLike {
   return new WebSocket(url, {
     maxPayload: REEF_RELAY_WEBSOCKET_MAX_PAYLOAD_BYTES,
-    handshakeTimeout: options.handshakeTimeoutMs ?? REEF_WS_HANDSHAKE_MS,
+    handshakeTimeout:
+      options.handshakeTimeoutMs ??
+      resolveTimeoutMs("plugin.reef.websocket-handshake", 30_000, options.config),
   });
 }
 
@@ -561,7 +570,7 @@ export class ReefInboxConnection {
       let opened = false;
       let catchUpPending = false;
       let pumpScheduled = false;
-      let awaitingPong = false;
+      let pongTimer: ReturnType<typeof setTimeout> | undefined;
       let keepalive: ReturnType<typeof setInterval> | undefined;
       const bufferedEntries: InboxEntry[] = [];
       const abortListener = () => {
@@ -581,6 +590,7 @@ export class ReefInboxConnection {
           return;
         }
         finished = true;
+        clearTimeout(pongTimer);
         if (keepalive !== undefined) {
           clearInterval(keepalive);
         }
@@ -663,11 +673,18 @@ export class ReefInboxConnection {
           if (disconnected || finished) {
             return;
           }
-          if (awaitingPong) {
-            disconnect(new Error("reef inbox keepalive timed out"));
+          if (pongTimer !== undefined) {
             return;
           }
-          awaitingPong = true;
+          pongTimer = setTimeout(
+            () => disconnect(new Error("reef inbox keepalive timed out")),
+            resolveTimeoutMs(
+              "plugin.reef.websocket-pong",
+              REEF_INBOX_KEEPALIVE_MS,
+              this.client.timeoutConfig,
+            ),
+          );
+          pongTimer.unref?.();
           try {
             socket.send("ping");
           } catch (error) {
@@ -680,7 +697,8 @@ export class ReefInboxConnection {
       });
       socket.addEventListener("message", (event) => {
         if (String(event.data) === "pong") {
-          awaitingPong = false;
+          clearTimeout(pongTimer);
+          pongTimer = undefined;
           return;
         }
         try {

@@ -2,6 +2,7 @@ import { AbortController as TelegramAbortController } from "abort-controller";
 import type { Bot } from "grammy";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import type { TelegramContext } from "./bot/types.js";
@@ -43,9 +44,10 @@ export function createTelegramDirectAvatarResolver(params: {
       return cached?.path;
     }
     const load = async () => {
-      const signals = [AbortSignal.timeout(4_000), params.abortSignal].filter(
-        (signal): signal is AbortSignal => signal !== undefined,
-      );
+      const signals = [
+        AbortSignal.timeout(resolveTimeoutMs("plugin.telegram.avatar-fetch", 4_000, cfg)),
+        params.abortSignal,
+      ].filter((signal): signal is AbortSignal => signal !== undefined);
       const abortSignal = AbortSignal.any(signals);
       const apiAbort = new TelegramAbortController();
       const abort = () => apiAbort.abort();
@@ -80,6 +82,7 @@ export function createTelegramDirectAvatarResolver(params: {
             getFile: (signal) => params.api.getFile(photo.file_id, signal),
           },
           maxBytes: AVATAR_MAX_BYTES,
+          cfg,
           budget: abortSignal,
         });
         return abortSignal.aborted ? undefined : media?.path;

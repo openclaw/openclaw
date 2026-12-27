@@ -352,6 +352,8 @@ describe("qa suite runtime agent process helpers", () => {
   });
 
   it("waits for the latest assistant history reply", async () => {
+    const startedAt = 10_000;
+    vi.spyOn(Date, "now").mockReturnValue(startedAt);
     const gatewayCall = gatewayResults(assistantHistory("still working"), {
       messages: [
         { role: "user", content: "hello" },
@@ -368,7 +370,7 @@ describe("qa suite runtime agent process helpers", () => {
     expect(gatewayCall).toHaveBeenLastCalledWith(
       "chat.history",
       { sessionKey: "session-history", limit: 12 },
-      { timeoutMs: 10_000 },
+      { timeoutMs: 10_000, deadlineMs: 11_000 },
     );
   });
 

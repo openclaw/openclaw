@@ -21,6 +21,7 @@ import {
   loadSqliteVecExtension,
   stopMemorySqliteWalMaintenance,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readOpenClawAgentDatabaseIdentity } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   bindSqliteWorkerDatabase,
@@ -161,7 +162,10 @@ async function openShadowBackend(
     }
   };
   try {
-    configureMemorySqliteWalMaintenance(db, { busyTimeoutMs: 5_000, databasePath });
+    configureMemorySqliteWalMaintenance(db, {
+      busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5_000),
+      databasePath,
+    });
     const connection = existing ?? {
       fileIdentity: readMemoryShadowIdentity(databasePath),
       pragmas: readMemoryConnectionPragmas(db, "Invalid memory publication connection policy"),

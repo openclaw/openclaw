@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ArchiveLimitError } from "openclaw/plugin-sdk/archive";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asPositiveFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import { inspectDirFetchArchive } from "../shared/dir-fetch-archive.js";
 import {
@@ -134,7 +134,7 @@ export async function handleDirFetch(params: DirFetchParams) {
   if (tarBuffer === "TIMEOUT") {
     return failure(
       "READ_ERROR",
-      "tar command exceeded 60s wall-clock timeout (slow filesystem or symlink loop?)",
+      "tar command exceeded its wall-clock timeout (slow filesystem or symlink loop?)",
     );
   }
   if (tarBuffer === "CANONICAL_PATH_CHANGED") {
@@ -169,7 +169,10 @@ export async function handleDirFetch(params: DirFetchParams) {
   const tarBytes = tarBuffer.byteLength;
   let entries: string[];
   try {
-    entries = await inspectDirFetchArchive(tarBuffer, 10_000);
+    entries = await inspectDirFetchArchive(
+      tarBuffer,
+      resolveTimeoutMs("plugin.file-transfer.node-archive-inspection", 10_000),
+    );
   } catch (error) {
     return failure(
       error instanceof ArchiveLimitError ? "TREE_TOO_LARGE" : "READ_ERROR",

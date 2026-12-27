@@ -171,23 +171,27 @@ describe("Feishu plugin adapters", () => {
       },
     ]);
   });
-  it("probes the selected account credentials", async () => {
-    const localCfg = config({
-      accounts: { main: { appId: "cli_selected", appSecret: "secret_selected" } },
-    });
-    const account = feishuPlugin.config.resolveAccount(localCfg, "main");
-    probeFeishuMock.mockResolvedValueOnce({ ok: true, appId: "cli_selected" });
-    expect(
-      await feishuPlugin.status?.probeAccount?.({ account, cfg: localCfg, timeoutMs: 1000 }),
-    ).toEqual({ ok: true, appId: "cli_selected" });
-    expect(probeFeishuMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        accountId: "main",
-        appId: "cli_selected",
-        appSecret: "secret_selected",
-      }),
-    );
-  });
+  it.each([1_000, 10_000, 24_000])(
+    "probes the selected account with a %i ms budget",
+    async (timeoutMs) => {
+      const localCfg = config({
+        accounts: { main: { appId: "cli_selected", appSecret: "secret_selected" } },
+      });
+      const account = feishuPlugin.config.resolveAccount(localCfg, "main");
+      probeFeishuMock.mockResolvedValueOnce({ ok: true, appId: "cli_selected" });
+      expect(
+        await feishuPlugin.status?.probeAccount?.({ account, cfg: localCfg, timeoutMs }),
+      ).toEqual({ ok: true, appId: "cli_selected" });
+      expect(probeFeishuMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          accountId: "main",
+          appId: "cli_selected",
+          appSecret: "secret_selected",
+        }),
+        { timeoutMs },
+      );
+    },
+  );
   it("preserves the pairing approval account", async () => {
     sendMessageFeishuMock.mockResolvedValueOnce(receipt);
     await feishuPlugin.pairing?.notifyApproval?.({ cfg, id: "ou_user", accountId: "work" });

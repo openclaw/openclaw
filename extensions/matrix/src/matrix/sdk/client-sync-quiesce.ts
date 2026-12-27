@@ -2,10 +2,11 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { MatrixClient as MatrixJsClient } from "matrix-js-sdk/lib/matrix.js";
 import { SyncApi, SyncState } from "matrix-js-sdk/lib/sync.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { MatrixTimeoutConfig } from "../../types.js";
 import type { SqliteBackedMatrixSyncStore } from "../client/file-sync-store.js";
 import type { MatrixSyncState } from "../sync-state.js";
 
-const MATRIX_SYNC_QUIESCE_TIMEOUT_MS = 5_000;
 const MATRIX_JS_SDK_SYNC_VERSION = "44.0.0";
 const matrixJsSdkPackage = createRequire(import.meta.url)("matrix-js-sdk/package.json") as {
   version?: unknown;
@@ -29,6 +30,7 @@ function assertMatrixJsSdkSyncVersion(): void {
 }
 
 export async function quiesceMatrixClientSync(params: {
+  cfg?: MatrixTimeoutConfig;
   client: MatrixJsClient;
   emitter: EventEmitter;
   markStopped: () => void;
@@ -91,10 +93,11 @@ export async function quiesceMatrixClientSync(params: {
         settle();
       }
     };
+    const timeoutMs = resolveTimeoutMs("plugin.matrix.shutdown", 5_000, params.cfg);
     const timeout = setTimeout(() => {
       params.syncStore?.discardPendingSyncCursorPersistence();
-      settle(new Error(`Matrix classic sync did not reach STOPPED within 5000ms`));
-    }, MATRIX_SYNC_QUIESCE_TIMEOUT_MS);
+      settle(new Error(`Matrix classic sync did not reach STOPPED within ${timeoutMs}ms`));
+    }, timeoutMs);
     timeout.unref?.();
 
     params.emitter.on("sync.state", onSyncState);

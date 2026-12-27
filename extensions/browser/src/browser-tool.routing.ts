@@ -1,5 +1,6 @@
 import { hasGatewayToolRoutingContext, listNodes } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { BROWSER_PROXY_COMMAND } from "./browser-node-commands.js";
 import { resolveBrowserNodeTarget } from "./browser-node-routing.js";
@@ -27,7 +28,12 @@ export async function discoverBrowserNodeRoutes(params: {
     nodeRoutesUnavailable = "Node discovery requires a Gateway-connected run.";
   } else {
     try {
-      nodeRoutes = (await listNodes({ timeoutMs: 5_000 }, params.signal))
+      nodeRoutes = (
+        await listNodes(
+          { timeoutMs: resolveTimeoutMs("plugin.browser.node-discovery", 5_000, params.cfg) },
+          params.signal,
+        )
+      )
         .filter((node) => node.connected && node.commands?.includes(BROWSER_PROXY_COMMAND))
         .map((node) => ({
           target: "node" as const,

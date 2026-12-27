@@ -5,9 +5,7 @@ import { startHangingLoopbackServer } from "../test-support/hanging-loopback-ser
 import { cancelTrackedTextResponse } from "../test-support/streaming-error-response.js";
 import { loginMiniMaxPortalOAuth } from "./oauth.js";
 
-const fetchTimeoutMs = 30_000;
-
-function captureMiniMaxOAuthFetchTimeout() {
+function captureMiniMaxOAuthFetchTimeout(fetchTimeoutMs: number) {
   const originalSetTimeout = globalThis.setTimeout;
   let fireTimeout: (() => void) | undefined;
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -137,14 +135,14 @@ describe("loginMiniMaxPortalOAuth", () => {
   });
 
   it.each([
-    ["authorization code", "/device-code", "response_type=code", 0],
-    ["token polling", "/token", "grant_type=user_code", 1],
+    ["authorization code", "/device-code", "response_type=code", 0, undefined],
+    ["token polling", "/token", "grant_type=user_code", 1, 45_000],
   ] as const)(
     "times out %s HTTP requests against a hanging loopback server",
-    async (_phase, path, controlBody, fetchIndex) => {
+    async (_phase, path, controlBody, fetchIndex, timeoutMs) => {
       const realFetch = fetch;
       const server = await startHangingLoopbackServer();
-      const oauthTimeout = captureMiniMaxOAuthFetchTimeout();
+      const oauthTimeout = captureMiniMaxOAuthFetchTimeout(timeoutMs ?? 30_000);
       let loginPromise: Promise<unknown> | undefined;
 
       try {
@@ -161,7 +159,9 @@ describe("loginMiniMaxPortalOAuth", () => {
             ? stubOAuthFetch(hangingResponse)
             : stubOAuthFetch((_input, init) => authResponse(init), hangingResponse);
 
-        loginPromise = loginMiniMax();
+        loginPromise = loginMiniMax(
+          timeoutMs ? { config: { timeouts: { "plugin.minimax.oauth-request": timeoutMs } } } : {},
+        );
         loginPromise.catch(() => undefined);
 
         await server.waitForRequestCount(2);

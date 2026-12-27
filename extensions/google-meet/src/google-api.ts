@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 
@@ -64,7 +65,7 @@ export async function requestGoogleApi<T>(
     },
     policy: { allowedHostnames: [params.allowedHostname] },
     auditContext: params.auditContext,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.google-meet.api.request", 30_000),
   });
   try {
     if (!response.ok) {

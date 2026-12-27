@@ -64,7 +64,12 @@ export async function resolveIMessageChat(params: {
     return findChat(cached.list, params.target);
   }
   chatListCache.delete(key);
-  const client = await createIMessageRpcClient(params.options);
+  const client = await createIMessageRpcClient({
+    cliPath,
+    dbPath,
+    remoteHost,
+    ...(params.options.cfg ? { timeouts: params.options.cfg.timeouts } : {}),
+  });
   try {
     const result = await client.request<{ chats?: unknown }>(
       "chats.list",

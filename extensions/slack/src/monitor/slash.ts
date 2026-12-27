@@ -691,6 +691,7 @@ export function createSlackCommandHandler(params: {
         onReplySettled?: Parameters<typeof deliverSlackSlashReplies>[0]["onReplySettled"],
       ) => {
         await deliverSlackSlashReplies({
+          cfg,
           replies,
           respond,
           ephemeral: p.threadTs ? false : slashCommand.ephemeral,

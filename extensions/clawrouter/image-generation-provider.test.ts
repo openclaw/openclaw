@@ -502,6 +502,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
         vi.useRealTimers();
       });
     }
+    if (deadline) {
+      cfg.timeouts = {
+        "plugin.clawrouter.image-generation": path === "/v1/images/edits" ? 250 : deadlineMs,
+      };
+    }
     holdPath = path;
     inventory = catalog(MODEL, path === "/v1/images/edits");
     if (path === "/result.png") {
@@ -511,7 +516,8 @@ describe("registered ClawRouter image generation over HTTP", () => {
     onHeld = held.resolve;
     const controller = new AbortController();
     const pending = generate({
-      ...(deadline ? { timeoutMs: deadlineMs } : { signal: controller.signal }),
+      signal: controller.signal,
+      ...(deadline && path === "/v1/images/edits" ? { timeoutMs: deadlineMs } : {}),
       ...(path === "/v1/images/edits"
         ? { inputImages: [{ buffer: PNG, mimeType: "image/png" }] }
         : {}),

@@ -1,12 +1,12 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   execCommand,
   resolveComposeServiceUrl,
   waitForDockerServiceHealth,
 } from "../../../docker-runtime.js";
 import {
-  MATRIX_QA_CLEANUP_TIMEOUT_MS,
   MATRIX_QA_INTERNAL_PORT,
   MATRIX_QA_SERVICE,
   isMatrixVersionsReachable,
@@ -72,7 +72,7 @@ export async function startMatrixQaHarness(params: { outputDir: string; repoRoot
       async restartService() {
         await withMatrixQaHarnessTimeout(
           "Matrix homeserver restart",
-          MATRIX_QA_CLEANUP_TIMEOUT_MS,
+          resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.restart", 90_000),
           (async () => {
             await compose("restart", MATRIX_QA_SERVICE);
             const restartedPort = await resolvePublishedPort();
@@ -87,7 +87,7 @@ export async function startMatrixQaHarness(params: { outputDir: string; repoRoot
           recording.stop(),
           withMatrixQaHarnessTimeout(
             "Matrix homeserver cleanup",
-            MATRIX_QA_CLEANUP_TIMEOUT_MS,
+            resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.cleanup", 90_000),
             compose("down", "--remove-orphans"),
           ),
         ]);
@@ -106,7 +106,7 @@ export async function startMatrixQaHarness(params: { outputDir: string; repoRoot
     try {
       await withMatrixQaHarnessTimeout(
         "Matrix homeserver cleanup after startup failure",
-        MATRIX_QA_CLEANUP_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.cleanup", 90_000),
         compose("down", "--remove-orphans"),
       );
     } catch (cleanupError) {

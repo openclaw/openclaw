@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeOptionalString,
   readStringValue,
@@ -284,7 +285,9 @@ export function registerBrowserActionInputCommands(
         targetId: normalizeOptionalString(opts.targetId),
         timeoutMs,
       },
-      timeoutMs: withBrowserActionTimeoutSlack(timeoutMs ?? DEFAULT_BROWSER_HOOK_TIMEOUT_MS),
+      timeoutMs: withBrowserActionTimeoutSlack(
+        timeoutMs ?? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_HOOK_TIMEOUT_MS),
+      ),
       errorPolicy: "inline",
     });
   };

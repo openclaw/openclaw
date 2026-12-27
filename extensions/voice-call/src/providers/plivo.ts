@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -25,6 +26,7 @@ import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.j
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface PlivoProviderOptions {
+  cfg?: OpenClawConfig;
   publicUrl?: string;
   skipVerification?: boolean;
   ringTimeoutSec?: number;
@@ -91,6 +93,7 @@ export class PlivoProvider implements VoiceCallProvider {
       "Plivo",
       `https://api.plivo.com/v1/Account/${config.authId}`,
       `Basic ${Buffer.from(`${config.authId}:${config.authToken}`).toString("base64")}`,
+      { cfg: options.cfg },
     );
   }
 

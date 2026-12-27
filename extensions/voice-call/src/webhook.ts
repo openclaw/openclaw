@@ -163,7 +163,7 @@ export class VoiceCallWebhookServer {
         .catch((err: unknown) => {
           this.logger.warn(`Failed to auto-end call ${call.callId}: ${String(err)}`);
         });
-    });
+    }, coreConfig);
   }
 
   getMediaStreamHandler(): MediaStreamHandler | null {

@@ -6,6 +6,7 @@ import {
   type DatabaseEngineInput,
   type EngineConnection,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   configureSqliteConnectionPragmas,
   migrateSqliteSchemaToStrict,
@@ -22,14 +23,17 @@ import {
 import { logbookEngineSchema } from "./store-engine-schema.js";
 import { LOGBOOK_SCHEMA_VERSION, SCHEMA } from "./store-schema.js";
 
-export const LOGBOOK_SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   name: "logbook.schema",
   schemaDependent: true,
   read: (value) => (value === true ? true : undefined),
 };
 
-export function createLogbookDatabase(dbPath: string, input?: DatabaseEngineInput) {
+export function createLogbookDatabase(
+  dbPath: string,
+  input?: DatabaseEngineInput,
+  busyTimeoutMs = resolveTimeoutMs("plugin.logbook.sqlite-lock", 5_000),
+) {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const anchor = openNodeSqliteDatabase(dbPath);
   let selected: EngineConnection | undefined;
@@ -59,7 +63,7 @@ export function createLogbookDatabase(dbPath: string, input?: DatabaseEngineInpu
         },
         prepareAnchor: () => {
           maintenance = configureSqliteConnectionPragmas(anchor, {
-            busyTimeoutMs: LOGBOOK_SQLITE_BUSY_TIMEOUT_MS,
+            busyTimeoutMs,
             databaseLabel: "logbook",
             databasePath: dbPath,
             foreignKeys: true,

@@ -1,5 +1,6 @@
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { createProviderOperationDeadline } from "openclaw/plugin-sdk/provider-http";
 import {
   normalizeStringEntries,
   type BaseProbeResult,
@@ -8,7 +9,12 @@ import {
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import { loadMSTeamsDelegatedTokens } from "./delegated-state.js";
 import { formatUnknownError } from "./errors.js";
-import { withMSTeamsRequestDeadline } from "./request-timeout.js";
+import {
+  withMSTeamsRequestDeadline,
+  resolveMSTeamsRequestTimeoutMs,
+  pickMSTeamsTimeoutSettings,
+  type MSTeamsTimeoutSettings,
+} from "./request-timeout.js";
 import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
 import { resolveMSTeamsCredentials } from "./token-config.js";
 
@@ -56,7 +62,7 @@ function readScopes(value: unknown): string[] | undefined {
 
 export async function probeMSTeams(
   cfg?: MSTeamsConfig,
-  params?: { accountId?: string | null },
+  params?: MSTeamsTimeoutSettings & { accountId?: string | null; timeoutMs?: number },
 ): Promise<ProbeMSTeamsResult> {
   const accountId = normalizeAccountId(params?.accountId ?? DEFAULT_ACCOUNT_ID);
   const creds = resolveMSTeamsCredentials(cfg, {
@@ -74,9 +80,22 @@ export async function probeMSTeams(
   }
 
   try {
-    const { app } = await loadMSTeamsSdkWithAuth(creds, resolveMSTeamsSdkCloudOptions(cfg));
+    const deadline =
+      params?.timeoutMs && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+        ? createProviderOperationDeadline({
+            label: "MS Teams account probe",
+            timeoutMs: params.timeoutMs,
+          })
+        : undefined;
+    const { app } = await loadMSTeamsSdkWithAuth(creds, {
+      ...(deadline ? { requestTimeoutMs: resolveMSTeamsRequestTimeoutMs(deadline) } : {}),
+      ...resolveMSTeamsSdkCloudOptions(cfg),
+      ...pickMSTeamsTimeoutSettings(params),
+    });
     const tokenProvider = createMSTeamsTokenProvider(app);
     const botTokenValue = await withMSTeamsRequestDeadline({
+      deadline,
+      cfg: params?.timeouts ? params : undefined,
       label: "MS Teams Bot Framework token check",
       work: () => tokenProvider.getAccessToken("https://api.botframework.com"),
     });
@@ -87,6 +106,8 @@ export async function probeMSTeams(
     let graph: ProbeMSTeamsResult["graph"];
     try {
       const accessToken = await withMSTeamsRequestDeadline({
+        deadline,
+        cfg: params?.timeouts ? params : undefined,
         label: "MS Teams Graph token check",
         work: () => tokenProvider.getAccessToken("https://graph.microsoft.com"),
       });

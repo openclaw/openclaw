@@ -323,6 +323,7 @@ export const msteamsSetupWizard: ChannelSetupWizard = {
               progress,
             },
             {
+              ...(next.timeouts ? { cfg: { timeouts: next.timeouts } } : {}),
               tenantId: finalCreds.tenantId,
               clientId: finalCreds.appId,
               clientSecret: finalCreds.appPassword,

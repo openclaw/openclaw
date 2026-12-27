@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonResponse,
   readProviderTextResponse,
@@ -9,6 +11,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 async function fetchEndpoint(
   url: string,
   accept: "json" | "text",
+  config?: OpenClawConfig,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; value?: unknown }> {
   try {
@@ -18,7 +21,7 @@ async function fetchEndpoint(
       configuredLocalOriginBaseUrl,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredLocalOriginBaseUrl),
       signal,
-      timeoutMs: 2_500,
+      timeoutMs: resolveTimeoutMs("plugin.llama-cpp.server-inspection", 2_500, config),
       auditContext: "llama-server-inspect",
     });
     try {
@@ -48,14 +51,16 @@ function findModel(value: unknown, modelId: string) {
 export async function hasLlamaServerModelLoadFailed(
   origin: string,
   modelId: string,
+  config?: OpenClawConfig,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const models = await fetchEndpoint(`${origin}/models`, "json", signal);
+  const models = await fetchEndpoint(`${origin}/models`, "json", config, signal);
   signal?.throwIfAborted();
   return asOptionalRecord(findModel(models.value, modelId)?.status)?.failed === true;
 }
 
 export async function inspectLlamaServerRuntime(params: {
+  config?: OpenClawConfig;
   baseUrl: string;
   modelId: string;
   loadError?: string;
@@ -63,10 +68,10 @@ export async function inspectLlamaServerRuntime(params: {
   const root = params.baseUrl.replace(/\/v1\/?$/u, "").replace(/\/+$/u, "");
   const query = `model=${encodeURIComponent(params.modelId)}&autoload=false`;
   const [health, models, props, metrics] = await Promise.all([
-    fetchEndpoint(`${root}/health`, "json"),
-    fetchEndpoint(`${root}/models`, "json"),
-    fetchEndpoint(`${root}/props?${query}`, "json"),
-    fetchEndpoint(`${root}/metrics?${query}`, "text"),
+    fetchEndpoint(`${root}/health`, "json", params.config),
+    fetchEndpoint(`${root}/models`, "json", params.config),
+    fetchEndpoint(`${root}/props?${query}`, "json", params.config),
+    fetchEndpoint(`${root}/metrics?${query}`, "text", params.config),
   ]);
   const propsRecord = asOptionalRecord(props.value);
   const modalities = asOptionalRecord(propsRecord?.modalities);

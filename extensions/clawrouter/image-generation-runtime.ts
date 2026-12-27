@@ -118,7 +118,8 @@ export async function generateClawRouterImage(
   const context = resolveClawRouterImageHttpContext(req, auth.apiKey);
   const catalog = await fetchClawRouterImageModels({
     context,
-    timeoutMs: remainingTimeoutMs,
+    cfg: req.cfg,
+    remainingOperationMs: remainingTimeoutMs,
     signal: req.signal,
     ssrfPolicy: req.ssrfPolicy,
   });

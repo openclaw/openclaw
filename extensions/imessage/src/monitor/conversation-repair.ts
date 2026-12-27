@@ -1,4 +1,6 @@
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { hasNonEmptyString as isNonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { IMessageRpcClient } from "../client.js";
 import type { IMessagePayload } from "./types.js";
@@ -21,6 +23,7 @@ type MessagesHistoryResult = {
 };
 
 type RepairIMessageConversationAnchorParams = {
+  cfg?: OpenClawConfig;
   client: IMessageRpcClient;
   message: IMessagePayload;
   runtime?: RuntimeLogger;
@@ -140,7 +143,13 @@ export async function repairIMessageConversationAnchor(
     chatsResult = await client.request<{ chats?: ChatsListEntry[] }>(
       "chats.list",
       { limit: DEFAULT_CHATS_LIMIT },
-      { timeoutMs: DEFAULT_RPC_TIMEOUT_MS },
+      {
+        timeoutMs: resolveTimeoutMs(
+          "plugin.imessage.conversation-repair",
+          DEFAULT_RPC_TIMEOUT_MS,
+          params.cfg,
+        ),
+      },
     );
   } catch (err) {
     runtime?.error?.(`imessage: anchorless message recovery failed listing chats: ${String(err)}`);
@@ -164,7 +173,13 @@ export async function repairIMessageConversationAnchor(
           chat_id: chatId,
           limit: DEFAULT_PER_CHAT_HISTORY_LIMIT,
         },
-        { timeoutMs: DEFAULT_RPC_TIMEOUT_MS },
+        {
+          timeoutMs: resolveTimeoutMs(
+            "plugin.imessage.conversation-repair",
+            DEFAULT_RPC_TIMEOUT_MS,
+            params.cfg,
+          ),
+        },
       );
     } catch {
       continue;

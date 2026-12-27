@@ -102,13 +102,14 @@ export async function attachWebInboxToSocket(
 }
 
 export async function monitorWebInbox(options: MonitorWebInboxOptions) {
-  const socketTiming = options.socketTiming ?? resolveWhatsAppSocketTiming();
+  const socketTiming = options.socketTiming ?? resolveWhatsAppSocketTiming(undefined, options.cfg);
   const recentMessageKeys: WhatsAppBaileysMessageCache = options.recentMessageKeys ?? new Map();
   const baileysGroupMetaCache: WhatsAppBaileysGroupMetadataCache =
     options.baileysGroupMetaCache ?? new Map();
 
   const sock = await createWaSocket(false, options.verbose, {
     authDir: options.authDir,
+    cfg: options.cfg,
     ...socketTiming,
     getMessage: async (key: WAMessageKey) =>
       key.id && key.remoteJid

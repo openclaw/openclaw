@@ -1,6 +1,8 @@
 import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage as errorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readFiniteNumberParam,
   readPositiveIntegerParam,
@@ -78,19 +80,24 @@ function durationMs(value: unknown): number | undefined {
   return Math.round((value / 1_000_000) * 100) / 100;
 }
 
-async function discoverOllamaNodeModels(baseUrl = OLLAMA_DEFAULT_BASE_URL, signal?: AbortSignal) {
+async function discoverOllamaNodeModels(
+  baseUrl: string,
+  signal?: AbortSignal,
+  config?: OpenClawConfig,
+) {
   const apiBase = resolveOllamaApiBase(baseUrl);
-  const discovered = await fetchOllamaModels(apiBase, signal ? { signal } : undefined);
+  const discovered = await fetchOllamaModels(apiBase, { signal, config });
   if (!discovered.reachable) {
     throw new Error(`Ollama is not running at ${apiBase}`);
   }
   const localModels = discovered.models.filter((model) => !isOllamaRemoteModel(model));
-  const loaded = await fetchLoadedOllamaModelNames(apiBase, signal ? { signal } : undefined);
+  const loaded = await fetchLoadedOllamaModelNames(apiBase, { signal, config });
   const loadedNames = new Set(loaded.models);
   const prioritizedModels = localModels.toSorted(
     (left, right) => Number(loadedNames.has(right.name)) - Number(loadedNames.has(left.name)),
   );
   const models = await enrichOllamaCompletionModels(apiBase, prioritizedModels, {
+    config,
     requireCompletionCapability: true,
     ...(signal ? { signal } : {}),
   });
@@ -135,7 +142,15 @@ async function discoverOllamaNodeModels(baseUrl = OLLAMA_DEFAULT_BASE_URL, signa
   return { provider: "ollama", models: rows };
 }
 
+function defaultNodeInferenceTimeoutMs(config?: OpenClawConfig): number {
+  return Math.min(
+    MAX_INFERENCE_TIMEOUT_MS,
+    resolveTimeoutMs("plugin.ollama.node-inference", DEFAULT_INFERENCE_TIMEOUT_MS, config),
+  );
+}
+
 export function createOllamaNodeHostCommands(options?: {
+  config?: OpenClawConfig;
   baseUrl?: string;
 }): OpenClawPluginNodeHostCommand[] {
   const baseUrl = options?.baseUrl ?? OLLAMA_DEFAULT_BASE_URL;
@@ -145,7 +160,7 @@ export function createOllamaNodeHostCommands(options?: {
       cap: OLLAMA_NODE_INFERENCE_CAPABILITY,
       hasActiveWork: () => false,
       handle: async (_paramsJSON, _io, context) =>
-        JSON.stringify(await discoverOllamaNodeModels(baseUrl, context?.signal)),
+        JSON.stringify(await discoverOllamaNodeModels(baseUrl, context?.signal, options?.config)),
     },
     {
       command: OLLAMA_CHAT_COMMAND,
@@ -165,7 +180,7 @@ export function createOllamaNodeHostCommands(options?: {
           readPositiveIntegerParam(params, "timeoutMs", {
             max: MAX_INFERENCE_TIMEOUT_MS,
             message: `timeoutMs must be an integer between 1 and ${MAX_INFERENCE_TIMEOUT_MS}`,
-          }) ?? DEFAULT_INFERENCE_TIMEOUT_MS;
+          }) ?? defaultNodeInferenceTimeoutMs(options?.config);
         const temperature = readFiniteNumberParam(params, "temperature", {
           min: 0,
           max: 2,
@@ -188,7 +203,8 @@ export function createOllamaNodeHostCommands(options?: {
           return remainingMs;
         };
         const discovered = await fetchOllamaModels(apiBase, {
-          timeoutMs: remainingTimeoutMs(),
+          config: options?.config,
+          remainingBudgetMs: remainingTimeoutMs(),
           ...(signal ? { signal } : {}),
         });
         const localModel = discovered.models.find(
@@ -196,7 +212,8 @@ export function createOllamaNodeHostCommands(options?: {
         );
         const [verifiedModel] = localModel
           ? await enrichOllamaModelsWithContext(apiBase, [localModel], {
-              timeoutMs: remainingTimeoutMs(),
+              config: options?.config,
+              remainingBudgetMs: remainingTimeoutMs(),
               ...(signal ? { signal } : {}),
             })
           : [];
@@ -373,7 +390,11 @@ export function createOllamaNodeInferenceTool(api: OpenClawPluginApi): AnyAgentT
                 node.nodeId,
                 OLLAMA_MODELS_COMMAND,
                 {},
-                DISCOVERY_TRANSPORT_TIMEOUT_MS,
+                resolveTimeoutMs(
+                  "plugin.ollama.node-discovery",
+                  DISCOVERY_TRANSPORT_TIMEOUT_MS,
+                  api.config,
+                ),
                 signal,
               );
               const result: Record<string, unknown> = { nodeId: node.nodeId, ok: true };
@@ -427,7 +448,7 @@ export function createOllamaNodeInferenceTool(api: OpenClawPluginApi): AnyAgentT
         readPositiveIntegerParam(params, "maxTokens", { max: MAX_TOKENS }) ?? DEFAULT_MAX_TOKENS;
       const timeoutMs =
         readPositiveIntegerParam(params, "timeoutMs", { max: MAX_INFERENCE_TIMEOUT_MS }) ??
-        DEFAULT_INFERENCE_TIMEOUT_MS;
+        defaultNodeInferenceTimeoutMs(api.config);
       const system = readStringParam(params, "system", { trim: false });
       const temperature = readFiniteNumberParam(params, "temperature", { min: 0, max: 2 });
       const commandParams: Record<string, unknown> = {

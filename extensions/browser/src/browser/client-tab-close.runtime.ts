@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   browserClientTimeout,
   requestBrowserJson,
@@ -13,6 +14,10 @@ export async function browserCloseTabByRawTargetId(
   await requestBrowserJson(baseUrl, path, {
     profile: opts?.profile,
     method: "DELETE",
-    timeoutMs: browserClientTimeout(baseUrl, undefined, 5000),
+    timeoutMs: browserClientTimeout(
+      baseUrl,
+      undefined,
+      resolveTimeoutMs("plugin.browser.client.tab-control", 5000),
+    ),
   });
 }

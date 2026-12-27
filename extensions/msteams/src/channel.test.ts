@@ -526,7 +526,7 @@ describe("Teams named-account integration", () => {
     ).toContain("upload-file");
   });
 
-  it("probes the resolved named account config", async () => {
+  it("probes the resolved named account config with the caller budget", async () => {
     const cfg = namedAccount();
     const account = msteamsPlugin.config.resolveAccount(cfg, "support");
     probeMSTeamsMock.mockResolvedValueOnce({ ok: true, appId: "support-app-id" });
@@ -540,7 +540,7 @@ describe("Teams named-account integration", () => {
         tenantId: "tenant-id",
         webhook: { path: "/hooks/3979" },
       }),
-      { accountId: "support" },
+      { accountId: "support", timeoutMs: 1_000 },
     );
   });
 

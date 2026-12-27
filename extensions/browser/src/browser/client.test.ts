@@ -42,6 +42,7 @@ function captureFetch(body: unknown, responseFor?: (url: string, init?: RequestI
 describe("browser client", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("wraps connection failures with a sandbox hint", async () => {
@@ -97,6 +98,23 @@ describe("browser client", () => {
     expect(Object.fromEntries(parsed.searchParams)).toMatchObject(query);
     expect(parsed.searchParams.has("format")).toBe(options.format !== undefined);
   });
+
+  it.each([
+    [75, undefined, 75],
+    [90_000, undefined, 90_000],
+    [0, undefined, 20_000],
+    [75, 1234, 1234],
+  ] as const)(
+    "applies snapshot budget %i with per-call override %s to the request and transport",
+    async (configured, timeoutMs, expected) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.snapshot": configured }));
+      const calls = captureFetch({ ok: true });
+      await browserSnapshot(baseUrl, { timeoutMs });
+      const [call] = calls;
+      expect(new URL(call!.url).searchParams.get("timeoutMs")).toBe(String(expected));
+      expect(call!.init?.timeoutMs).toBe(expected);
+    },
+  );
 
   it("encodes observation filters and routes emulation through the selected profile", async () => {
     const calls = captureFetch({ ok: true });

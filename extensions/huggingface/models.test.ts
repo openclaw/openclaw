@@ -342,9 +342,10 @@ it("takes reasoning from the listing's reasoning object, not the model id", asyn
 
 it.each([
   { label: "default", timeoutMs: undefined, expected: 30_000 },
-  { label: "custom", timeoutMs: 25_000, expected: 25_000 },
+  { label: "configured", timeoutMs: undefined, configured: 45_000, expected: 45_000 },
+  { label: "custom", timeoutMs: 25_000, configured: 45_000, expected: 25_000 },
   { label: "oversized", timeoutMs: Number.MAX_SAFE_INTEGER, expected: MAX_TIMER_TIMEOUT_MS },
-])("bounds the $label discovery timeout", async ({ timeoutMs, expected }) => {
+])("bounds the $label discovery timeout", async ({ timeoutMs, configured, expected }) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(performance, "now").mockReturnValue(0);
   const started = Promise.withResolvers<void>();
@@ -369,7 +370,12 @@ it.each([
   );
 
   const outcome = expect(
-    discoverHuggingfaceModels("hf_test_token", timeoutMs, { discoveryMode: "strict" }),
+    discoverHuggingfaceModels("hf_test_token", timeoutMs, {
+      discoveryMode: "strict",
+      config: configured
+        ? { timeouts: { "plugin.huggingface.model-discovery": configured } }
+        : undefined,
+    }),
   ).rejects.toMatchObject({ name: "TimeoutError" });
   await started.promise;
   await vi.advanceTimersByTimeAsync(expected - 1);

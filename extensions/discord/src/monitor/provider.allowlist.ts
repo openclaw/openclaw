@@ -5,7 +5,11 @@ import {
   patchAllowlistUsersInConfigEntries,
   summarizeMapping,
 } from "openclaw/plugin-sdk/allow-from";
-import type { DiscordAccountConfig, DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  DiscordAccountConfig,
+  DiscordGuildEntry,
+  OpenClawConfig,
+} from "openclaw/plugin-sdk/config-contracts";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -68,7 +72,7 @@ function collectChannelResolutionInputs(guildEntries: GuildEntries): ChannelReso
 }
 
 async function resolveUserAllowlist<T>(
-  params: { token: string; fetcher: typeof fetch; runtime: RuntimeEnv },
+  params: { token: string; fetcher: typeof fetch; runtime: RuntimeEnv; cfg?: OpenClawConfig },
   existing: T,
   entries: string[],
   scope: "user" | "channel user",
@@ -80,6 +84,7 @@ async function resolveUserAllowlist<T>(
   }
   try {
     const resolvedUsers = await resolveDiscordUserAllowlist({
+      cfg: params.cfg,
       token,
       entries,
       fetcher,
@@ -127,6 +132,7 @@ function collectGuildUserEntries(guildEntries: GuildEntries): Set<string> {
 
 export async function resolveDiscordAllowlistConfig(params: {
   accountId: string;
+  cfg?: OpenClawConfig;
   token: string;
   guildEntries: GuildEntries | undefined;
   allowFrom: unknown;
@@ -151,6 +157,7 @@ export async function resolveDiscordAllowlistConfig(params: {
       }
       try {
         const resolved = await resolveDiscordChannelAllowlist({
+          cfg: params.cfg,
           token,
           entries: entries.map((entry) => entry.input),
           fetcher,

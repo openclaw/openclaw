@@ -111,7 +111,10 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   rmSync(stateDir, { recursive: true, force: true });
 });
-function network(handler: () => Promise<Response>, beforeValidate = () => {}) {
+function network(
+  handler: (signal?: AbortSignal | null) => Promise<Response>,
+  beforeValidate = () => {},
+) {
   const tokenPosts: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -126,7 +129,7 @@ function network(handler: () => Promise<Response>, beforeValidate = () => {}) {
         expect(form.get("client_secret")).toBe(initial.clientSecret);
         expect(form.get("grant_type")).toBe("refresh_token");
         tokenPosts.push(form.get("refresh_token")!);
-        return await handler();
+        return await handler(init?.signal);
       }
       expect(url.href).toBe("https://id.twitch.tv/oauth2/validate");
       beforeValidate();
@@ -176,6 +179,49 @@ it("uses a fresh configured access token for chat scopes without consuming its r
   ).toBe(initial.accessToken);
   expect(posts).toEqual([]);
 });
+it.each([75, 70_000])(
+  "holds the refresh grant through the %dms transport and body budget",
+  async (ms) => {
+    const fresh = { ...initial, expiresIn: 3600, obtainmentTimestamp: Date.now() };
+    current = { channels: { twitch: fresh } };
+    await manager().getClient(fresh, current, "default");
+    current = { ...current, timeouts: { "plugin.twitch.oauth-refresh": ms } };
+    const reading = createDeferred<void>();
+    const cancelled = vi.fn();
+    let requestSignal: AbortSignal | null | undefined;
+    const posts = network(async (signal) => {
+      requestSignal = signal;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull() {
+              reading.resolve();
+            },
+            cancel: cancelled,
+          },
+          { highWaterMark: 0 },
+        ),
+      );
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const outcome = expect(provider.refreshAccessTokenForIntent!("chat")).rejects.toThrow(
+        "unreadable response",
+      );
+      await reading.promise;
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(requestSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await outcome;
+      expect(requestSignal?.aborted).toBe(true);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(posts).toEqual([initial.refreshToken]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it("retains a completed rotation when token validation is transiently unavailable", async () => {
   let validations = 0;
   const posts = network(

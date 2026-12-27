@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createGooglePlanFixtureFetch,
   GOOGLE_PLAN_INTERACTIONS_URL,
@@ -75,7 +76,7 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
         method: "POST",
         headers,
         body: Buffer.concat(chunks),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(resolveTimeoutMs("plugin.qa-lab.google-plan-forward", 5_000)),
       });
       for (const key of ["content-type", "dpop-nonce"]) {
         const value = result.headers.get(key);

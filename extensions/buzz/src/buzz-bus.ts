@@ -1,6 +1,7 @@
 import { compareEvents, finalizeEvent, verifyEvent, type Event } from "nostr-tools";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -143,7 +144,9 @@ export async function sendBuzzTextOneShot(params: {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const mentionSyntax = inspectBuzzMentionSyntax(params.text);
   const needsDirectory = mentionSyntax.hasAtMention || mentionSyntax.hasExplicitIdentity;
-  const signal = needsDirectory ? AbortSignal.timeout(30_000) : undefined;
+  const signal = needsDirectory
+    ? AbortSignal.timeout(resolveTimeoutMs("plugin.buzz.directory-startup", 30_000))
+    : undefined;
   const publicKey = needsDirectory ? resolveBuzzPublicKey(params.privateKey) : "";
   const connection = {
     relayUrl: params.relayUrl,

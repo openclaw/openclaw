@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { z } from "zod";
 import type { QaChannelE2eDriver, QaChannelE2eMessage } from "../shared/channel-e2e.types.js";
 import { createSlackE2eObservations, sanitizeSlackFailure } from "./channel-e2e-observations.js";
@@ -41,6 +43,7 @@ export type SlackChannelE2eSession = {
 };
 
 export function createSlackChannelE2e(params: {
+  cfg?: OpenClawConfig;
   channelId: string;
   driverIdentity: SlackAuthIdentity;
   sutIdentity: SlackAuthIdentity;
@@ -343,10 +346,13 @@ export function createSlackChannelE2e(params: {
           .at(-1)?.ts;
         return { file, sharedId };
       };
-      const shareDeadline = Date.now() + 30_000;
+      const shareDeadline =
+        Date.now() + resolveTimeoutMs("plugin.qa-lab.slack.file-share", 30_000, params.cfg);
       let share = await readShare();
       while (!share.sharedId && Date.now() < shareDeadline) {
-        await sleep(1000, undefined, { signal: params.signal });
+        await sleep(Math.min(1000, shareDeadline - Date.now()), undefined, {
+          signal: params.signal,
+        });
         assertActive();
         share = await readShare();
       }
@@ -375,7 +381,9 @@ export function createSlackChannelE2e(params: {
       if (!afterId || !root) {
         throw new Error("Slack reply wait requires this run's ingress receipt and thread");
       }
-      const deadline = Date.now() + (input.timeoutMs ?? 60_000);
+      const deadline =
+        Date.now() +
+        (input.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.slack.reply", 60_000, params.cfg));
       while (true) {
         const messages = await readNative({ threadId: root, after: afterId, limit: 1000 });
         if (!input.threadId && !own(afterId).message.threadId && input.textIncludes) {

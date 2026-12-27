@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { Browser } from "playwright-core";
 import { connectOverCdpTransport } from "../pw-session-cdp-transport.js";
 import type { RelayOperationReference } from "./owner-client.js";
@@ -35,7 +36,7 @@ export async function connectRelayBrowser(
   const pending = (async () => {
     const transport = await (reference ? reference.openTransport() : relay.client.openTransport());
     const browser = await connectOverCdpTransport(cdpUrl, {
-      timeout: 5_000,
+      timeout: resolveTimeoutMs("plugin.browser.relay.playwright-connect", 5_000),
       headers: {},
       preparedTransport: transport,
       noDefaults: true,

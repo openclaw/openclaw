@@ -1,6 +1,7 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -23,6 +24,7 @@ export function withPendingSupervisionCleanup(
 export async function cleanPendingSupervisionArtifacts(
   client: CodexAppServerClient,
   pending: CodexAppServerPendingSupervisionBranch,
+  config?: OpenClawConfig,
 ): Promise<string[]> {
   const remaining: string[] = [];
   for (const threadId of pending.cleanupThreadIds ?? []) {
@@ -30,7 +32,7 @@ export async function cleanPendingSupervisionArtifacts(
       await client.request(
         "thread/archive",
         { threadId },
-        { timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS },
+        { timeoutMs: resolveCodexUnsubscribeTimeoutMs(config) },
       );
     } catch (error) {
       const message = formatErrorMessage(error).toLowerCase();
@@ -43,7 +45,7 @@ export async function cleanPendingSupervisionArtifacts(
       }
       await unsubscribeCodexThreadBestEffort(client, {
         threadId,
-        timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        timeoutMs: resolveCodexUnsubscribeTimeoutMs(config),
       });
       embeddedAgentLog.warn("failed to archive temporary Codex supervision thread", {
         threadId,

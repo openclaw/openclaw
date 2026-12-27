@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { InteractionWebSocketConnection } from "@google/genai";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
@@ -108,7 +109,7 @@ export async function createGoogleDuplexBrowserSession(
   const { interactions } = createGoogleGenAI({ apiKey, apiVersion: API_VERSION });
   try {
     const interaction = await interactions.create(duplexInteractionParams(config, "webrtc"), {
-      timeout_ms: CONNECT_MS,
+      timeout_ms: resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS),
     });
     const id = interaction.id;
     if (!id) {
@@ -117,7 +118,7 @@ export async function createGoogleDuplexBrowserSession(
     const token = await interactions.authTokens.create(
       id,
       { api_version: API_VERSION },
-      { timeout_ms: CONNECT_MS },
+      { timeout_ms: resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS) },
     );
     if (!token.auth_token) {
       throw new DuplexError("Gemini Live Duplex did not return a scoped browser token");
@@ -138,7 +139,7 @@ export async function createGoogleDuplexBrowserSession(
         id,
         session.clientSecret,
         { api_version: API_VERSION },
-        { timeout_ms: COMPLETE_MS },
+        { timeout_ms: resolveTimeoutMs("plugin.google.duplex-completion", COMPLETE_MS) },
       ),
     );
     return session;
@@ -211,7 +212,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
     try {
       const interaction = await this.interactions.create(
         duplexInteractionParams(req, "websocket"),
-        { timeout_ms: CONNECT_MS },
+        { timeout_ms: resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS) },
       );
       id = interaction.id;
       if (!id) {
@@ -221,13 +222,16 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
         const socket = await this.interactions.connect(
           id,
           { api_version: API_VERSION, transport: "websocket" },
-          { timeout_ms: CONNECT_MS },
+          { timeout_ms: resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS) },
         );
         this.session = socket;
         if (this.closing) {
           break;
         }
-        this.setDeadline(CONNECT_MS, "Gemini Live Duplex did not acknowledge the connection");
+        this.setDeadline(
+          resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS),
+          "Gemini Live Duplex did not acknowledge the connection",
+        );
         let reconnect = false;
         for await (const frame of socket.receive()) {
           req.onEvent?.({ direction: "server", type: frame.event_type });
@@ -267,7 +271,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               reconnect = true;
               this.stopClock();
               this.setDeadline(
-                CONNECT_MS,
+                resolveTimeoutMs("plugin.google.duplex-connect", CONNECT_MS),
                 "Gemini Live Duplex did not finish draining its transport",
               );
               this.reattaching ??= createDeferred<InteractionWebSocketConnection | undefined>();
@@ -302,7 +306,7 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
           await this.interactions.cancel(
             id,
             { api_version: API_VERSION },
-            { timeout_ms: COMPLETE_MS },
+            { timeout_ms: resolveTimeoutMs("plugin.google.duplex-completion", COMPLETE_MS) },
           );
         } catch {
           this.failure ??= new DuplexError("Gemini Live Duplex could not confirm cancellation");
@@ -511,7 +515,10 @@ export class GoogleLiveDuplexBridge implements RealtimeVoiceBridge {
               data: remaining.subarray(offset, offset + FRAME_BYTES).toString("base64"),
             });
           }
-          this.setDeadline(COMPLETE_MS, "Gemini Live Duplex did not acknowledge completion");
+          this.setDeadline(
+            resolveTimeoutMs("plugin.google.duplex-completion", COMPLETE_MS),
+            "Gemini Live Duplex did not acknowledge completion",
+          );
           await socket.complete();
         } catch (cause) {
           this.fail(safeDuplexError(cause));

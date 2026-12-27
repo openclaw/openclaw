@@ -1,6 +1,6 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -114,13 +114,10 @@ export async function discardUnattestedCodexPluginThread(params: {
   ephemeral: boolean;
 }): Promise<boolean> {
   const { ephemeral } = params;
+  const timeoutMs = resolveCodexUnsubscribeTimeoutMs(params.client.timeoutConfig);
   if (!ephemeral) {
     try {
-      await params.client.request(
-        "thread/delete",
-        { threadId: params.threadId },
-        { timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS },
-      );
+      await params.client.request("thread/delete", { threadId: params.threadId }, { timeoutMs });
       return true;
     } catch (error) {
       embeddedAgentLog.debug("codex plugin app attestation thread deletion failed", {
@@ -131,7 +128,7 @@ export async function discardUnattestedCodexPluginThread(params: {
   }
   const unsubscribed = await unsubscribeCodexThreadBestEffort(params.client, {
     threadId: params.threadId,
-    timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+    timeoutMs,
   });
   return ephemeral && unsubscribed;
 }

@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -94,7 +95,7 @@ export class StoreRegistry {
       throw new RegistryRecoveryRequired("Missing Knowledge registry or identity.");
     }
     this.db = openNodeSqliteDatabase(registry, {
-      timeout: BUSY_TIMEOUT_MS,
+      timeout: resolveTimeoutMs("database.sqlite.busy", BUSY_TIMEOUT_MS),
       readOnly: options.readOnly ?? false,
     });
     try {

@@ -47,12 +47,21 @@ it.each(["image/png", undefined])("preserves upload bytes and MIME %s", async (c
     return uploadResponse(params.url);
   });
 
-  const upload = uploadSlackFile({ client, channelId: "C123", mediaUrl: "/tmp/image.png" });
+  const upload = uploadSlackFile({
+    client,
+    channelId: "C123",
+    mediaUrl: "/tmp/image.png",
+    cfg: contentType ? { timeouts: { "plugin.slack.media.upload": 240_000 } } : undefined,
+  });
   await vi.waitFor(() => expect(getUploadURLExternal).toHaveBeenCalledOnce());
   expect(guardedFetch).not.toHaveBeenCalled();
   expectedBytes.copy(buffer);
   urlReady.resolve(uploadUrl);
   await expect(upload).resolves.toBe("F123");
+  expect(guardedFetch.mock.calls[0]?.[0]).toMatchObject({
+    timeoutMs: contentType ? 240_000 : 120_000,
+    signal: expect.any(AbortSignal),
+  });
   expect(Buffer.from(await request!.arrayBuffer())).toEqual(expectedBytes);
   expect(request!.headers.get("content-type")).toBe(contentType ?? null);
   expect(completeUploadExternal).toHaveBeenCalledOnce();

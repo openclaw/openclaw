@@ -64,6 +64,32 @@ it.each(["opening hold", "nested consults"])("pauses speech idle during %s", asy
   await elapse(1_000, 1);
 });
 
+it("warns and then hangs up at the configured media inactivity and grace deadlines", async () => {
+  const onMediaWarning = vi.fn();
+  const onMediaTimeout = vi.fn();
+  const controller = createRealtimeCallActivityController({
+    cfg: {
+      timeouts: {
+        "plugin.voice-call.realtime.media-inactivity": 550,
+        "plugin.voice-call.realtime.media-inactivity-grace": 7_000,
+      },
+    },
+    onIdle: vi.fn(),
+    onMediaWarning,
+    onMediaTimeout,
+  });
+  onTestFinished(() => controller.close());
+  controller.noteMedia();
+  await vi.advanceTimersByTimeAsync(549);
+  expect(onMediaWarning).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onMediaWarning).toHaveBeenCalledExactlyOnceWith(550, 7_000);
+  await vi.advanceTimersByTimeAsync(6_999);
+  expect(onMediaTimeout).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onMediaTimeout).toHaveBeenCalledOnce();
+});
+
 it("interrupts a consult while telephony audio remains queued", () => {
   const send = vi.fn(() => true);
   const audioPacer = new RealtimeAudioPacer({

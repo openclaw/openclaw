@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { toQaError } from "../../errors.js";
 import type { WhatsAppQaScenarioImplementation } from "./whatsapp-live.contracts.js";
 import {
@@ -143,7 +144,11 @@ export const whatsappConversationScenarios = {
             await waitForScenarioObservedMessage(context, {
               match: (message) => message.text.includes(alwaysMarker),
               observedAfter: alwaysStartedAt,
-              timeoutMs: 60_000,
+              timeoutMs: resolveTimeoutMs(
+                "plugin.qa-lab.whatsapp.conversation-observation",
+                60_000,
+                context.cfg,
+              ),
             });
           } catch (error) {
             activationProbeError = error;
@@ -156,7 +161,11 @@ export const whatsappConversationScenarios = {
             await waitForScenarioObservedMessage(context, {
               match: (message) => /\bactivation\b.*\bmention\b/iu.test(message.text),
               observedAfter: restoreStartedAt,
-              timeoutMs: 60_000,
+              timeoutMs: resolveTimeoutMs(
+                "plugin.qa-lab.whatsapp.conversation-observation",
+                60_000,
+                context.cfg,
+              ),
             });
           } catch (error) {
             restoreError = error;
@@ -226,7 +235,11 @@ export const whatsappConversationScenarios = {
           const quotedTriggerMessageId = quotedTrigger.messageId;
           await waitForWhatsAppQuotedMessage(context, {
             observedAfter: quotedStartedAt,
-            timeoutMs: 60_000,
+            timeoutMs: resolveTimeoutMs(
+              "plugin.qa-lab.whatsapp.conversation-observation",
+              60_000,
+              context.cfg,
+            ),
             textMarker: triggerMarker,
             quotedMessageId: quotedTriggerMessageId,
             diagnosticLabels: ["containsTriggerMarker", "quotesTrigger"],

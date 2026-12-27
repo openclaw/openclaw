@@ -136,7 +136,7 @@ export function resolveMattermostAccount(params: {
 
 export function createMattermostAccountClient(
   account: ResolvedMattermostAccount,
-  overrides: { botToken?: string; baseUrl?: string },
+  overrides: { botToken?: string; baseUrl?: string; cfg?: OpenClawConfig },
   assertRequestCurrent?: () => void,
 ) {
   const botToken =
@@ -156,6 +156,7 @@ export function createMattermostAccountClient(
     baseUrl,
     botToken,
     client: createMattermostClient({
+      cfg: overrides.cfg,
       baseUrl,
       botToken,
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,

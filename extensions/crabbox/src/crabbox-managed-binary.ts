@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { root } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
@@ -12,9 +13,7 @@ export const CRABBOX_MIN_VERSION = "0.85.1";
 const RELEASE_URL = `https://github.com/openclaw/crabbox/releases/download/v${CRABBOX_MIN_VERSION}`;
 const RELEASE_HOSTS = ["github.com", "release-assets.githubusercontent.com"];
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-const VERSION_TIMEOUT_MS = 30_000;
-const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
-const DOWNLOAD_TOTAL_TIMEOUT_MS = 10 * 60_000;
+type TimeoutConfig = Parameters<typeof resolveTimeoutMs>[2];
 
 export type CrabboxBinary = {
   binary: string;
@@ -47,14 +46,16 @@ export async function probeCrabboxVersion(
   binary: string,
   runCommand: CrabboxCommandRunner = runCrabboxProcess,
   signal?: AbortSignal,
+  cfg?: TimeoutConfig,
 ): Promise<CrabboxVersionProbe> {
   signal?.throwIfAborted();
+  const timeoutMs = resolveTimeoutMs("plugin.crabbox.binary.version", 30_000, cfg);
   let result: SpawnResult;
   try {
     result = await runCommand([binary, "--version"], {
       killProcessTree: true,
       maxOutputBytes: 64 * 1024,
-      timeoutMs: VERSION_TIMEOUT_MS,
+      timeoutMs,
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
@@ -73,7 +74,7 @@ export async function probeCrabboxVersion(
       reason: result.outputLimitExceeded
         ? "version output exceeded 64 KiB"
         : result.termination === "timeout"
-          ? `version command timed out after ${VERSION_TIMEOUT_MS} ms`
+          ? `version command timed out after ${timeoutMs} ms`
           : `version command failed (${result.termination}, code ${result.code ?? "unknown"})`,
     };
   }
@@ -152,6 +153,7 @@ async function downloadReleaseFile(
   name: string,
   maxBytes: number,
   signal: AbortSignal,
+  cfg?: TimeoutConfig,
 ) {
   const [{ buildTimeoutAbortSignal }, { fetchWithSsrFGuard }] = await Promise.all([
     import("openclaw/plugin-sdk/extension-shared"),
@@ -159,14 +161,14 @@ async function downloadReleaseFile(
   ]);
   signal.throwIfAborted();
   const deadline = buildTimeoutAbortSignal({
-    timeoutMs: DOWNLOAD_TOTAL_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.crabbox.binary.download", 10 * 60_000, cfg),
     signal,
     operation: "crabbox-release-download",
   });
   const { response, finalUrl, release, refreshTimeout } = await fetchWithSsrFGuard({
     url: `${RELEASE_URL}/${name}`,
     requireHttps: true,
-    timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs("plugin.crabbox.binary.download-idle", 30_000, cfg),
     signal: deadline.signal,
     policy: { hostnameAllowlist: RELEASE_HOSTS },
     auditContext: "crabbox-managed-release",
@@ -213,12 +215,13 @@ async function probeInstallation(
   binary: string,
   runCommand: CrabboxCommandRunner,
   signal: AbortSignal | undefined,
+  cfg?: TimeoutConfig,
 ): Promise<CrabboxBinary | undefined> {
   const stat = await lstatIfExists(binary, "ENOENT");
   if (!stat?.isFile()) {
     return undefined;
   }
-  const result = await probeCrabboxVersion(binary, runCommand, signal);
+  const result = await probeCrabboxVersion(binary, runCommand, signal, cfg);
   return result.status === "supported" ? { binary, version: result.version } : undefined;
 }
 
@@ -227,6 +230,7 @@ export async function findManagedCrabboxBinary(
     env?: NodeJS.ProcessEnv;
     runCommand?: CrabboxCommandRunner;
     signal?: AbortSignal;
+    cfg?: TimeoutConfig;
   } = {},
 ): Promise<CrabboxBinary | undefined> {
   const runCommand =
@@ -234,7 +238,7 @@ export async function findManagedCrabboxBinary(
     ((argv, options) => runCrabboxProcess(argv, { ...options, baseEnv: params.env }));
   const binary = resolveManagedCrabboxBinaryPath(params.env);
   if (await inspectInstallationDirectory(path.dirname(binary))) {
-    return probeInstallation(binary, runCommand, params.signal);
+    return probeInstallation(binary, runCommand, params.signal, params.cfg);
   }
   return undefined;
 }
@@ -254,6 +258,7 @@ async function installManagedBinary(
   binary: string,
   runCommand: CrabboxCommandRunner,
   signal: AbortSignal,
+  cfg?: TimeoutConfig,
 ): Promise<CrabboxBinary> {
   const destination = path.dirname(binary);
   await inspectInstallationDirectory(destination);
@@ -264,7 +269,7 @@ async function installManagedBinary(
     const { root, sha256File } = await import("openclaw/plugin-sdk/file-access-runtime");
     const stagingRoot = await root(staging);
     const target = releaseTarget();
-    await downloadReleaseFile(stagingRoot, "checksums.txt", 64 * 1024, signal);
+    await downloadReleaseFile(stagingRoot, "checksums.txt", 64 * 1024, signal, cfg);
     const checksums = await stagingRoot.readText("checksums.txt", { maxBytes: 64 * 1024 });
     const hashes = checksums.split(/\r?\n/u).flatMap((line) => {
       const match = /^([a-fA-F0-9]{64})\s+\*?(\S+)\s*$/u.exec(line);
@@ -275,7 +280,7 @@ async function installManagedBinary(
         `Crabbox release checksums must contain exactly one entry for ${target.asset}`,
       );
     }
-    await downloadReleaseFile(stagingRoot, target.asset, MAX_ARCHIVE_BYTES, signal);
+    await downloadReleaseFile(stagingRoot, target.asset, MAX_ARCHIVE_BYTES, signal, cfg);
     const archivePath = path.join(staging, target.asset);
     if (
       (await sha256File(archivePath, { maxBytes: MAX_ARCHIVE_BYTES, signal })).digest !== hashes[0]
@@ -303,7 +308,7 @@ async function installManagedBinary(
       onFiltered: "reject-archive",
     });
     const stagedBinary = path.join(payload, target.executable);
-    const staged = await probeInstallation(stagedBinary, runCommand, signal);
+    const staged = await probeInstallation(stagedBinary, runCommand, signal, cfg);
     if (!staged) {
       throw new Error(`Downloaded Crabbox executable does not satisfy ${CRABBOX_MIN_VERSION}`);
     }
@@ -311,10 +316,21 @@ async function installManagedBinary(
     async function publishInstallation(): Promise<CrabboxBinary> {
       const { withFileLock } = await import("openclaw/plugin-sdk/file-lock");
       signal.throwIfAborted();
+      const publicationWaitMs = resolveTimeoutMs(
+        "plugin.crabbox.binary.publication-lock",
+        10_000,
+        cfg,
+      );
+      const retryMs = Math.min(100, publicationWaitMs);
       return withFileLock(
         `${destination}.publication`,
         {
-          retries: { retries: 100, factor: 1, minTimeout: 100, maxTimeout: 100 },
+          retries: {
+            retries: Math.ceil(publicationWaitMs / retryMs),
+            factor: 1,
+            minTimeout: retryMs,
+            maxTimeout: retryMs,
+          },
           stale: 120_000,
           staleRecovery: "remove-if-definitely-stale",
         },
@@ -322,7 +338,7 @@ async function installManagedBinary(
           signal.throwIfAborted();
           const existing = await inspectInstallationDirectory(destination);
           const installed = existing
-            ? await probeInstallation(binary, runCommand, signal)
+            ? await probeInstallation(binary, runCommand, signal, cfg)
             : undefined;
           if (installed) {
             return installed;
@@ -379,6 +395,7 @@ export async function ensureManagedCrabboxBinary(
     runCommand?: CrabboxCommandRunner;
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
+    cfg?: TimeoutConfig;
   } = {},
 ): Promise<CrabboxBinary> {
   const { signal } = params;
@@ -391,7 +408,7 @@ export async function ensureManagedCrabboxBinary(
   if (path.resolve(params.cwd ?? ".", candidate) === binary) {
     await inspectInstallationDirectory(path.dirname(binary));
   }
-  const preferred = await probeCrabboxVersion(candidate, runCommand, signal);
+  const preferred = await probeCrabboxVersion(candidate, runCommand, signal, params.cfg);
   if (preferred.status === "supported") {
     return { binary: candidate, version: preferred.version };
   }
@@ -404,12 +421,17 @@ export async function ensureManagedCrabboxBinary(
   });
   const fallback = params.fallbackBinary;
   if (fallback && fallback !== candidate && path.resolve(params.cwd ?? ".", fallback) !== binary) {
-    const deployed = await probeCrabboxVersion(fallback, runCommand, signal);
+    const deployed = await probeCrabboxVersion(fallback, runCommand, signal, params.cfg);
     if (deployed.status === "supported") {
       return report({ binary: fallback, version: deployed.version }, "current deployed");
     }
   }
-  const cached = await findManagedCrabboxBinary({ env: params.env, runCommand, signal });
+  const cached = await findManagedCrabboxBinary({
+    env: params.env,
+    runCommand,
+    signal,
+    cfg: params.cfg,
+  });
   if (cached) {
     return report(cached);
   }
@@ -426,7 +448,7 @@ export async function ensureManagedCrabboxBinary(
     acquisition = {
       controller,
       waiters: 0,
-      promise: installManagedBinary(binary, runCommand, controller.signal),
+      promise: installManagedBinary(binary, runCommand, controller.signal, params.cfg),
     };
     acquisitions.set(binary, acquisition);
     const owned = acquisition;

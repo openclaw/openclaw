@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayCliCommand, type QaGatewayChildCommand } from "./gateway-child-command.js";
@@ -43,6 +44,7 @@ import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { createQaPerformanceTransport } from "./performance-transport.js";
 import { getQaProvider } from "./providers/index.js";
 import { startQaProviderServer } from "./providers/server-runtime.js";
+import { resolveQaGatewayTimeoutWithGraceMs } from "./timer-timeouts.js";
 
 const harnessRoot = fileURLToPath(new URL("../../../", import.meta.url));
 type ProviderTiming = { startedAt: number; finishedAt: number; status: string };
@@ -55,6 +57,7 @@ type PerformanceGateway = Pick<
   | "tempRoot"
   | "configPath"
   | "runtimeEnv"
+  | "cfg"
   | "runCli"
   | "call"
   | "logs"
@@ -70,10 +73,14 @@ type Options = {
   model?: string;
 };
 
-async function probeQaPerformanceHealth(url: string) {
+async function probeQaPerformanceHealth(url: string, cfg?: GatewayHandle["cfg"]) {
   const { response, release } = await fetchWithSsrFGuard({
     url,
-    init: { method: "GET", headers: { connection: "close" }, signal: AbortSignal.timeout(2_000) },
+    init: {
+      method: "GET",
+      headers: { connection: "close" },
+      signal: AbortSignal.timeout(resolveTimeoutMs("plugin.qa-lab.performance-health", 2_000, cfg)),
+    },
     policy: { allowPrivateNetwork: true },
     auditContext: "qa-performance-gateway-health",
   });
@@ -110,7 +117,7 @@ function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
 function sha(root: string) {
   return execFileSync("git", ["-c", `safe.directory=${root}`, "-C", root, "rev-parse", "HEAD"], {
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: resolveTimeoutMs("plugin.qa-lab.performance-revision", 10_000),
   }).trim();
 }
 
@@ -480,7 +487,9 @@ async function runQaPerformanceCell(
               "--thinking",
               "off",
               "--timeout",
-              "120",
+              String(
+                resolveTimeoutSeconds("plugin.qa-lab.performance-agent-turn", 120, launch.cfg),
+              ),
               "--json",
             ]);
             endedAt = Date.now();
@@ -541,7 +550,10 @@ async function runQaPerformanceCell(
           await stopGateway();
         }
       };
-      assertion("real-gateway-ready", await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`));
+      assertion(
+        "real-gateway-ready",
+        await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`, gateway.cfg),
+      );
       if (cell.boundary === "gateway-session") {
         await measure(
           "settled",
@@ -584,11 +596,16 @@ async function runQaPerformanceCell(
           "cold-session-turn",
           "gateway-tree",
           async () => {
+            const turnTimeoutMs = resolveTimeoutMs(
+              "plugin.qa-lab.performance-agent-turn",
+              120_000,
+              gateway.cfg,
+            );
             const sent = await gateway.call("sessions.send", {
               key: created.key,
               message: `Reply exactly \`${expectedAnswer}\``,
               thinking: "off",
-              timeoutMs: 120_000,
+              timeoutMs: turnTimeoutMs,
               idempotencyKey: randomUUID(),
             });
             if (!isRecord(sent) || typeof sent.runId !== "string") {
@@ -596,16 +613,22 @@ async function runQaPerformanceCell(
             }
             const waited = await gateway.call(
               "agent.wait",
-              { runId: sent.runId, timeoutMs: 120_000 },
-              { timeoutMs: 125_000 },
+              { runId: sent.runId, timeoutMs: turnTimeoutMs },
+              { timeoutMs: resolveQaGatewayTimeoutWithGraceMs(turnTimeoutMs, gateway.cfg) },
             );
             assertion("sessions-send-run-completed", isRecord(waited) && waited.status === "ok");
-            const deadline = Date.now() + 30_000;
+            const deadline =
+              Date.now() +
+              resolveTimeoutMs("plugin.qa-lab.performance-answer-history", 30_000, gateway.cfg);
             for (;;) {
-              const history = await gateway.call("chat.history", {
-                sessionKey: created.key,
-                limit: 12,
-              });
+              const history = await gateway.call(
+                "chat.history",
+                {
+                  sessionKey: created.key,
+                  limit: 12,
+                },
+                { deadlineMs: deadline, timeoutMs: Math.max(1, deadline - Date.now()) },
+              );
               try {
                 assertQaPerformanceAnswer(history);
                 break;
@@ -675,7 +698,7 @@ async function runQaPerformanceCell(
             }
             assertion(
               `${name}:gateway-still-ready`,
-              await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`),
+              await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`, gateway.cfg),
             );
           });
         }
@@ -689,7 +712,7 @@ async function runQaPerformanceCell(
           });
           assertion(
             "warm-restart-ready",
-            await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`),
+            await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`, gateway.cfg),
           );
         }
         await measure(
@@ -701,7 +724,7 @@ async function runQaPerformanceCell(
               const started = performance.now();
               assertion(
                 `health-tail-${index}`,
-                await probeQaPerformanceHealth(`${gateway.baseUrl}/healthz`),
+                await probeQaPerformanceHealth(`${gateway.baseUrl}/healthz`, gateway.cfg),
               );
               latencies.push(performance.now() - started);
               await sleep(50, undefined, { signal });
@@ -726,7 +749,9 @@ async function runQaPerformanceCell(
         } else {
           process.kill(gatewayPid, "SIGUSR1");
         }
-        const deadline = Date.now() + 60_000;
+        const deadline =
+          Date.now() +
+          resolveTimeoutMs("plugin.qa-lab.performance-profile-collection", 60_000, gateway.cfg);
         const marker = `complete-${String(gatewayPid)}.json`;
         for (;;) {
           const completed = candidateTransport

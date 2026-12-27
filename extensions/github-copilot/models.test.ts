@@ -146,33 +146,52 @@ describe("github-copilot runtime auth", () => {
     }
   });
 
-  it("maps a stalled response body to a runtime-auth timeout", async () => {
-    const controller = new AbortController();
-    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => controller.signal);
-    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const signal = init?.signal;
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(streamController) {
-            signal?.addEventListener("abort", () => streamController.error(signal.reason), {
-              once: true,
-            });
-            queueMicrotask(() => controller.abort(new DOMException("timed out", "TimeoutError")));
-          },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    });
-    try {
-      await expect(authenticate(fetchImpl)).rejects.toMatchObject({
-        name: "CopilotRuntimeAuthError",
-        reason: "timeout",
-        message: "Copilot authentication failed: timed out after 30000ms",
+  it.each([
+    [undefined, 30_000],
+    [250, 250],
+    [90_000, 90_000],
+  ] as const)(
+    "maps a stalled response body to the %i runtime-auth deadline",
+    async (override, expected) => {
+      const controller = new AbortController();
+      const timeoutSpy = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation(() => controller.signal);
+      const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(streamController) {
+              signal?.addEventListener("abort", () => streamController.error(signal.reason), {
+                once: true,
+              });
+              queueMicrotask(() => controller.abort(new DOMException("timed out", "TimeoutError")));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
       });
-    } finally {
-      timeoutSpy.mockRestore();
-    }
-  });
+      try {
+        await expect(
+          resolveCopilotRuntimeAuth({
+            githubToken: "github-source-token",
+            fetchImpl,
+            config:
+              override === undefined
+                ? {}
+                : { timeouts: { "plugin.github-copilot.runtime-auth": override } },
+          }),
+        ).rejects.toMatchObject({
+          name: "CopilotRuntimeAuthError",
+          reason: "timeout",
+          message: `Copilot authentication failed: timed out after ${expected}ms`,
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(expected);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe("fetchCopilotModelCatalog", () => {

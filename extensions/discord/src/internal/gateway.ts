@@ -22,6 +22,7 @@ import { sharedGatewayIdentifyLimiter } from "./gateway-identify-limiter.js";
 import { decodeGatewayMessage, ensureGatewayParams } from "./gateway-payload.js";
 import { GatewaySendLimiter } from "./gateway-rate-limit.js";
 import { DiscordGatewayVoiceStateCache } from "./gateway-voice-state-cache.js";
+import { discordGatewayWebSocketOptions } from "./gateway-websocket-options.js";
 import type {
   DiscordGatewayVoiceStateTransition,
   GatewayPluginContract,
@@ -47,10 +48,6 @@ type GatewayReconnectOptions = {
 const READY_STATE_OPEN = 1;
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/";
 const DISCORD_GATEWAY_PAYLOAD_LIMIT_BYTES = 4096;
-export const DISCORD_GATEWAY_WS_CLIENT_OPTIONS = Object.freeze({
-  maxPayload: 16 * 1024 * 1024,
-  handshakeTimeout: 30_000,
-}) satisfies ws.ClientOptions;
 const INVALID_SESSION_MIN_DELAY_MS = 1_000;
 const INVALID_SESSION_JITTER_MS = 4_000;
 const RESUME_FAILURE_THRESHOLD = 3;
@@ -284,7 +281,7 @@ export class GatewayPlugin implements GatewayPluginContract {
   }
 
   protected createWebSocket(url: string): ws.WebSocket {
-    return new WebSocket(url, DISCORD_GATEWAY_WS_CLIENT_OPTIONS);
+    return new WebSocket(url, discordGatewayWebSocketOptions());
   }
 
   private emitAsyncError = (error: unknown): void => {

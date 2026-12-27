@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveWindowsSpawnProgram } from "openclaw/plugin-sdk/windows-spawn";
 import { ensureRepoBoundDirectory } from "./cli-paths.js";
@@ -46,7 +47,7 @@ async function packReference(packages: string, version: string) {
       "--min-release-age=0",
       "--prefer-online",
     ],
-    { cwd: packages, timeout: 600_000 },
+    { cwd: packages, timeout: resolveTimeoutMs("plugin.qa-lab.release-package", 600_000) },
   );
   const [filename] = await fs.readdir(packages);
   if (!filename?.endsWith(".tgz")) {
@@ -112,7 +113,10 @@ export async function runReleaseDifferential(opts: ReleaseDifferentialOptions) {
           "--candidate-published",
           String(!localReference),
         ],
-        { cwd: repoRoot, timeout: 120_000 },
+        {
+          cwd: repoRoot,
+          timeout: resolveTimeoutMs("plugin.qa-lab.release-predecessor-lookup", 120_000),
+        },
       );
       driverVersion = stdout.trim().replace(/^openclaw@/u, "");
       if (!pinnedVersion.test(driverVersion)) {

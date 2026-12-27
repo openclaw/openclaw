@@ -131,13 +131,14 @@ it("keeps the startup failure when disconnect fails", async () => {
   );
 });
 
-it("passes REST timeout options and fetch to internal Discord REST", async () => {
+it("passes the configured REST budget and fetch through monitor startup", async () => {
   const restFetch = vi.fn<typeof fetch>();
-  const { client } = await createMonitorClient({ restFetch });
-  expect(client.options.requestOptions).toEqual({
-    timeout: DISCORD_REST_TIMEOUT_MS,
-    fetch: restFetch,
-  });
+  const timeouts: Record<string, number> = {};
+  const { client } = await createMonitorClient({ restFetch, cfg: { timeouts } });
+  expect(client.rest.options.fetch).toBe(restFetch);
+  expect(client.rest.options.timeout).toBe(DISCORD_REST_TIMEOUT_MS);
+  timeouts["plugin.discord.rest-request"] = 24_000;
+  expect(client.rest.options.timeout).toBe(24_000);
 });
 
 it("registers and stops presence lifecycle listeners with reactions initially disabled", async () => {

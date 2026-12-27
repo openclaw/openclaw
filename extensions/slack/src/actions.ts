@@ -234,7 +234,11 @@ async function getClient(opts: SlackActionClientOpts = {}, mode: "read" | "write
     }
     return getSlackWriteClient(token, { teamId: clientTeamId });
   }
-  return createSlackLookupClient(token, { teamId: clientTeamId }, opts.assertDirectAdapterHandoff);
+  return createSlackLookupClient(
+    token,
+    { cfg: opts.cfg, teamId: clientTeamId },
+    opts.assertDirectAdapterHandoff,
+  );
 }
 
 async function resolveBotUserId(client: WebClient) {
@@ -738,6 +742,7 @@ export async function downloadSlackFile(
 
   const unavailableFiles = new Map<SlackFile, string>();
   const results = await resolveSlackMedia({
+    cfg: opts.cfg,
     files: [
       {
         id: file.id,

@@ -422,31 +422,46 @@ defineDiscordVoiceTests(
       expect(player.play).toHaveBeenCalledTimes(2);
     });
 
-    it("clears stale realtime playback when stream close and player idle do not fire", async () => {
-      vi.useFakeTimers();
-      try {
-        const manager = createAgentProxyManager();
+    it.each([
+      [undefined, 3_010],
+      [40, 50],
+      [6_000, 6_010],
+    ] as const)(
+      "clears stale realtime playback when stream close and player idle do not fire (margin=%s)",
+      async (margin, expectedMs) => {
+        vi.useFakeTimers();
+        try {
+          const manager = createAgentProxyManager(
+            undefined,
+            undefined,
+            margin === undefined
+              ? {}
+              : {
+                  timeouts: { "plugin.discord.voice-playback-watchdog-margin": margin },
+                },
+          );
 
-        const result = await manager.join({ guildId: "g1", channelId: "1001" });
+          const result = await manager.join({ guildId: "g1", channelId: "1001" });
 
-        expect(result.ok).toBe(true);
-        const player = getLastAudioPlayer();
-        const bridgeParams = lastRealtimeBridgeParams();
+          expect(result.ok).toBe(true);
+          const player = getLastAudioPlayer();
+          const bridgeParams = lastRealtimeBridgeParams();
 
-        bridgeParams?.audioSink?.sendAudio(Buffer.alloc(480));
-        bridgeParams?.onEvent?.({ direction: "server", type: "response.done" });
-        const stream = lastAudioResourceInput() as PassThrough | undefined;
-        stream?.removeAllListeners("close");
+          bridgeParams?.audioSink?.sendAudio(Buffer.alloc(480));
+          bridgeParams?.onEvent?.({ direction: "server", type: "response.done" });
+          const stream = lastAudioResourceInput() as PassThrough | undefined;
+          stream?.removeAllListeners("close");
 
-        await vi.advanceTimersByTimeAsync(3_009);
-        expect(player.stop).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(expectedMs - 1);
+          expect(player.stop).not.toHaveBeenCalled();
 
-        await vi.advanceTimersByTimeAsync(1);
-        expect(player.stop).toHaveBeenCalledWith(true);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+          await vi.advanceTimersByTimeAsync(1);
+          expect(player.stop).toHaveBeenCalledWith(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it.each([-60_000, 0, 60_000])(
       "keeps the playback watchdog budget after a %i ms wall-clock change",

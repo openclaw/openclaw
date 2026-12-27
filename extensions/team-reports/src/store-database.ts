@@ -6,6 +6,7 @@ import {
   type DatabaseEngineInput,
   type EngineConnection,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   configureSqliteConnectionPragmas,
   migrateSqliteSchemaToStrict,
@@ -95,7 +96,7 @@ export function openTeamReportsConnection(dbPath: string, input?: DatabaseEngine
         },
         prepareAnchor: () => {
           maintenance = configureSqliteConnectionPragmas(anchor, {
-            busyTimeoutMs: 5000,
+            busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", 5000),
             checkpointIntervalMs: 0,
             databaseLabel: "team-reports database",
             databasePath: dbPath,

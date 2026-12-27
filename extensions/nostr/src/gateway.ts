@@ -10,6 +10,7 @@ import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pair
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   chunkTextForOutbound,
@@ -59,6 +60,10 @@ function resolveAdmissionPubkeys(account: ResolvedNostrAccount): string[] | unde
   return [...new Set(pubkeys)];
 }
 
+export function buildNostrProfileRequestStatus(cfg: OpenClawConfig) {
+  return { profileRequestTimeoutMs: resolveTimeoutMs("plugin.nostr.profile-request", 30_000, cfg) };
+}
+
 export async function startNostrGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedNostrAccount>,
 ): Promise<void> {
@@ -67,6 +72,7 @@ export async function startNostrGatewayAccount(
     accountId: account.accountId,
     publicKey: account.publicKey,
     profile: account.profile,
+    ...buildNostrProfileRequestStatus(ctx.cfg),
     lifecycle: "starting",
   });
   ctx.log?.info?.(`[${account.accountId}] starting Nostr provider (pubkey: ${account.publicKey})`);
@@ -151,6 +157,7 @@ export async function startNostrGatewayAccount(
     abortSignal: ctx.abortSignal,
     start: async () => {
       const bus = await startNostrBus({
+        cfg: ctx.cfg,
         accountId: account.accountId,
         privateKey: account.privateKey,
         relays: account.relays,
@@ -289,7 +296,7 @@ export const nostrPairingTextAdapter = {
     if (!bus) {
       throw new Error(`Nostr bus not running for account ${aid}`);
     }
-    await bus.sendDm(id, message);
+    await bus.sendDm(id, message, { cfg });
   },
 };
 
@@ -323,6 +330,7 @@ export const nostrOutboundAdapter = {
     }
     const normalizedTo = normalizePubkey(to);
     const eventId = await bus.sendDm(normalizedTo, message, {
+      cfg,
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });

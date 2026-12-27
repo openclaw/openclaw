@@ -139,6 +139,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         const { pullOllamaModelCore } = await import("./setup-pull.js");
         const result = await pullOllamaModelCore({
           baseUrl,
+          config,
           modelName: model,
           requestStream: true,
           serverLabel: server.label,
@@ -230,8 +231,10 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         return undefined;
       }
       const { searchLlmmanModels } = await import("./pull-search.js");
+      const config = context.getRuntimeConfig();
       const result = await searchLlmmanModels({
-        baseUrl: resolvePullBaseUrl(context.getRuntimeConfig(), "llmman"),
+        config,
+        baseUrl: resolvePullBaseUrl(config, "llmman"),
         query,
         signal: AbortSignal.any(
           [signal, client?.connectionSignal].filter((candidate) => candidate !== undefined),

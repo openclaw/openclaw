@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   fetchWithSsrFGuard,
@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeMattermostBaseUrl, readMattermostError, type MattermostUser } from "./client.js";
-import type { BaseProbeResult } from "./runtime-api.js";
+import type { BaseProbeResult, OpenClawConfig } from "./runtime-api.js";
 
 type MattermostProbe = BaseProbeResult & {
   status?: number | null;
@@ -18,8 +18,9 @@ type MattermostProbe = BaseProbeResult & {
 export async function probeMattermost(
   baseUrl: string,
   botToken: string,
-  timeoutMs = 2500,
+  timeoutMs?: number,
   allowPrivateNetwork = false,
+  cfg?: OpenClawConfig,
 ): Promise<MattermostProbe> {
   const normalized = normalizeMattermostBaseUrl(baseUrl);
   if (!normalized) {
@@ -30,7 +31,11 @@ export async function probeMattermost(
   return await runChannelProbe(
     undefined,
     async ({ elapsedMs }) => {
-      const resolvedTimeoutMs = timeoutMs > 0 ? resolveTimerTimeoutMs(timeoutMs, 2500) : undefined;
+      const defaultTimeoutMs = resolveTimeoutMs("plugin.mattermost.probe", 2_500, cfg);
+      const resolvedTimeoutMs =
+        timeoutMs === undefined || timeoutMs > 0
+          ? resolveTimerTimeoutMs(timeoutMs, defaultTimeoutMs)
+          : undefined;
       const { response: res, release } = await fetchWithSsrFGuard({
         url,
         init: {
@@ -43,7 +48,7 @@ export async function probeMattermost(
       const requestElapsedMs = elapsedMs();
       try {
         if (!res.ok) {
-          const detail = await readMattermostError(res, headers);
+          const detail = await readMattermostError(res, headers, cfg);
           return {
             ok: false,
             status: res.status,

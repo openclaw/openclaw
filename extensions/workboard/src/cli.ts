@@ -11,7 +11,7 @@ import {
   parseTimeoutMsWithFallback,
   isImplicitLocalGatewayTargetFromCli,
 } from "openclaw/plugin-sdk/gateway-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { resolveWorkboardCardByIdOrPrefix } from "./card-lookup.js";
@@ -85,6 +85,7 @@ function writeCard(card: WorkboardCard, options: JsonOptions): void {
 
 export function registerWorkboardCli(params: {
   program: Command;
+  config?: { timeouts?: Record<string, number> };
   withStore: <T>(action: (store: WorkboardStore) => Promise<T>) => Promise<T>;
 }): void {
   const local = <T>(
@@ -268,7 +269,14 @@ export function registerWorkboardCli(params: {
       )
       .option("--admin", "Request full-host workspace access", false)
       .option("--json", "Print JSON", false),
-  ).action(async (options: DispatchOptions) => {
+  ).action(async (options: DispatchOptions, command: Command) => {
+    const timeout =
+      command.getOptionValueSource("timeout") === "default" ? undefined : options.timeout;
+    const timeoutMs = parseTimeoutMsWithFallback(
+      timeout,
+      resolveTimeoutMs("plugin.workboard.dispatch", 30_000, params.config),
+      { invalidType: "error" },
+    );
     const method =
       options.maxStarts === undefined
         ? "workboard.cards.dispatch"
@@ -296,13 +304,11 @@ export function registerWorkboardCli(params: {
           }),
           {
             scopes,
-            timeoutMs: parseTimeoutMsWithFallback(options.timeout, 30_000, {
-              invalidType: "error",
-            }),
+            timeoutMs,
             expectFinal: options.expectFinal,
           },
         )
-      : callGatewayFromCli(method, options, input, {
+      : callGatewayFromCli(method, { ...options, timeout: String(timeoutMs) }, input, {
           mode: "cli",
           scopes,
         }));

@@ -1,20 +1,32 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaGatewayChild } from "../../gateway-child.js";
 
+type ChannelStatusGateway = Pick<QaGatewayChild, "call"> & Partial<Pick<QaGatewayChild, "cfg">>;
+
 export async function readLiveQaChannelAccounts(
-  gateway: Pick<QaGatewayChild, "call">,
+  gateway: ChannelStatusGateway,
   channel: string,
-  options?: { timeoutMs?: number; deadlineMs?: number },
+  options?: { timeoutMs?: number; deadlineMs?: number; cfg?: Pick<OpenClawConfig, "timeouts"> },
 ): Promise<ChannelAccountSnapshot[]> {
-  const timeoutMs = options?.timeoutMs ?? 5_000;
+  const cfg = options?.cfg ?? gateway.cfg;
+  const requestTimeoutMs = resolveTimeoutMs("plugin.qa-lab.channel-status.request", 5_000, cfg);
+  const timeoutMs = Math.min(requestTimeoutMs, options?.timeoutMs ?? requestTimeoutMs);
   const response = await gateway.call(
     "channels.status",
-    { probe: false, timeoutMs: Math.min(2_000, timeoutMs) },
+    {
+      probe: false,
+      timeoutMs: Math.min(
+        resolveTimeoutMs("plugin.qa-lab.channel-status.probe", 2_000, cfg),
+        timeoutMs,
+      ),
+    },
     {
       ...(options?.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
-      timeoutMs: Math.min(5_000, timeoutMs),
+      timeoutMs,
     },
   );
   // SAFETY: channels.status returns the Gateway's canonical ChannelAccountSnapshot projection.
@@ -23,20 +35,25 @@ export async function readLiveQaChannelAccounts(
 }
 
 export async function waitForLiveQaChannelAccount(params: {
-  gateway: Pick<QaGatewayChild, "call">;
+  gateway: ChannelStatusGateway;
   channel: string;
   accountId: string;
   timeoutMs: number;
   pollMs: number;
+  cfg?: Pick<OpenClawConfig, "timeouts">;
   isReady: (status: ChannelAccountSnapshot) => boolean;
   describeTimeout: (status: ChannelAccountSnapshot | undefined, probeError?: string) => string;
 }) {
-  const startedAt = Date.now();
+  const deadlineMs = Date.now() + params.timeoutMs;
   let lastStatus: ChannelAccountSnapshot | undefined;
   let lastProbeError: string | undefined;
-  while (Date.now() - startedAt < params.timeoutMs) {
+  while (Date.now() < deadlineMs) {
     try {
-      const accounts = await readLiveQaChannelAccounts(params.gateway, params.channel);
+      const accounts = await readLiveQaChannelAccounts(params.gateway, params.channel, {
+        cfg: params.cfg,
+        deadlineMs,
+        timeoutMs: Math.max(1, deadlineMs - Date.now()),
+      });
       lastStatus = accounts.find((entry) => entry.accountId === params.accountId);
       lastProbeError = undefined;
       if (lastStatus && params.isReady(lastStatus)) {
@@ -45,7 +62,7 @@ export async function waitForLiveQaChannelAccount(params: {
     } catch (error) {
       lastProbeError = formatErrorMessage(error);
     }
-    await sleep(params.pollMs);
+    await sleep(Math.min(params.pollMs, Math.max(0, deadlineMs - Date.now())));
   }
   throw new Error(params.describeTimeout(lastStatus, lastProbeError));
 }

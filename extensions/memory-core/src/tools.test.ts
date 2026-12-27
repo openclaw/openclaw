@@ -271,43 +271,55 @@ describe("memory_search unavailable payloads", () => {
     },
   );
 
-  it("allows an immediate retry after aborting a search at its deadline", async () => {
-    vi.useFakeTimers();
-    let searchSignal: AbortSignal | undefined;
-    const searchImpl = mockSearch(async (opts) => {
-      searchSignal = opts?.signal;
-      return await new Promise((_resolve, reject) => {
-        searchSignal?.addEventListener(
-          "abort",
-          () => reject(new Error("embedding query aborted")),
-          { once: true },
-        );
+  it.each([
+    [undefined, 30_000],
+    [0, 30_000],
+    [2_000, 2_000],
+    [45_000, 45_000],
+  ] as const)(
+    "aborts at the effective search deadline (configured %s ms) and allows immediate retry",
+    async (configured, expectedMs) => {
+      vi.useFakeTimers();
+      let searchSignal: AbortSignal | undefined;
+      const searchImpl = mockSearch(async (opts) => {
+        searchSignal = opts?.signal;
+        return await new Promise((_resolve, reject) => {
+          searchSignal?.addEventListener(
+            "abort",
+            () => reject(new Error("embedding query aborted")),
+            { once: true },
+          );
+        });
       });
-    });
-    const tool = createMemorySearchToolOrThrow();
+      const tool = createMemorySearchToolOrThrow(
+        configured === undefined
+          ? undefined
+          : { config: { timeouts: { "plugin.memory-core.corpus": configured } } },
+      );
 
-    const resultPromise = executeSearch(tool);
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(searchSignal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+      const resultPromise = executeSearch(tool);
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(searchSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
 
-    const result = await resultPromise;
-    expectUnavailableMemorySearchDetails(result.details, {
-      error: "memory_search timed out after 30s",
-      timeoutMs: 30_000,
-      warning: "Memory search did not finish within its time limit.",
-      action:
-        "Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent main, and rebuild with openclaw memory index --force --agent main only if it reports the index dirty or incomplete",
-    });
-    expect(searchSignal?.aborted).toBe(true);
-    searchImpl.mockResolvedValue([hit("MEMORY.md", "memory", "retry succeeded")]);
-    const retryResult = await executeSearch(tool, { query: "hello again" });
-    expect(retryResult.details).toMatchObject({
-      results: [{ path: "MEMORY.md" }],
-    });
-    expect(retryResult.details).not.toHaveProperty("unavailable");
-    expect(searchImpl).toHaveBeenCalledTimes(2);
-  });
+      const result = await resultPromise;
+      expectUnavailableMemorySearchDetails(result.details, {
+        error: `memory_search timed out after ${expectedMs / 1000}s`,
+        timeoutMs: expectedMs,
+        warning: "Memory search did not finish within its time limit.",
+        action:
+          "Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent main, and rebuild with openclaw memory index --force --agent main only if it reports the index dirty or incomplete",
+      });
+      expect(searchSignal?.aborted).toBe(true);
+      searchImpl.mockResolvedValue([hit("MEMORY.md", "memory", "retry succeeded")]);
+      const retryResult = await executeSearch(tool, { query: "hello again" });
+      expect(retryResult.details).toMatchObject({
+        results: [{ path: "MEMORY.md" }],
+      });
+      expect(retryResult.details).not.toHaveProperty("unavailable");
+      expect(searchImpl).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each(["search", "cleanup"] as const)(
     "propagates caller cancellation during %s without cooldown",

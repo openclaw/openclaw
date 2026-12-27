@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isGatewayClientRequestError } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { writeGatewayRestartIntentSync } from "openclaw/plugin-sdk/qa-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -12,20 +13,27 @@ import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
 import { waitForLiveQaGatewayConfigApplied } from "./live-transports/shared/live-gateway-config.runtime.js";
 import { waitForQaHttpReady } from "./suite-http-readiness.js";
 import { applyQaMergePatch } from "./suite-merge-patch.js";
-import type { QaConfigSnapshot, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
+import type {
+  QaConfigSnapshot,
+  QaSuiteRuntimeEnv,
+  QaSuiteTimeoutEnv,
+} from "./suite-runtime-types.js";
 
 type QaGatewayMutationEnv = Pick<
   QaSuiteRuntimeEnv,
   "gateway" | "transport" | "providerMode" | "primaryModel" | "alternateModel"
->;
+> &
+  QaSuiteTimeoutEnv;
 
-const QA_SUITE_FETCH_JSON_TIMEOUT_MS = 15_000;
-
-async function fetchJson<T>(url: string, timeoutMs = QA_SUITE_FETCH_JSON_TIMEOUT_MS): Promise<T> {
+async function fetchJson<T>(
+  url: string,
+  timeoutMs?: number,
+  cfg?: QaSuiteRuntimeEnv["cfg"],
+): Promise<T> {
   const { response, release } = await fetchWithSsrFGuard({
     url,
     policy: { allowPrivateNetwork: true },
-    timeoutMs,
+    timeoutMs: timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.suite-fetch-json", 15_000, cfg),
     auditContext: "qa-lab-suite-fetch-json",
   });
   try {
@@ -39,7 +47,14 @@ async function fetchJson<T>(url: string, timeoutMs = QA_SUITE_FETCH_JSON_TIMEOUT
   }
 }
 
-async function waitForGatewayHealthy(env: Pick<QaSuiteRuntimeEnv, "gateway">, timeoutMs = 45_000) {
+async function waitForGatewayHealthy(
+  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
+  budget?: number | { defaultMs: number },
+) {
+  const timeoutMs =
+    typeof budget === "number"
+      ? budget
+      : resolveTimeoutMs("plugin.qa-lab.gateway-ready", budget?.defaultMs ?? 45_000, env.cfg);
   const ready = await waitForQaHttpReady(
     `${env.gateway.baseUrl}/readyz`,
     timeoutMs,
@@ -52,9 +67,13 @@ async function waitForGatewayHealthy(env: Pick<QaSuiteRuntimeEnv, "gateway">, ti
 }
 
 async function waitForTransportReady(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
-  timeoutMs = 45_000,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
+  budget?: number | { defaultMs: number },
 ) {
+  const timeoutMs =
+    typeof budget === "number"
+      ? budget
+      : resolveTimeoutMs("plugin.qa-lab.transport-ready", budget?.defaultMs ?? 45_000, env.cfg);
   try {
     await env.transport.waitReady({
       gateway: env.gateway,
@@ -73,9 +92,9 @@ async function waitForTransportReady(
 }
 
 async function waitForConfigRestartSettle(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
   restartDelayMs = 1_000,
-  timeoutMs = 60_000,
+  timeoutMs = resolveTimeoutMs("plugin.qa-lab.config-restart-settle", 60_000, env.cfg),
   settleBufferMs = 750,
 ) {
   const startedAt = Date.now();
@@ -85,13 +104,21 @@ async function waitForConfigRestartSettle(
 
   if (restartDelayMs >= timeoutMs) {
     await waitForGatewayHealthy(env, timeoutMs);
-    await waitForTransportReady(env, timeoutMs);
+    await waitForTransportReady(env, Math.max(1, deadline - Date.now()));
     return;
   }
 
+  const probeTimeoutMs = resolveTimeoutMs(
+    "plugin.qa-lab.config-restart-health-probe",
+    1_000,
+    env.cfg,
+  );
   while (Date.now() < deadline) {
     try {
-      await waitForGatewayHealthy(env, Math.max(1, Math.min(1_000, deadline - Date.now())));
+      await waitForGatewayHealthy(
+        env,
+        Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())),
+      );
       if (Date.now() - startedAt >= readyAfterMs) {
         const remainingMs = Math.max(1, deadline - Date.now());
         await waitForTransportReady(env, remainingMs);
@@ -136,11 +163,11 @@ function isConfigMutationNoopForSnapshot(
       );
 }
 
-async function readConfigSnapshot(env: Pick<QaSuiteRuntimeEnv, "gateway">) {
+async function readConfigSnapshot(env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv) {
   const snapshot = (await env.gateway.call(
     "config.get",
     {},
-    { timeoutMs: 60_000 },
+    { timeoutMs: resolveTimeoutMs("plugin.qa-lab.config-read", 60_000, env.cfg) },
   )) as QaConfigSnapshot;
   if (!snapshot.hash || !snapshot.config) {
     throw new Error("config.get returned no hash/config");
@@ -169,7 +196,11 @@ async function runConfigMutation(params: {
   skipRestartDeferral?: boolean;
 }) {
   const restartDelayMs = params.restartDelayMs ?? 1_000;
-  const timeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.qa-lab.config-mutation",
+    resolveQaLiveTurnTimeoutMs(params.env, 180_000),
+    params.env.cfg,
+  );
   const snapshot = await readConfigSnapshot(params.env);
   if (
     isConfigMutationNoopForSnapshot(params.action, snapshot.config, params.raw) &&

@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import type { SpeechVoiceOption } from "openclaw/plugin-sdk/speech-core";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/speech-provider";
@@ -18,11 +20,18 @@ const INWORLD_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 
 class InworldErrorBodyOverflow extends Error {}
 
-async function readInworldErrorBodySnippet(response: Response): Promise<string> {
+async function readInworldErrorBodySnippet(
+  response: Response,
+  cfg?: OpenClawConfig,
+): Promise<string> {
   let buffer: Buffer;
   try {
     buffer = await readResponseWithLimit(response, INWORLD_ERROR_BODY_MAX_BYTES, {
-      chunkTimeoutMs: INWORLD_ERROR_BODY_READ_IDLE_TIMEOUT_MS,
+      chunkTimeoutMs: resolveTimeoutMs(
+        "plugin.inworld.error-body-idle",
+        INWORLD_ERROR_BODY_READ_IDLE_TIMEOUT_MS,
+        cfg,
+      ),
       onOverflow: () => new InworldErrorBodyOverflow(),
     });
   } catch (error) {
@@ -78,7 +87,13 @@ function ssrfPolicyFromInworldBaseUrl(baseUrl: string): SsrFPolicy | undefined {
 }
 
 async function requestInworldText<T>(
-  params: { apiKey: string; baseUrl?: string; timeoutMs?: number; signal?: AbortSignal },
+  params: {
+    cfg?: OpenClawConfig;
+    apiKey: string;
+    baseUrl?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  },
   request: { kind: "tts"; body: string } | { kind: "voices" },
   maxAudioBytes: number,
   parse: (body: string) => T,
@@ -98,18 +113,29 @@ async function requestInworldText<T>(
       },
       ...(request.kind === "tts" ? { body: request.body } : {}),
     },
-    timeoutMs: isTts ? params.timeoutMs : (params.timeoutMs ?? INWORLD_UPSTREAM_IDLE_TIMEOUT_MS),
+    timeoutMs: isTts
+      ? params.timeoutMs
+      : (params.timeoutMs ??
+        resolveTimeoutMs(
+          "plugin.inworld.voice-list",
+          INWORLD_UPSTREAM_IDLE_TIMEOUT_MS,
+          params.cfg,
+        )),
     signal: params.signal,
     policy: ssrfPolicyFromInworldBaseUrl(baseUrl),
     auditContext: isTts ? "inworld-tts" : "inworld-voices",
   });
   try {
     if (!response.ok) {
-      const errorBody = await readInworldErrorBodySnippet(response);
+      const errorBody = await readInworldErrorBodySnippet(response, params.cfg);
       throw new Error(`Inworld ${apiLabel} API error (${response.status}): ${errorBody}`);
     }
     const body = await readResponseWithLimit(response, maxAudioBytes * (isTts ? 2 : 1), {
-      chunkTimeoutMs: INWORLD_UPSTREAM_IDLE_TIMEOUT_MS,
+      chunkTimeoutMs: resolveTimeoutMs(
+        "plugin.inworld.response-idle",
+        INWORLD_UPSTREAM_IDLE_TIMEOUT_MS,
+        params.cfg,
+      ),
       onOverflow: ({ size, maxBytes }) =>
         new Error(`Inworld ${bodyLabel} too large: ${size} bytes (limit: ${maxBytes} bytes)`),
       onIdleTimeout: ({ chunkTimeoutMs }) =>
@@ -122,6 +148,7 @@ async function requestInworldText<T>(
 }
 
 export async function inworldTTS(params: {
+  cfg?: OpenClawConfig;
   text: string;
   apiKey: string;
   baseUrl?: string;
@@ -210,6 +237,7 @@ export async function inworldTTS(params: {
 }
 
 export async function listInworldVoices(params: {
+  cfg?: OpenClawConfig;
   apiKey: string;
   baseUrl?: string;
   timeoutMs?: number;

@@ -39,7 +39,6 @@ const serviceToken = "not-a-real-service-account-token";
 let fixtureWorkspace: TempWorkspaceSync;
 let stateWorkspace: TempWorkspaceSync;
 let resolverPath = sourceResolverPath;
-let timeoutResolverPath: string;
 let stagedResolverRoot: string | undefined;
 let trustedNodeRoot: string | undefined;
 let trustedNodePath: string;
@@ -55,20 +54,10 @@ beforeAll(async () => {
     fs.copyFileSync(sourcePath, stagedPath);
   }
   resolverPath = path.join(stagedResolverRoot, path.basename(sourceResolverPath));
-  const resolverSource = fs.readFileSync(sourceResolverPath, "utf8");
-  const timeoutResolverSource = resolverSource.replace(
-    "const OP_READ_TIMEOUT_MS = 7_000;",
-    `const OP_READ_TIMEOUT_MS = ${TEST_OP_READ_TIMEOUT_MS};`,
-  );
-  if (timeoutResolverSource === resolverSource) {
-    throw new Error("failed to shorten the staged 1Password resolver timeout");
-  }
-  timeoutResolverPath = path.join(stagedResolverRoot, "onepassword-timeout-resolver.js");
-  fs.writeFileSync(timeoutResolverPath, timeoutResolverSource);
   const compiledRoot = path.join(stagedResolverRoot, "compiled");
   await build({
     config: false,
-    entry: [resolverPath, timeoutResolverPath],
+    entry: [resolverPath],
     outDir: compiledRoot,
     tsconfig: rootTsconfigPath,
     format: "esm",
@@ -80,7 +69,6 @@ beforeAll(async () => {
     plugins: [createStateSchemaInlinePlugin()],
   });
   resolverPath = path.join(compiledRoot, path.basename(resolverPath));
-  timeoutResolverPath = path.join(compiledRoot, path.basename(timeoutResolverPath));
   trustedNodeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-1password-node-"));
   trustedNodePath = createTrustedNodeFixture(trustedNodeRoot);
 });
@@ -140,7 +128,6 @@ function runResolver(params: {
   ids?: string[];
   cwd?: string;
   env?: Record<string, string>;
-  resolverExecutablePath?: string;
   token?: string | null;
 }): Promise<{ stdout: string; stderr: string; code: number | null }> {
   const stateDir = params.env?.OPENCLAW_STATE_DIR || stateWorkspace.dir;
@@ -148,7 +135,7 @@ function runResolver(params: {
     writeToken(stateDir, params.token ?? serviceToken);
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [params.resolverExecutablePath ?? resolverPath], {
+    const child = spawn(process.execPath, [resolverPath], {
       ...(params.cwd ? { cwd: params.cwd } : {}),
       stdio: ["pipe", "pipe", "pipe"],
       env: {
@@ -208,7 +195,7 @@ describe("plugin manifest", () => {
       return Number(match?.[1]?.replaceAll("_", ""));
     };
     const opReadConcurrency = readIntegerConstant("OP_READ_CONCURRENCY");
-    const opReadTimeoutMs = readIntegerConstant("OP_READ_TIMEOUT_MS");
+    const opReadTimeoutMs = readIntegerConstant("DEFAULT_OP_READ_TIMEOUT_MS");
     const maxRefsPerRequest = readIntegerConstant("MAX_SECRET_REFS_PER_REQUEST");
     const maxSecretValueBytes = readIntegerConstant("MAX_SECRET_VALUE_BYTES");
     const worstCaseBatchTimeoutMs =
@@ -251,6 +238,7 @@ describe("plugin manifest", () => {
         "TEMP",
         "TMP",
         "OPENCLAW_STATE_DIR",
+        "OPENCLAW_TIMEOUTS",
         "OPENCLAW_PROFILE",
         "PATH",
         "SYSTEMROOT",
@@ -412,8 +400,12 @@ while true; do sleep 1; done
 
       const resultPromise = runResolver({
         cwd: tempDir,
-        env: { CLAW_1PASSWORD_OP: opPath },
-        resolverExecutablePath: timeoutResolverPath,
+        env: {
+          CLAW_1PASSWORD_OP: opPath,
+          OPENCLAW_TIMEOUTS: JSON.stringify({
+            "plugin.onepassword.secret-read": TEST_OP_READ_TIMEOUT_MS,
+          }),
+        },
       });
       let descendantPid: number | undefined;
       try {

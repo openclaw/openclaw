@@ -15,6 +15,7 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -120,6 +121,7 @@ export function createTelegramInboundMedia({
 }: {
   params: Pick<
     RegisterTelegramHandlerParams,
+    | "cfg"
     | "accountId"
     | "ownerAgentId"
     | "bot"
@@ -640,7 +642,9 @@ export function createTelegramInboundMedia({
       messages: [{ msg: input.msg, ctx: input.ctx }],
       spooledReplayParticipants: participant ? [participant] : [],
       collectionClosed: createDeferred<void>(),
-      holdDeadlineMs: performance.now() + MEDIA_GROUP_MAX_HOLD_MS,
+      holdDeadlineMs:
+        performance.now() +
+        resolveTimeoutMs("plugin.telegram.media-group-hold", MEDIA_GROUP_MAX_HOLD_MS, params.cfg),
       ...promptContextBoundaryOptions(
         input.promptContextMinTimestampMs,
         input.promptContextAmbientWatermark,

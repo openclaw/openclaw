@@ -1,6 +1,7 @@
 import type { messagingApi } from "@line/bot-sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
@@ -101,7 +102,7 @@ export async function readLineAccountMessageQuota(params: {
     });
     return await readLineMessageQuota(
       resolveLineChannelAccessToken(undefined, account),
-      LINE_QUOTA_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.line.quota", LINE_QUOTA_TIMEOUT_MS, params.cfg),
     );
   } catch {
     return undefined;
@@ -110,7 +111,7 @@ export async function readLineAccountMessageQuota(params: {
 
 export async function probeLineBot(
   channelAccessToken: string,
-  timeoutMs = 5000,
+  timeoutMs = resolveTimeoutMs("plugin.line.probe", 5_000),
 ): Promise<LineProbeResult> {
   if (!channelAccessToken?.trim()) {
     return { ok: false, error: "Channel access token not configured" };

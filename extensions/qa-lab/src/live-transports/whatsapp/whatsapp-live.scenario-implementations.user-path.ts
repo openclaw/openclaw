@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WhatsAppQaScenarioImplementation } from "./whatsapp-live.contracts.js";
 import { waitForNoWhatsAppReply } from "./whatsapp-live.driver.js";
 import { callWhatsAppGatewaySend } from "./whatsapp-live.gateway.js";
@@ -32,7 +33,11 @@ function createWhatsAppAgentActionScenario(target: "dm" | "group", action: "reac
             afterSend: async (context) => {
               const reaction = await waitForWhatsAppSutReactionToTrigger(context, {
                 expectation: { emoji: "👍" },
-                timeoutMs: 60_000,
+                timeoutMs: resolveTimeoutMs(
+                  "plugin.qa-lab.whatsapp.user-path-observation",
+                  60_000,
+                  context.cfg,
+                ),
               });
               return `${group ? "group " : ""}agent message reaction ${reaction.reaction?.emoji ?? "<unknown>"} observed`;
             },
@@ -46,7 +51,11 @@ function createWhatsAppAgentActionScenario(target: "dm" | "group", action: "reac
             afterSend: async (context) => {
               const media = await waitForScenarioObservedMessage(context, {
                 observedAfter: context.requestStartedAt,
-                timeoutMs: 60_000,
+                timeoutMs: resolveTimeoutMs(
+                  "plugin.qa-lab.whatsapp.user-path-observation",
+                  60_000,
+                  context.cfg,
+                ),
                 match: (message) =>
                   message.kind === "media" &&
                   message.hasMedia === true &&

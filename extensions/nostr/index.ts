@@ -26,6 +26,9 @@ export default defineBundledChannelEntry({
         specifier: "./api.js",
       });
     const httpHandler = createNostrProfileHttpHandler({
+      get cfg() {
+        return api.config;
+      },
       getConfigProfile: (accountId) => {
         const runtime = getNostrRuntime();
         const cfg = runtime.config.current();

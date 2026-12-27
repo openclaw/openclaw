@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ModelDefinitionConfig,
@@ -37,6 +38,7 @@ import {
   LLAMA_CPP_MEDIA_MAX_BYTES,
   LLAMA_CPP_MEDIA_MAX_CHARS,
   LLAMA_CPP_MEDIA_TIMEOUT_MS,
+  resolveLlamaCppImageTimeoutMs,
   isManagedLlamaCppMediaProvider,
 } from "./media-config.js";
 import { LLAMA_CPP_OCR_FIXTURE, LLAMA_CPP_VISION_FIXTURE } from "./media-verification-fixtures.js";
@@ -100,7 +102,11 @@ export async function runLlamaCppMediaSetup(
   }
   const cacheDir = resolveLlamaCppModelCacheDir(existing);
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
-  const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
+  const hardware = await detectLlamaCppHardware({
+    config: ctx.config,
+    cacheDir,
+    signal: ctx.signal,
+  });
   if (hardware.platform !== "linux" || hardware.arch !== "x64") {
     await ctx.prompter.note(
       `Automatic local OCR and vision setup currently supports Linux x64 with CPU execution only; this Gateway is ${hardware.platform}/${hardware.arch}. Use this command on a Linux x64 Gateway, or configure another image provider. Existing llama.cpp chat and embedding setup is unchanged.`,
@@ -117,6 +123,7 @@ export async function runLlamaCppMediaSetup(
   for (const recipe of LLAMA_CPP_MEDIA_RECIPES) {
     for (const artifact of [recipe.model, recipe.projector]) {
       const file = await ensureLlamaCppModel({
+        config: ctx.config,
         source: artifact.source,
         cacheDir,
         download: false,
@@ -190,11 +197,12 @@ export async function runLlamaCppMediaSetup(
   let verified = false;
   try {
     ctx.assertCurrent?.();
-    await ensureLlamaServerInstalled({ asset, signal: ctx.signal });
+    await ensureLlamaServerInstalled({ config: ctx.config, asset, signal: ctx.signal });
     const device = "none";
     for (const artifact of artifacts) {
       ctx.assertCurrent?.();
       const file = await ensureLlamaCppModel({
+        config: ctx.config,
         source: artifact.source,
         cacheDir,
         download: true,
@@ -223,6 +231,7 @@ export async function runLlamaCppMediaSetup(
       };
     });
     const managed = await prepareManagedLlamaServer({
+      config: ctx.config,
       chatModel: { mode: "preserve" },
       mediaModels,
       configuredChatModelIds: [
@@ -238,6 +247,7 @@ export async function runLlamaCppMediaSetup(
     presetPath = resolveLlamaCppPresetPath(managed);
     const selectedIds = new Set(recipes.map((recipe) => recipe.id));
     const provider = buildLlamaCppProviderConfig({
+      config: ctx.config,
       existing,
       managed,
       modelInventory: [
@@ -291,7 +301,12 @@ export async function runLlamaCppMediaSetup(
             maxBytes: previousMedia?.image?.maxBytes ?? LLAMA_CPP_MEDIA_MAX_BYTES,
             maxChars: previousMedia?.image?.maxChars ?? LLAMA_CPP_MEDIA_MAX_CHARS,
             timeoutSeconds:
-              previousMedia?.image?.timeoutSeconds ?? LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000,
+              previousMedia?.image?.timeoutSeconds ??
+              resolveTimeoutSeconds(
+                "plugin.llama-cpp.image-inference",
+                LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000,
+                ctx.config,
+              ),
           },
         },
       },
@@ -327,10 +342,10 @@ export async function runLlamaCppMediaSetup(
             ? "Transcribe the visible text."
             : "Which shape is above the blue circle? Answer with its color and shape.",
         maxTokens: 64,
-        timeoutMs: Math.min(
-          LLAMA_CPP_MEDIA_TIMEOUT_MS,
-          (previousMedia?.image?.timeoutSeconds ?? LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000) * 1000,
-        ),
+        timeoutMs:
+          previousMedia?.image?.timeoutSeconds === 0
+            ? 0
+            : resolveLlamaCppImageTimeoutMs(ctx.config),
         signal: ctx.signal,
       });
       ctx.signal?.throwIfAborted();

@@ -154,22 +154,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("terminates the connection when the authentication reply never arrives", async () => {
-  const { socket, runtime, connected } = startTimedMonitor({}, false);
-  await vi.advanceTimersByTimeAsync(29_999);
-  expect(socket.terminateCalls).toBe(0);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(socket.terminateCalls).toBe(1);
-  expect(runtime.error).toHaveBeenCalledWith(
-    "mattermost websocket authentication timed out — reconnecting",
-  );
+it.each([undefined, 750, 32_000])(
+  "terminates when the authentication reply misses its deadline (configured=%s)",
+  async (authMs) => {
+    const cfg =
+      authMs === undefined ? {} : { timeouts: { "plugin.mattermost.websocket-auth": authMs } };
+    const { socket, runtime, connected } = startTimedMonitor({ cfg }, false);
+    expect(createWebSocket.mock.calls[0]?.[1]).toMatchObject({
+      handshakeTimeout: 30_000,
+      closeTimeout: 30_000,
+    });
+    await vi.advanceTimersByTimeAsync((authMs ?? 30_000) - 1);
+    expect(socket.terminateCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.terminateCalls).toBe(1);
+    expect(runtime.error).toHaveBeenCalledWith(
+      "mattermost websocket authentication timed out — reconnecting",
+    );
 
-  socket.emitClose(1006);
-  await expect(connected).rejects.toMatchObject({
-    name: "WebSocketClosedBeforeAuthenticationError",
-    message: expect.stringMatching(/bot token.*connection dropped/),
-  });
-});
+    socket.emitClose(1006);
+    await expect(connected).rejects.toMatchObject({
+      name: "WebSocketClosedBeforeAuthenticationError",
+      message: expect.stringMatching(/bot token.*connection dropped/),
+    });
+  },
+);
 
 it("accepts large valid post envelopes and rejects oversized websocket payloads", async () => {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -265,31 +274,37 @@ it("hands posted envelopes to ingress raw without duplicate decoding", async () 
   expect(decode.mock.calls.length).toBeLessThanOrEqual(1);
 });
 
-it("terminates silent websocket drops when Mattermost misses pong timeout", async () => {
-  let pollCount = 0;
-  const { socket, runtime, connected } = startTimedMonitor({
-    getBotUpdateAt: async () => {
-      pollCount++;
-      return 1000;
-    },
-  });
+it.each([undefined, 750, 15_000])(
+  "terminates silent websocket drops at the pong deadline (configured=%s)",
+  async (pongMs) => {
+    let pollCount = 0;
+    const { socket, runtime, connected } = startTimedMonitor({
+      cfg: pongMs === undefined ? {} : { timeouts: { "plugin.mattermost.websocket-pong": pongMs } },
+      getBotUpdateAt: async () => {
+        pollCount++;
+        return 1000;
+      },
+    });
 
-  await vi.advanceTimersByTimeAsync(0);
-  expect(pollCount).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pollCount).toBe(1);
 
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(socket).toMatchObject({ pingCalls: 1, terminateCalls: 0 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(socket).toMatchObject({ pingCalls: 1, terminateCalls: 0 });
 
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(socket.terminateCalls).toBe(1);
-  expect(runtime.error).toHaveBeenCalledWith("mattermost websocket pong timeout — reconnecting");
+    await vi.advanceTimersByTimeAsync((pongMs ?? 10_000) - 1);
+    expect(socket.terminateCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.terminateCalls).toBe(1);
+    expect(runtime.error).toHaveBeenCalledWith("mattermost websocket pong timeout — reconnecting");
 
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(socket.pingCalls).toBe(1);
-  expect(pollCount).toBe(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(socket.pingCalls).toBe(1);
+    expect(pollCount).toBe(2);
 
-  await closeConnection(socket, connected, 1006);
-});
+    await closeConnection(socket, connected, 1006);
+  },
+);
 
 it.each([false, true])(
   "keeps polling and pinging after health check failure (initial=%s)",
@@ -369,20 +384,22 @@ it("returns control to reconnect after a stalled handshake", async () => {
   vi.spyOn(Math, "random").mockReturnValue(0.5);
   const stalledServer = await startStalledWebSocketHandshakeServer();
 
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/websocket-runtime")>(
-    "openclaw/plugin-sdk/websocket-runtime",
-  );
-  createWebSocket.mockImplementation((url, options) => {
-    expect(options.handshakeTimeout).toBe(30_000);
-    return new actual.WebSocket(url, { ...options, handshakeTimeout: 200 });
-  });
+  const cfg = {
+    timeouts: {
+      "plugin.mattermost.websocket-handshake": 200,
+      "plugin.mattermost.websocket-close": 60_000,
+    },
+  };
   try {
     const { names, delays } = await reconnectAttempts(
-      createConnection(undefined, { wsUrl: stalledServer.url }),
+      createConnection(undefined, { wsUrl: stalledServer.url, cfg }),
       3,
     );
     expect(names).toEqual(Array.from({ length: 3 }, () => "WebSocketClosedBeforeOpenError"));
     expect(delays).toEqual([2000, 4000]);
+    expect(createWebSocket.mock.calls.map(([, options]) => options.closeTimeout)).toEqual([
+      60_000, 60_000, 60_000,
+    ]);
   } finally {
     await stalledServer.close();
   }

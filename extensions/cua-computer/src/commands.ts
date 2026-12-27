@@ -7,6 +7,7 @@ import {
   type ComputerActParams,
   type ComputerUseProvider,
 } from "openclaw/plugin-sdk/computer-use";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { canonicalizeBase64 } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
@@ -343,7 +344,7 @@ async function handleDesktopAct(
   );
 }
 
-export function createCuaComputerProvider(): ComputerUseProvider {
+export function createCuaComputerProvider(cfg?: OpenClawConfig): ComputerUseProvider {
   const platform = process.platform;
   const env = process.env;
   const macOsEndpoint = platform === "darwin" ? resolveMacOsMcpEndpoint(env) : undefined;
@@ -352,7 +353,7 @@ export function createCuaComputerProvider(): ComputerUseProvider {
   let availabilityDisposal: Promise<void> | undefined;
   let stopped = false;
   const createDriver = macOsEndpoint
-    ? () => createCuaMcpDriver({ ...macOsEndpoint, env })
+    ? () => createCuaMcpDriver({ ...macOsEndpoint, env, cfg })
     : createCuaDriver;
   const availabilityDriver = () => {
     if (stopped) {

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildLiveTransportRttResult } from "../shared/live-transport-rtt.js";
 import type { SlackQaScenarioEnvironment } from "./scenario-environment.js";
 import { runSlackApprovalScenario } from "./slack-live.approvals.js";
@@ -65,6 +66,7 @@ export {
 async function runSlackMessageScenario(
   environment: SlackQaScenarioEnvironment,
   run: SlackQaMessageScenarioRun,
+  cfg: OpenClawConfig,
 ) {
   const { scenario } = environment;
   let scenarioContext = environment.context;
@@ -130,7 +132,7 @@ async function runSlackMessageScenario(
       await waitForSlackPreReplyCapture({
         capture: run.captureBeforeReply,
         channelId,
-        readMessages: () => environment.readMessageWrites(messageWriteCursor),
+        readMessages: () => environment.readMessageWrites(messageWriteCursor, cfg),
         scenarioId: scenario.id,
         timeoutMs: scenario.timeoutMs,
       });
@@ -148,7 +150,7 @@ async function runSlackMessageScenario(
         threadTs: requestThreadTs,
       });
     }
-    const capturedMessages = await environment.readMessageWrites(messageWriteCursor);
+    const capturedMessages = await environment.readMessageWrites(messageWriteCursor, cfg);
     const observedDetails = run.verifyObserved?.({
       finalMessage: reply.message,
       messages: [
@@ -174,7 +176,7 @@ async function runSlackMessageScenario(
   } finally {
     try {
       if (ownedRequest && environment.recordScenarioMessages) {
-        const messages = await environment.readMessageWrites(ownedRequest.cursor);
+        const messages = await environment.readMessageWrites(ownedRequest.cursor, cfg);
         await environment.recordScenarioMessages(
           ownedRequest.messageId,
           messages.map((message) => message.ts).filter((ts): ts is string => Boolean(ts)),
@@ -216,7 +218,7 @@ export async function runSlackScenario(
   if (run.kind === "approval" || run.kind === "codex-approval") {
     const params = {
       channelId: environment.channelId,
-      context: environment.context,
+      context: { ...environment.context, cfg },
       scenario,
       sutAccountId: environment.sutAccountId,
     };
@@ -235,5 +237,5 @@ export async function runSlackScenario(
       ...buildLiveTransportRttResult(approval, "approval-request-to-resolution"),
     };
   }
-  return await runSlackMessageScenario(environment, run);
+  return await runSlackMessageScenario(environment, run, cfg);
 }

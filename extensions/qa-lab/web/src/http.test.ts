@@ -110,6 +110,26 @@ describe("QA Lab dashboard HTTP", () => {
     }
   });
 
+  it.each([
+    ["120", 120],
+    ["90000", 90_000],
+    ["invalid", 30_000],
+  ] as const)(
+    "uses the server bootstrap deadline %s for the first request",
+    async (content, expected) => {
+      vi.stubGlobal("document", {
+        querySelector: (selector: string) =>
+          selector === 'meta[name="qa-lab-http-timeout-ms"]'
+            ? { getAttribute: () => content }
+            : null,
+      });
+      mockResponse("{}", { headers: { "content-type": "application/json" } });
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      await getJson("/api/bootstrap");
+      expect(timeout).toHaveBeenCalledWith(expected);
+    },
+  );
+
   it("fails closed on non-JSON success responses", async () => {
     mockResponse("not json", {
       status: 200,

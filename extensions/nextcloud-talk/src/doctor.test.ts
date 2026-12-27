@@ -99,7 +99,7 @@ describe("nextcloud-talk doctor", () => {
     }
   });
 
-  it("keeps raw SecretRef guidance separate from the prepared preview network probe", async () => {
+  it("does not probe unresolved SecretRefs while reporting callback guidance", async () => {
     await expectSequence(
       configure({
         ...account,
@@ -108,24 +108,36 @@ describe("nextcloud-talk doctor", () => {
       }),
       noListener,
     );
-
-    const message =
-      'Nextcloud Talk bot "OpenClaw" (1) is missing the response feature; outbound replies will fail.';
-    probe.mockResolvedValueOnce({
-      ok: false,
-      code: "missing_response_feature",
-      message,
-    });
-    const warnings = await nextcloudTalkDoctor.collectPreviewWarnings?.({
-      cfg: configure(account),
-      doctorFixCommand: "openclaw doctor --fix",
-    });
-    expect(warnings).toEqual([`- channels.nextcloud-talk.default: ${message}`]);
-    expect(probe).toHaveBeenCalledExactlyOnceWith({
-      account: expect.objectContaining({ secret: account.botSecret }),
-      timeoutMs: 5_000,
-    });
   });
+
+  it.each([undefined, 950, 12_000])(
+    "probes the prepared account with the doctor deadline (%s)",
+    async (timeoutMs) => {
+      const message =
+        'Nextcloud Talk bot "OpenClaw" (1) is missing the response feature; outbound replies will fail.';
+      probe.mockResolvedValueOnce({
+        ok: false,
+        code: "missing_response_feature",
+        message,
+      });
+      const cfg = {
+        ...configure(account),
+        ...(timeoutMs === undefined
+          ? {}
+          : { timeouts: { "plugin.nextcloud-talk.doctor-probe": timeoutMs } }),
+      };
+      const warnings = await nextcloudTalkDoctor.collectPreviewWarnings?.({
+        cfg,
+        doctorFixCommand: "openclaw doctor --fix",
+      });
+      expect(warnings).toEqual([`- channels.nextcloud-talk.default: ${message}`]);
+      expect(probe).toHaveBeenCalledExactlyOnceWith({
+        account: expect.objectContaining({ secret: account.botSecret }),
+        cfg,
+        timeoutMs: timeoutMs ?? 5_000,
+      });
+    },
+  );
 
   it.each([false, true])(
     "preserves config and refuses retired replay state (present=%s)",

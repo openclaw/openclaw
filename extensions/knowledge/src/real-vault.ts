@@ -1,5 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { readText } from "./files.js";
@@ -7,7 +8,7 @@ import type { ScanDirectories } from "./scan-primitives.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { SampleVault, type ScanCache } from "./vault.js";
 
-export type StoreConfig = {
+export type StoreConfig = Pick<OpenClawConfig, "timeouts"> & {
   root: string;
   statePath: string;
   vaultId: string;

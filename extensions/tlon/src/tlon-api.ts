@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { authenticate } from "./urbit/auth.js";
@@ -10,6 +12,7 @@ import { scryUrbitPath } from "./urbit/channel-ops.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
 
 export type ClientConfig = {
+  cfg?: OpenClawConfig;
   shipUrl: string;
   shipName: string;
   getCode: () => Promise<string>;
@@ -33,10 +36,6 @@ type StorageCredentials = {
 const MEMEX_BASE_URL = "https://memex.tlon.network";
 
 const MEMEX_UPLOAD_RESPONSE_MAX_BYTES = 64 * 1024;
-
-const TLON_MEMEX_UPLOAD_URL_TIMEOUT_MS = 30_000;
-
-const TLON_UPLOAD_TIMEOUT_MS = 300_000;
 
 async function releaseUploadResponse(
   guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>> | undefined,
@@ -154,6 +153,7 @@ function buildCustomS3PublicUrl(publicUrlBase: string, fileKey: string): string 
 async function scryJson<T>(config: ClientConfig, cookie: string, path: string): Promise<T> {
   return (await scryUrbitPath(
     {
+      cfg: config.cfg,
       baseUrl: config.shipUrl,
       cookie,
       ssrfPolicy: ssrfPolicyFromDangerouslyAllowPrivateNetwork(
@@ -178,6 +178,7 @@ export async function uploadFile(
     shipName: clientConfig.shipName.replace(/^~/, ""),
   };
   const cookie = await authenticate(config.shipUrl, await config.getCode(), {
+    cfg: config.cfg,
     ssrfPolicy: ssrfPolicyFromDangerouslyAllowPrivateNetwork(config.dangerouslyAllowPrivateNetwork),
     beforeRequest: config.assertDirectAdapterHandoff,
   });
@@ -237,7 +238,7 @@ export async function uploadFile(
         capture: false,
         maxRedirects: 0,
         ...(useMemex ? {} : { policy: privateNetworkPolicy }),
-        timeoutMs: TLON_UPLOAD_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.tlon.upload", 300_000, config.cfg),
         beforeRequest: config.assertDirectAdapterHandoff,
       });
       if (useMemex) {
@@ -281,7 +282,7 @@ export async function uploadFile(
         auditContext: "tlon-memex-upload-url",
         capture: false,
         maxRedirects: 0,
-        timeoutMs: TLON_MEMEX_UPLOAD_URL_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.tlon.upload-url", 30_000, config.cfg),
         beforeRequest: config.assertDirectAdapterHandoff,
       });
       if (!guarded.response.ok) {

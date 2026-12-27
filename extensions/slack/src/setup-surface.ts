@@ -60,7 +60,7 @@ async function promptSlackAllowFrom(params: {
       await resolveBasicAllowFromEntries({
         token,
         entries,
-        resolveEntries: resolveSlackUserAllowlist,
+        resolveEntries: (input) => resolveSlackUserAllowlist({ ...input, cfg: params.cfg }),
       }),
   });
   return patchChannelConfigForAccount({
@@ -100,7 +100,7 @@ async function resolveSlackGroupAllowlist(params: {
         token: auth,
         entries: params.entries,
         buildWithoutToken: (input) => ({ input, resolved: false, id: undefined }),
-        resolveEntries: resolveSlackChannelAllowlist,
+        resolveEntries: (input) => resolveSlackChannelAllowlist({ ...input, cfg: params.cfg }),
       });
       const resolvedKeys = resolved
         .filter((entry) => entry.resolved && entry.id)
@@ -131,7 +131,7 @@ export const slackSetupWizard: ChannelSetupWizard = createSlackSetupWizardBase({
     return resolveBasicAllowFromEntries({
       token: auth,
       entries,
-      resolveEntries: resolveSlackUserAllowlist,
+      resolveEntries: (input) => resolveSlackUserAllowlist({ ...input, cfg }),
     });
   },
   resolveGroupAllowlist: resolveSlackGroupAllowlist,

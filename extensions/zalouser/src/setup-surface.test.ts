@@ -86,6 +86,7 @@ it.each(["configure", "status"] as const)(
       await expect(zalouserSetupWizard.status.resolveConfigured({ cfg: {} })).resolves.toBe(true);
     }
     expect(checkZaloAuthenticatedMock).toHaveBeenCalledWith("default", {
+      cfg: {},
       credentialPersistence: "read-only",
     });
   },
@@ -105,6 +106,7 @@ it.each([false, true])("guards first-time QR persistence (allowed=%s)", async (a
     await setup;
     expect(startZaloQrLoginMock).toHaveBeenCalledWith({
       profile: "default",
+      cfg: {},
       timeoutMs: 35_000,
       beforeCredentialPersistence: beforePersistentEffect,
     });
@@ -169,7 +171,9 @@ it.each(["DM", "group"] as const)("warns for an empty %s allowlist", async (scop
 
 it("writes canonical enabled entries for configured groups", async () => {
   resolveZaloGroupsByEntriesMock.mockClear();
+  const timeouts = { "plugin.zalouser.session-restore": 7500 };
   const result = await runSetup({
+    cfg: { timeouts },
     prompts: {
       groupAccess: true,
       groupPolicy: "allowlist",
@@ -184,12 +188,15 @@ it("writes canonical enabled entries for configured groups", async () => {
   expect(resolveZaloGroupsByEntriesMock).toHaveBeenCalledWith({
     profile: "default",
     entries: ["Family", "Work"],
+    cfg: expect.objectContaining({ timeouts }),
   });
 });
 
 it("resolves setup DM allowlists without persisting refreshed credentials", async () => {
   resolveZaloAllowFromEntriesMock.mockClear();
+  const timeouts = { "plugin.zalouser.session-restore": 7500 };
   await runSetup({
+    cfg: { timeouts },
     prompts: { text: "Alice" },
     forceAllowFrom: true,
   });
@@ -197,6 +204,7 @@ it("resolves setup DM allowlists without persisting refreshed credentials", asyn
   expect(resolveZaloAllowFromEntriesMock).toHaveBeenCalledWith({
     profile: "default",
     entries: ["Alice"],
+    cfg: expect.objectContaining({ timeouts }),
   });
 });
 

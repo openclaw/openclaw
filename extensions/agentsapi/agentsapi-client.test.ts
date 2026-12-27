@@ -24,6 +24,44 @@ afterEach(() => {
 
 const signal = new AbortController().signal;
 
+it("applies the configured HTTP budget to SDK requests and the guarded transport", async () => {
+  vi.useFakeTimers();
+  try {
+    const started = deferred<AbortSignal>();
+    fetchWithSsrFGuardMock.mockImplementation(async ({ signal: requestSignal }) => {
+      started.resolve(requestSignal!);
+      return new Promise((_, reject) => {
+        requestSignal!.addEventListener(
+          "abort",
+          () =>
+            reject(
+              requestSignal!.reason instanceof Error ? requestSignal!.reason : new Error("Aborted"),
+            ),
+          {
+            once: true,
+          },
+        );
+      });
+    });
+    const client = new AgentsApiClient("fixture-not-a-real-api-key", () => {}, {
+      timeouts: { "plugin.agentsapi.http-request": 730_000 },
+    });
+    const done = expect(client.session("session-fixture", signal)).rejects.toThrow(/timed out/i);
+    const requestSignal = await started.promise;
+    expect(fetchWithSsrFGuardMock.mock.calls[0]?.[0]).toMatchObject({
+      streamTimeoutMs: 730_000,
+      dispatcherPolicy: { mode: "direct", connect: { timeout: 730_000 } },
+    });
+    await vi.advanceTimersByTimeAsync(729_999);
+    expect(requestSignal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(requestSignal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("Agents API self-hosted session connection", () => {
   it("allows an external executor to satisfy matching self-hosted connection actions", async () => {
     const environment = {

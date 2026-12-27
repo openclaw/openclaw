@@ -92,9 +92,18 @@ describe("Slack relay source", () => {
     ).toMatchObject({
       headers: { Authorization: "Bearer secret" },
       handshakeTimeout: 30_000,
+      closeTimeout: 30_000,
       maxPayload: SLACK_RELAY_MAX_PAYLOAD_BYTES,
       perMessageDeflate: false,
     });
+  });
+
+  it("passes configured handshake and close budgets to the relay socket", () => {
+    expect(
+      buildRelayWebSocketOptions("example", "ws://localhost/ws", {
+        timeouts: { "plugin.slack.relay.handshake": 750, "plugin.slack.relay.close": 60_000 },
+      }),
+    ).toMatchObject({ handshakeTimeout: 750, closeTimeout: 60_000 });
   });
 
   it("applies hello identity and acks a routed event only after durable accept", async () => {

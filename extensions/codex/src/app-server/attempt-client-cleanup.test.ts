@@ -115,6 +115,33 @@ it.each([
   },
 );
 
+it.each([
+  { setting: undefined, override: undefined, bound: 5_000 },
+  { setting: 250, override: undefined, bound: 250 },
+  { setting: 9_000, override: undefined, bound: 9_000 },
+  { setting: 250, override: 800, bound: 800 },
+  { setting: -1, override: undefined, bound: 5_000 },
+])(
+  "waits $bound ms for interrupt confirmation (setting=$setting override=$override)",
+  async ({ setting, override, bound }) => {
+    vi.useFakeTimers();
+    const harness = trackedHarness();
+    const settled = vi.fn();
+    const result = interruptCodexTurnAndWaitBestEffort(harness.client, {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      config: setting === undefined ? {} : { timeouts: { "plugin.codex.turn.interrupt": setting } },
+      timeoutMs: override,
+    });
+    void result.then(settled);
+    harness.send({ id: lastRequest(harness).id, result: {} });
+    await vi.advanceTimersByTimeAsync(bound - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBe(false);
+  },
+);
+
 it.each([false, true])(
   "drains native terminals without claiming OS cleanup (oneShot=%s)",
   async (oneShot) => {

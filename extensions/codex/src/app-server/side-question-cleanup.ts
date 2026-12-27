@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   interruptCodexTurnAndWaitBestEffort,
@@ -12,6 +13,7 @@ export async function cleanupCodexSideQuestion(
   params: {
     threadId?: string;
     turnId?: string;
+    config?: OpenClawConfig;
     interrupt: boolean;
     terminateBackgroundTerminals: boolean;
     timeoutMs: number;
@@ -38,7 +40,14 @@ export async function cleanupCodexSideQuestion(
     }
     if (params.terminateBackgroundTerminals && params.turnId !== undefined) {
       try {
-        await terminateCodexBackgroundTerminals(client, params.threadId);
+        await terminateCodexBackgroundTerminals(
+          client,
+          params.threadId,
+          false,
+          undefined,
+          undefined,
+          params.config,
+        );
       } catch (error) {
         await retireUnsafeCodexTurnClientBestEffort(client, "side background terminals");
         throw error;

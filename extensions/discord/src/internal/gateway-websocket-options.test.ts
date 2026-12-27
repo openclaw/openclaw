@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayPlugin } from "./gateway.js";
 
 const { webSocketCtorCalls, mockOwner } = vi.hoisted(() => {
@@ -33,18 +33,36 @@ describe("GatewayPlugin websocket options", () => {
     webSocketCtorCalls.length = 0;
   });
 
-  it("bounds inbound gateway websocket payloads and the opening handshake", () => {
-    expect(WebSocket).toBe(mockOwner.constructor);
-    const gateway = new GatewayPlugin({
-      url: "wss://gateway.example.test",
-    });
+  afterEach(() => vi.unstubAllEnvs());
 
-    gateway.connect(false);
+  it.each([undefined, 75, 60_000])(
+    "bounds payloads, opening and closing handshakes (%s)",
+    (configured) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        configured === undefined
+          ? ""
+          : JSON.stringify({
+              "plugin.discord.gateway-handshake": configured,
+              "plugin.discord.gateway-close": configured + 1,
+            }),
+      );
+      expect(WebSocket).toBe(mockOwner.constructor);
+      const gateway = new GatewayPlugin({
+        url: "wss://gateway.example.test",
+      });
 
-    expect(webSocketCtorCalls).toHaveLength(1);
-    expect(webSocketCtorCalls[0]).toEqual({
-      url: "wss://gateway.example.test/?v=10&encoding=json",
-      options: { maxPayload: 16 * 1024 * 1024, handshakeTimeout: 30_000 },
-    });
-  });
+      gateway.connect(false);
+
+      expect(webSocketCtorCalls).toHaveLength(1);
+      expect(webSocketCtorCalls[0]).toEqual({
+        url: "wss://gateway.example.test/?v=10&encoding=json",
+        options: {
+          maxPayload: 16 * 1024 * 1024,
+          handshakeTimeout: configured ?? 30_000,
+          closeTimeout: configured === undefined ? 30_000 : configured + 1,
+        },
+      });
+    },
+  );
 });

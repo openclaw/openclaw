@@ -3,7 +3,9 @@ import type { WriteStream } from "node:fs";
 import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import { formatQaGatewayLogsForError, redactQaGatewayDebugText } from "./gateway-log-redaction.js";
@@ -15,9 +17,6 @@ import {
 import { boundProcessGroupDiagnostics } from "./posix-process-stat.js";
 import { runQaWindowsTaskkill } from "./windows-system-tools.js";
 
-const QA_GATEWAY_CHILD_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 30_000;
-const QA_GATEWAY_CHILD_FORCE_SHUTDOWN_TIMEOUT_MS = 10_000;
-const QA_GATEWAY_LOG_CLOSE_TIMEOUT_MS = 5_000;
 const QA_GATEWAY_CHILD_RECENT_LOG_CHARS = 64 * 1_024;
 const QA_GATEWAY_CHILD_LOG_TRUNCATION_MARKER = "[qa-lab] older gateway logs truncated\n";
 const QA_GATEWAY_PROCESS_BOUNDARY_LOG_TAIL_CHARS = 8_192;
@@ -53,12 +52,15 @@ export function monitorQaChildFailure(
 export async function closeQaGatewayLogStream(
   stream: WriteStream,
   label: "stderr" | "stdout",
-  timeoutMs = QA_GATEWAY_LOG_CLOSE_TIMEOUT_MS,
+  timeoutOverrideMs?: number,
+  cfg?: OpenClawConfig,
 ) {
   if (stream.destroyed) {
     return;
   }
   stream.end();
+  const timeoutMs =
+    timeoutOverrideMs ?? resolveTimeoutMs("plugin.qa-lab.gateway-child.log-close", 5_000, cfg);
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     await finished(stream, { cleanup: true, signal });
@@ -262,6 +264,7 @@ async function waitForQaGatewayChildExit(
 }
 
 type QaGatewayChildStopOptions = {
+  cfg?: OpenClawConfig;
   gracefulTimeoutMs?: number;
   forceTimeoutMs?: number;
   inspectLinuxProcessGroup?: QaLinuxProcessGroupInspector;
@@ -295,7 +298,8 @@ export async function stopQaGatewayChildProcessTree(
   if (
     await waitForQaGatewayChildExit(
       child,
-      opts?.gracefulTimeoutMs ?? QA_GATEWAY_CHILD_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+      opts?.gracefulTimeoutMs ??
+        resolveTimeoutMs("plugin.qa-lab.gateway-child.graceful-shutdown", 30_000, opts?.cfg),
       inspectLinuxProcessGroupFn,
     )
   ) {
@@ -304,7 +308,8 @@ export async function stopQaGatewayChildProcessTree(
   signalQaGatewayChildProcessTree(child, "SIGKILL");
   const stopped = await waitForQaGatewayChildExit(
     child,
-    opts?.forceTimeoutMs ?? QA_GATEWAY_CHILD_FORCE_SHUTDOWN_TIMEOUT_MS,
+    opts?.forceTimeoutMs ??
+      resolveTimeoutMs("plugin.qa-lab.gateway-child.force-shutdown", 10_000, opts?.cfg),
     inspectLinuxProcessGroupFn,
   );
   if (!stopped) {

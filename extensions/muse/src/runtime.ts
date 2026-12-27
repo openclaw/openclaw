@@ -8,6 +8,8 @@ import {
   spawnMspConnection,
   type SpawnedMspConnection,
 } from "@muse-code/sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import musePackage from "../package.json" with { type: "json" };
@@ -111,6 +113,7 @@ export class MusePool {
      * force-close its host, which would otherwise end every session on it.
      */
     scope?: string,
+    cfg?: OpenClawConfig,
   ): Promise<MuseLease> {
     signal?.throwIfAborted();
     if (this.disposed) {
@@ -165,7 +168,7 @@ export class MusePool {
           const runtime = await previous.pending.catch(() => undefined);
           await runtime?.close();
         }
-        return this.spawn(workspace, env, readOnly, credentialIdentity, startup.signal);
+        return this.spawn(workspace, env, readOnly, credentialIdentity, startup.signal, cfg);
       })();
       entry = { credentialIdentity, pending, startup };
       this.entries.set(key, entry);
@@ -200,7 +203,7 @@ export class MusePool {
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
       }
-      return this.acquire(workspace, apiKey, readOnly, signal, scope);
+      return this.acquire(workspace, apiKey, readOnly, signal, scope, cfg);
     }
     clearTimeout(runtime.timer);
     runtime.users++;
@@ -224,6 +227,7 @@ export class MusePool {
     readOnly: boolean,
     credentialIdentity: string,
     signal: AbortSignal,
+    cfg?: OpenClawConfig,
   ): Promise<MuseRuntime> {
     if (this.disposed) {
       throw new Error("Muse runtime was disposed during environment preparation");
@@ -238,11 +242,14 @@ export class MusePool {
       ],
       cwd: workspace,
       env,
-      shutdownTimeoutMs: 1000,
+      shutdownTimeoutMs: resolveTimeoutMs("plugin.muse.process-shutdown", 1_000, cfg),
     });
-    const startup = setTimeout(() => {
-      void handshake.close();
-    }, 30_000);
+    const startup = setTimeout(
+      () => {
+        void handshake.close();
+      },
+      resolveTimeoutMs("plugin.muse.process-startup", 30_000, cfg),
+    );
     startup.unref();
     const abort = () => {
       void handshake.close();

@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node
 import path from "node:path";
 import type { ContainerConfig } from "@microsoft/mxc-sdk";
 import { isPathInside, resolvePathPrefixSync } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isNotFoundPathError as isMissingPathError } from "openclaw/plugin-sdk/path-existence-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
@@ -508,10 +509,14 @@ export function createMxcSandboxBackendHandle(params: {
     async runShellCommand(
       cmdParams: SandboxBackendCommandParams,
     ): Promise<SandboxBackendCommandResult> {
+      const shellTimeoutMs = Math.min(
+        30_000,
+        resolveTimeoutMs("plugin.mxc.restricted-shell", 30_000),
+      );
       const restrictiveConfig: MxcConfig = {
         ...params.config,
         network: "none",
-        timeoutSeconds: 30,
+        timeoutSeconds: Math.ceil(shellTimeoutMs / 1000),
         timeoutSecondsConfigured: true,
       };
       const effectiveWorkdir = path.resolve(params.workdir);
@@ -561,7 +566,7 @@ export function createMxcSandboxBackendHandle(params: {
             input: execInput,
             maxOutputBytes: { stdout: 10 * 1024 * 1024, stderr: 10 * 1024 * 1024 },
             signal: cmdParams.signal,
-            timeoutMs: 30_000,
+            timeoutMs: shellTimeoutMs,
           });
           if (cmdParams.signal?.aborted) {
             throw cmdParams.signal.reason instanceof Error

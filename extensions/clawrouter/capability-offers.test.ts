@@ -5,7 +5,14 @@ import {
   resolveClawRouterCapabilityHttpContext,
 } from "./capability-offers.js";
 
-async function readOffers(payload: unknown, baseUrl: string) {
+async function readOffers(
+  payload: unknown,
+  baseUrl: string,
+  budgets: Pick<
+    Parameters<typeof fetchClawRouterCapabilityOffers>[0],
+    "cfg" | "timeoutMs" | "remainingOperationMs"
+  > = {},
+) {
   const release = vi.fn(async () => undefined);
   vi.spyOn(providerHttp, "fetchWithTimeoutGuarded").mockResolvedValueOnce({
     response: Response.json(payload),
@@ -23,7 +30,7 @@ async function readOffers(payload: unknown, baseUrl: string) {
       },
       "synthetic-router-key",
     ),
-    timeoutMs: () => 1000,
+    ...budgets,
   });
   expect(release).toHaveBeenCalledOnce();
   return offers;
@@ -68,6 +75,31 @@ function catalog(offerPatch = {}, providerPatch = {}) {
 
 describe("ClawRouter capability offer projection", () => {
   afterEach(() => vi.restoreAllMocks());
+  it.each([
+    { configured: undefined, explicit: undefined, remaining: undefined, expected: 5_000 },
+    { configured: 0, explicit: undefined, remaining: undefined, expected: 5_000 },
+    { configured: 600, explicit: undefined, remaining: undefined, expected: 600 },
+    { configured: 45_000, explicit: undefined, remaining: undefined, expected: 45_000 },
+    { configured: 600, explicit: 18_000, remaining: undefined, expected: 18_000 },
+    { configured: 45_000, explicit: undefined, remaining: 150, expected: 150 },
+  ])(
+    "passes $expected ms to catalog transport (configured=$configured, explicit=$explicit, remaining=$remaining)",
+    async ({ configured, explicit, remaining, expected }) => {
+      vi.spyOn(performance, "now").mockReturnValue(100);
+      await readOffers(catalog(), "https://router.example/v1", {
+        cfg: {
+          timeouts:
+            configured === undefined
+              ? {}
+              : { "plugin.clawrouter.capability-discovery": configured },
+        },
+        timeoutMs: explicit,
+        remainingOperationMs: remaining === undefined ? undefined : () => remaining,
+      });
+      expect(vi.mocked(providerHttp.fetchWithTimeoutGuarded).mock.calls[0]?.[2]).toBe(expected);
+    },
+  );
+
   it("joins model-less search and manifest offers to their declared native format", async () => {
     const native = await readOffers(catalog(), "https://router.example/v1");
     expect(native).toEqual([

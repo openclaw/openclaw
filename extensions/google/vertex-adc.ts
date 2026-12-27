@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import {
+  resolveTimeoutMs,
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
   resolveExpiresAtMsFromDurationSeconds,
@@ -55,7 +56,9 @@ const VERTEX_ADC_TEST_API_KEY = Symbol.for("openclaw.google.vertexAdcTestApi");
 
 let cachedGoogleVertexAuthorizedUserToken: GoogleVertexAuthorizedUserToken | undefined;
 type GoogleAuthClient = Promise<{ getAccessToken: () => Promise<string | null | undefined> }>;
-let cachedGoogleAuthClient: { identity: string; promise: GoogleAuthClient } | undefined;
+let cachedGoogleAuthClient:
+  | { identity: string; timeoutMs: number; promise: GoogleAuthClient }
+  | undefined;
 let googleAuthClientFailed = false;
 const authorizedUserTasks = new Map<string, Promise<string>>();
 
@@ -149,7 +152,10 @@ async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
       grant_type: "refresh_token",
     });
     const { signal, cleanup } = buildTimeoutAbortSignal({
-      timeoutMs: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.google.vertex-token-refresh",
+        GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+      ),
       operation: "google-vertex-adc-token-refresh",
       url: GOOGLE_OAUTH_TOKEN_URL,
     });
@@ -259,7 +265,10 @@ async function readGoogleOauthTokenResponsePayload(
 ): Promise<GoogleOauthTokenResponsePayload | undefined> {
   const bytes = await readResponseWithLimit(response, GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES, {
     signal,
-    timeoutMs: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.google.vertex-token-refresh",
+      GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+    ),
     onOverflow: ({ maxBytes }) =>
       new Error(`Google OAuth token response exceeds ${maxBytes} bytes`),
   });
@@ -327,9 +336,13 @@ async function requestGoogleAuthAccessToken(
   if (timeoutMs <= 0) {
     throw new DOMException("request timed out", "TimeoutError");
   }
-  if (cachedGoogleAuthClient?.identity !== identity) {
+  if (
+    cachedGoogleAuthClient?.identity !== identity ||
+    cachedGoogleAuthClient.timeoutMs !== timeoutMs
+  ) {
     cachedGoogleAuthClient = {
       identity,
+      timeoutMs,
       promise: import("google-auth-library").then(({ GoogleAuth, gcpMetadata }) => {
         if (googleAuthClientFailed) {
           // The library remembers one missed metadata lookup for the life of the process.
@@ -340,7 +353,7 @@ async function requestGoogleAuthAccessToken(
           scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
           ...(adcConfig ? { credentials: adcConfig } : {}),
           clientOptions: {
-            transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
+            transporterOptions: { timeout: timeoutMs },
           },
         });
       }),
@@ -365,14 +378,14 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
   adcConfig: GoogleAdcConfig | undefined,
   identity: string,
 ): Promise<string> {
-  const deadlineAt = Date.now() + GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS;
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.google.vertex-token-refresh",
+    GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+  );
+  const deadlineAt = Date.now() + timeoutMs;
   let token: string | null | undefined;
   try {
-    token = await requestGoogleAuthAccessToken(
-      adcConfig,
-      identity,
-      GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
-    );
+    token = await requestGoogleAuthAccessToken(adcConfig, identity, timeoutMs);
   } catch (error) {
     if (isGoogleAuthTimeoutError(error)) {
       throw error;

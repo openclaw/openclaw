@@ -1,5 +1,6 @@
 import path from "node:path";
 import { buildSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   listSessionEntriesAsync,
   loadTranscriptEvents,
@@ -19,7 +20,11 @@ import {
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
 import { hasPendingQaRolloutWait } from "./restart-checkpoint-rollout.js";
 import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
-import type { QaSkillStatusEntry, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
+import type {
+  QaSkillStatusEntry,
+  QaSuiteRuntimeEnv,
+  QaSuiteTimeoutEnv,
+} from "./suite-runtime-types.js";
 import {
   projectQaToolActivity,
   readQaCodeModeSource,
@@ -29,7 +34,8 @@ import {
 type QaGatewayCallEnv = Pick<
   QaSuiteRuntimeEnv,
   "gateway" | "primaryModel" | "alternateModel" | "providerMode"
->;
+> &
+  QaSuiteTimeoutEnv;
 
 type QaSessionTranscriptSeedMessage =
   | {
@@ -238,7 +244,11 @@ async function createSession(env: QaGatewayCallEnv, label: string, key?: string)
       ...(key ? { key } : {}),
     },
     {
-      timeoutMs: resolveQaLiveTurnTimeoutMs(env, 60_000),
+      timeoutMs: resolveTimeoutMs(
+        "plugin.qa-lab.session-create",
+        resolveQaLiveTurnTimeoutMs(env, 60_000),
+        env.cfg,
+      ),
     },
   )) as { key?: string };
   const sessionKey = created.key?.trim();
@@ -255,7 +265,11 @@ async function readEffectiveTools(env: QaGatewayCallEnv, sessionKey: string) {
       sessionKey,
     },
     {
-      timeoutMs: resolveQaLiveTurnTimeoutMs(env, 90_000),
+      timeoutMs: resolveTimeoutMs(
+        "plugin.qa-lab.effective-tools",
+        resolveQaLiveTurnTimeoutMs(env, 90_000),
+        env.cfg,
+      ),
     },
   )) as { groups?: Array<{ tools?: Array<{ id?: string }> }> };
   const ids = new Set<string>();
@@ -276,7 +290,11 @@ async function readSkillStatus(env: QaGatewayCallEnv, agentId = "qa") {
       agentId,
     },
     {
-      timeoutMs: resolveQaLiveTurnTimeoutMs(env, 45_000),
+      timeoutMs: resolveTimeoutMs(
+        "plugin.qa-lab.skills-status",
+        resolveQaLiveTurnTimeoutMs(env, 45_000),
+        env.cfg,
+      ),
     },
   )) as { skills?: QaSkillStatusEntry[] };
   return payload.skills ?? [];
@@ -525,7 +543,11 @@ async function waitForRestartCheckpoint(
         })
           .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
           .catch(() => undefined),
-      resolveQaLiveTurnTimeoutMs(env, 180_000),
+      resolveTimeoutMs(
+        "plugin.qa-lab.restart-checkpoint",
+        resolveQaLiveTurnTimeoutMs(env, 180_000),
+        env.cfg,
+      ),
       env.runtimeId === "codex" ? 1_000 : 50,
     );
   } catch {

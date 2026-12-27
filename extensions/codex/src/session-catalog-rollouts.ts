@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { constants, createZstdDecompress } from "node:zlib";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { root as openSafeRoot } from "openclaw/plugin-sdk/file-access-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import type { CodexSessionSource, CodexThread } from "./app-server/protocol.js";
@@ -128,7 +130,11 @@ function previewFromEvent(
   );
 }
 
-async function compressedHead(handle: fs.FileHandle, size: number): Promise<Buffer> {
+async function compressedHead(
+  handle: fs.FileHandle,
+  size: number,
+  config?: OpenClawConfig,
+): Promise<Buffer> {
   const input = Buffer.alloc(Math.min(size, WINDOW_BYTES));
   const { bytesRead } = await handle.read(input, 0, input.length, 0);
   const decoder = createZstdDecompress({
@@ -136,7 +142,10 @@ async function compressedHead(handle: fs.FileHandle, size: number): Promise<Buff
     params: { [constants.ZSTD_d_windowLogMax]: 25 },
   });
   decoder.end(input.subarray(0, bytesRead));
-  const timer = setTimeout(() => decoder.destroy(new Error("Rollout read timed out")), 5_000);
+  const timer = setTimeout(
+    () => decoder.destroy(new Error("Rollout read timed out")),
+    resolveTimeoutMs("plugin.codex.catalog.rollout-read", 5_000, config),
+  );
   const chunks: Buffer[] = [];
   let sizeRead = 0;
   try {
@@ -159,6 +168,7 @@ async function compressedHead(handle: fs.FileHandle, size: number): Promise<Buff
 export async function readCodexCatalogRollout(
   sessionsRoot: string,
   rolloutPath: string,
+  config?: OpenClawConfig,
 ): Promise<CodexThread | undefined> {
   let opened: Awaited<ReturnType<Awaited<ReturnType<typeof openSafeRoot>>["open"]>> | undefined;
   try {
@@ -178,7 +188,7 @@ export async function readCodexCatalogRollout(
     }
     const compressed = rolloutPath.endsWith(".zst");
     const head = compressed
-      ? await compressedHead(handle, stat.size)
+      ? await compressedHead(handle, stat.size, config)
       : Buffer.alloc(Math.min(stat.size, WINDOW_BYTES));
     if (!compressed) {
       await handle.read(head, 0, head.length, 0);

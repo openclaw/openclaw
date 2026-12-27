@@ -330,6 +330,34 @@ describe("Crabbox conversation tool", () => {
     },
   );
 
+  it("uses the active timeout settings for both the request and its tool budget", async () => {
+    let cfg = context.config;
+    const live = fixture({ ...context, getRuntimeConfig: () => cfg });
+    const activeTool = live.tool!;
+    for (const [configured, explicit, expected] of [
+      [3_000, undefined, 3_000],
+      [400_000, undefined, 400_000],
+      [400_000, 2_500, 2_500],
+      [900_000, undefined, 600_000],
+    ] as const) {
+      cfg = {
+        ...context.config,
+        timeouts: {
+          "plugin.crabbox.tool.command": configured,
+          "plugin.crabbox.tool.command-overhead": 7_000,
+        },
+      };
+      const params = { action: "exec", argv: ["true"], timeoutMs: explicit };
+      expect(activeTool.getExecutionTimeoutMs?.(params)).toBe(expected + 7_000);
+      await activeTool.execute("call", params);
+      expect(live.request).toHaveBeenLastCalledWith(
+        "environments.session.exec",
+        { action: "run", argv: ["true"], timeoutMs: expected },
+        { scopes: ["operator.admin"], timeoutMs: expected + 7_000 },
+      );
+    }
+  });
+
   it("replays background identity and stops only that process", async () => {
     await tool!.execute("launch", backgroundStart);
     const first = request.mock.calls[0]?.[1];

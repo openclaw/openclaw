@@ -1,4 +1,4 @@
-import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS, fetchDiscord } from "./api.js";
+import { fetchDiscord, resolveDiscordDirectoryLookupTimeoutMs } from "./api.js";
 import { normalizeDiscordSlug } from "./monitor/allow-list.js";
 
 export type DiscordGuildSummary = {
@@ -20,9 +20,14 @@ export type DiscordGuildChannel = {
   thread_metadata?: { archived?: boolean };
 };
 
-export function listDiscordGuildChannels(token: string, fetcher: typeof fetch, guildId: string) {
+export function listDiscordGuildChannels(
+  token: string,
+  fetcher: typeof fetch,
+  guildId: string,
+  timeoutMs = resolveDiscordDirectoryLookupTimeoutMs(),
+) {
   return fetchDiscord<DiscordGuildChannel[]>(`/guilds/${guildId}/channels`, token, fetcher, {
-    timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+    timeoutMs,
   });
 }
 
@@ -32,13 +37,14 @@ export function searchDiscordGuildMembers(
   guildId: string,
   query: string,
   limit: number,
+  timeoutMs = resolveDiscordDirectoryLookupTimeoutMs(),
 ) {
   const params = new URLSearchParams({ query, limit: String(limit) });
   return fetchDiscord<DiscordGuildMember[]>(
     `/guilds/${guildId}/members/search?${params.toString()}`,
     token,
     fetcher,
-    { timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS },
+    { timeoutMs },
   );
 }
 

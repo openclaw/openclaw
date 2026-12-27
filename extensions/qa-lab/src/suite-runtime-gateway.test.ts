@@ -89,6 +89,24 @@ function guardedStream(events: string[], name: string, release: () => Promise<vo
 }
 
 describe("qa suite gateway helpers", () => {
+  it.each([
+    { configured: undefined, explicit: undefined, expected: 45_000 },
+    { configured: 120, explicit: undefined, expected: 120 },
+    { configured: 90_000, explicit: undefined, expected: 90_000 },
+    { configured: 0, explicit: undefined, expected: 45_000 },
+    { configured: 90_000, explicit: 50, expected: 50 },
+  ])(
+    "passes the selected readiness budget to the transport ($expected ms)",
+    async ({ configured, explicit, expected }) => {
+      env.cfg =
+        configured === undefined
+          ? {}
+          : { timeouts: { "plugin.qa-lab.transport-ready": configured } };
+      await waitForTransportReady(env, explicit);
+      expect(waitReady).toHaveBeenCalledWith({ gateway: env.gateway, timeoutMs: expected });
+    },
+  );
+
   it("classifies transport readiness failures without replacing typed infrastructure errors", async () => {
     const readinessError = new Error("transport readiness failed: proxy returned 502");
     waitReady.mockRejectedValueOnce(readinessError);

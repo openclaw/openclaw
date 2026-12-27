@@ -9,7 +9,11 @@ import {
   type MemoryEmbeddingProvider,
   type MemoryEmbeddingProviderRuntime,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import type {
+  OpenClawConfig,
+  ResolvedMemorySearchConfig,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import {
   asOptionalRecord,
@@ -168,12 +172,10 @@ const MEMORY_EMBEDDING_RETRY_PROFILES = {
   index: {
     transient: SHORT_MEMORY_EMBEDDING_RETRY_BUDGET,
     rateLimit: { attempts: 5, baseDelayMs: 5000, maxDelayMs: 60_000 },
-    maxTotalWaitMs: Number.POSITIVE_INFINITY,
   },
   query: {
     transient: SHORT_MEMORY_EMBEDDING_RETRY_BUDGET,
     rateLimit: SHORT_MEMORY_EMBEDDING_RETRY_BUDGET,
-    maxTotalWaitMs: 8000,
   },
 } as const;
 export type MemoryEmbeddingRetryProfileName = keyof typeof MEMORY_EMBEDDING_RETRY_PROFILES;
@@ -263,12 +265,16 @@ function resolveMemoryEmbeddingRetryBudget(
 
 export async function runMemoryEmbeddingRetryLoop<T>(params: {
   profile: MemoryEmbeddingRetryProfileName;
+  cfg?: OpenClawConfig;
   run: () => Promise<T>;
   waitForRetry: (delayMs: number) => Promise<void>;
   signal?: AbortSignal;
 }): Promise<T> {
   const profile = MEMORY_EMBEDDING_RETRY_PROFILES[params.profile];
-  let remainingWaitMs = profile.maxTotalWaitMs;
+  let remainingWaitMs =
+    params.profile === "query"
+      ? resolveTimeoutMs("plugin.memory-core.embedding-query-retry-wait", 8_000, params.cfg)
+      : Number.POSITIVE_INFINITY;
   let retryBudget: MemoryEmbeddingRetryBudget | undefined;
   return await retryAsync(params.run, {
     attempts: profile.rateLimit.attempts,

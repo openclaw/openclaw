@@ -4,9 +4,8 @@ import {
   type MeetingBrowserJoinSession,
   type MeetingManualActionCategory,
 } from "openclaw/plugin-sdk/meeting-runtime";
-import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { GoogleMeetConfig, GoogleMeetMode } from "../config.js";
+import type { GoogleMeetMode } from "../config.js";
 import { normalizeMeetUrl } from "../meet-url.js";
 import { createMeetWithBrowserProxyOnNode } from "./chrome-create.js";
 import { meetTranscriptScript } from "./google-meet-caption-scripts.js";
@@ -58,7 +57,7 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   GoogleMeetMode,
   GoogleMeetChromeHealth,
   GoogleMeetTranscriptSnapshot,
-  { runtime: PluginRuntime; config: GoogleMeetConfig },
+  Parameters<typeof createMeetWithBrowserProxyOnNode>[0],
   Awaited<ReturnType<typeof createMeetWithBrowserProxyOnNode>>,
   GoogleMeetDialInParams,
   GoogleMeetDialInPlan

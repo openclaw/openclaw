@@ -1,4 +1,5 @@
 import type { WebClient } from "@slack/web-api";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSlackLookupClient } from "./client.js";
 import { collectSlackCursorPages, fetchSlackChannelListPage } from "./cursor-pages.js";
@@ -68,6 +69,7 @@ function resolveByName(
 }
 
 export async function resolveSlackChannelAllowlist(params: {
+  cfg?: OpenClawConfig;
   token: string;
   entries: string[];
   client?: WebClient;
@@ -83,7 +85,7 @@ export async function resolveSlackChannelAllowlist(params: {
         workspace ?? { input, resolved: true, id: parsed.id, name: parsed.name },
     );
   }
-  const client = params.client ?? createSlackLookupClient(params.token);
+  const client = params.client ?? createSlackLookupClient(params.token, { cfg: params.cfg });
   const channels = await listSlackChannels(client);
   return entries.map(({ input, workspace, parsed }) => {
     if (workspace) {

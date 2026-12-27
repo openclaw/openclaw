@@ -1,4 +1,4 @@
-import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
 
 export type TelegramGroupMembershipAuditEntry = {
   chatId: string;
@@ -19,6 +19,7 @@ export type TelegramGroupMembershipAudit = {
 };
 
 export type AuditTelegramGroupMembershipParams = {
+  cfg?: OpenClawConfig;
   token: string;
   botId: number;
   groupIds: string[];

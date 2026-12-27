@@ -49,6 +49,7 @@ function gatewayCatalog(hosts: unknown[]) {
 async function runCli(
   args: string[],
   flags: Record<string, string | boolean> = {},
+  timeouts?: Record<string, number>,
 ): Promise<string> {
   const chunks: string[] = [];
   const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk): boolean => {
@@ -58,7 +59,7 @@ async function runCli(
   try {
     const program = new Command().exitOverride();
     program.configureOutput({ writeErr: () => {}, writeOut: () => {} });
-    registerCodexSessionCli(program);
+    registerCodexSessionCli(program, { timeouts });
     const options = Object.entries(flags).flatMap(([name, value]) =>
       value === true ? [`--${name}`] : [`--${name}`, String(value)],
     );
@@ -113,6 +114,21 @@ describe("registerCodexSessionCli", () => {
       );
       expect(JSON.parse(output)).toEqual({ hosts: [catalog.hosts[1]] });
     });
+
+    it.each([
+      [250, undefined, "250"],
+      [120_000, undefined, "120000"],
+      [0, undefined, "75000"],
+      [120_000, "300", "300"],
+    ] as const)(
+      "applies catalog timeout %s with CLI override %s",
+      async (setting, flag, expected) => {
+        await runCli(["sessions"], flag ? { timeout: flag } : {}, {
+          "plugin.codex.catalog.cli-list": setting,
+        });
+        expectGateway("list", {}, { timeout: expected, json: false });
+      },
+    );
 
     it("renders metadata, pagination and offline errors without terminal controls", async () => {
       const output = await runCli(["sessions"]);

@@ -78,6 +78,7 @@ type ApprovalNativeHookRelay = Pick<
 > & { parentThreadId?: string };
 
 type ApprovalRun = Pick<CodexRunAttemptParams, "workspaceDir" | "onAgentEvent"> & {
+  config?: CodexRunAttemptParams["config"];
   hostCapabilities: Pick<
     CodexRunAttemptParams["hostCapabilities"],
     | "assertActive"
@@ -281,6 +282,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
         ? commandApprovalCapabilities(requestParams).repeated
         : undefined;
     const requestResult = await requestPluginApproval({
+      config: params.paramsForRun.config,
       hostCapabilities: params.paramsForRun.hostCapabilities,
       signal: params.signal,
       title: context.title,
@@ -315,6 +317,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
     const approvalResult = requestUnavailable
       ? undefined
       : await waitForPluginApprovalDecision({
+          config: params.paramsForRun.config,
           approvalId,
           signal: params.signal,
           hostCapabilities: params.paramsForRun.hostCapabilities,

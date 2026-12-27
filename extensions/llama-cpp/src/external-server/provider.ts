@@ -38,6 +38,7 @@ export async function discoverLlamaServerProvider(
     profileId: apiKey ? auth.profileId : undefined,
     run: async () => {
       const discovery = await discoverLlamaServer({
+        config: ctx.config,
         server,
         signal: ctx.signal,
         captureServingLimits: true,
@@ -85,6 +86,7 @@ export async function prepareLlamaServerDynamicModel(
     headers: ctx.providerConfig?.headers,
   });
   const discovery = await discoverLlamaServer({
+    config: ctx.config,
     server,
     baseUrl: ctx.providerConfig?.baseUrl,
     configuredModels: ctx.config?.models?.providers?.[server.id]?.models,

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import { resolveIntegerOption, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   filterStringEntries,
   normalizeUniqueStringEntries,
@@ -25,7 +25,6 @@ const DEFAULT_CHARACTER_SCENARIO_ID = "character-vibes-gollum";
 const DEFAULT_CHARACTER_THINKING: QaThinkingLevel = "high";
 const DEFAULT_CHARACTER_EVAL_CONCURRENCY = 16;
 const DEFAULT_JUDGE_THINKING: QaThinkingLevel = "xhigh";
-const DEFAULT_JUDGE_TIMEOUT_MS = 300_000;
 
 export type QaCharacterModelOptions = (typeof DEFAULT_JUDGE_MODEL_OPTIONS)[string];
 
@@ -339,7 +338,8 @@ export async function runQaCharacterEval(params: QaCharacterEvalParams) {
     DEFAULT_CHARACTER_EVAL_CONCURRENCY,
     { min: 1 },
   );
-  const judgeTimeoutMs = params.judgeTimeoutMs ?? DEFAULT_JUDGE_TIMEOUT_MS;
+  const judgeTimeoutMs =
+    params.judgeTimeoutMs ?? resolveTimeoutMs("plugin.qa-lab.character-eval.judge", 300_000);
   logCharacterEvalProgress(
     params.progress,
     `judges start judges=${judgeModels.length} judgeConcurrency=${judgeConcurrency} timeout=${formatDuration(judgeTimeoutMs)} labels=${params.judgeBlindModels === true ? "blind" : "visible"}`,

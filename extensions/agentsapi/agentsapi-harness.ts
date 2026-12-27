@@ -16,6 +16,8 @@ import {
   retainNativeSessionGenerationAuthority,
   wrapNativeSessionDeletionMutation,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { runAgentsApiAttempt, type AgentsApiPromptHistories } from "./agentsapi-attempt.js";
@@ -47,13 +49,14 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     {
       nativeSessionId: string;
       configFingerprint?: string;
-      settle: (assertCleanupCurrent: () => void) => Promise<void>;
+      settle: (assertCleanupCurrent: () => void, config?: OpenClawConfig) => Promise<void>;
     }
   >();
   let bindings: ReturnType<typeof createAgentsApiBindings> | undefined;
   const getBindings = () =>
     (bindings ??= createAgentsApiBindings(runtime, {
       settle: async (localSessionId, binding, assertCleanupCurrent, targetAgentId) => {
+        let config: OpenClawConfig | undefined;
         let prepared = preparedNativeCleanup.get(localSessionId);
         if (
           prepared?.nativeSessionId !== binding.sessionId ||
@@ -61,7 +64,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
         ) {
           assertCurrent();
           assertCleanupCurrent();
-          const config = runtime.config.current({ clone: true });
+          config = runtime.config.current({ clone: true });
           const agentId = targetAgentId;
           if (!agentId) {
             throw new Error("Agents API session cleanup requires its owning agent");
@@ -71,7 +74,9 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
             cfg: config,
             agentDir: runtime.agent.resolveAgentDir(config, agentId),
             workspaceDir: runtime.agent.resolveAgentWorkspaceDir(config, agentId),
-            signal: AbortSignal.timeout(30_000),
+            signal: AbortSignal.timeout(
+              resolveTimeoutMs("plugin.agentsapi.cleanup-auth", 30_000, config),
+            ),
           });
           assertCurrent();
           assertCleanupCurrent();
@@ -83,7 +88,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
           prepared = prepareNativeCleanup(localSessionId, binding, auth.apiKey);
         }
         try {
-          await prepared.settle(assertCleanupCurrent);
+          await prepared.settle(assertCleanupCurrent, config);
         } catch (error) {
           preparedNativeCleanup.delete(localSessionId);
           throw error;
@@ -253,11 +258,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
         controller.abort();
       }
       await Promise.allSettled(isolatedRuns.values());
-      await Promise.all(
-        [...runningSessions.keys()].map((sessionId) =>
-          abortAndDrainAgentHarnessRun({ sessionId, settleMs: 95_000 }),
-        ),
-      );
+      await Promise.all([...runningSessions.keys()].map(drainNativeRun));
       if (bindings) {
         await bindings.withExclusiveMutationFence(async () => {
           disposed = true;
@@ -313,8 +314,15 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     }
   }
 
+  function drainNativeRun(sessionId: string) {
+    return abortAndDrainAgentHarnessRun({
+      sessionId,
+      settleMs: resolveTimeoutMs("plugin.agentsapi.drain", 95_000),
+    });
+  }
+
   async function drainForNativeCleanup(sessionId: string) {
-    const result = await abortAndDrainAgentHarnessRun({ sessionId, settleMs: 95_000 });
+    const result = await drainNativeRun(sessionId);
     assertCurrent();
     if ((result.aborted && !result.drained) || runningSessions.has(sessionId)) {
       throw new Error(
@@ -332,14 +340,16 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     const prepared = {
       nativeSessionId: binding.sessionId,
       configFingerprint: binding.configFingerprint,
-      settle: async (assertCleanupCurrent: () => void) => {
+      settle: async (assertCleanupCurrent: () => void, config?: OpenClawConfig) => {
         const assertCleanup = () => {
           assertCurrent();
           assertCleanupCurrent();
         };
         assertCleanup();
-        const client = new AgentsApiClient(apiKey, assertCleanup);
-        const signal = AbortSignal.timeout(30_000);
+        const client = new AgentsApiClient(apiKey, assertCleanup, config);
+        const signal = AbortSignal.timeout(
+          resolveTimeoutMs("plugin.agentsapi.binding-cleanup", 30_000, config),
+        );
         const session = await client.session(binding.sessionId, signal);
         assertCleanup();
         if (session.status !== "idle" && session.status !== "failed") {

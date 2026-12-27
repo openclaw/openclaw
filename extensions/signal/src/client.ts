@@ -8,6 +8,7 @@ import { generateSecureUuid } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import {
+  resolveTimeoutMs,
   asPositiveFiniteNumber,
   floorPositiveFiniteNumber,
   resolveTimerTimeoutMs,
@@ -218,8 +219,8 @@ async function openSocket(options: SignalRpcOptions, abortSignal?: AbortSignal) 
   const socket = net.createConnection({ path });
   socket.on("error", () => {});
   const timeoutMs = resolveTimerTimeoutMs(
-    options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MS,
+    options.timeoutMs,
+    resolveTimeoutMs("plugin.signal.rpc", DEFAULT_TIMEOUT_MS, options.cfg),
   );
   const deadline = setTimeout(() => {
     socket.destroy(new Error(`Signal UNIX RPC exceeded deadline after ${timeoutMs}ms`));
@@ -343,7 +344,10 @@ export async function signalRpcRequest<T = unknown>(
       "Content-Length": String(Buffer.byteLength(body)),
     },
     body,
-    timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    timeoutMs: resolveTimerTimeoutMs(
+      opts.timeoutMs,
+      resolveTimeoutMs("plugin.signal.rpc", DEFAULT_TIMEOUT_MS, opts.cfg),
+    ),
     maxResponseBytes: opts.maxResponseBytes,
     assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
   });
@@ -365,7 +369,7 @@ export async function signalRpcRequest<T = unknown>(
 
 export async function signalCheck(
   baseUrl: string,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.signal.probe", DEFAULT_TIMEOUT_MS),
 ): Promise<{ ok: boolean; status?: number | null; error?: string | null }> {
   try {
     if (baseUrl.trim().startsWith("unix:")) {
@@ -390,6 +394,7 @@ export async function signalCheck(
 }
 
 export async function streamSignalEvents(params: {
+  cfg?: SignalRpcOptions["cfg"];
   baseUrl: string;
   account?: string;
   abortSignal?: AbortSignal;
@@ -400,7 +405,13 @@ export async function streamSignalEvents(params: {
 }): Promise<void> {
   if (params.baseUrl.trim().startsWith("unix:")) {
     const connection = await openSocket(
-      { ...params, timeoutMs: params.timeoutMs === 0 ? DEFAULT_TIMEOUT_MS : params.timeoutMs },
+      {
+        ...params,
+        timeoutMs:
+          params.timeoutMs === 0 || params.timeoutMs === undefined
+            ? resolveTimeoutMs("plugin.signal.stream-connect", DEFAULT_TIMEOUT_MS, params.cfg)
+            : params.timeoutMs,
+      },
       params.abortSignal,
     );
     const id = randomUUID();
@@ -463,7 +474,9 @@ export async function streamSignalEvents(params: {
   }
 
   const abortSignal = params.abortSignal;
-  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs("plugin.signal.stream-connect", DEFAULT_TIMEOUT_MS, params.cfg);
   if (abortSignal?.aborted) {
     throw createSignalSseAbortError();
   }

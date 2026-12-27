@@ -1,5 +1,7 @@
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { probeZalo } from "./probe.js";
 import { resolveZaloProxyFetch } from "./proxy.js";
@@ -9,11 +11,13 @@ export { sendMessageZalo } from "./send.js";
 export async function probeZaloAccount(params: {
   account: import("./accounts.js").ResolvedZaloAccount;
   timeoutMs?: number;
+  cfg?: OpenClawConfig;
 }) {
   return await probeZalo(
     params.account.token,
     params.timeoutMs,
     resolveZaloProxyFetch(params.account.config.proxy),
+    params.cfg,
   );
 }
 
@@ -28,7 +32,11 @@ export async function startZaloGatewayAccount(
   let zaloBotLabel = "";
   const fetcher = resolveZaloProxyFetch(account.config.proxy);
   try {
-    const probe = await probeZalo(token, 2500, fetcher);
+    const probe = await probeZalo(
+      token,
+      resolveTimeoutMs("plugin.zalo.startup-probe", 2_500, ctx.cfg),
+      fetcher,
+    );
     const name = probe.ok ? probe.bot?.account_name?.trim() : null;
     if (name) {
       zaloBotLabel = ` (${name})`;

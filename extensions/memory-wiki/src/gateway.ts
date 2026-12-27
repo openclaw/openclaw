@@ -310,12 +310,12 @@ export function registerMemoryWikiGatewayMethods(params: {
 
   for (const action of OBSIDIAN_ACTIONS) {
     registerResultMethod(`wiki.obsidian.${action.command}`, WRITE_SCOPE, async (requestParams) => {
-      const { config } = resolveRequestContext(requestParams);
+      const { config, appConfig } = resolveRequestContext(requestParams);
       assertOfficialObsidianCliSupported(config);
       const value = action.argument
         ? readStringParam(requestParams, action.argument.name, { required: true })
         : undefined;
-      return await runObsidianAction({ config, action, value });
+      return await runObsidianAction({ config, appConfig, action, value });
     });
   }
 }

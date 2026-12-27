@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { logInfo } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   danger,
@@ -59,6 +59,7 @@ type ActiveLogin = {
   qrRenderPromise: Promise<string> | null;
   verbose: boolean;
   runtime: RuntimeEnv;
+  cfg: OpenClawConfig;
   socketTiming: WhatsAppSocketTimingOptions;
   beforeCredentialPersistence?: () => Promise<void>;
   assertCredentialPersistenceCurrent?: () => void;
@@ -165,6 +166,7 @@ function attachLoginWaiter(accountId: string, login: ActiveLogin) {
     isLegacyAuthDir: login.isLegacyAuthDir,
     verbose: login.verbose,
     runtime: login.runtime,
+    cfg: login.cfg,
     socketTiming: login.socketTiming,
     beforeCredentialPersistence: login.beforeCredentialPersistence,
     onQr: (qr) => {
@@ -262,7 +264,7 @@ export async function startWebLoginWithQr(
   };
   const cfg = await captureRuntimeConfigAsyncReader()();
   const account = resolveWhatsAppAccount({ cfg, accountId: opts.accountId });
-  const socketTiming = resolveWhatsAppSocketTiming();
+  const socketTiming = resolveWhatsAppSocketTiming(undefined, cfg);
   const authState = await readWebAuthExistsForDecision(account.authDir);
   opts.assertCredentialPersistenceCurrent?.();
   if (authState.outcome === "unstable") {
@@ -337,7 +339,11 @@ export async function startWebLoginWithQr(
         message: "Failed to get QR: Error: Timed out waiting for WhatsApp QR",
       });
     },
-    resolveTimerTimeoutMs(opts.timeoutMs, 30_000, 5000),
+    resolveTimerTimeoutMs(
+      opts.timeoutMs,
+      resolveTimeoutMs("plugin.whatsapp.qr-start", 30_000, cfg),
+      5000,
+    ),
   );
 
   let sock: WaSocket;
@@ -358,6 +364,7 @@ export async function startWebLoginWithQr(
   try {
     sock = await createWaSocket(false, Boolean(opts.verbose), {
       authDir: account.authDir,
+      cfg,
       ...socketTiming,
       beforeCredentialPersistence,
       onQr: (qr: string) => {
@@ -391,6 +398,7 @@ export async function startWebLoginWithQr(
     qrRenderPromise: null,
     verbose: Boolean(opts.verbose),
     runtime,
+    cfg,
     socketTiming,
     beforeCredentialPersistence,
     assertCredentialPersistenceCurrent: opts.assertCredentialPersistenceCurrent,
@@ -500,7 +508,11 @@ export async function waitForWebLogin(
       message: "The WhatsApp QR code expired. Start a new login to get another code.",
     };
   }
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, 120_000, 1000);
+  const timeoutMs = resolveTimerTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.whatsapp.qr-wait", 120_000, cfg),
+    1000,
+  );
   const deadline = performance.now() + timeoutMs;
   const currentQrDataUrl = opts.currentQrDataUrl;
 

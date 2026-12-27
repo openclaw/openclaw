@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
@@ -187,18 +188,29 @@ export function readClawRouterCapabilityOffers(
 
 export async function fetchClawRouterCapabilityOffers(params: {
   context: ReturnType<typeof resolveClawRouterCapabilityHttpContext>;
-  timeoutMs: () => number;
+  cfg?: OpenClawConfig;
+  timeoutMs?: number;
+  remainingOperationMs?: () => number;
   signal?: AbortSignal;
   ssrfPolicy?: SsrFPolicy;
   requireFreshProxyCatalog?: boolean;
 }): Promise<ClawRouterCapabilityOffer[]> {
   params.signal?.throwIfAborted();
+  const defaultTimeoutMs = resolveTimeoutMs(
+    "plugin.clawrouter.capability-discovery",
+    5_000,
+    params.cfg,
+  );
+  const timeoutMs = params.timeoutMs ?? defaultTimeoutMs;
+  const deadline = createProviderOperationDeadline({
+    timeoutMs: params.remainingOperationMs
+      ? Math.min(timeoutMs, params.remainingOperationMs())
+      : timeoutMs,
+    label: "ClawRouter capability discovery",
+  });
   const remaining = createProviderOperationTimeoutResolver({
-    deadline: createProviderOperationDeadline({
-      timeoutMs: Math.min(5_000, params.timeoutMs()),
-      label: "ClawRouter capability discovery",
-    }),
-    defaultTimeoutMs: 5_000,
+    deadline,
+    defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
   });
   const { context } = params;
   const catalogUrl = context.baseUrl.replace(/\/+$/u, "") + "/catalog";

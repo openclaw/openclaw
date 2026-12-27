@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider, WorkerLeaseStatus } from "openclaw/plugin-sdk/plugin-entry";
 import {
   crabboxCommandOutput,
@@ -24,7 +25,7 @@ import { CRABBOX_RETENTION_MUTATION_TIMEOUT_MS } from "./crabbox-worker-timeouts
 
 type CrabboxProfile = ReturnType<typeof parseCrabboxProfile>;
 type LeaseHeartbeatContext = LeaseCommandContext &
-  Pick<CrabboxProfile, "heartbeatIntervalMs" | "heartbeatTimeoutMs" | "idleTimeout">;
+  Pick<CrabboxProfile, "heartbeatIntervalMs" | "idleTimeoutMs" | "idleTimeout">;
 
 export function createCrabboxWorkerLeaseLifecycle(options: {
   resolveBinary: ReturnType<typeof createCrabboxWorkerBinaryResolver>["resolve"];
@@ -45,7 +46,7 @@ export function createCrabboxWorkerLeaseLifecycle(options: {
       context: {
         binary: (await resolveBinary(profile.binary, lease.signal)).binary,
         heartbeatIntervalMs: profile.heartbeatIntervalMs,
-        heartbeatTimeoutMs: profile.heartbeatTimeoutMs,
+        idleTimeoutMs: profile.idleTimeoutMs,
         id: lease.leaseId,
         idleTimeout: profile.idleTimeout,
         provider: profile.provider,
@@ -142,7 +143,10 @@ export function createCrabboxWorkerLeaseLifecycle(options: {
           ...crabboxResourceIdentityArgs(lease.resourceReceipt),
           "--json",
         ],
-        timeoutMs: CRABBOX_RETENTION_MUTATION_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.crabbox.retention-mutation",
+          CRABBOX_RETENTION_MUTATION_TIMEOUT_MS,
+        ),
         signal,
         assertCurrent,
       });

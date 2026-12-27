@@ -13,11 +13,13 @@ import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
 import {
   createMSTeamsInboundMediaDeadline,
   type MSTeamsRequestDeadline,
+  type MSTeamsTimeoutSettings,
   withMSTeamsRequestDeadline,
 } from "../request-timeout.js";
 import type { MSTeamsDebounceEntry } from "./inbound-facts.js";
 
 export async function prepareMSTeamsInboundContent(params: {
+  cfg?: MSTeamsTimeoutSettings;
   entry: MSTeamsDebounceEntry;
   rawBody: string;
   advertisedMedia: MSTeamsInboundMedia[];
@@ -48,7 +50,7 @@ export async function prepareMSTeamsInboundContent(params: {
   }
 
   let resolvedMedia: MSTeamsInboundMedia[] = [];
-  const deadline = createMSTeamsInboundMediaDeadline();
+  const deadline = createMSTeamsInboundMediaDeadline(params.cfg);
   try {
     resolvedMedia = await withMSTeamsRequestDeadline({
       deadline,

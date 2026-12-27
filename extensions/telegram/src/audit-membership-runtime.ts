@@ -20,6 +20,7 @@ export async function auditTelegramGroupMembershipImpl(
   const proxyFetch = params.proxyUrl ? makeProxyFetch(params.proxyUrl) : undefined;
   const transport = resolveTelegramTransport(proxyFetch, {
     network: params.network,
+    cfg: params.cfg,
   });
   try {
     const apiBase = resolveTelegramApiBase(params.apiRoot);

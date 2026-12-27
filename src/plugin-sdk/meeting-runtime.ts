@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import { sleep } from "../utils/sleep.js";
@@ -67,7 +68,9 @@ export function createMeetingVoiceCallGateway(params: {
           timeoutMs: params.config.requestTimeoutMs,
         })) as T; // SAFETY: The caller pairs the Gateway method with its response type, as on the local route.
       } finally {
-        await client.stopAndWait({ timeoutMs: 1_000 }).catch(() => {});
+        await client
+          .stopAndWait({ timeoutMs: resolveTimeoutMs("plugin-sdk.meeting", 1_000) })
+          .catch(() => {});
       }
     },
   };

@@ -3,7 +3,9 @@ import {
   HttpStatusCodeError,
   type TwitchApiCallFetchOptions,
 } from "@twurple/api-call";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
@@ -13,8 +15,6 @@ import type {
   TwitchAccountConfig,
 } from "./types.js";
 import { normalizeToken } from "./utils/twitch.js";
-
-const TWITCH_HELIX_USER_LOOKUP_TIMEOUT_MS = 10_000;
 
 type TwitchTokenInfo = {
   user_id?: string;
@@ -31,6 +31,7 @@ export async function resolveTwitchTargets(
   account: TwitchAccountConfig,
   _kind: ChannelResolveKind,
   log?: ChannelLogSink,
+  cfg?: OpenClawConfig,
 ): Promise<ChannelResolveResult[]> {
   if (!account.clientId || !account.accessToken) {
     log?.error("Missing Twitch client ID or accessToken");
@@ -87,7 +88,7 @@ export async function resolveTwitchTargets(
     try {
       return await withTimeout(
         request,
-        TWITCH_HELIX_USER_LOOKUP_TIMEOUT_MS,
+        resolveTimeoutMs("plugin.twitch.helix-user-lookup", 10_000, cfg),
         "Twitch Helix user lookup",
       );
     } finally {

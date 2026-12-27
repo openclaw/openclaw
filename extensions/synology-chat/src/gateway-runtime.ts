@@ -215,6 +215,7 @@ export async function registerSynologyWebhookRoute(params: {
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     dispatch: async (rawEvent, lifecycle) => {
       await processSynologyWebhookIngressEvent({
+        cfg: params.cfg,
         account,
         rawEvent,
         lifecycle,
@@ -321,6 +322,8 @@ export async function registerSynologyWebhookRoute(params: {
                             text,
                             sendUserId,
                             account.allowInsecureSsl,
+                            undefined,
+                            currentCfg,
                           )
                         : false;
                       return { visibleReplySent: Boolean(visibleReplySent) };

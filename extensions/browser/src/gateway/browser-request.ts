@@ -709,7 +709,7 @@ export async function handleBrowserGatewayRequest({
       return;
     }
 
-    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(timeoutMs);
+    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(timeoutMs, cfg);
     const invokeProxy = async (
       proxyRequest: Record<string, unknown>,
       command = BROWSER_PROXY_COMMAND,

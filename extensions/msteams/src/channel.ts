@@ -713,10 +713,12 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
           buildProbeChannelStatusSummary(snapshot, {
             port: snapshot.port ?? null,
           }),
-        probeAccount: async ({ account }) =>
+        probeAccount: async ({ account, cfg, timeoutMs }) =>
           await (
             await loadMSTeamsChannelRuntime()
           ).probeMSTeams(account.config, {
+            timeoutMs,
+            ...(cfg.timeouts ? { timeouts: cfg.timeouts } : {}),
             accountId: account.accountId,
           }),
         formatCapabilitiesProbe: ({ probe }) => {

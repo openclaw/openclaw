@@ -9,7 +9,10 @@ import {
   type ModelRequestHeaders,
   type ProviderContext,
 } from "openclaw/plugin-sdk/llm";
-import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  parseStrictNonNegativeInteger,
+} from "openclaw/plugin-sdk/number-runtime";
 import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createProviderHttpError,
@@ -309,7 +312,13 @@ export function buildGoogleGenerativeAiParams(
 
 function resolveGoogleGemini3FirstResponseRetryMs(): number {
   const raw = process.env[GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_ENV];
-  return parseStrictNonNegativeInteger(raw) ?? GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS;
+  return (
+    parseStrictNonNegativeInteger(raw) ??
+    resolveTimeoutMs(
+      "plugin.google.gemini-first-response",
+      GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS,
+    )
+  );
 }
 
 function buildGoogleGemini3FirstResponseRetryParams(params: {

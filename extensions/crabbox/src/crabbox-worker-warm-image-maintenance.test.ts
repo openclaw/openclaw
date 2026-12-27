@@ -636,53 +636,63 @@ it.each(["exit", "command"])("retains deletion on first-catalog %s errors", asyn
 });
 
 it.each([
-  { elapsed: 20_000, rewind: false },
-  { elapsed: 60_000, rewind: false },
-  { elapsed: 20_000, rewind: true },
-])("shares catalog deadlines (rewind=$rewind, elapsed=$elapsed)", async ({ elapsed, rewind }) => {
-  let monotonicMs = 0;
-  const monotonic = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  const s = scenario(() => {
-    monotonicMs += elapsed;
-    return absence();
-  });
-  s.store.register(
-    "expired",
-    rewind ? expiredImage("chk_expired", 0, null) : expiredImage("chk_expired"),
-  );
-  if (rewind) {
-    let reads = 0;
-    clock.mockImplementation(() => (++reads === 1 ? 0 : -90_000));
-  } else {
-    s.store.register("expired-cold-only", coldRecord(now - REFRESH_MS));
-  }
-  try {
-    await s.provider.maintain!(mixedContext());
-  } finally {
-    monotonic.mockRestore();
-    clock.mockRestore();
-  }
-  expect(s.calls.map(({ argv, options }) => [argv[0], options.timeoutMs])).toEqual(
-    elapsed < 60_000
-      ? [
-          ["/opt/a/crabbox", 60_000],
-          ["/opt/b/crabbox", 40_000],
-        ]
-      : [["/opt/a/crabbox", 60_000]],
-  );
-  if (elapsed < 60_000) {
-    expect(s.store.lookup("expired")).toBeUndefined();
-    if (!rewind) {
-      expect(s.store.lookup("expired-cold-only")).toBeUndefined();
+  { elapsed: 20_000, rewind: false, configured: undefined, budget: 60_000 },
+  { elapsed: 20_000, rewind: false, configured: 7_000, budget: 7_000 },
+  { elapsed: 20_000, rewind: false, configured: 93_000, budget: 93_000 },
+  { elapsed: 20_000, rewind: false, configured: -1, budget: 60_000 },
+  { elapsed: 60_000, rewind: false, configured: undefined, budget: 60_000 },
+  { elapsed: 20_000, rewind: true, configured: undefined, budget: 60_000 },
+])(
+  "shares catalog deadlines (rewind=$rewind, elapsed=$elapsed, configured=$configured)",
+  async ({ elapsed, rewind, configured, budget }) => {
+    let monotonicMs = 0;
+    const monotonic = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const s = scenario(() => {
+      monotonicMs += elapsed;
+      return absence();
+    });
+    s.store.register(
+      "expired",
+      rewind ? expiredImage("chk_expired", 0, null) : expiredImage("chk_expired"),
+    );
+    if (rewind) {
+      let reads = 0;
+      clock.mockImplementation(() => (++reads === 1 ? 0 : -90_000));
+    } else {
+      s.store.register("expired-cold-only", coldRecord(now - REFRESH_MS));
     }
-  } else {
-    expect(s.store.lookup("expired")?.operation).toEqual(retirement);
-    expect(s.store.lookup("expired-cold-only")?.captureUnsupported).toBeDefined();
-  }
-  expect(s.warn).not.toHaveBeenCalled();
-});
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.crabbox.warm-image-command": configured }),
+    );
+    try {
+      await s.provider.maintain!(mixedContext());
+    } finally {
+      monotonic.mockRestore();
+      clock.mockRestore();
+    }
+    expect(s.calls.map(({ argv, options }) => [argv[0], options.timeoutMs])).toEqual(
+      elapsed < budget
+        ? [
+            ["/opt/a/crabbox", budget],
+            ["/opt/b/crabbox", budget - elapsed],
+          ]
+        : [["/opt/a/crabbox", budget]],
+    );
+    if (elapsed < budget) {
+      expect(s.store.lookup("expired")).toBeUndefined();
+      if (!rewind) {
+        expect(s.store.lookup("expired-cold-only")).toBeUndefined();
+      }
+    } else {
+      expect(s.store.lookup("expired")?.operation).toEqual(retirement);
+      expect(s.store.lookup("expired-cold-only")?.captureUnsupported).toBeDefined();
+    }
+    expect(s.warn).not.toHaveBeenCalled();
+  },
+);
 
 it("matches absence receipts to the exact checkpoint", async () => {
   const s = scenario(() => commandResult({ stdout: "checkpoint absent id=chk_expired_other\n" }));

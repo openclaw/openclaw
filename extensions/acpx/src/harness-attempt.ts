@@ -57,7 +57,7 @@ import {
 } from "openclaw/plugin-sdk/agent-sessions";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asPositiveFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
@@ -828,7 +828,13 @@ export async function runAcpHarnessAttempt(params: {
           (userWaits > 0 ||
             tools.commandRunning() ||
             Date.now() - lastActivityAtMs <
-              (tools.running() ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
+              (tools.running()
+                ? resolveTimeoutMs("plugin.acpx.tool-liveness", ACP_QUIET_TOOL_MS, input.config)
+                : resolveTimeoutMs(
+                    "plugin.acpx.activity-grace",
+                    ACP_ACTIVITY_GRACE_MS,
+                    input.config,
+                  ))))),
     isCompacting: () => compacting,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
@@ -1063,7 +1069,11 @@ export async function runAcpHarnessAttempt(params: {
       params.containment &&
       (input.pluginHarnessToolPolicyRestricted === true ||
         Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
+        ? await prepareAgyContainedLaunch({
+            ...params.containment,
+            command: params.command,
+            ...(input.config?.timeouts && { timeouts: input.config.timeouts }),
+          })
         : undefined;
     assertActive();
     const resolveBootstrap = () =>
@@ -1573,7 +1583,7 @@ export async function runAcpHarnessAttempt(params: {
       try {
         assertActive();
         const decision = await resolveAcpPermissionRequest({
-          approvals: hostCapabilityApprovals(input.hostCapabilities),
+          approvals: hostCapabilityApprovals(input.hostCapabilities, input.config),
           label: params.label,
           request,
           signal: AbortSignal.any([signal, context.signal]),
@@ -2024,7 +2034,7 @@ export async function runAcpHarnessAttempt(params: {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usageBudgetMs = Math.min(
-      ACP_FINAL_USAGE_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.acpx.final-usage", ACP_FINAL_USAGE_TIMEOUT_MS, input.config),
       Math.floor((startedAtMs + input.timeoutMs - Date.now()) / 2),
     );
     const usageSignal = AbortSignal.any([

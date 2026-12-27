@@ -20,7 +20,7 @@ function observe(pending: Promise<unknown>) {
   return state;
 }
 
-function send(operation: Operation, baseUrl: string) {
+function send(operation: Operation, baseUrl: string, timeoutMs?: number) {
   const account = {
     baseUrl,
     botSecret: "test-secret",
@@ -29,7 +29,10 @@ function send(operation: Operation, baseUrl: string) {
     webhookPublicUrl: "https://bot.example.test/hook",
     network: { dangerouslyAllowPrivateNetwork: true },
   };
-  const cfg: CoreConfig = { channels: { "nextcloud-talk": account } };
+  const cfg: CoreConfig = {
+    channels: { "nextcloud-talk": account },
+    ...(timeoutMs === undefined ? {} : { timeouts: { "plugin.nextcloud-talk.send": timeoutMs } }),
+  };
   const opts = { cfg };
   return operation === "preflight"
     ? probeNextcloudTalkBotResponseFeature({ account: resolveNextcloudTalkAccount({ cfg }) })
@@ -38,7 +41,10 @@ function send(operation: Operation, baseUrl: string) {
       : sendReactionNextcloudTalk("room:abc123", "m-1", "ok", opts);
 }
 
-async function expectHangingTalkRequestTimesOut(operation: "message" | "reaction") {
+async function expectHangingTalkRequestTimesOut(
+  operation: "message" | "reaction",
+  timeoutMs?: number,
+) {
   const received = createDeferred<void>();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -50,7 +56,7 @@ async function expectHangingTalkRequestTimesOut(operation: "message" | "reaction
         received.resolve();
       },
       async (baseUrl) => {
-        const pending = observe(send(operation, baseUrl));
+        const pending = observe(send(operation, baseUrl, timeoutMs));
         await Promise.race([
           received.promise,
           pending.result.then(() => {
@@ -58,7 +64,9 @@ async function expectHangingTalkRequestTimesOut(operation: "message" | "reaction
           }),
         ]);
         expect(pending.settled).toBe(false);
-        await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync((timeoutMs ?? REQUEST_TIMEOUT_MS) - 1);
+        expect(pending.settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
         const thrown = await pending.result;
         expect(thrown).toBeInstanceOf(Error);
         expect(thrown).toMatchObject({
@@ -203,7 +211,9 @@ it("keeps send error body snippets UTF-16 safe", async () => {
       ),
   );
 });
-it.each(["message", "reaction"] as const)(
-  "bounds hanging %s sends",
-  expectHangingTalkRequestTimesOut,
-);
+it.each([
+  ["message", undefined],
+  ["reaction", undefined],
+  ["message", 700],
+  ["reaction", 45_000],
+] as const)("bounds hanging %s sends with timeout %s", expectHangingTalkRequestTimesOut);

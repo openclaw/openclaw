@@ -12,7 +12,6 @@ import {
   type DiscordCommand,
   type Modal,
 } from "../internal/discord.js";
-import { DISCORD_REST_TIMEOUT_MS } from "../internal/rest.js";
 import { VoicePlugin } from "../internal/voice.js";
 import { parseApplicationIdFromToken } from "../probe.js";
 import type { DiscordGuildEntryResolved } from "./allow-list.js";
@@ -49,6 +48,7 @@ type DiscordListenerConfig = {
 };
 
 export async function createDiscordMonitorClient(params: {
+  cfg?: OpenClawConfig;
   scheduler: PluginServiceSchedulerV1;
   accountId: string;
   applicationId: string;
@@ -83,7 +83,7 @@ export async function createDiscordMonitorClient(params: {
       token: params.token,
       commandDeployHashStore: params.commandDeployHashStore,
       requestOptions: {
-        timeout: DISCORD_REST_TIMEOUT_MS,
+        timeoutConfig: params.cfg ? { timeouts: params.cfg.timeouts } : undefined,
         ...(params.restFetch ? { fetch: params.restFetch } : {}),
       },
       eventQueue: {},

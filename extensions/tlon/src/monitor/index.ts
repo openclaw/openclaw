@@ -114,7 +114,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         }
         try {
           runtime.log?.(`[tlon] Attempting authentication to ${accountUrl}...`);
-          return await authenticate(accountUrl, accountCode, { ssrfPolicy });
+          return await authenticate(accountUrl, accountCode, { ssrfPolicy, cfg });
         } catch (error: unknown) {
           runtime.error?.(
             `[tlon] Failed to authenticate (attempt ${authAttempt}): ${formatErrorMessage(error)}`,
@@ -138,6 +138,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   const cookie = await authenticateWithRetry();
   const api = new UrbitSSEClient(account.url, cookie, {
     ship: botShipName,
+    cfg,
     ssrfPolicy,
     logger: {
       log: (message) => runtime.log?.(message),
@@ -281,6 +282,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       messageContent,
       account.mediaMaxBytes,
       turnAdoptionLifecycle?.abortSignal,
+      cfg,
     );
     if (attachments.length > 0) {
       runtime.log?.(`[tlon] Downloaded ${attachments.length} image(s) from message`);

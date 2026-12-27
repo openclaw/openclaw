@@ -1502,6 +1502,32 @@ describe("sendMessageIMessage receipts", () => {
     expect(withRemoteFile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [700, undefined, undefined, 700],
+    [240_000, undefined, undefined, 240_000],
+    [700, 900, undefined, 900],
+    [700, 900, 200, 200],
+    [0, undefined, undefined, 180_000],
+  ] as const)(
+    "applies the send budget at RPC handoff (%s, %s, %s)",
+    async (setting, probe, override, expected) => {
+      const client = createClient({ guid: "p:0/budget" });
+      await sendMessageIMessage("chat_id:42", "hello", {
+        config: {
+          ...createSendConfig({ probeTimeoutMs: probe }),
+          timeouts: { "plugin.imessage.send": setting },
+        },
+        client,
+        timeoutMs: override,
+      });
+      expect(getClientMocks(client).request).toHaveBeenCalledExactlyOnceWith(
+        "send",
+        expect.any(Object),
+        expect.objectContaining({ timeoutMs: expected }),
+      );
+    },
+  );
+
   it("floors a configured probe timeout so one delayed imsg fallback can resolve", async () => {
     vi.useFakeTimers();
     const delayedFallbackMs = 158_000;

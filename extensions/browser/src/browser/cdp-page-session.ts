@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import type { CdpProtocolSend } from "./cdp-ax.js";
@@ -144,7 +145,12 @@ async function waitForCdpNavigationResult(
   requestedUrl: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const deadline = performance.now() + CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS;
+  const deadline =
+    performance.now() +
+    resolveTimeoutMs(
+      "plugin.browser.cdp.navigation-result",
+      CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS,
+    );
   const requestedAboutBlank = requestedUrl.trim() === "" || requestedUrl.trim() === "about:blank";
   let stableCandidate: { key: string; since: number } | undefined;
   while (performance.now() < deadline) {
@@ -232,7 +238,12 @@ export async function waitForCdpCommittedNavigationUrl(opts: {
         return await waitForCdpNavigationResult(send, undefined, opts.requestedUrl, opts.signal);
       },
       {
-        commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS,
+        commandTimeoutMs:
+          opts.timeouts?.httpTimeoutMs ??
+          resolveTimeoutMs(
+            "plugin.browser.cdp.navigation-result",
+            CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS,
+          ),
         handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
         handshakeRetries: 0,
         lookup: pinned?.lookup,

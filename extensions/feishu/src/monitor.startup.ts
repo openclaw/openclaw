@@ -42,8 +42,6 @@ function parseCachedFeishuBotIdentity(value: unknown): FeishuBotIdentityCacheSta
   return { appId, botOpenId, fetchedAt };
 }
 
-const FEISHU_STARTUP_BOT_INFO_TIMEOUT_MS = resolveStartupProbeTimeoutMs();
-
 export type FeishuMonitorBotIdentity = {
   botOpenId?: string;
   source?: "provider" | "cache";
@@ -61,7 +59,7 @@ export async function fetchBotIdentityForMonitor(
     return {};
   }
 
-  const timeoutMs = FEISHU_STARTUP_BOT_INFO_TIMEOUT_MS;
+  const timeoutMs = resolveStartupProbeTimeoutMs(process.env, account.timeoutConfig);
   const result = await probeFeishu(account, {
     timeoutMs,
     abortSignal: options.abortSignal,

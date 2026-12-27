@@ -7,6 +7,7 @@ import {
   resolveInlineImageJsonResponseMaxBytes,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -92,7 +93,13 @@ export default definePluginEntry({
     pluginApi.registerImageGenerationProvider({
       id: PROVIDER_ID,
       label: "Microsoft Foundry",
-      defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      get defaultTimeoutMs() {
+        return resolveTimeoutMs(
+          "plugin.microsoft-foundry.image-generation",
+          DEFAULT_TIMEOUT_MS,
+          pluginApi.config,
+        );
+      },
       models: [],
       isConfiguredAsync: (ctx) =>
         isProviderApiKeyConfiguredAsync({ provider: PROVIDER_ID, ...ctx }),
@@ -223,7 +230,11 @@ export default definePluginEntry({
         });
         const timeoutMs = resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: resolveTimeoutMs(
+            "plugin.microsoft-foundry.image-generation",
+            DEFAULT_TIMEOUT_MS,
+            req.cfg,
+          ),
         });
 
         const requestOptions = {

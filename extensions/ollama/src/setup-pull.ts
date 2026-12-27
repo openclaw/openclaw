@@ -1,4 +1,6 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -40,17 +42,18 @@ function formatOllamaPullStatus(status: string): { text: string; hidePercent: bo
 async function readOllamaPullChunkWithIdleTimeout(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   serverLabel: string,
+  idleTimeoutMs: number,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
   return await raceWithTimeout(
     () =>
       reader.read().catch((error: unknown) => {
         throw toErrorObject(error, "Non-Error rejection");
       }),
-    OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS,
+    idleTimeoutMs,
     () => {
       void reader.cancel().catch(() => undefined);
       throw new Error(
-        `${serverLabel} pull stalled: no data received for ${Math.round(OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS / 1000)}s`,
+        `${serverLabel} pull stalled: no data received for ${Math.round(idleTimeoutMs / 1000)}s`,
       );
     },
   );
@@ -59,6 +62,7 @@ async function readOllamaPullChunkWithIdleTimeout(
 export async function pullOllamaModelCore(params: {
   baseUrl: string;
   modelName: string;
+  config?: OpenClawConfig;
   onStatus?: (status: string, percent: number | null) => void;
   onProgress?: (progress: OllamaPullProgress) => void;
   signal?: AbortSignal;
@@ -70,9 +74,19 @@ export async function pullOllamaModelCore(params: {
   const baseUrl = resolveOllamaApiBase(params.baseUrl);
   const modelName = normalizeOllamaModelName(params.modelName) ?? params.modelName.trim();
   const responseController = new AbortController();
+  const idleTimeoutMs = resolveTimeoutMs(
+    "plugin.ollama.pull-idle",
+    OLLAMA_PULL_STREAM_IDLE_TIMEOUT_MS,
+    params.config,
+  );
+  const responseTimeoutMs = resolveTimeoutMs(
+    "plugin.ollama.pull-response",
+    OLLAMA_PULL_RESPONSE_TIMEOUT_MS,
+    params.config,
+  );
   const responseTimeout = setTimeout(
     responseController.abort.bind(responseController),
-    OLLAMA_PULL_RESPONSE_TIMEOUT_MS,
+    responseTimeoutMs,
   );
   try {
     params.signal?.throwIfAborted();
@@ -88,6 +102,7 @@ export async function pullOllamaModelCore(params: {
       signal: params.signal
         ? AbortSignal.any([responseController.signal, params.signal])
         : responseController.signal,
+      streamTimeoutMs: Math.max(responseTimeoutMs, idleTimeoutMs),
       policy: buildOllamaBaseUrlSsrFPolicy(baseUrl),
       auditContext: params.auditContext ?? "ollama-setup.pull",
     });
@@ -106,7 +121,7 @@ export async function pullOllamaModelCore(params: {
 
       for await (const line of readOllamaNdjsonLines(reader, {
         decoder: new TextDecoder(),
-        read: () => readOllamaPullChunkWithIdleTimeout(reader, serverLabel),
+        read: () => readOllamaPullChunkWithIdleTimeout(reader, serverLabel, idleTimeoutMs),
       })) {
         let chunk: OllamaPullChunk | null;
         try {
@@ -162,11 +177,13 @@ export async function pullOllamaModel(
   modelName: string,
   prompter: WizardPrompter,
   signal?: AbortSignal,
+  config?: OpenClawConfig,
 ): Promise<boolean> {
   const spinner = prompter.progress(`Downloading ${modelName}...`);
   const result = await pullOllamaModelCore({
     baseUrl,
     modelName,
+    config,
     ...(signal ? { signal } : {}),
     onStatus: (status, percent) => {
       const displayStatus = formatOllamaPullStatus(status);
@@ -182,9 +199,10 @@ export async function pullOllamaModelNonInteractive(
   baseUrl: string,
   modelName: string,
   runtime: RuntimeEnv,
+  config?: OpenClawConfig,
 ): Promise<boolean> {
   runtime.log(`Downloading ${modelName}...`);
-  const result = await pullOllamaModelCore({ baseUrl, modelName });
+  const result = await pullOllamaModelCore({ baseUrl, modelName, config });
   if (result.ok) {
     runtime.log(`Downloaded ${modelName}`);
   } else {

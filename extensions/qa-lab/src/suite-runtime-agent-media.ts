@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseQaJson } from "./json.js";
 import { buildQaImageGenerationConfigPatch } from "./providers/image-generation.js";
@@ -112,7 +113,10 @@ async function ensureImageGenerationConfigured(env: QaSuiteRuntimeEnv) {
     }),
   });
   await waitForGatewayHealthy(env);
-  await waitForTransportReady(env, 60_000);
+  await waitForTransportReady(
+    env,
+    resolveTimeoutMs("plugin.qa-lab.transport-ready", 60_000, env.cfg),
+  );
 }
 
 export { ensureImageGenerationConfigured, extractMediaPathFromText, resolveGeneratedImagePath };

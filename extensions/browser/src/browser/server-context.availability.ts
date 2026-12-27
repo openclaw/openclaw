@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { waitForBrowserStartup } from "../sdk-node-runtime.js";
 import {
   assertChromeMcpCdpTransportAllowed,
@@ -35,7 +36,6 @@ import {
   stopOpenClawChrome,
 } from "./chrome.js";
 import { isLocalManagedProfile, type ResolvedBrowserProfile } from "./config.js";
-import { BROWSER_STARTUP_TIMEOUT_MS } from "./constants.js";
 import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.js";
 import { getExtensionRelayModule } from "./extension-relay.runtime.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
@@ -63,6 +63,7 @@ import type {
   ProfileContext,
   ProfileRuntimeState,
 } from "./server-context.types.js";
+import { resolveBrowserStartupTimeoutMs } from "./startup-timeout.js";
 
 type AvailabilityDeps = {
   opts: ContextOptions;
@@ -165,7 +166,10 @@ export function createProfileAvailability({
       timeoutMs:
         timeoutMs ??
         (runtime.running && capabilities.mode === "local-managed"
-          ? MANAGED_CDP_READY_HTTP_TIMEOUT_MS
+          ? resolveTimeoutMs(
+              "plugin.browser.cdp.managed-ready-http",
+              MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+            )
           : undefined),
       remoteHttpTimeoutMs: state().resolved.remoteCdpTimeoutMs,
       remoteHandshakeTimeoutMs: state().resolved.remoteCdpHandshakeTimeoutMs,
@@ -388,7 +392,9 @@ export function createProfileAvailability({
   };
 
   const waitForChromeMcpReadyAfterAttach = async (signal: AbortSignal): Promise<void> => {
-    const deadlineMs = performance.now() + CHROME_MCP_ATTACH_READY_WINDOW_MS;
+    const deadlineMs =
+      performance.now() +
+      resolveTimeoutMs("plugin.browser.mcp.attach-ready", CHROME_MCP_ATTACH_READY_WINDOW_MS);
     let lastError: unknown;
     while (performance.now() < deadlineMs) {
       try {
@@ -499,13 +505,21 @@ export function createProfileAvailability({
         relay.ownership === "borrowed"
           ? (
               await waitForProfileOperation(
-                relay.client.status(CHROME_MCP_ATTACH_READY_WINDOW_MS),
+                relay.client.status(
+                  Math.min(
+                    10_000,
+                    resolveTimeoutMs(
+                      "plugin.browser.relay.ready",
+                      CHROME_MCP_ATTACH_READY_WINDOW_MS,
+                    ),
+                  ),
+                ),
                 signal,
               )
             ).ready
           : await relay.bridge.waitForExtensionConnection(
               signal,
-              CHROME_MCP_ATTACH_READY_WINDOW_MS,
+              resolveTimeoutMs("plugin.browser.relay.ready", CHROME_MCP_ATTACH_READY_WINDOW_MS),
             );
       signal.throwIfAborted();
       httpReachable =
@@ -520,7 +534,12 @@ export function createProfileAvailability({
         noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
-        if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) {
+        if (
+          await isHttpReachable(
+            resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+            signal,
+          )
+        ) {
           return;
         }
       }
@@ -529,8 +548,14 @@ export function createProfileAvailability({
       }
       if (!attachOnly && !remoteCdp && profile.cdpIsLoopback) {
         if (
-          (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) &&
-          (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal }))
+          (await isHttpReachable(
+            resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+            signal,
+          )) &&
+          (await isReachable(
+            resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+            { signal },
+          ))
         ) {
           runtime.managedLaunchFailure = undefined;
           return;
@@ -560,7 +585,10 @@ export function createProfileAvailability({
         const ownsEndpoint = await isChromeCdpOwnedByPid(
           profile.cdpUrl,
           launched.pid,
-          MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "plugin.browser.cdp.managed-ready-http",
+            MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+          ),
           getCdpReachabilityPolicy(),
           signal,
         );
@@ -573,7 +601,13 @@ export function createProfileAvailability({
         adoptRunning(launched, signal);
         if (actor.addressWarmupOnly) {
           scheduleAddressWarmupExpiry(current, runtime, launched, () =>
-            readCdpPages(MANAGED_CDP_READY_HTTP_TIMEOUT_MS, signal),
+            readCdpPages(
+              resolveTimeoutMs(
+                "plugin.browser.cdp.managed-ready-http",
+                MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+              ),
+              signal,
+            ),
           );
         }
         runtime.managedLaunchFailure = undefined;
@@ -597,14 +631,25 @@ export function createProfileAvailability({
         noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
-        if (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal })) {
+        if (
+          await isReachable(
+            resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+            { signal },
+          )
+        ) {
           return;
         }
       }
       if (attachOnlyCdp && (await waitForAttachOnlyCdpReady(signal))) {
         return;
       }
-      if (remoteCdp && (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal }))) {
+      if (
+        remoteCdp &&
+        (await isReachable(
+          resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+          { signal },
+        ))
+      ) {
         return;
       }
       if (capabilities.mode === "local-extension") {
@@ -613,7 +658,10 @@ export function createProfileAvailability({
           `The extension relay for profile "${profile.name}" is running but the OpenClaw Chrome extension is not connected. ${EXTENSION_PAIRING_HINT}`,
         );
       }
-      const detail = await describeCdpFailure(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
+      const detail = await describeCdpFailure(
+        resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+        signal,
+      );
       throw new BrowserProfileUnavailableError(
         remoteCdp
           ? `Remote CDP websocket for profile "${profile.name}" is not reachable. ${detail}`
@@ -621,7 +669,10 @@ export function createProfileAvailability({
       );
     }
 
-    const detail = await describeCdpFailure(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
+    const detail = await describeCdpFailure(
+      resolveTimeoutMs("plugin.browser.cdp.attach-retry", PROFILE_ATTACH_RETRY_TIMEOUT_MS),
+      signal,
+    );
     throw new BrowserProfileUnavailableError(
       `Port ${profile.cdpPort} is in use for profile "${profile.name}" but not by openclaw. ` +
         `${formatLocalPortOwnershipHint(profile)} ${detail}`,
@@ -657,15 +708,17 @@ export function createProfileAvailability({
               if (!managed && !attachOnlyCdp) {
                 return await ensureBrowserAvailableOnce(signal, options);
               }
+              const startupTimeoutMs =
+                state().resolved.startupTimeoutMs ?? resolveBrowserStartupTimeoutMs();
               const startup = new AbortController();
               const timer = setTimeout(
                 () =>
                   startup.abort(
                     new BrowserProfileUnavailableError(
-                      `Browser startup for profile "${profile.name}" did not finish within ${BROWSER_STARTUP_TIMEOUT_MS}ms. Check the browser startup logs before retrying.`,
+                      `Browser startup for profile "${profile.name}" did not finish within ${startupTimeoutMs}ms. Check the browser startup logs before retrying.`,
                     ),
                   ),
-                BROWSER_STARTUP_TIMEOUT_MS,
+                startupTimeoutMs,
               );
               try {
                 await ensureBrowserAvailableOnce(

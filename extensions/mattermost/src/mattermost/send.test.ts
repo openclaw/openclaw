@@ -278,11 +278,12 @@ describe("sendMessageMattermost user-first resolution", () => {
       makeAccount("token-retry-capture", { dmChannelRetry: base }),
     );
     mockState.fetchMattermostUser.mockResolvedValueOnce({ id: userId });
-    await sendMessageMattermost(userId, "captured", { cfg: TEST_CFG });
+    const cfg = { ...TEST_CFG, timeouts: { "plugin.mattermost.dm-channel-create": 500 } };
+    await sendMessageMattermost(userId, "captured", { cfg });
     expect(mockState.createMattermostDirectChannelWithRetry).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
       ["bot-id", userId],
-      { ...base, onRetry: expect.any(Function) },
+      { ...base, cfg, onRetry: expect.any(Function) },
     );
   });
 });

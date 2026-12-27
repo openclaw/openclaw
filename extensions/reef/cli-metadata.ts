@@ -3,9 +3,9 @@ import { definePluginEntry } from "openclaw/plugin-sdk/core";
 
 export function registerReefCliMetadata(api: OpenClawPluginApi) {
   api.registerCli(
-    async ({ program }) => {
+    async ({ program, config }) => {
       const { registerReefCli } = await import("./src/cli.js");
-      registerReefCli({ program });
+      registerReefCli({ program, config });
     },
     {
       descriptors: [

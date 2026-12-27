@@ -95,6 +95,8 @@ export function createCodexAttemptServerRequestController(
             resourceState.thread.threadId,
             params.oneShotCliRun === true,
             waitForNativeItems,
+            undefined,
+            params.config,
           );
         })
         .then(refreshDrain.resolve, refreshDrain.reject)

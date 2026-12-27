@@ -4,7 +4,6 @@ import {
   resolveCrabboxWarmImageProfileKey,
   type parseCrabboxProfile,
 } from "./crabbox-worker-profile.js";
-import { WARM_IMAGE_COMMAND_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 import {
   createCrabboxWarmImageAllocation,
   createCrabboxWarmImageStartContext,
@@ -16,6 +15,7 @@ import {
 } from "./crabbox-worker-warm-image-capture.js";
 import {
   checkpointCommand,
+  resolveWarmImageCommandTimeoutMs,
   parseCheckpointAvailability,
   type CheckpointContext,
   type MaintenanceContext,
@@ -133,7 +133,7 @@ export function createCrabboxWarmImageManager(dependencies: {
     context: RetirementContext,
     key: string,
     record: WarmProfileRecord,
-    remainingMs: () => number = () => WARM_IMAGE_COMMAND_TIMEOUT_MS,
+    remainingMs: () => number = resolveWarmImageCommandTimeoutMs,
     checkpointId = record.image?.checkpointId,
     retireHeld = false,
   ) => {
@@ -169,7 +169,7 @@ export function createCrabboxWarmImageManager(dependencies: {
     phase: "allocation" | "teardown" | "maintenance",
     entries: { key: string; value: WarmProfileRecord }[],
   ) => {
-    const deadline = performance.now() + WARM_IMAGE_COMMAND_TIMEOUT_MS;
+    const deadline = performance.now() + resolveWarmImageCommandTimeoutMs();
     assertCurrent(context);
     const pauses = new Map<string, PausedCapture>();
     const ordered = entries.toSorted(
@@ -299,7 +299,7 @@ export function createCrabboxWarmImageManager(dependencies: {
   };
 
   const makeRoom = async (context: LeaseContext) => {
-    const deadline = performance.now() + WARM_IMAGE_COMMAND_TIMEOUT_MS;
+    const deadline = performance.now() + resolveWarmImageCommandTimeoutMs();
     const entries = await openStore().entries();
     if (entries.length < WARM_IMAGE_MAX_ENTRIES) {
       return;
@@ -335,18 +335,15 @@ export function createCrabboxWarmImageManager(dependencies: {
     }
   };
 
-  const verifyImage = async (
-    context: LeaseContext,
-    checkpointId: string,
-    timeoutMs = WARM_IMAGE_COMMAND_TIMEOUT_MS,
-  ) => {
+  const verifyImage = async (context: LeaseContext, checkpointId: string, remainingMs?: number) => {
+    const timeoutMs = resolveWarmImageCommandTimeoutMs();
     const args = ["checkpoint", "inspect", checkpointId, "--verify", "--json"];
     return parseCheckpointAvailability(
       await checkpointCommand(
         context,
         "inspect",
         args,
-        Math.min(timeoutMs, WARM_IMAGE_COMMAND_TIMEOUT_MS),
+        remainingMs === undefined ? timeoutMs : Math.min(remainingMs, timeoutMs),
       ),
     );
   };
@@ -772,7 +769,7 @@ export function createCrabboxWarmImageManager(dependencies: {
         delete allocations[context.id];
         return { ...record, allocations };
       });
-      const deadline = performance.now() + WARM_IMAGE_COMMAND_TIMEOUT_MS;
+      const deadline = performance.now() + resolveWarmImageCommandTimeoutMs();
       const remaining = () => deadline - performance.now();
       const current = await openStore().lookup(owner.key);
       if (current) {

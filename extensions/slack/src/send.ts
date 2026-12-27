@@ -669,7 +669,7 @@ export async function reconcileSlackUnknownSend(
       false,
     );
   }
-  const readClient = createSlackReadClient(readToken, { teamId: recipient.teamId });
+  const readClient = createSlackReadClient(readToken, { cfg, teamId: recipient.teamId });
   const writeClient = writeToken
     ? getSlackWriteClient(writeToken, { teamId: recipient.teamId })
     : undefined;
@@ -972,6 +972,7 @@ export async function sendMessageSlack(
         if (opts.mediaUrl) {
           const [firstChunk, ...rest] = resolvedChunks;
           lastMessageId = await uploadSlackFile({
+            cfg,
             client: delivery.upload?.client ?? client,
             completionClient: client,
             channelId,

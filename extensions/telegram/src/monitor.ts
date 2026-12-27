@@ -55,6 +55,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
   const pollingLease = opts.useWebhook
     ? undefined
     : await acquireTelegramPollingLease({
+        cfg,
         token,
         accountId: account.accountId,
         abortSignal: opts.abortSignal,
@@ -156,6 +157,7 @@ export async function monitorTelegramProvider(opts: MonitorTelegramOpts = {}) {
 
     const createTelegramTransportForPolling = () =>
       resolveTelegramTransport(proxyFetch, {
+        cfg,
         network: account.config.network,
       });
     const telegramTransport = createTelegramTransportForPolling();

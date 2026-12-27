@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeFaceTimeCallEvent } from "./call-events.js";
@@ -33,7 +34,6 @@ import { terminateExactCarrierProcesses } from "./runtime-carrier-process.js";
 import {
   reconcilePendingFaceTimeCarrier,
   hasDialHelperConfirmation,
-  OUTBOUND_RECONCILE_ATTEMPTS,
   OUTBOUND_RECONCILE_INTERVAL_MS,
   retainOutboundDialHelperPeers,
   readOutboundCallUUID,
@@ -258,6 +258,7 @@ export async function createFaceTimeRuntime(params: {
   let helperTopologyVersion = 0;
   const helperEndpoint = resolveFaceTimeHelperEndpoint();
   const helper = new FaceTimeHelperSocketServer({
+    fullConfig: params.fullConfig,
     ...helperEndpoint,
     logger: params.logger,
     ipcKey: helperIpcKey,
@@ -509,11 +510,16 @@ export async function createFaceTimeRuntime(params: {
             };
           }
         }
-        for (let attempt = 0; attempt < OUTBOUND_RECONCILE_ATTEMPTS && !call; attempt += 1) {
+        const deadline =
+          performance.now() +
+          resolveTimeoutMs("plugin.facetime.hangup.call-lookup", 2_750, params.fullConfig);
+        while (!call) {
           call = findCall();
-          if (!call && attempt + 1 < OUTBOUND_RECONCILE_ATTEMPTS) {
-            await sleep(OUTBOUND_RECONCILE_INTERVAL_MS);
+          const remainingMs = deadline - performance.now();
+          if (call || remainingMs <= 0) {
+            break;
           }
+          await sleep(Math.min(OUTBOUND_RECONCILE_INTERVAL_MS, remainingMs));
         }
       }
       if (!call) {
@@ -541,6 +547,7 @@ export async function createFaceTimeRuntime(params: {
       return await runFaceTimeSetup({
         config,
         nativePackageReady: true,
+        fullConfig: params.fullConfig,
         pluginRoot: params.pluginRoot,
         runCommandWithTimeout: params.runtime.system.runCommandWithTimeout,
         runtimeStatus,
@@ -567,6 +574,7 @@ export async function createFaceTimeRuntime(params: {
       const installAbortController = new AbortController();
       driverInstallAbortController = installAbortController;
       driverInstallTask = installFaceTimeDriver({
+        fullConfig: params.fullConfig,
         pluginRoot: params.pluginRoot,
         runCommandWithTimeout: params.runtime.system.runCommandWithTimeout,
         signal: installAbortController.signal,

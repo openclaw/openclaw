@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   signalProcessTree,
   spawnTerminalPty,
@@ -166,7 +167,10 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
           }
           const reaped = await raceWithTimeout(
             closed.promise.then(() => true),
-            SANDBOX_CHILD_REAP_TIMEOUT_MS,
+            Math.max(
+              SANDBOX_CHILD_TERM_GRACE_MS + 1,
+              resolveTimeoutMs("plugin.codex.sandbox.child-reap", SANDBOX_CHILD_REAP_TIMEOUT_MS),
+            ),
             () => false,
             { ref: false },
           ).finally(() => clearTimeout(escalation));
@@ -194,7 +198,9 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
       return;
     }
     const interruption = (async () => {
-      const deadline = performance.now() + SANDBOX_CHILD_REAP_TIMEOUT_MS;
+      const deadline =
+        performance.now() +
+        resolveTimeoutMs("plugin.codex.sandbox.interrupt-admission", SANDBOX_CHILD_REAP_TIMEOUT_MS);
       while (true) {
         if (exitOutcome || terminationRequested) {
           return;

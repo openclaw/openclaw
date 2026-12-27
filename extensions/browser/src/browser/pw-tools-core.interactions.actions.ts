@@ -1,4 +1,5 @@
 import { addAbortListener } from "node:events";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { Locator, Page } from "playwright-core";
 import { resolveActInteractionTimeoutMs } from "./act-policy.js";
@@ -272,8 +273,14 @@ export async function evaluateViaPlaywright(
     opts.ref ? { argumentName: "el" } : undefined,
   );
   const page = await getRestoredPageForTarget(opts);
-  const outerTimeout = normalizeTimeoutMs(opts.timeoutMs, 20_000);
-  let evaluateTimeout = Math.max(1000, Math.min(120_000, outerTimeout - 500));
+  const outerTimeout = normalizeTimeoutMs(
+    opts.timeoutMs,
+    resolveTimeoutMs("plugin.browser.evaluate", 20_000),
+  );
+  let evaluateTimeout = Math.max(
+    resolveTimeoutMs("plugin.browser.evaluate.min", 1000),
+    outerTimeout - resolveTimeoutMs("plugin.browser.evaluate.grace", 500),
+  );
   evaluateTimeout = Math.min(evaluateTimeout, outerTimeout);
 
   const signal = opts.signal;
@@ -311,6 +318,6 @@ export async function scrollIntoViewViaPlaywright(opts: ElementInteractionOption
     opts,
     (locator, options) => locator.scrollIntoViewIfNeeded(options),
     undefined,
-    (timeoutMs) => normalizeTimeoutMs(timeoutMs, 20_000),
+    (timeoutMs) => normalizeTimeoutMs(timeoutMs, resolveTimeoutMs("plugin.browser.scroll", 20_000)),
   );
 }

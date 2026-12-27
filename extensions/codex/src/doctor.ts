@@ -1,5 +1,6 @@
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { HealthCheck, HealthFinding } from "openclaw/plugin-sdk/health";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   CODEX_VERSION_TIMEOUT_MS,
   parseCodexVersion,
@@ -87,9 +88,14 @@ function createCodexManagedAppServerHealthCheck(
         });
       }
 
+      const timeoutMs = resolveTimeoutMs(
+        "plugin.codex.binary.version",
+        CODEX_VERSION_TIMEOUT_MS,
+        ctx.cfg,
+      );
       let output: string;
       try {
-        output = await runCodexVersionCommand(nativeCommand, env);
+        output = await runCodexVersionCommand(nativeCommand, env, timeoutMs);
       } catch (error) {
         const spawnFailure = findCodexAppServerSpawnError(
           describeCodexSpawnError(error, nativeCommand),
@@ -103,7 +109,7 @@ function createCodexManagedAppServerHealthCheck(
               ? "warning"
               : versionFailureSeverity,
           path: nativeCommand,
-          requirement: `Codex ${CODEX_APP_SERVER_VERSION} must report its version within ${CODEX_VERSION_TIMEOUT_MS} ms`,
+          requirement: `Codex ${CODEX_APP_SERVER_VERSION} must report its version within ${timeoutMs} ms`,
           fixHint:
             versionFailureHint ??
             "Repair or reinstall the staged OpenClaw package, then rerun the candidate check before cutover.",

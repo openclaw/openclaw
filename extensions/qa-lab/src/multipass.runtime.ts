@@ -3,6 +3,7 @@ import { access, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside, isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { appendRegularFile } from "openclaw/plugin-sdk/security-runtime";
@@ -37,7 +38,6 @@ const MULTIPASS_REPO_SYNC_EXCLUDES = [
   "*.heapsnapshot",
 ] as const;
 const MULTIPASS_EXEC_MAX_BUFFER = 64 * 1024 * 1024;
-const MULTIPASS_GUEST_RUN_TIMEOUT_MS = 60 * 60 * 1000;
 
 const qaMultipassDefaultResources = {
   image: "lts",
@@ -249,6 +249,10 @@ function createQaMultipassPlan(params: {
 }
 
 function renderQaMultipassGuestScript(plan: QaMultipassPlan, redactSecrets = false) {
+  const connectSeconds = resolveTimeoutSeconds("plugin.qa-lab.multipass-bootstrap-connect", 10);
+  const downloadSeconds = resolveTimeoutSeconds("plugin.qa-lab.multipass-bootstrap-download", 120);
+  const retrySeconds = resolveTimeoutSeconds("plugin.qa-lab.multipass-bootstrap-retry", 120);
+  const curl = `curl -fsSL --connect-timeout ${connectSeconds} --max-time ${downloadSeconds} --retry 2 --retry-delay 2 --retry-max-time ${retrySeconds}`;
   const nodeVersionCheck = [
     `import { isSupportedOpenClawNodeVersion } from ${JSON.stringify(
       `file://${plan.guestMountedRepoPath}/node-version.mjs`,
@@ -313,10 +317,12 @@ function renderQaMultipassGuestScript(plan: QaMultipassPlan, redactSecrets = fal
     '  node_tmp_dir="$(mktemp -d)"',
     "  trap 'rm -rf \"${node_tmp_dir}\"' RETURN",
     '  base_url="https://nodejs.org/dist/latest-v24.x"',
-    '  curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 120 "${base_url}/SHASUMS256.txt" -o "${node_tmp_dir}/SHASUMS256.txt" >>"$BOOTSTRAP_LOG" 2>&1',
+    `  ${curl} ` +
+      '"${base_url}/SHASUMS256.txt" -o "${node_tmp_dir}/SHASUMS256.txt" >>"$BOOTSTRAP_LOG" 2>&1',
     '  tarball_name="$(awk \'/linux-\'"${node_arch}"\'\\.tar\\.xz$/ { print $2; exit }\' "${node_tmp_dir}/SHASUMS256.txt")"',
     '  [ -n "${tarball_name}" ] || { echo "unable to resolve node tarball for ${node_arch}" >&2; return 1; }',
-    '  curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 120 "${base_url}/${tarball_name}" -o "${node_tmp_dir}/${tarball_name}" >>"$BOOTSTRAP_LOG" 2>&1',
+    `  ${curl} ` +
+      '"${base_url}/${tarball_name}" -o "${node_tmp_dir}/${tarball_name}" >>"$BOOTSTRAP_LOG" 2>&1',
     '  (cd "${node_tmp_dir}" && grep " ${tarball_name}$" SHASUMS256.txt | sha256sum -c -) >>"$BOOTSTRAP_LOG" 2>&1',
     '  extract_dir="${tarball_name%.tar.xz}"',
     '  sudo mkdir -p /usr/local/lib/nodejs >>"$BOOTSTRAP_LOG" 2>&1',
@@ -512,7 +518,7 @@ export async function runQaMultipass(
       plan.guestScriptPath,
     ]);
     await runMultipassCommand(plan.hostLogPath, ["exec", plan.vmName, "--", plan.guestScriptPath], {
-      timeoutMs: MULTIPASS_GUEST_RUN_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("plugin.qa-lab.multipass-guest-run", 60 * 60 * 1000),
     });
     await tryCopyGuestBootstrapLog(plan);
   } catch (error) {

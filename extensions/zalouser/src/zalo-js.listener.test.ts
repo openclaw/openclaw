@@ -140,128 +140,139 @@ it.each(["connected", "throw", "abort", "error", "message rejection"] as const)(
   },
 );
 
-it("settles a real zca-js handshake timeout and reconnects the same monitor profile", async () => {
-  await withZalouserIngressTestQueue(async (ingressQueue) => {
-    await seedSession();
-    const require = createRequire(import.meta.url);
-    const { Listener } = require(
-      path.resolve(path.dirname(require.resolve("zca-js")), "apis/listen.cjs"),
-    ) as { Listener: new (context: unknown, urls: string[]) => API["listener"] & EventEmitter };
-    const { createContext } = require(
-      path.resolve(path.dirname(require.resolve("zca-js")), "context.cjs"),
-    ) as { createContext: () => Record<string, unknown> };
-    const sockets = new Set<Socket>();
-    const firstUpgrade = createDeferred<void>();
-    const connected = createDeferred<void>();
-    let upgrades = 0;
-    const websocketServer = new WebSocketServer({
-      host: "127.0.0.1",
-      port: 0,
-      maxPayload: 64 * 1024,
-      verifyClient: ({ req: { socket } }, accept) => {
-        sockets.add(socket);
-        socket.once("close", () => sockets.delete(socket));
-        if (++upgrades === 1) {
-          firstUpgrade.resolve();
-        } else {
-          accept(true);
-        }
-      },
-    });
-    await new Promise<void>((resolve) => {
-      websocketServer.once("listening", resolve);
-    });
-    const address = websocketServer.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected loopback address");
-    }
-    const listeners: Array<API["listener"] & EventEmitter> = [];
-    const closed: Promise<void>[] = [];
-    const abort = new AbortController();
-    let first: ReturnType<typeof monitorZalouserProvider> | undefined;
-    let second: ReturnType<typeof monitorZalouserProvider> | undefined;
-    try {
-      vi.useFakeTimers({
-        toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-      });
-      createZaloMock.mockImplementation(async () => ({
-        login: async () => {
-          const listener = new Listener(
-            {
-              ...createContext(),
-              cookie: { getCookieStringSync: () => "" },
-              userAgent: "openclaw-test",
-              options: { logging: false, selfListen: false },
-              settings: { features: { socket: { retries: {}, close_and_retry_codes: [] } } },
-            },
-            [`ws://127.0.0.1:${address.port}`],
-          );
-          listener.once("connected", (...args) => {
-            expect(args).toEqual([]);
-            connected.resolve();
-          });
-          const terminal = createDeferred<void>();
-          listener.once("closed", () => terminal.resolve());
-          closed.push(terminal.promise);
-          listeners.push(listener);
-          return sessionApi(listener);
+it.each([
+  [undefined, 30_000],
+  [2200, 2200],
+  [48_000, 48_000],
+] as const)(
+  "settles a real zca-js handshake (%s ms) and reconnects the same profile",
+  async (configured, expected) => {
+    await withZalouserIngressTestQueue(async (ingressQueue) => {
+      await seedSession();
+      const require = createRequire(import.meta.url);
+      const { Listener } = require(
+        path.resolve(path.dirname(require.resolve("zca-js")), "apis/listen.cjs"),
+      ) as { Listener: new (context: unknown, urls: string[]) => API["listener"] & EventEmitter };
+      const { createContext } = require(
+        path.resolve(path.dirname(require.resolve("zca-js")), "context.cjs"),
+      ) as { createContext: () => Record<string, unknown> };
+      const sockets = new Set<Socket>();
+      const firstUpgrade = createDeferred<void>();
+      const connected = createDeferred<void>();
+      let upgrades = 0;
+      const websocketServer = new WebSocketServer({
+        host: "127.0.0.1",
+        port: 0,
+        maxPayload: 64 * 1024,
+        verifyClient: ({ req: { socket } }, accept) => {
+          sockets.add(socket);
+          socket.once("close", () => sockets.delete(socket));
+          if (++upgrades === 1) {
+            firstUpgrade.resolve();
+          } else {
+            accept(true);
+          }
         },
-      }));
-      const runtime = createZalouserRuntimeEnv();
-      const errors = vi.fn();
-      runtime.error = errors;
-      const options = {
-        account: createDefaultResolvedZalouserAccount(),
-        config: {},
-        runtime,
-        abortSignal: abort.signal,
-        ingressQueue,
-      };
-      let firstSettled = false;
-      first = monitorZalouserProvider(options);
-      const firstError = first
-        .catch((error: unknown) => error)
-        .finally(() => {
-          firstSettled = true;
-        });
-      await firstUpgrade.promise;
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(firstSettled).toBe(false);
-      expect(errors).not.toHaveBeenCalled();
-      expect(upgrades).toBe(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(errors).toHaveBeenCalledOnce();
-      expect(await firstError).toEqual(new Error("Zalo listener websocket handshake timed out"));
-      await closed[0];
-      expect(listeners[0]?.listenerCount("error")).toBe(0);
-      expect(errors).toHaveBeenCalledOnce();
-      second = monitorZalouserProvider(options);
-      await Promise.race([
-        connected.promise,
-        second.then(() => {
-          throw new Error("Zalouser monitor exited before the retry connected");
-        }),
-      ]);
-      expect(upgrades).toBe(2);
-      expect(listeners).toHaveLength(2);
-      abort.abort();
-      await second;
-      await closed[1];
-      expect(listeners[1]?.listenerCount("error")).toBe(0);
-      expect(errors).toHaveBeenCalledOnce();
-    } finally {
-      try {
-        abort.abort();
-        await first?.catch(() => {});
-        await second?.catch(() => {});
-        listeners.forEach((listener) => listener.stop());
-        sockets.forEach((socket) => socket.destroy());
-        await new Promise<void>((resolve) => {
-          websocketServer.close(() => resolve());
-        });
-      } finally {
-        vi.useRealTimers();
+      });
+      await new Promise<void>((resolve) => {
+        websocketServer.once("listening", resolve);
+      });
+      const address = websocketServer.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Expected loopback address");
       }
-    }
-  });
-}, 60_000);
+      const listeners: Array<API["listener"] & EventEmitter> = [];
+      const closed: Promise<void>[] = [];
+      const abort = new AbortController();
+      let first: ReturnType<typeof monitorZalouserProvider> | undefined;
+      let second: ReturnType<typeof monitorZalouserProvider> | undefined;
+      try {
+        vi.useFakeTimers({
+          toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+        });
+        createZaloMock.mockImplementation(async () => ({
+          login: async () => {
+            const listener = new Listener(
+              {
+                ...createContext(),
+                cookie: { getCookieStringSync: () => "" },
+                userAgent: "openclaw-test",
+                options: { logging: false, selfListen: false },
+                settings: { features: { socket: { retries: {}, close_and_retry_codes: [] } } },
+              },
+              [`ws://127.0.0.1:${address.port}`],
+            );
+            listener.once("connected", (...args) => {
+              expect(args).toEqual([]);
+              connected.resolve();
+            });
+            const terminal = createDeferred<void>();
+            listener.once("closed", () => terminal.resolve());
+            closed.push(terminal.promise);
+            listeners.push(listener);
+            return sessionApi(listener);
+          },
+        }));
+        const runtime = createZalouserRuntimeEnv();
+        const errors = vi.fn();
+        runtime.error = errors;
+        const options = {
+          account: createDefaultResolvedZalouserAccount(),
+          config:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.zalouser.listener-handshake": configured } },
+          runtime,
+          abortSignal: abort.signal,
+          ingressQueue,
+        };
+        let firstSettled = false;
+        first = monitorZalouserProvider(options);
+        const firstError = first
+          .catch((error: unknown) => error)
+          .finally(() => {
+            firstSettled = true;
+          });
+        await firstUpgrade.promise;
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(firstSettled).toBe(false);
+        expect(errors).not.toHaveBeenCalled();
+        expect(upgrades).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(errors).toHaveBeenCalledOnce();
+        expect(await firstError).toEqual(new Error("Zalo listener websocket handshake timed out"));
+        await closed[0];
+        expect(listeners[0]?.listenerCount("error")).toBe(0);
+        expect(errors).toHaveBeenCalledOnce();
+        second = monitorZalouserProvider(options);
+        await Promise.race([
+          connected.promise,
+          second.then(() => {
+            throw new Error("Zalouser monitor exited before the retry connected");
+          }),
+        ]);
+        expect(upgrades).toBe(2);
+        expect(listeners).toHaveLength(2);
+        abort.abort();
+        await second;
+        await closed[1];
+        expect(listeners[1]?.listenerCount("error")).toBe(0);
+        expect(errors).toHaveBeenCalledOnce();
+      } finally {
+        try {
+          abort.abort();
+          await first?.catch(() => {});
+          await second?.catch(() => {});
+          listeners.forEach((listener) => listener.stop());
+          sockets.forEach((socket) => socket.destroy());
+          await new Promise<void>((resolve) => {
+            websocketServer.close(() => resolve());
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+    });
+  },
+  60_000,
+);

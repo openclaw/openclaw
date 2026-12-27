@@ -31,8 +31,12 @@ it("uses the bounded lookup client for live directory requests", async () => {
     ok: true,
     user: { id: "USELF", name: "ada", profile: { display_name: "Ada" } },
   });
-  await getSlackDirectorySelfLive({ cfg: config({ botToken: "lookup-fixture" }) });
-  expect(createClient).toHaveBeenCalledExactlyOnceWith("lookup-fixture");
+  const cfg = {
+    ...config({ botToken: "lookup-fixture" }),
+    timeouts: { "plugin.slack.web-api.read": 42_000 },
+  };
+  await getSlackDirectorySelfLive({ cfg });
+  expect(createClient).toHaveBeenCalledExactlyOnceWith("lookup-fixture", { cfg });
 });
 
 it("keeps directories readable when tokens are unresolved SecretRefs", async () => {

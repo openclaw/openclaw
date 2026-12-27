@@ -1,8 +1,9 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { publishCodexCatalogResume } from "../session-catalog-events.js";
 import {
   assertCodexThreadResumeSubscription,
-  CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+  resolveCodexUnsubscribeTimeoutMs,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
@@ -25,6 +26,7 @@ export async function resumeCodexAppServerThread(params: {
   client: CodexAppServerClient;
   abandonClient: () => Promise<void>;
   request: CodexThreadResumeParams;
+  config?: OpenClawConfig;
   timeoutMs?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -60,7 +62,7 @@ export async function resumeCodexAppServerThread(params: {
     if (error instanceof CodexAppServerRpcError) {
       const subscriptionReleased = await unsubscribeCodexThreadBestEffort(params.client, {
         threadId,
-        timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+        timeoutMs: resolveCodexUnsubscribeTimeoutMs(params.config ?? params.client.timeoutConfig),
         assertCurrent: params.assertCurrent,
         withCurrent: params.withCurrent,
       }).catch(() => false);

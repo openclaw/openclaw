@@ -11,6 +11,7 @@ import {
   normalizeMediaReferenceForComparison,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { CodexCommandExecParams, CodexCommandExecResponse } from "./command-exec-protocol.js";
 import {
   isCodexPassThroughMediaSource,
@@ -86,6 +87,7 @@ export function createCodexRemoteWorkspaceFileReader(
 
 export async function prepareCodexRemoteWorkspaceMessageMedia(params: {
   args: Record<string, unknown>;
+  config?: Parameters<typeof resolveTimeoutMs>[2];
   localWorkspaceRoot?: string;
   remoteWorkspaceRoot?: string;
   readRemoteFile?: RemoteWorkspaceFileReader;
@@ -152,7 +154,13 @@ export async function prepareCodexRemoteWorkspaceMessageMedia(params: {
   }
 
   const maxBytes = params.maxBytes ?? REMOTE_WORKSPACE_MEDIA_MAX_BYTES;
-  const timeoutMs = params.timeoutMs ?? REMOTE_WORKSPACE_MEDIA_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs(
+      "plugin.codex.remote-workspace.media-transfer",
+      REMOTE_WORKSPACE_MEDIA_TIMEOUT_MS,
+      params.config,
+    );
   const deadline = performance.now() + timeoutMs;
   const stagedPaths = new Map<string, string>();
   let totalBytes = 0;

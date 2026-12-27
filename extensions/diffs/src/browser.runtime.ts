@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -59,6 +60,7 @@ export class PlaywrightDiffScreenshotter {
     let page: Awaited<ReturnType<BrowserInstance["newPage"]>> | undefined;
     let currentScale = params.image.scale;
     const maxRetries = 2;
+    const actionTimeoutMs = resolveTimeoutMs("plugin.diffs.browser-action", 0, this.config);
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -73,6 +75,9 @@ export class PlaywrightDiffScreenshotter {
           });
         } catch (error) {
           throw buildBrowserUnavailableError(error);
+        }
+        if (actionTimeoutMs > 0) {
+          page.setDefaultTimeout(actionTimeoutMs);
         }
         await page.route("**/*", async (route) => {
           const requestUrl = route.request().url();
@@ -121,7 +126,7 @@ export class PlaywrightDiffScreenshotter {
           },
           undefined,
           {
-            timeout: 10_000,
+            timeout: resolveTimeoutMs("plugin.diffs.viewer-ready", 10_000, this.config),
           },
         );
         await page.evaluate(async () => {
@@ -329,10 +334,12 @@ async function resolveBrowserExecutablePath(config: OpenClawConfig): Promise<str
 
 async function acquireSharedBrowser(config: OpenClawConfig): Promise<BrowserLease> {
   if (!sharedBrowserState) {
+    const launchTimeoutMs = resolveTimeoutMs("plugin.diffs.browser-launch", 0, config);
     const browserPromise = resolveBrowserExecutablePath(config)
       .then((executablePath) =>
         chromium.launch({
           headless: true,
+          ...(launchTimeoutMs > 0 ? { timeout: launchTimeoutMs } : {}),
           ...(executablePath ? { executablePath } : {}),
           args: ["--disable-dev-shm-usage"],
         }),

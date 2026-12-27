@@ -15,7 +15,7 @@ import {
   LLAMA_CPP_MEDIA_MAX_BYTES,
   LLAMA_CPP_MEDIA_MAX_CHARS,
   LLAMA_CPP_MEDIA_MAX_TOKENS,
-  LLAMA_CPP_MEDIA_TIMEOUT_MS,
+  resolveLlamaCppImageTimeoutMs,
   isManagedLlamaCppMediaProvider,
   resolveLlamaCppMediaModels,
 } from "./src/media-config.js";
@@ -129,12 +129,6 @@ export default definePluginEntry({
               asPositiveSafeInteger(imageConfig?.maxChars) ?? LLAMA_CPP_MEDIA_MAX_CHARS,
               LLAMA_CPP_MEDIA_MAX_CHARS,
             );
-            const timeoutMs = Math.min(
-              imageConfig?.timeoutSeconds === undefined
-                ? LLAMA_CPP_MEDIA_TIMEOUT_MS
-                : (asPositiveSafeInteger(imageConfig.timeoutSeconds) ?? 600) * 1000,
-              2_147_483_647,
-            );
             const source =
               input.startsWith("media://") || input.startsWith("~") || path.isAbsolute(input)
                 ? input
@@ -164,7 +158,7 @@ export default definePluginEntry({
                 asPositiveSafeInteger(model.maxTokens) ?? LLAMA_CPP_MEDIA_MAX_TOKENS,
                 LLAMA_CPP_MEDIA_MAX_TOKENS,
               ),
-              timeoutMs,
+              timeoutMs: resolveLlamaCppImageTimeoutMs(cfg),
               signal,
               cfg,
               agentId: ctx.agentId,
@@ -197,7 +191,9 @@ export default definePluginEntry({
         const provider = config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
         if (provider?.localService && scheduler) {
           void import("./src/direct-io-default.js")
-            .then(({ startDirectIoProbe }) => startDirectIoProbe(provider, scheduler.signal))
+            .then(({ startDirectIoProbe }) =>
+              startDirectIoProbe(provider, scheduler.signal, config),
+            )
             .catch(() => {});
         }
       },

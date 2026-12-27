@@ -77,7 +77,6 @@ describe("createCommentTypingReactionLifecycle", () => {
       method: "POST",
       url: "/open-apis/drive/v2/files/doc_token_1/comments/reaction?file_type=docx",
       data: { action: "delete", reply_id: "reply_1", reaction_type: "Typing" },
-      timeout: 30_000,
     });
   });
 });

@@ -1,3 +1,4 @@
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
 
 const WINDOWS_POWERSHELL = String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`;
@@ -54,7 +55,14 @@ $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if ($userSid -ne [OpenClawActiveSession]::UserSid($consoleSession)) { throw 'Cloud worker active Windows account changed; reprovision the desktop worker' }
 `;
 
-function interactiveScript(script: string, preparation = ""): string {
+function windowsLaunchWaits() {
+  return {
+    launchMs: resolveTimeoutMs("plugin.crabbox.windows-desktop-launch", 45_000),
+    cancelMs: resolveTimeoutMs("plugin.crabbox.windows-desktop-launch-cancel", 10_000),
+  };
+}
+
+function interactiveScript(script: string, preparation = "", waits = windowsLaunchWaits()): string {
   const inner = `param([string]$ResultPath)
 $ErrorActionPreference = 'Stop'
 $expectedSid = '__CRABBOX_EXPECTED_SID__'
@@ -96,12 +104,12 @@ try {
   [IO.File]::WriteAllText($scriptPath, $source, [Text.UTF8Encoding]::new($false))
   [IO.File]::WriteAllLines($requestTemporary, @($scriptPath, $resultPath), [Text.UTF8Encoding]::new($false))
   Move-Item -LiteralPath $requestTemporary -Destination $request
-  $deadline = [DateTime]::UtcNow.AddSeconds(45)
+  $deadline = [DateTime]::UtcNow.AddMilliseconds(${waits.launchMs})
   while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
   if (-not (Test-Path -LiteralPath $resultPath)) {
     [IO.File]::WriteAllText($cancelPath, 'cancelled')
     Remove-Item -LiteralPath $request -Force -ErrorAction SilentlyContinue
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(${waits.cancelMs})
     while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
     if (-not (Test-Path -LiteralPath $resultPath)) { throw 'Cloud desktop launch outcome could not be confirmed; release and reprovision the worker' }
   }
@@ -125,24 +133,27 @@ try {
 }`;
 }
 
-const vncIdentity = String.raw`
+function vncIdentitySource(cimSeconds: number): string {
+  return String.raw`
 $vncExecutable = 'C:\Program Files\TightVNC\tvnserver.exe'
 function Assert-VncProcess($process, [string]$argument, [int]$session, [string]$sid) {
   $command = '^"?' + [regex]::Escape($vncExecutable) + '"?\s+' + [regex]::Escape($argument) + '[ \t]*$'
-  if (-not $process -or -not $process.CreationDate -or $process.ExecutablePath -ine $vncExecutable -or $process.CommandLine -notmatch $command -or $process.SessionId -ne $session -or (Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -OperationTimeoutSec 5).Sid -ne $sid) { throw 'Cloud desktop VNC process identity changed; reprovision the worker' }
+  if (-not $process -or -not $process.CreationDate -or $process.ExecutablePath -ine $vncExecutable -or $process.CommandLine -notmatch $command -or $process.SessionId -ne $session -or (Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -OperationTimeoutSec ${cimSeconds}).Sid -ne $sid) { throw 'Cloud desktop VNC process identity changed; reprovision the worker' }
 }
 function Get-WorkerVnc([string]$sid, [int]$session) {
   $listeners = @(Get-NetTCPConnection -LocalPort 5900 -State Listen -ErrorAction SilentlyContinue)
   if (-not $listeners.Count) { return $null }
   $owners = @($listeners.OwningProcess | Sort-Object -Unique)
   if ($owners.Count -ne 1 -or @($listeners | Where-Object { $_.LocalAddress -ne '127.0.0.1' }).Count) { throw 'Cloud desktop VNC requires one worker-owned loopback listener' }
-  $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $owners[0]) -OperationTimeoutSec 5
+  $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $owners[0]) -OperationTimeoutSec ${cimSeconds}
   Assert-VncProcess $process '-run' $session $sid
   return $process
 }
 `;
+}
 
-const prepareVnc = `${vncIdentity}
+function prepareVncSource(vncIdentity: string, cimSeconds: number): string {
+  return `${vncIdentity}
 if (-not (Test-Path -LiteralPath $vncExecutable -PathType Leaf)) { throw 'Crabbox TightVNC is unavailable; reprovision the Windows desktop worker' }
 $serviceKey = Get-Item -LiteralPath 'HKLM:\\Software\\TightVNC\\Server'
 if (Test-Path -LiteralPath 'HKLM:\\Software\\TightVNC\\Server\\ServiceOnly') { throw 'The Windows image forbids TightVNC application mode; prepare an image that permits interactive VNC' }
@@ -173,16 +184,16 @@ public static class OpenClawVncService {
 '@
   }
   $servicePid = [OpenClawVncService]::ProcessId($vncService.ServiceHandle.DangerousGetHandle())
-  $serviceProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $servicePid) -OperationTimeoutSec 5
+  $serviceProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $servicePid) -OperationTimeoutSec ${cimSeconds}
   Assert-VncProcess $serviceProcess '-service' 0 'S-1-5-18'
   $serviceBirth = $serviceProcess.CreationDate
   $listeners = @(Get-NetTCPConnection -LocalPort 5900 -State Listen -ErrorAction SilentlyContinue)
   if (@($listeners | Where-Object { $_.OwningProcess -ne $servicePid }).Count) { throw 'Cloud desktop VNC port belongs to another process' }
-  $serviceProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $servicePid) -OperationTimeoutSec 5
+  $serviceProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $servicePid) -OperationTimeoutSec ${cimSeconds}
   Assert-VncProcess $serviceProcess '-service' 0 'S-1-5-18'
   if ($serviceProcess.CreationDate -ne $serviceBirth -or [OpenClawVncService]::ProcessId($vncService.ServiceHandle.DangerousGetHandle()) -ne $servicePid -or [OpenClawActiveSession]::Get() -ne $consoleSession -or [OpenClawActiveSession]::UserSid($consoleSession) -ne $userSid) { throw 'Cloud desktop changed before VNC service handover' }
   $vncService.Stop()
-  $vncService.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15))
+  $vncService.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromMilliseconds(${resolveTimeoutMs("plugin.crabbox.windows-vnc-service-stop", 15_000)}))
 } elseif ($vncService.Status -ne 'Stopped') { throw 'Crabbox VNC service is transitioning; reprovision the worker' }
 $existingVnc = Get-WorkerVnc $userSid $consoleSession
 if ([OpenClawActiveSession]::Get() -ne $consoleSession -or [OpenClawActiveSession]::UserSid($consoleSession) -ne $userSid) { throw 'Cloud desktop changed before VNC configuration' }
@@ -205,15 +216,17 @@ foreach ($name in $credentials.Keys) {
 $expectedVnc = if ($existingVnc) { @{ pid = [int]$existingVnc.ProcessId; birthTicks = [string]$existingVnc.CreationDate.ToUniversalTime().Ticks } } else { $null }
 $source = $source.Replace('__CRABBOX_VNC_IDENTITY__', (ConvertTo-Json -InputObject $expectedVnc -Compress))
 `;
+}
 
 function browserLauncher(leaseId: string): string {
+  const readyMs = resolveTimeoutMs("plugin.crabbox.desktop-browser-ready", 20_000);
   return `$ErrorActionPreference = 'Stop'
 if ($args.Count) { throw 'OpenClaw worker browser does not accept arguments' }
 $profile = ${quote(`${desktopDirectory(leaseId)}\\browser-profile`)}
 $browser = '__CRABBOX_BROWSER_EXECUTABLE__'
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
 $lock = $null
-$lockDeadline = [DateTime]::UtcNow.AddSeconds(25)
+$lockDeadline = [DateTime]::UtcNow.AddMilliseconds(${resolveTimeoutMs("plugin.crabbox.desktop-browser-lock", 25_000)})
 while (-not $lock) {
   try { $lock = [IO.File]::Open((Join-Path $profile 'launch.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch [IO.IOException] { if ([DateTime]::UtcNow -ge $lockDeadline) { throw }; Start-Sleep -Milliseconds 100 }
@@ -240,20 +253,23 @@ try {
   if (-not (Get-OwnedBrowserListener)) {
     Start-Process -FilePath $browser -ArgumentList @('--no-first-run', '--no-default-browser-check', '--disable-default-apps', '--hide-crash-restore-bubble', ('--user-data-dir="' + $profile + '"'), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=${WINDOWS_CDP_PORT}', 'about:blank') | Out-Null
   }
-  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  $deadline = [DateTime]::UtcNow.AddMilliseconds(${readyMs})
   while ([DateTime]::UtcNow -lt $deadline) {
     if (Get-OwnedBrowserListener) {
-      try { Invoke-RestMethod -Uri $endpoint -TimeoutSec 1 | Out-Null; $ready = $true } catch { $ready = $false }
+      try { Invoke-RestMethod -Uri $endpoint -TimeoutSec ${resolveTimeoutSeconds("plugin.crabbox.desktop-browser-cdp-probe", 1)} | Out-Null; $ready = $true } catch { $ready = $false }
       if ($ready -and (Get-OwnedBrowserListener)) { exit 0 }
     }
     Start-Sleep -Milliseconds 200
   }
-  throw 'Browser CDP did not become ready on 127.0.0.1:${WINDOWS_CDP_PORT} within 20 seconds'
+  throw 'Browser CDP did not become ready on 127.0.0.1:${WINDOWS_CDP_PORT} within ${readyMs / 1000} seconds'
 } finally { $lock.Dispose() }`;
 }
 
 export function createCrabboxWindowsDesktopSetup(leaseId: string, wallpaperBase64: string): string {
   const directory = desktopDirectory(leaseId);
+  const cimSeconds = resolveTimeoutSeconds("plugin.crabbox.windows-vnc-cim", 5);
+  const vncIdentity = vncIdentitySource(cimSeconds);
+  const readyMs = resolveTimeoutMs("plugin.crabbox.windows-vnc-ready", 15_000);
   const browser = browserLauncher(leaseId);
   const terminal = `$ErrorActionPreference = 'Stop'
 if ($args.Count) { throw 'OpenClaw worker terminal does not accept arguments' }
@@ -295,11 +311,11 @@ if ($child.HasExited) { throw 'Cloud worker terminal exited before becoming read
     if (-not $vnc) {
       Assert-LaunchCurrent
       $startedVnc = Start-Process -FilePath $vncExecutable -ArgumentList '-run' -PassThru
-      $vnc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $startedVnc.Id) -OperationTimeoutSec 5
+      $vnc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $startedVnc.Id) -OperationTimeoutSec ${cimSeconds}
       Assert-VncProcess $vnc '-run' $expectedSession $expectedSid
     }
     $vncBirth = $vnc.CreationDate
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(${readyMs})
     do {
       Assert-LaunchCurrent
       $listener = Get-WorkerVnc $expectedSid $expectedSession
@@ -313,14 +329,14 @@ if ($child.HasExited) { throw 'Cloud worker terminal exited before becoming read
         break
       }
       if ($startedVnc -and $startedVnc.HasExited) { throw 'Cloud desktop VNC exited before becoming ready' }
-      if ([DateTime]::UtcNow -ge $deadline) { throw 'Cloud desktop VNC did not listen on 127.0.0.1:5900 within 15 seconds' }
+      if ([DateTime]::UtcNow -ge $deadline) { throw 'Cloud desktop VNC did not listen on 127.0.0.1:5900 within ${readyMs / 1000} seconds' }
       Start-Sleep -Milliseconds 100
     } while ($true)
   } catch {
     if ($startedVnc -and -not $startedVnc.HasExited) { $startedVnc.Kill() }
     throw
   } finally { if ($startedVnc) { $startedVnc.Dispose() } }`,
-    prepareVnc,
+    prepareVncSource(vncIdentity, cimSeconds),
   );
 }
 
@@ -353,8 +369,13 @@ export function createCrabboxWindowsDesktopEndpoint(leaseId: string): WorkerDesk
 }
 
 export function createCrabboxWindowsDesktopNodeLauncher(): string {
-  const launch =
-    interactiveScript(`$options = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CRABBOX_NODE_OPTIONS__')))
+  const waits = windowsLaunchWaits();
+  const shellMs = resolveTimeoutMs(
+    "plugin.crabbox.windows-desktop-powershell",
+    Math.min(2 ** 31 - 1, waits.launchMs + waits.cancelMs + 40_000),
+  );
+  const launch = interactiveScript(
+    `$options = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CRABBOX_NODE_OPTIONS__')))
   $nodeScript = $PSCommandPath + '.cjs'
   try {
     [IO.File]::WriteAllText($nodeScript, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CRABBOX_NODE_SOURCE__')), [Text.UTF8Encoding]::new($false))
@@ -363,7 +384,10 @@ export function createCrabboxWindowsDesktopNodeLauncher(): string {
     $nodeResult = & $options.nodePath $nodeScript $cancelPath $expectedSession $expectedSid
     if ($LASTEXITCODE -ne 0) { throw 'Cloud worker interactive node launcher failed' }
     Write-LaunchResult ($nodeResult | ConvertFrom-Json)
-  } finally { Remove-Item -LiteralPath $nodeScript -Force -ErrorAction SilentlyContinue }`);
+  } finally { Remove-Item -LiteralPath $nodeScript -Force -ErrorAction SilentlyContinue }`,
+    "",
+    waits,
+  );
   const nodeSource = String.raw`const fs = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 const options = __CRABBOX_OPTIONS__;
@@ -376,7 +400,7 @@ child.once("spawn", () => {
   fs.closeSync(log);
   try {
     const script = "$ErrorActionPreference = 'Stop'; $node = Get-CimInstance Win32_Process -Filter 'ProcessId=" + child.pid + "'; if (-not $node) { throw 'Node process is unavailable' }; @{ pid = [int]$node.ProcessId; startTime = $node.CreationDate.ToUniversalTime().ToString('o'); sessionId = [int]$node.SessionId; userSid = [string](Invoke-CimMethod -InputObject $node -MethodName GetOwnerSid).Sid; executablePath = $node.ExecutablePath } | ConvertTo-Json -Compress";
-    const probe = spawnSync(process.env.SystemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 10000 });
+    const probe = spawnSync(process.env.SystemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: ${resolveTimeoutMs("plugin.crabbox.windows-process-probe", 10_000)} });
     if (probe.error || probe.status !== 0) throw new Error(probe.stderr?.trim() || "Cloud worker interactive node identity is unavailable");
     const identity = JSON.parse(probe.stdout.trim());
     if (identity.pid !== child.pid || identity.sessionId !== Number(expectedSession) || identity.userSid !== expectedSid || !identity.startTime || fs.realpathSync(identity.executablePath) !== fs.realpathSync(options.nodePath)) throw new Error("Cloud worker interactive node identity changed");
@@ -393,7 +417,7 @@ child.once("spawn", () => {
   try {
     const scriptPath = path.join(directory, "launch.ps1");
     fs.writeFileSync(scriptPath, script, "utf8");
-    const result = require("node:child_process").spawnSync(${JSON.stringify(WINDOWS_POWERSHELL)}, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath], { encoding: "utf8", windowsHide: true, timeout: 95000, maxBuffer: 1024 * 1024 });
+    const result = require("node:child_process").spawnSync(${JSON.stringify(WINDOWS_POWERSHELL)}, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath], { encoding: "utf8", windowsHide: true, timeout: ${shellMs}, maxBuffer: 1024 * 1024 });
     if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr?.trim() || "Cloud worker Windows desktop launch failed");
     return JSON.parse(result.stdout.trim());
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }

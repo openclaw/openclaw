@@ -260,6 +260,10 @@ export function activateCodexAttemptTurn(
         await terminateCodexBackgroundTerminals(
           resourceState.client,
           resourceState.thread.threadId,
+          false,
+          undefined,
+          undefined,
+          params.config,
         );
       }
     });
@@ -339,6 +343,7 @@ export function activateCodexAttemptTurn(
         : undefined,
   };
   const activeSteeringQueue = createCodexSteeringQueue({
+    config: params.config,
     client: resourceState.client,
     threadId: resourceState.thread.threadId,
     turnId: activeTurnId,

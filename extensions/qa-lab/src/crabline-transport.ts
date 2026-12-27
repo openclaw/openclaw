@@ -7,6 +7,7 @@ import {
   type OpenClawCrablineChannelDriverSelection,
 } from "@openclaw/crabline";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildQaTarget as buildQaConversationTarget,
   parseQaTarget,
@@ -324,7 +325,7 @@ export async function createQaCrablineTransportAdapter(params: {
         const providerInbound = adapter.createInbound({
           input: createCrablineProviderInboundInput(adapter, input),
         });
-        const receive = async (signal?: AbortSignal) => {
+        const receive = async (signal?: AbortSignal, cfg?: Pick<OpenClawConfig, "timeouts">) => {
           const { response, release } = await fetchWithSsrFGuard({
             url: adapter.manifest.endpoints.adminInboundUrl,
             init: {
@@ -336,7 +337,16 @@ export async function createQaCrablineTransportAdapter(params: {
               method: "POST",
             },
             policy: { allowPrivateNetwork: true },
-            ...(signal ? { signal, timeoutMs: 15_000 } : {}),
+            ...(signal
+              ? {
+                  signal,
+                  timeoutMs: resolveTimeoutMs(
+                    "plugin.qa-lab.crabline.inbound-injection",
+                    15_000,
+                    cfg,
+                  ),
+                }
+              : {}),
             auditContext: `qa-lab-crabline-${adapter.channel}-inbound`,
           });
           const label = `Crabline ${adapter.channel} inbound injection failed`;
@@ -373,8 +383,8 @@ export async function createQaCrablineTransportAdapter(params: {
           return ingress;
         };
         const ingress = slackIngress
-          ? await slackIngress.forward(async (signal) => {
-              const value = await receive(signal);
+          ? await slackIngress.forward(async (signal, cfg) => {
+              const value = await receive(signal, cfg);
               return { event: isRecord(value.response) ? value.response.event : undefined, value };
             })
           : await receive();

@@ -126,6 +126,7 @@ export async function startCodexAttemptTurn(
     }
     if (started === undefined) {
       const startupFailure = await resolveCodexTurnStartError({
+        config: params.config,
         client: resourceState.client,
         model: params.modelId,
         error: turnStartError,

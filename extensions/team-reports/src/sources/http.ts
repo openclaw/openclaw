@@ -1,6 +1,7 @@
 import { readErrorName } from "openclaw/plugin-sdk/error-runtime";
 import { fetchWithSsrFGuard, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { z } from "zod";
+import { sourceRequestTimeoutMs } from "../timeouts.js";
 import type { SourceStatus } from "../types.js";
 
 export class ApiResponseReadError extends Error {
@@ -14,6 +15,7 @@ export async function readApiResponse(
   headers: HeadersInit,
   status: SourceStatus,
   policy?: SsrFPolicy,
+  timeoutMs = sourceRequestTimeoutMs(),
 ): Promise<{ status: number; headers: Headers; data: unknown }> {
   let release: (() => Promise<void>) | undefined;
   try {
@@ -22,7 +24,7 @@ export async function readApiResponse(
     const result = await fetchWithSsrFGuard({
       url: String(url),
       init,
-      timeoutMs: 30_000,
+      timeoutMs,
       requireHttps: true,
       maxRedirects: 0,
       capture: false,

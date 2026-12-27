@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { CodexThreadListParams } from "./app-server/protocol.js";
 import type { CodexCatalogIndexRow } from "./session-catalog-index-row.js";
 import type { CodexCatalogState } from "./session-catalog-index-state.js";
@@ -15,6 +16,7 @@ type CodexCatalogIndexRead = (
 }>;
 
 export type CodexCatalogIndexOptions = {
+  config?: OpenClawConfig;
   homeId: string;
   localSessionsRoot?: string;
   state?: CodexCatalogState;

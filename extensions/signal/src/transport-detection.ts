@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SignalTransportConfig } from "./account-types.js";
 import { normalizeSignalTransportUrl } from "./transport-url.js";
 
@@ -21,6 +23,7 @@ export type SignalContainerTransportProbe = (
 ) => Promise<SignalTransportProbeResult>;
 
 export async function detectSignalTransport(params: {
+  cfg?: OpenClawConfig;
   url: string;
   account?: string;
   timeoutMs?: number;
@@ -28,7 +31,9 @@ export async function detectSignalTransport(params: {
   probeContainer?: SignalContainerTransportProbe;
 }): Promise<SignalTransportConfig> {
   const url = normalizeSignalTransportUrl(params.url);
-  const timeoutMs = params.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const timeoutMs =
+    params.timeoutMs ??
+    resolveTimeoutMs("plugin.signal.probe", DEFAULT_PROBE_TIMEOUT_MS, params.cfg);
   const probes =
     params.probeNative && params.probeContainer
       ? undefined

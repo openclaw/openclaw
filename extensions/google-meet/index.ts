@@ -132,7 +132,12 @@ export default definePluginEntry({
       const create = await loadGoogleMeetCreateModule();
       return shouldJoinCreatedMeet(raw)
         ? create.createAndJoinMeetFromParams({ config, runtime: api.runtime, raw, ensureRuntime })
-        : create.createMeetFromParams({ config, runtime: api.runtime, raw });
+        : create.createMeetFromParams({
+            config,
+            fullConfig: api.config,
+            runtime: api.runtime,
+            raw,
+          });
     });
 
     registerGatewayMethod("googlemeet.status", async ({ params }) => {
@@ -352,6 +357,7 @@ export default definePluginEntry({
             return json(
               await callGoogleMeetGatewayFromTool({
                 config,
+                fullConfig: api.config,
                 action: raw.action,
                 raw: routeRequester ? rawWithRequester : raw,
                 runtime: routeRequester && useTrustedRuntime ? api.runtime : undefined,
@@ -412,6 +418,7 @@ export default definePluginEntry({
         const { registerGoogleMeetCli } = await loadGoogleMeetCliModule();
         registerGoogleMeetCli({
           program,
+          fullConfig: api.config,
           config,
           ensureRuntime,
           oauthRuntime: api.runtime,

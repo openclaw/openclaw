@@ -429,6 +429,7 @@ export async function resolveMatrixAuth(params?: {
 
     if (!userId) {
       const whoami = await fetchMatrixWhoamiIdentity({
+        cfg,
         homeserver,
         accessToken,
         ssrfPolicy: resolved.ssrfPolicy,
@@ -510,7 +511,7 @@ export async function resolveMatrixAuth(params?: {
       (await loginClient.requestJson({
         method: "POST",
         endpoint: "/_matrix/client/v3/login",
-        timeoutMs: resolveMatrixLocalTimeoutMs(undefined),
+        timeoutMs: resolveMatrixLocalTimeoutMs(undefined, cfg),
         body: {
           type: "m.login.password",
           identifier: { type: "m.id.user", user: resolved.userId },
@@ -551,6 +552,7 @@ export async function resolveMatrixAuth(params?: {
 }
 
 export async function backfillMatrixAuthDeviceIdAfterStartup(params: {
+  cfg?: CoreConfig;
   auth: MatrixAuth;
   env?: NodeJS.ProcessEnv;
   abortSignal?: AbortSignal;
@@ -566,6 +568,7 @@ export async function backfillMatrixAuthDeviceIdAfterStartup(params: {
   let whoami: Awaited<ReturnType<typeof fetchMatrixWhoamiIdentity>>;
   try {
     whoami = await fetchMatrixWhoamiIdentity({
+      cfg: params.cfg,
       homeserver: params.auth.homeserver,
       accessToken: params.auth.accessToken,
       ssrfPolicy: params.auth.ssrfPolicy,

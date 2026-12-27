@@ -163,9 +163,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(["current", "re-enabled"])(
-  "settles a stuck native call after %s ownership",
-  async (ownership) => {
+it.each([
+  ["current", undefined, 30_000],
+  ["re-enabled", undefined, 30_000],
+  ["current", 50, 50],
+  ["current", 65_000, 65_000],
+  ["current", 0, 30_000],
+] as const)(
+  "settles a stuck native call after %s ownership with %s configured at %i ms",
+  async (ownership, configured, expected) => {
     vi.useFakeTimers();
     vi.stubGlobal("crypto", {
       getRandomValues: vi.fn((bytes: Uint8Array) => {
@@ -173,7 +179,8 @@ it.each(["current", "re-enabled"])(
         return bytes;
       }),
     });
-    const local = storageArea();
+    const initial = configured === undefined ? {} : { nativeBootstrapTimeoutMs: configured };
+    const local = storageArea(initial);
     const port = nativePort();
     const chromeApi = {
       runtime: { connectNative: vi.fn(() => port) },
@@ -193,8 +200,8 @@ it.each(["current", "re-enabled"])(
       authVersion: 3,
       nonce: "ABEiM0RVZneImaq7zN3u_w",
     });
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(local.values).toEqual({});
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(local.values).toEqual(initial);
     if (ownership !== "current") {
       await controller.disableSynchronously();
       await controller.enable({ attemptNow: false });

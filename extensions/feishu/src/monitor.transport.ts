@@ -5,6 +5,7 @@ import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { channelBlockedPatch, channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -61,7 +62,6 @@ type MonitorTransportParams = {
 const FEISHU_WEBHOOK_ACCEPTED_HEADER = "x-openclaw-delivery-accepted";
 const FEISHU_WEBHOOK_ACCEPTED_VALUE = "durable";
 const FEISHU_PRE_AUTH_MAX_IN_FLIGHT = 64;
-const FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS = 5_000;
 const FEISHU_WEBHOOK_TIMESTAMP_MAX_SKEW_MS = 60 * 60_000;
 const FEISHU_WS_RECONNECT_INITIAL_DELAY_MS = 1_000;
 const FEISHU_WS_RECONNECT_MAX_DELAY_MS = 30_000;
@@ -583,7 +583,7 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
     const pendingResponses = registration.target.pendingResponses;
     if (pendingResponses.size > 0) {
       const drain = await raceWithTimeoutAndAbort(Promise.all(pendingResponses.values()), {
-        timeoutMs: FEISHU_WEBHOOK_CLOSE_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs("plugin.feishu.webhook-drain", 5_000, account.timeoutConfig),
       });
       if (drain.status === "timeout") {
         for (const response of pendingResponses.keys()) {

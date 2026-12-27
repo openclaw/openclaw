@@ -1,4 +1,10 @@
-export const DEFAULT_MEMORY_SEARCH_TIMEOUT_MS = 30_000;
+import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+
+export function resolveMemoryCorpusTimeoutMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.memory-core.corpus", 30_000, cfg);
+}
+
 export function resolveMemorySearchAbortError(signal: AbortSignal): Error {
   const { reason } = signal;
   if (reason instanceof Error) {

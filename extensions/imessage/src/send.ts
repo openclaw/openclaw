@@ -20,6 +20,7 @@ import {
   resolveOutboundAttachmentFromUrl,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { sleep as delay } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString as stringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -148,6 +149,7 @@ function canResolveLatestSentMessageGuidFromChatDb(dbPath?: string): boolean {
 }
 
 async function resolveFallbackSentMessageGuid(params: {
+  cfg: OpenClawConfig;
   dbPath?: string;
   target: ParsedIMessageTarget;
   text: string;
@@ -157,7 +159,8 @@ async function resolveFallbackSentMessageGuid(params: {
   if (!dbPath || !canResolveLatestSentMessageGuidFromChatDb(dbPath)) {
     return null;
   }
-  const deadlineMs = Date.now() + 5_000;
+  const deadlineMs =
+    Date.now() + resolveTimeoutMs("plugin.imessage.receipt-guid", 5_000, params.cfg);
   return await withIMessageReceiptGuidReader(dbPath, async (read) => {
     while (Date.now() <= deadlineMs) {
       const resolved = normalizeResolvedMessageGuid(
@@ -173,10 +176,11 @@ async function resolveFallbackSentMessageGuid(params: {
       if (resolved) {
         return resolved;
       }
-      if (Date.now() >= deadlineMs) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
         return null;
       }
-      await delay(250);
+      await delay(Math.min(250, remainingMs));
     }
     return null;
   });
@@ -295,7 +299,10 @@ async function sendMessageIMessageForAccount(
   opts.assertDirectAdapterHandoff?.();
   const timeoutMs =
     opts.timeoutMs ??
-    Math.max(account.config.probeTimeoutMs ?? 0, DEFAULT_IMESSAGE_SEND_TIMEOUT_MS);
+    Math.max(
+      account.config.probeTimeoutMs ?? 0,
+      resolveTimeoutMs("plugin.imessage.send", DEFAULT_IMESSAGE_SEND_TIMEOUT_MS, cfg),
+    );
   const pendingEchoTtlMs = Math.max(
     MIN_PENDING_PERSISTED_ECHO_TTL_MS,
     Math.max(0, timeoutMs) + PENDING_PERSISTED_ECHO_GRACE_MS,
@@ -361,6 +368,7 @@ async function sendMessageIMessageForAccount(
   const requestOwnedRpc = async (method: string, rpcParams: Record<string, unknown>) => {
     opts.assertDirectAdapterHandoff?.();
     const rpcClient = await createIMessageRpcClient({
+      timeouts: cfg.timeouts,
       cliPath,
       dbPath,
       remoteHost,
@@ -413,6 +421,7 @@ async function sendMessageIMessageForAccount(
     }
     if (!guid && isMessage && opts.approvalPrompt && !filePath && !effectiveReplyToId) {
       guid = await resolveFallbackSentMessageGuid({
+        cfg,
         dbPath: chatDbLookupPath,
         target,
         text: message,
@@ -576,6 +585,7 @@ async function sendMessageIMessageForAccount(
         async (attachmentPath) => {
           if (remoteHost) {
             return await withIMessageRemoteFile({
+              cfg,
               remoteHost,
               localPath: attachmentPath,
               timeoutMs,
@@ -700,7 +710,9 @@ async function sendMessageIMessageForAccount(
   }
 
   opts.assertDirectAdapterHandoff?.();
-  const client = opts.client ?? (await createIMessageRpcClient({ cliPath, dbPath, remoteHost }));
+  const client =
+    opts.client ??
+    (await createIMessageRpcClient({ timeouts: cfg.timeouts, cliPath, dbPath, remoteHost }));
   const shouldClose = !opts.client;
   const requestSuccessfulSend = async (sendParams: Record<string, unknown>) => {
     const request = async (nativeParams: Record<string, unknown>) =>
@@ -709,6 +721,7 @@ async function sendMessageIMessageForAccount(
       ? await withOriginalIMessageAttachmentPath(filePath, async (attachmentPath) => {
           if (remoteHost) {
             return await withIMessageRemoteFile({
+              cfg,
               remoteHost,
               localPath: attachmentPath,
               timeoutMs,
@@ -754,6 +767,7 @@ async function sendMessageIMessageForAccount(
         throw error;
       } else {
         const recoveredGuid = await resolveFallbackSentMessageGuid({
+          cfg,
           dbPath: chatDbLookupPath,
           target,
           text: message,

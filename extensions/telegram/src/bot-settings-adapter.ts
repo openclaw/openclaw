@@ -3,6 +3,7 @@ import type {
   ChannelBotSettingChange,
   ChannelBotSettingsAdapter,
 } from "openclaw/plugin-sdk/channel-contract";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   findTelegramTokenOwnerAccountId,
   formatDuplicateTelegramTokenReason,
@@ -38,6 +39,7 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
     );
   }
   const connection = {
+    cfg,
     accountId: account.accountId,
     proxyUrl: account.config.proxy,
     network: account.config.network,
@@ -45,7 +47,11 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
     includeWebhookInfo: false,
   };
   const { probeTelegram } = await import("./probe.js");
-  const probe = await probeTelegram(account.token, 10_000, connection);
+  const probe = await probeTelegram(
+    account.token,
+    resolveTimeoutMs("plugin.telegram.bot-settings", 10_000, cfg),
+    connection,
+  );
   if (!probe.ok || !probe.bot?.id || !probe.bot.username) {
     throw new Error(
       `Could not check the Telegram bot: ${probe.error ?? "no bot details"}. Run openclaw channels status --probe, then ask again.`,

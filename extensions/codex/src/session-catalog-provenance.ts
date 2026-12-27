@@ -2,6 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { constants, createZstdDecompress } from "node:zlib";
 import { root as openSafeFilesystemRoot } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isJsonObject, type JsonObject } from "./app-server/protocol.js";
 import type { CodexCatalogPageDiagnostics } from "./session-catalog-diagnostics.js";
 import type { CodexCatalogNativeThread } from "./session-catalog-types.js";
@@ -40,7 +41,8 @@ export async function readCodexSessionMetaRecord(
   options: { canonicalSource?: boolean } = {},
 ): Promise<{ metadata: JsonObject; bytes: number } | null | undefined> {
   const deadline = options.canonicalSource
-    ? performance.now() + SESSION_META_DEADLINE_MS
+    ? performance.now() +
+      resolveTimeoutMs("plugin.codex.catalog.session-metadata-read", SESSION_META_DEADLINE_MS)
     : Infinity;
   let safeRoot: Awaited<ReturnType<typeof openSafeFilesystemRoot>>;
   try {

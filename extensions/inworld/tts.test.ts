@@ -173,30 +173,40 @@ it("sends Sarah through registered playback, voice notes and telephony by defaul
     providerConfig: { apiKey: "test-key" },
     timeoutMs: 12_345,
   };
-  for (const [target, audioConfig, delivery] of [
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  for (const [target, idleTimeoutMs, audioConfig, delivery] of [
     [
       "audio-file",
+      undefined,
       { audioEncoding: "MP3" },
       { outputFormat: "mp3", fileExtension: ".mp3", voiceCompatible: false },
     ],
     [
       "voice-note",
+      500,
       { audioEncoding: "OGG_OPUS" },
       { outputFormat: "ogg_opus", fileExtension: ".ogg", voiceCompatible: true },
     ],
     [
       "telephony",
+      45_000,
       { audioEncoding: "PCM", sampleRateHertz: 22_050 },
       { outputFormat: "pcm", sampleRate: 22_050 },
     ],
   ] as const) {
+    timer.mockClear();
+    const req = {
+      ...request,
+      cfg: idleTimeoutMs ? { timeouts: { "plugin.inworld.response-idle": idleTimeoutMs } } : {},
+    };
     const { release } = queueResponse(
       [JSON.stringify(audio("one")), JSON.stringify(audio("two"))].join("\n"),
     );
     const result =
       target === "telephony"
-        ? await provider.synthesizeTelephony?.(request)
-        : await provider.synthesize({ ...request, target });
+        ? await provider.synthesizeTelephony?.(req)
+        : await provider.synthesize({ ...req, target });
+    expect(timer.mock.calls.map(([, ms]) => ms)).toContain(idleTimeoutMs ?? 30_000);
     expect(requestBody()).toStrictEqual({
       text: "test",
       voiceId: "Sarah",

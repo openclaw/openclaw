@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import {
@@ -15,12 +16,12 @@ import type {
   QaRuntimeActionHandlerEnv,
   QaSkillStatusEntry,
   QaSuiteRuntimeEnv,
+  QaSuiteTimeoutEnv,
   QaTransportActionName,
 } from "./suite-runtime-types.js";
 
 const requireFromHere = createRequire(import.meta.url);
 const MCP_STDERR_TAIL_LIMIT = 8_192;
-const MCP_REQUEST_TIMEOUT_MS = 180_000;
 
 async function resolvePluginToolsMcpArgs(repoRoot: string) {
   const distEntry = path.join(repoRoot, "dist", "mcp", "plugin-tools-serve.js");
@@ -73,9 +74,10 @@ async function writeWorkspaceSkill(params: {
 }
 
 async function callPluginToolsMcp(params: {
-  env: Pick<QaSuiteRuntimeEnv, "repoRoot"> & {
-    gateway: Pick<QaSuiteRuntimeEnv["gateway"], "runtimeEnv">;
-  };
+  env: Pick<QaSuiteRuntimeEnv, "repoRoot"> &
+    QaSuiteTimeoutEnv & {
+      gateway: Pick<QaSuiteRuntimeEnv["gateway"], "runtimeEnv">;
+    };
   toolName: string;
   args: Record<string, unknown>;
 }) {
@@ -100,12 +102,10 @@ async function callPluginToolsMcp(params: {
     { name: "openclaw-qa-suite", version: "0.0.0" },
     { versionNegotiation: { mode: "legacy" } },
   );
+  const timeout = resolveTimeoutMs("plugin.qa-lab.mcp-request", 180_000, params.env.cfg);
   try {
-    await client.connect(transport, { timeout: MCP_REQUEST_TIMEOUT_MS });
-    const listed = await client.request(
-      { method: "tools/list", params: {} },
-      { timeout: MCP_REQUEST_TIMEOUT_MS },
-    );
+    await client.connect(transport, { timeout });
+    const listed = await client.request({ method: "tools/list", params: {} }, { timeout });
     const tool = listed.tools.find((entry) => entry.name === params.toolName);
     if (!tool) {
       const availableTools = listed.tools
@@ -121,7 +121,7 @@ async function callPluginToolsMcp(params: {
         name: params.toolName,
         arguments: params.args,
       },
-      { timeout: MCP_REQUEST_TIMEOUT_MS, toolDefinition: tool },
+      { timeout, toolDefinition: tool },
     );
   } catch (error) {
     const tail = formatQaChildOutputTail(stderrTail, "MCP stderr").trim();

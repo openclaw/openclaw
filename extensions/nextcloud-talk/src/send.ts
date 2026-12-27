@@ -1,5 +1,6 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { ssrfPolicyFromPrivateNetworkOptIn } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -90,7 +91,11 @@ async function postNextcloudTalkBot(params: {
     policy: ssrfPolicyFromPrivateNetworkOptIn(
       account.config.network?.dangerouslyAllowPrivateNetwork,
     ),
-    timeoutMs: NEXTCLOUD_TALK_SEND_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.nextcloud-talk.send",
+      NEXTCLOUD_TALK_SEND_TIMEOUT_MS,
+      params.context.cfg,
+    ),
   });
   return { ...guarded, signature };
 }
@@ -135,7 +140,9 @@ export async function sendMessageNextcloudTalk(
 
   try {
     if (!response.ok) {
-      const errorBody = collapseErrorSnippet(await readNextcloudTalkErrorBody(response, signature));
+      const errorBody = collapseErrorSnippet(
+        await readNextcloudTalkErrorBody(response, context.cfg, signature),
+      );
       const status = response.status;
       let errorMsg = `Nextcloud Talk send failed (${status})`;
 
@@ -224,7 +231,9 @@ export async function sendReactionNextcloudTalk(
 
   try {
     if (!response.ok) {
-      const errorBody = collapseErrorSnippet(await readNextcloudTalkErrorBody(response, signature));
+      const errorBody = collapseErrorSnippet(
+        await readNextcloudTalkErrorBody(response, context.cfg, signature),
+      );
       throw new Error(`Nextcloud Talk reaction failed: ${response.status} ${errorBody}`.trim());
     }
   } finally {

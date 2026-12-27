@@ -5,12 +5,14 @@ import type { SummaryLlm } from "./summaries.js";
 import type { Person, SourceRuntime } from "./types.js";
 
 export type ReportRunRequest = Omit<Parameters<typeof generateReportPeriods>[0], "runtime"> & {
-  runtime: { logger: SourceRuntime["logger"]; signal: AbortSignal };
+  timeoutMs?: number;
+  runtime: SourceRuntime & { signal: AbortSignal };
 };
 export type ReportWorkerInput = Pick<
   ReportRunRequest,
   "config" | "resolved" | "periods" | "reuseCollectedDays"
->;
+> &
+  Pick<SourceRuntime, "requestTimeoutMs">;
 export type ReportWorkerLog = {
   level: keyof SourceRuntime["logger"];
   message: string;
@@ -25,4 +27,3 @@ export type ReportWorkerRequest = ReportWorkerOperation & {
   roster?: Person[];
 };
 export type ReportWorkerResponse = { ok: true; value: unknown } | { ok: false; error: string };
-export const REPORT_RUN_TIMEOUT_MS = 45 * 60_000;

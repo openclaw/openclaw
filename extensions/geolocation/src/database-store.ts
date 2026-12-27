@@ -6,6 +6,7 @@ import { gunzip } from "node:zlib";
 import type { CityResponse, Reader } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { tempFile } from "openclaw/plugin-sdk/file-access-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { expandDatabaseUrls, type GeolocationSettings } from "./config.js";
 
@@ -13,7 +14,6 @@ const gunzipAsync = promisify(gunzip);
 
 const MAX_COMPRESSED_BYTES = 256 * 1024 * 1024;
 const MAX_DATABASE_BYTES = 512 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
 const READER_IDLE_MS = 60_000;
 
 type DatabaseReader = { reader: Reader<CityResponse>; cached: boolean };
@@ -24,6 +24,7 @@ export type GeolocationDatabase = {
 
 type StoreDeps = {
   stateDir: string;
+  config?: { timeouts?: Record<string, number> };
   settings: GeolocationSettings;
   fetchImpl: typeof fetch;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void };
@@ -50,7 +51,9 @@ async function downloadDatabase(deps: StoreDeps, target: string): Promise<Databa
   for (const url of urls) {
     try {
       const response = await deps.fetchImpl(url, {
-        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        signal: AbortSignal.timeout(
+          resolveTimeoutMs("plugin.geolocation.database-download", 120_000, deps.config),
+        ),
       });
       if (!response.ok) {
         failures.push(`${url} -> HTTP ${response.status}`);

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePluginServiceScheduler } from "openclaw/plugin-sdk/runtime";
@@ -32,7 +32,7 @@ import {
   validateProviderConfig,
   type VoiceCallConfig,
 } from "./src/config.js";
-import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
+import { resolveTelephonyTtsTimeoutMs } from "./src/telephony-tts.js";
 import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
 const VOICE_CALL_TOOL_ACTIONS = VoiceCallToolSchema.anyOf
@@ -267,11 +267,15 @@ export default definePluginEntry({
         const ttsTimeoutMs =
           request.rt.config.tts?.timeoutMs ??
           config.tts?.timeoutMs ??
-          continueCoreConfig.tts?.timeoutMs ??
-          TELEPHONY_DEFAULT_TTS_TIMEOUT_MS;
-        const pollTimeoutMs = resolveTimerTimeoutMs(
-          request.rt.config.transcriptTimeoutMs + ttsTimeoutMs + 30_000,
+          resolveTelephonyTtsTimeoutMs(continueCoreConfig);
+        const continueGraceMs = resolveTimeoutMs(
+          "plugin.voice-call.gateway.continue-grace",
           30_000,
+          continueCoreConfig,
+        );
+        const pollTimeoutMs = resolveTimerTimeoutMs(
+          request.rt.config.transcriptTimeoutMs + ttsTimeoutMs + continueGraceMs,
+          continueGraceMs,
         );
         const operation: VoiceCallContinueOperationResultPayload = {
           operationId,

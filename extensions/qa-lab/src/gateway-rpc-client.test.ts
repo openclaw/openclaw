@@ -107,6 +107,39 @@ it("retains only observed hello identity and clears it across disconnect and sto
   expect(client.evidenceIdentity).toBeNull();
 });
 
+it.each([
+  [undefined, 20_000],
+  [0, 20_000],
+  [250, 250],
+  [60_000, 60_000],
+] as const)("passes the configured RPC budget (%s) to the transport", async (value, expected) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const client = await startClient({
+    cfg: {
+      timeouts: {
+        "plugin.qa-lab.gateway-rpc.startup": 75_000,
+        ...(value === undefined ? {} : { "plugin.qa-lab.gateway-rpc.request": value }),
+      },
+    },
+  });
+  expect(rpc.start).toHaveBeenCalledWith(expect.anything(), { timeoutMs: 75_000 });
+  expect(rpc.Client.mock.calls[0]?.[0]).toMatchObject({ requestTimeoutMs: expected });
+  await client.request("status");
+  expect(rpc.request).toHaveBeenLastCalledWith(
+    "status",
+    {},
+    expect.objectContaining({ timeoutMs: expected }),
+  );
+  await client.request("status", {}, { timeoutMs: 70_000, deadlineMs: 65_000 });
+  expect(rpc.request).toHaveBeenLastCalledWith(
+    "status",
+    {},
+    expect.objectContaining({ timeoutMs: 65_000 }),
+  );
+  await client.stop();
+});
+
 it("gates concurrent requests on reconnect without serializing their dispatch", async () => {
   const held = Promise.withResolvers<{ ok: boolean }>();
   rpc.request.mockImplementationOnce(() => held.promise).mockResolvedValueOnce({ ok: true });

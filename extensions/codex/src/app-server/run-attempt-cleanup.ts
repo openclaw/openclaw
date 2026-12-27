@@ -64,7 +64,14 @@ export async function cleanupCodexAttempt(
   }
   if (params.oneShotCliRun) {
     await runCleanupStep("codex-one-shot-terminals", () =>
-      terminateCodexBackgroundTerminals(resourceState.client, resourceState.thread.threadId, true),
+      terminateCodexBackgroundTerminals(
+        resourceState.client,
+        resourceState.thread.threadId,
+        true,
+        undefined,
+        undefined,
+        params.config,
+      ),
     );
   }
   let retainedOrdinaryThread: boolean | undefined;

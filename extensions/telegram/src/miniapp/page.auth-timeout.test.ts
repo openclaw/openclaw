@@ -8,7 +8,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function preparePage(scriptNonce = "test-nonce", portal = false) {
+function preparePage(
+  scriptNonce = "test-nonce",
+  portal = false,
+  timeouts?: Record<string, number>,
+) {
   const ready = vi.fn();
   const location = {
     origin: "https://gateway.example",
@@ -16,7 +20,7 @@ function preparePage(scriptNonce = "test-nonce", portal = false) {
     replace: vi.fn(),
   };
   const rendered = new DOMParser().parseFromString(
-    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce, portal }),
+    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce, portal, cfg: { timeouts } }),
     "text/html",
   );
   const script = rendered.querySelector("script:not([src])");
@@ -83,6 +87,13 @@ it("keeps a hostile nonce inert while executing the page and expiring a hung aut
     expect(document.getElementById("status")?.textContent).toBe(TELEGRAM_MINIAPP_EXPIRED_MESSAGE);
   });
   expect(clearTimeoutSpy).toHaveBeenCalledWith(1);
+});
+
+it.each([3500, 45000])("honors a %i ms auth budget in the generated browser script", (ms) => {
+  const { run } = preparePage("test-nonce", false, { "plugin.telegram.miniapp-auth-request": ms });
+  const schedule = vi.fn();
+  run(() => new Promise(() => {}), { setTimeout: schedule, clearTimeout: vi.fn() });
+  expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.any(Function), ms);
 });
 
 it("redirects with the authenticated handoff", async () => {

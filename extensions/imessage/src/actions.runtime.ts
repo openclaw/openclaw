@@ -90,6 +90,7 @@ async function withTempFile<T>(
       const filePath = await workspace.write(filename, input.buffer);
       if (options.remoteHost) {
         return await withIMessageRemoteFile({
+          cfg: options.cfg,
           remoteHost: options.remoteHost,
           localPath: filePath,
           timeoutMs: options.timeoutMs,

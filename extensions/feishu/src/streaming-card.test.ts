@@ -427,14 +427,20 @@ describe("FeishuStreamingSession", () => {
     },
   );
 
-  it("aborts a stalled Feishu tenant-token request after the configured timeout", async () => {
+  it.each([
+    { creds: {}, expected: 30_000 },
+    { creds: { httpTimeoutMs: 25 }, expected: 25 },
+    { creds: { timeoutConfig: { timeouts: { "plugin.feishu.http": 700 } } }, expected: 700 },
+    { creds: { timeoutConfig: { timeouts: { "plugin.feishu.http": 75_000 } } }, expected: 75_000 },
+    { creds: { config: { httpTimeoutMs: 45_000 } }, expected: 45_000 },
+  ])("aborts a stalled tenant-token request at $expected ms", async ({ creds, expected }) => {
     vi.useFakeTimers();
-    let authRequestReceived = false;
+    let authSignal: AbortSignal | null | undefined;
     const deps = createMemoryFetch(async (url, _body, init) => {
       if (!url.pathname.includes("/auth/")) {
         return jsonResponse({ code: 0, msg: "ok", data: { card_id: "card_should_not_reach" } });
       }
-      authRequestReceived = true;
+      authSignal = init?.signal;
       return await new Promise<Response>((_resolve, reject) => {
         const signal = init?.signal;
         if (!signal) {
@@ -459,7 +465,7 @@ describe("FeishuStreamingSession", () => {
       {
         appId: "app_stalled_token",
         appSecret: "secret",
-        httpTimeoutMs: 25,
+        ...creds,
       },
       undefined,
       deps,
@@ -473,9 +479,11 @@ describe("FeishuStreamingSession", () => {
         return true;
       },
     );
-    await vi.advanceTimersByTimeAsync(26);
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(authSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await result;
-    expect(authRequestReceived).toBe(true);
+    expect(authSignal?.aborted).toBe(true);
   });
 
   it.each([

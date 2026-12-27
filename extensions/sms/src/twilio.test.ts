@@ -633,22 +633,32 @@ describe("Twilio SMS helpers", () => {
     expect(String(caught)).not.toContain(encodedCredential);
   });
 
-  it("releases guarded Twilio egress on failed send responses", async () => {
-    const release = mockResponse(new Response("upstream unavailable", { status: 503 }));
+  it.each([undefined, 350, 45_000])(
+    "releases guarded Twilio egress on failed send responses with timeout %s",
+    async (timeoutMs) => {
+      const release = mockResponse(new Response("upstream unavailable", { status: 503 }));
 
-    await expect(send()).rejects.toThrow("Twilio SMS send failed (503): upstream unavailable");
+      const input = createTwilioSendInput(createAccount(), "hello");
+      await expect(
+        sendSmsViaTwilio({
+          ...input,
+          cfg:
+            timeoutMs === undefined ? {} : { timeouts: { "plugin.sms.twilio-request": timeoutMs } },
+        }),
+      ).rejects.toThrow("Twilio SMS send failed (503): upstream unavailable");
 
-    expect(fetchWithSsrFGuardMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        auditContext: "sms-twilio-api",
-        policy: { allowedHostnames: ["api.twilio.com"] },
-        requireHttps: true,
-        timeoutMs: 30_000,
-        url: "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json",
-      }),
-    );
-    expect(release).toHaveBeenCalledTimes(1);
-  });
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auditContext: "sms-twilio-api",
+          policy: { allowedHostnames: ["api.twilio.com"] },
+          requireHttps: true,
+          timeoutMs: timeoutMs ?? 30_000,
+          url: "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json",
+        }),
+      );
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("bounds guarded Twilio errors on complete UTF-8 characters and cancels overflow", async () => {
     const tracked = cancelTrackedTextResponse(`${"x".repeat(8 * 1024 - 2)}😀tail`, {

@@ -521,7 +521,7 @@ describe("irc client liveness", () => {
     vi.useRealTimers();
   });
 
-  async function connectToQuietServer(answerPing: boolean) {
+  async function connectToQuietServer(answerPing: boolean, cfg?: CoreConfig) {
     const pingReceived = createDeferred<void>();
     const pongReceived = createDeferred<void>();
     const abort = new AbortController();
@@ -540,6 +540,7 @@ describe("irc client liveness", () => {
     const disconnected = createDeferred<void>();
     const onDisconnect = vi.fn(() => disconnected.resolve());
     const client = await connectTestClient(server, {
+      cfg,
       abortSignal: abort.signal,
       onError,
       onDisconnect,
@@ -557,6 +558,18 @@ describe("irc client liveness", () => {
       disconnected: disconnected.promise,
     };
   }
+
+  it.for([800, 600_000])(
+    "disconnects a silent server after the configured %dms",
+    async (ms, { signal }) => {
+      const peer = await connectToQuietServer(false, { timeouts: { "plugin.irc.liveness": ms } });
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(peer.onError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await withinTest(peer.disconnected, signal);
+      expect(peer.onError).toHaveBeenCalledOnce();
+    },
+  );
 
   describe.each([0, 600_000, -3_600_000])("wall-clock step %dms", (step) => {
     it.for([false, true])(

@@ -69,7 +69,10 @@ const request = (timeoutMs?: number) =>
     method: "GET",
     timeoutMs,
   });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe("matrix driver client", () => {
   it("omits Matrix HTML markup when the body has no visible mention token", () => {
@@ -214,15 +217,30 @@ describe("matrix driver client", () => {
       }
     },
   );
-  it("caps oversized request timeouts before creating the abort signal", async () => {
-    const signal = AbortSignal.abort();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ ok: true }));
-    const http = mockMatrixQaHttp(fetch);
-    await request(MAX_TIMER_TIMEOUT_MS + 1_000_000);
-    expect(timeout).toHaveBeenCalledWith(MAX_TIMER_TIMEOUT_MS);
-    expect(http.release).toHaveBeenCalledOnce();
-  });
+  it.each([
+    [undefined, undefined, 20_000],
+    [321, undefined, 321],
+    [41_234, undefined, 41_234],
+    [0, undefined, 20_000],
+    [321, 50, 50],
+    [321, MAX_TIMER_TIMEOUT_MS + 1_000_000, MAX_TIMER_TIMEOUT_MS],
+  ] as const)(
+    "uses the effective request timeout (config %s, explicit %s)",
+    async (configured, explicit, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.qa-lab.matrix.http.request": configured }),
+      );
+      const signal = new AbortController().signal;
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ ok: true }));
+      const http = mockMatrixQaHttp(fetch);
+      await request(explicit);
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(expected);
+      expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ signal }));
+      expect(http.release).toHaveBeenCalledOnce();
+    },
+  );
   it("reads a large in-bounds JSON body unchanged", async () => {
     const body = { data: "x".repeat(8 * 1024 * 1024) };
     mockMatrixQaHttp(async () => Response.json(body));

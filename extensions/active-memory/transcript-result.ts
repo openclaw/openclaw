@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   asOptionalRecord,
@@ -7,21 +8,21 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeActiveSummary, truncateSummary } from "./prompt.js";
 import { extractTextContent } from "./query.js";
+import { partialResultGraceMs } from "./timeouts.js";
 import { readMergedActiveMemoryTranscriptState } from "./transcript-watch.js";
 import {
   readMemoryResultFromSessionRecord,
   resolveTranscriptReadLimits,
   streamActiveMemoryTranscriptRecords,
 } from "./transcript.js";
-import {
-  TIMEOUT_PARTIAL_DATA_GRACE_MS,
-  type ActiveMemoryPartialTimeoutData,
-  type ActiveMemoryPartialTimeoutError,
-  type ActiveMemorySearchDebug,
-  type ActiveMemoryTranscriptSource,
-  type ActiveRecallResult,
-  type RecallSubagentResult,
-  type TranscriptReadLimits,
+import type {
+  ActiveMemoryPartialTimeoutData,
+  ActiveMemoryPartialTimeoutError,
+  ActiveMemorySearchDebug,
+  ActiveMemoryTranscriptSource,
+  ActiveRecallResult,
+  RecallSubagentResult,
+  TranscriptReadLimits,
 } from "./types.js";
 
 export function readMemoryToolResultEvidence(params: {
@@ -136,6 +137,7 @@ export function readPartialTimeoutData(error: unknown): ActiveMemoryPartialTimeo
 
 async function waitForSubagentPartialTimeoutData(
   subagentPromise: Promise<RecallSubagentResult> | undefined,
+  config?: OpenClawConfig,
 ): Promise<ActiveMemoryPartialTimeoutData & { settled: boolean }> {
   if (!subagentPromise) {
     return { settled: true };
@@ -151,7 +153,7 @@ async function waitForSubagentPartialTimeoutData(
         return { ...readPartialTimeoutData(error), settled: true as const };
       },
     ),
-    TIMEOUT_PARTIAL_DATA_GRACE_MS,
+    partialResultGraceMs(config),
     () => ({ settled: false }),
     { ref: false },
   );
@@ -172,12 +174,13 @@ export async function buildTimeoutRecallResult(
     maxSummaryChars: number;
     transcriptSources: readonly ActiveMemoryTranscriptSource[];
     subagentPromise?: Promise<RecallSubagentResult>;
+    runtimeConfig?: OpenClawConfig;
     toolsAllow: readonly string[];
   },
 ): Promise<ActiveRecallResult> {
   const subagentPartialData = params.rawReply
     ? { settled: true as const }
-    : await waitForSubagentPartialTimeoutData(params.subagentPromise);
+    : await waitForSubagentPartialTimeoutData(params.subagentPromise, params.runtimeConfig);
   const rawReply =
     params.rawReply ??
     subagentPartialData.rawReply ??

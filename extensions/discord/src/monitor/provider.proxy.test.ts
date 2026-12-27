@@ -218,6 +218,7 @@ it("routes gateway metadata and sockets through the explicit DNS proxy", async (
   expect(mocks.socket).toHaveBeenCalledWith("wss://gateway.discord.gg", {
     agent: proxyAgent,
     handshakeTimeout: 30_000,
+    closeTimeout: 30_000,
     maxPayload: 16 * 1024 * 1024,
   });
   expect(runtime.log).toHaveBeenCalledExactlyOnceWith("discord: gateway proxy enabled");

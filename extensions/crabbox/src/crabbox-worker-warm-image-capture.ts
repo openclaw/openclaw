@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { leaseRunArgs } from "./crabbox-worker-command.js";
 import {
@@ -9,7 +10,7 @@ import {
 } from "./crabbox-worker-profile.js";
 import {
   resolveCrabboxCheckpointCaptureTimeoutMs,
-  WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS,
+  resolveCrabboxWarmImageCommandRoundTripTimeoutMs,
   WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS,
 } from "./crabbox-worker-timeouts.js";
 import {
@@ -27,7 +28,7 @@ import {
   type WarmAllocationRecord,
   type WarmImageRecord,
 } from "./crabbox-worker-warm-image-records.js";
-import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
+import { buildCrabboxWarmImageScrubScript } from "./crabbox-worker-warm-image-scrub.js";
 import {
   clearCrabboxWarmImageCapture,
   crabboxCaptureUnsupportedSentence,
@@ -284,17 +285,18 @@ export function createCrabboxWarmImageCapture(dependencies: {
           return;
         }
         assertCurrent(context);
+        const scrubScript = buildCrabboxWarmImageScrubScript();
         if (source) {
           preparing = true;
-          await source.run(SCRUB_WORKER_STATE);
+          await source.run(scrubScript);
           preparing = false;
         } else {
           await checkpointCommand(
             context,
             "scrub",
             leaseRunArgs(context),
-            WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS,
-            SCRUB_WORKER_STATE,
+            resolveCrabboxWarmImageCommandRoundTripTimeoutMs(),
+            scrubScript,
           );
         }
         assertCurrent(context);
@@ -315,6 +317,10 @@ export function createCrabboxWarmImageCapture(dependencies: {
           await clearCrabboxWarmImageCapture(openStore(), key, captureId);
           return;
         }
+        const nativeWaitMs = resolveTimeoutMs(
+          "plugin.crabbox.warm-image-native-wait",
+          WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS,
+        );
         const { captureEstablished, ...created } = parseCreatedCheckpoint(
           await checkpointCommand(
             context,
@@ -330,7 +336,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
               "native",
               ...(nonBlocking
                 ? ["--wait=false"]
-                : ["--wait", "--wait-timeout", `${WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS}ms`]),
+                : ["--wait", "--wait-timeout", `${nativeWaitMs}ms`]),
               "--json",
               ...(["azure", "daytona"].includes(context.provider) ? ["--no-reboot=false"] : []),
               ...(context.provider === "machine0" ? ["--strategy", "image"] : []),
@@ -341,7 +347,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
         );
         const sourceRunning = nonBlocking && captureEstablished;
         if (!sourceRunning && created.state === "pending") {
-          const deadline = performance.now() + WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS;
+          const deadline = performance.now() + nativeWaitMs;
           while (created.state === "pending") {
             assertCurrent(context);
             const remainingMs = deadline - performance.now();

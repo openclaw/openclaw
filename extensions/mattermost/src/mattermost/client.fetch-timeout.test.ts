@@ -31,6 +31,7 @@ async function withHangingServer(
     client: ReturnType<typeof createMattermostClient>;
     received: Promise<void>;
   }) => Promise<void>,
+  cfg?: Parameters<typeof createMattermostClient>[0]["cfg"],
 ): Promise<void> {
   const received = Promise.withResolvers<void>();
   await withServer(
@@ -41,7 +42,7 @@ async function withHangingServer(
     async (baseUrl) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
-        const client = createMattermostClient({ ...clientDefaults, baseUrl });
+        const client = createMattermostClient({ ...clientDefaults, baseUrl, cfg });
         await run({
           client,
           received: received.promise,
@@ -56,21 +57,41 @@ async function withHangingServer(
 
 describe("Mattermost REST client fetch timeout", () => {
   afterEach(() => vi.restoreAllMocks());
-  it.each([false, true])("rejects a hanging request (caller cancellation: %s)", async (cancel) => {
-    await withHangingServer(async ({ client, received }) => {
-      const controller = new AbortController();
-      const request = cancel
-        ? client.request("/users/me", { signal: controller.signal })
-        : fetchMattermostMe(client);
-      const outcome = expectTimeout(raceWithTimeout(request, 31_000, () => undefined));
-      await Promise.race([received, request]);
-      if (cancel) {
-        controller.abort();
-      }
-      await vi.advanceTimersByTimeAsync(30_000);
-      await outcome;
-    });
-  });
+  it.each([
+    [false, undefined, 30_000],
+    [true, undefined, 30_000],
+    [false, 500, 500],
+    [false, 65_000, 65_000],
+    [false, -1, 30_000],
+  ] as const)(
+    "rejects a hanging request (caller cancellation: %s, configured: %s)",
+    async (cancel, configured, expected) => {
+      await withHangingServer(
+        async ({ client, received }) => {
+          const controller = new AbortController();
+          const request = cancel
+            ? client.request("/users/me", { signal: controller.signal })
+            : fetchMattermostMe(client);
+          const settled = vi.fn();
+          const outcome = expectTimeout(
+            raceWithTimeout(request.finally(settled), expected + 1, () => undefined),
+          );
+          await Promise.race([received, request]);
+          if (cancel) {
+            controller.abort();
+          } else {
+            await vi.advanceTimersByTimeAsync(expected - 1);
+            expect(settled).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+          }
+          await outcome;
+        },
+        configured === undefined
+          ? {}
+          : { timeouts: { "plugin.mattermost.api-request": configured } },
+      );
+    },
+  );
 
   it("preserves caller cancellation through a guarded response body", async () => {
     const fetchResolved = Promise.withResolvers<void>();
@@ -99,22 +120,29 @@ describe("Mattermost REST client fetch timeout", () => {
     );
   });
 
-  it("preserves configured DM retry timeouts longer than the client default", async () => {
-    await withHangingServer(async ({ client, received }) => {
-      const request = createMattermostDirectChannelWithRetry(client, ["bot-user", "dm-user"], {
-        maxRetries: 0,
-        timeoutMs: 60_000,
-      });
-      const settled = vi.fn();
-      const outcome = expectTimeout(
-        raceWithTimeout(request.finally(settled), 60_002, () => undefined),
-      );
+  it.each([
+    [500, 60_000],
+    [60_000, undefined],
+  ] as const)(
+    "honors DM creation budget %s and more specific override %s through the REST client",
+    async (configured, override) => {
+      await withHangingServer(async ({ client, received }) => {
+        const request = createMattermostDirectChannelWithRetry(client, ["bot-user", "dm-user"], {
+          maxRetries: 0,
+          cfg: { timeouts: { "plugin.mattermost.dm-channel-create": configured } },
+          timeoutMs: override,
+        });
+        const settled = vi.fn();
+        const outcome = expectTimeout(
+          raceWithTimeout(request.finally(settled), 60_002, () => undefined),
+        );
 
-      await Promise.race([received, request]);
-      await vi.advanceTimersByTimeAsync(30_001);
-      expect(settled).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(30_001);
-      await outcome;
-    });
-  });
+        await Promise.race([received, request]);
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(30_001);
+        await outcome;
+      });
+    },
+  );
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import { readQaSourceTransport } from "./performance-source-transport.js";
 import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
@@ -23,6 +24,9 @@ export async function withQaSourceGateway<T>(
   let completed: { value: T } | undefined;
   const errors: unknown[] = [];
   let cleanupFailed = false;
+  const startupTimeoutMs =
+    options.startupTimeoutMs ?? resolveTimeoutMs("plugin.qa-lab.source-gateway-start", 120_000);
+  const deadlineMs = Date.now() + startupTimeoutMs;
   try {
     gateway = await Promise.race([
       lifetime
@@ -66,14 +70,21 @@ export async function withQaSourceGateway<T>(
         })
         .then(async (ready) => {
           gateway = ready;
-          await ready.call("health", {}, { timeoutMs: 30_000 });
+          await ready.call(
+            "health",
+            {},
+            {
+              timeoutMs: resolveTimeoutMs("plugin.qa-lab.source-health", 30_000, ready.cfg),
+              deadlineMs,
+            },
+          );
           return ready;
         }),
       new Promise<never>((_, reject) => {
         timeout = setTimeout(
           () =>
             reject(new Error("source Gateway exceeded its shared HTTP/WebSocket startup budget")),
-          options.startupTimeoutMs ?? 120_000,
+          startupTimeoutMs,
         );
       }),
     ]);
@@ -111,7 +122,7 @@ export async function withQaSourceGateway<T>(
         args: [...args, runtimeId],
         cwd: targetRoot,
         env: { PATH: process.env.PATH },
-        timeoutMs: 30_000,
+        timeoutMs: resolveTimeoutMs("plugin.qa-lab.source-gateway-cleanup", 30_000, gateway?.cfg),
       });
       if (cleanup.exitCode || cleanup.failureMessage) {
         throw new Error(

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { FaceTimeConfig } from "./config.js";
@@ -17,6 +18,7 @@ export type FaceTimeStaticStatus = {
 
 export async function inspectFaceTimeStaticStatus(params: {
   config: FaceTimeConfig;
+  fullConfig?: OpenClawConfig;
   configErrors: string[];
   pluginRoot: string;
   runCommandWithTimeout: PluginRuntime["system"]["runCommandWithTimeout"];

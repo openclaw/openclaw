@@ -10,6 +10,7 @@ import type {
   SavedRemoteMedia,
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sanitizeUntrustedFileName } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -23,6 +24,7 @@ import {
   type MattermostClient,
 } from "./client.js";
 import { buildButtonProps, type MattermostInteractionResponse } from "./interactions.js";
+import type { OpenClawConfig } from "./runtime-api.js";
 
 type MattermostMediaInfo = Pick<ChannelInboundMediaInput, "contentType" | "fileName" | "path"> & {
   kind: MediaKind;
@@ -73,14 +75,13 @@ const CHANNEL_CACHE_TTL_MS = 5 * 60_000;
 const USER_CACHE_TTL_MS = 10 * 60_000;
 const POST_CACHE_TTL_MS = 5 * 60_000;
 const MONITOR_RESOURCE_CACHE_MAX_ENTRIES = 1000;
-const MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
-const MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS = 30_000;
 
 type SaveRemoteMedia = (
   params: Parameters<typeof saveRemoteMedia>[0],
 ) => Promise<Pick<SavedRemoteMedia, "contentType" | "fileName" | "path">>;
 
 export function createMattermostMonitorResources(params: {
+  cfg?: OpenClawConfig;
   accountId: string;
   callbackUrl: string;
   client: MattermostClient;
@@ -152,8 +153,16 @@ export function createMattermostMonitorResources(params: {
           filePathHint: fileId,
           maxBytes: mediaMaxBytes,
           ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
-          responseHeaderTimeoutMs: MATTERMOST_MEDIA_RESPONSE_HEADER_TIMEOUT_MS,
-          readIdleTimeoutMs: MATTERMOST_MEDIA_READ_IDLE_TIMEOUT_MS,
+          responseHeaderTimeoutMs: resolveTimeoutMs(
+            "plugin.mattermost.media-response-headers",
+            120_000,
+            params.cfg,
+          ),
+          readIdleTimeoutMs: resolveTimeoutMs(
+            "plugin.mattermost.media-read-idle",
+            30_000,
+            params.cfg,
+          ),
         });
         const contentType = saved.contentType;
         out.push({

@@ -502,20 +502,34 @@ defineDiscordVoiceTests((h) => {
   );
 
   it.each([
-    { configured: true, connectTimeoutMs: 45_000, reconnectGraceMs: 20_000 },
-    { configured: false, connectTimeoutMs: 30_000, reconnectGraceMs: 15_000 },
+    { source: "default", budget: undefined, connectTimeoutMs: 30_000, reconnectGraceMs: 15_000 },
+    { source: "invalid", budget: -1, connectTimeoutMs: 30_000, reconnectGraceMs: 15_000 },
+    { source: "shared", budget: 5_000, connectTimeoutMs: 5_000, reconnectGraceMs: 5_000 },
+    { source: "shared", budget: 75_000, connectTimeoutMs: 75_000, reconnectGraceMs: 75_000 },
+    { source: "discord", budget: 5_000, connectTimeoutMs: 45_000, reconnectGraceMs: 20_000 },
   ])(
-    "uses connection and reconnect timeouts before destroying disconnected sessions (configured=$configured)",
-    async ({ configured, connectTimeoutMs, reconnectGraceMs }) => {
+    "uses $source connection and reconnect timeouts before destroying disconnected sessions (ready=$connectTimeoutMs)",
+    async ({ source, budget, connectTimeoutMs, reconnectGraceMs }) => {
       const timeout = vi.spyOn(AbortSignal, "timeout");
       try {
         const connection = h.useConnection();
-        const manager = h.createManager({
-          voice: {
-            mode: "agent-proxy",
-            ...(configured ? { connectTimeoutMs, reconnectGraceMs } : {}),
+        const manager = h.createManager(
+          {
+            voice: {
+              mode: "agent-proxy",
+              ...(source === "discord" ? { connectTimeoutMs, reconnectGraceMs } : {}),
+            },
           },
-        });
+          undefined,
+          budget === undefined
+            ? {}
+            : {
+                timeouts: {
+                  "plugin.discord.voice-connect-ready": budget,
+                  "plugin.discord.voice-reconnect-grace": budget,
+                },
+              },
+        );
         await manager.join({ guildId: "g1", channelId: "1001" });
         const readyCall = h.entersStateMock.mock.calls[0];
         expect(readyCall?.[0]).toBe(connection);
@@ -525,7 +539,7 @@ defineDiscordVoiceTests((h) => {
 
         expect(readyCall?.[2]).toMatchObject({ aborted: false });
 
-        if (!configured) {
+        if (source === "default") {
           connection.handlers.get("disconnected")?.();
           await vi.waitFor(() =>
             expect(h.entersStateMock).toHaveBeenCalledWith(
@@ -558,6 +572,30 @@ defineDiscordVoiceTests((h) => {
       }
     },
   );
+
+  it("passes playback startup and starvation budgets through the session to the media worker", async () => {
+    const manager = h.createAgentProxyManager(undefined, undefined, {
+      timeouts: {
+        "plugin.discord.voice-playback-ready": 82_345,
+        "plugin.discord.voice-playback-starvation": 61,
+      },
+    });
+    expect((await manager.join({ guildId: "g1", channelId: "1001" })).ok).toBe(true);
+    expect(h.createAudioPlayerMock).toHaveBeenCalledWith({ behaviors: { maxMissedFrames: 4 } });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await h.getSessionEntry(manager).audio.play("speech.ogg");
+      expect(timeout).toHaveBeenCalledWith(82_345);
+      expect(h.entersStateMock).toHaveBeenCalledWith(
+        h.getLastAudioPlayer(),
+        "playing",
+        expect.any(AbortSignal),
+      );
+    } finally {
+      timeout.mockRestore();
+      await manager.destroy();
+    }
+  });
 
   const pcmOf = (s: number) => Buffer.from(Int16Array.from({ length: 9_600 }, () => s).buffer);
   const startPending = async (overflow = false) => {

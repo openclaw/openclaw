@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
@@ -80,6 +81,7 @@ function normalizeNonNegativeDurationMs(value: unknown): number | undefined {
 function withLocalActTimeout(
   request: BrowserActRequest,
   usesChromeMcp: boolean,
+  cfg?: OpenClawConfig,
 ): BrowserActRequest {
   const facts = BROWSER_ACT_KIND_FACTS[request.kind];
   if (
@@ -89,7 +91,10 @@ function withLocalActTimeout(
   ) {
     return request;
   }
-  const timedRequest = { ...request, timeoutMs: DEFAULT_BROWSER_ACTION_TIMEOUT_MS };
+  const timedRequest = {
+    ...request,
+    timeoutMs: resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg),
+  };
   return timedRequest;
 }
 
@@ -177,6 +182,7 @@ function readTargetUrlParam(params: Record<string, unknown>) {
 
 export async function executeBrowserTabAction(context: {
   getConfig?: () => OpenClawConfig;
+  runtimeConfig?: OpenClawConfig;
   action: string;
   actRequest?: Parameters<typeof browserAct>[1];
   params: Record<string, unknown>;
@@ -230,7 +236,14 @@ export async function executeBrowserTabAction(context: {
     return jsonResult(result);
   };
   const target = proxyRequest ?? baseUrl;
-  const actionOptions = { input: params, target, profile, signal, getConfig };
+  const actionOptions = {
+    input: params,
+    target,
+    profile,
+    signal,
+    getConfig,
+    runtimeConfig: context.runtimeConfig,
+  };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
   async function executeTabsAction(): Promise<AgentToolResult<unknown>> {
     const result = await browserTabs(target, {
@@ -395,7 +408,7 @@ export async function executeBrowserTabAction(context: {
     }
     const effectiveRequest = proxyRequest
       ? request
-      : withLocalActTimeout(request, isUserBrowserProfile);
+      : withLocalActTimeout(request, isUserBrowserProfile, context.runtimeConfig);
     const finishActResult = async (
       result: BrowserActResponse,
       resolvedTargetId: string | undefined,
@@ -637,6 +650,8 @@ export async function executeBrowserTabAction(context: {
         profile,
         signal,
         ...context.judgment,
+        cfg: context.runtimeConfig,
+        timeoutMs: requestedTimeoutMs,
       });
       await touchTab(result.targetId);
       const wrapped = wrapBrowserExternalJson({ kind: "judge", payload: result });

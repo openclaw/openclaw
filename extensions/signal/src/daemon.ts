@@ -1,6 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { spawnOomScoreAdjusted as spawn } from "openclaw/plugin-sdk/process-runtime";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -53,6 +55,7 @@ function formatSignalDaemonEndpoint(httpHost: string, httpPort: number): string 
 }
 
 export async function assertSignalDaemonEndpointAvailable(params: {
+  cfg?: OpenClawConfig;
   httpHost: string;
   httpPort: number;
   socketPath?: string;
@@ -60,7 +63,7 @@ export async function assertSignalDaemonEndpointAvailable(params: {
 }): Promise<void> {
   if (params.socketPath) {
     params.abortSignal?.throwIfAborted();
-    await prepareSignalSocketPath(params.socketPath, params.abortSignal);
+    await prepareSignalSocketPath(params.socketPath, params.abortSignal, params.cfg);
     params.abortSignal?.throwIfAborted();
     return;
   }
@@ -87,6 +90,7 @@ export async function assertSignalDaemonEndpointAvailable(params: {
 }
 
 export async function waitForSignalDaemonReady(params: {
+  cfg?: OpenClawConfig;
   baseUrl: string;
   abortSignal?: AbortSignal;
   startupDeadlineMs: number;
@@ -108,7 +112,13 @@ export async function waitForSignalDaemonReady(params: {
       if (remainingMs <= 0) {
         return { ok: false, error: "startup deadline exceeded" };
       }
-      const res = await signalCheck(params.baseUrl, Math.min(1_000, remainingMs));
+      const res = await signalCheck(
+        params.baseUrl,
+        Math.min(
+          resolveTimeoutMs("plugin.signal.daemon-ready-probe", 1_000, params.cfg),
+          remainingMs,
+        ),
+      );
       if (Date.now() >= params.startupDeadlineMs) {
         return { ok: false, error: "startup deadline exceeded" };
       }
@@ -171,6 +181,7 @@ function resolveSignalCliConfigPath(raw: string): string {
 }
 
 export function spawnSignalDaemon(opts: {
+  cfg?: OpenClawConfig;
   cliPath: string;
   configPath?: string;
   account?: string;
@@ -278,15 +289,22 @@ export function spawnSignalDaemon(opts: {
           error(`signal-cli stop error: ${String(err)}`);
         }
       }
-      const timeout = setTimeout(() => {
-        if (!exited) {
-          try {
-            child.kill("SIGKILL");
-          } catch (err) {
-            error(`signal-cli force-stop error: ${String(err)}`);
+      const timeout = setTimeout(
+        () => {
+          if (!exited) {
+            try {
+              child.kill("SIGKILL");
+            } catch (err) {
+              error(`signal-cli force-stop error: ${String(err)}`);
+            }
           }
-        }
-      }, SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS);
+        },
+        resolveTimeoutMs(
+          "plugin.signal.daemon-stop-grace",
+          SIGNAL_DAEMON_STOP_KILL_TIMEOUT_MS,
+          opts.cfg,
+        ),
+      );
       timeout.unref?.();
       stopPromise = exitedPromise.then(() => {
         clearTimeout(timeout);

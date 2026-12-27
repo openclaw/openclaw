@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, TelegramNetworkConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
@@ -9,8 +10,6 @@ import {
 import { resolveDebugProxySettings } from "openclaw/plugin-sdk/proxy-capture";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worker.protocol.js";
-
-const TELEGRAM_INGRESS_WORKER_STOP_GRACE_MS = 2_000;
 
 export type TelegramIngressWorkerMessage =
   | {
@@ -67,6 +66,7 @@ export type TelegramIngressWorkerOptions = {
   initialUpdateId: number | null;
   apiRoot?: string;
   timeoutSeconds?: number;
+  timeoutConfig?: Pick<OpenClawConfig, "timeouts">;
   network?: TelegramNetworkConfig;
   proxy?: string;
   debugProxyCapture?: boolean;
@@ -134,7 +134,7 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
           worker.postMessage({ type: "stop" } satisfies TelegramIngressWorkerCommand, []);
           return taskPromise.catch(() => undefined);
         },
-        TELEGRAM_INGRESS_WORKER_STOP_GRACE_MS,
+        resolveTimeoutMs("plugin.telegram.ingress-worker-stop", 2_000, options.timeoutConfig),
         () => worker.terminate().then(() => undefined),
         { ref: false },
       );

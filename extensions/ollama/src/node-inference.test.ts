@@ -13,8 +13,13 @@ const CHAT = "ollama.chat";
 
 type NodeRuntime = OpenClawPluginApi["runtime"]["nodes"];
 type NodeRow = Awaited<ReturnType<NodeRuntime["list"]>>["nodes"][number];
-function nodeApi(nodes: NodeRow[], invoke: NodeRuntime["invoke"]) {
+function nodeApi(
+  nodes: NodeRow[],
+  invoke: NodeRuntime["invoke"],
+  config: OpenClawPluginApi["config"] = {},
+) {
   return createTestPluginApi({
+    config,
     runtime: { nodes: { list: async () => ({ nodes }), invoke } } as never,
   });
 }
@@ -263,46 +268,67 @@ describe("node_inference agent tool", () => {
     expect(action).not.toHaveProperty("oneOf");
   });
 
-  it.each(["discover", "run"] as const)("routes %s only to authorized nodes", async (action) => {
-    const discovery = action === "discover";
-    const command = discovery ? MODELS : CHAT;
-    const timeoutMs = discovery ? 90_000 : 120_000;
-    const payload = discovery
-      ? { provider: "ollama", models: [{ name: "chat:small", loaded: true }] }
-      : { provider: "ollama", model: "chat:small", response: "done" };
-    const params = discovery ? {} : { model: "chat:small", prompt: "answer fast", maxTokens: 32 };
-    const invoke = vi.fn(async () => ({ payload }));
-    const api = nodeApi(
-      [
-        nodeRow("denied-node", discovery ? [] : [MODELS]),
-        nodeRow(
-          "allowed-node",
-          discovery ? [command] : [MODELS, command],
-          discovery ? "Desk" : undefined,
-        ),
-      ],
-      invoke,
-    );
-    const result = await createOllamaNodeInferenceTool(api).execute("call-authorized", {
-      action,
-      ...params,
-    });
-    expect(invoke).toHaveBeenCalledOnce();
-    expect(invoke).toHaveBeenCalledWith({
-      nodeId: "allowed-node",
-      command,
-      params: discovery ? params : { ...params, timeoutMs },
-      timeoutMs,
-      scopes: ["operator.write"],
-    });
-    if (discovery) {
-      expect(result.details).toEqual({
-        nodes: [{ nodeId: "allowed-node", displayName: "Desk", ok: true, ...payload }],
+  const budgets: {
+    action: "discover" | "run";
+    config: { timeouts?: Record<string, number> };
+    timeoutMs: number;
+  }[] = [
+    { action: "discover", config: {}, timeoutMs: 90_000 },
+    { action: "run", config: {}, timeoutMs: 120_000 },
+    {
+      action: "discover",
+      config: { timeouts: { "plugin.ollama.node-discovery": 111_000 } },
+      timeoutMs: 111_000,
+    },
+    {
+      action: "run",
+      config: { timeouts: { "plugin.ollama.node-inference": 155_000 } },
+      timeoutMs: 155_000,
+    },
+  ];
+  it.each(budgets)(
+    "routes $action with a $timeoutMs ms budget only to authorized nodes",
+    async ({ action, config, timeoutMs }) => {
+      const discovery = action === "discover";
+      const command = discovery ? MODELS : CHAT;
+      const payload = discovery
+        ? { provider: "ollama", models: [{ name: "chat:small", loaded: true }] }
+        : { provider: "ollama", model: "chat:small", response: "done" };
+      const params = discovery ? {} : { model: "chat:small", prompt: "answer fast", maxTokens: 32 };
+      const invoke = vi.fn(async () => ({ payload }));
+      const api = nodeApi(
+        [
+          nodeRow("denied-node", discovery ? [] : [MODELS]),
+          nodeRow(
+            "allowed-node",
+            discovery ? [command] : [MODELS, command],
+            discovery ? "Desk" : undefined,
+          ),
+        ],
+        invoke,
+        config,
+      );
+      const result = await createOllamaNodeInferenceTool(api).execute("call-authorized", {
+        action,
+        ...params,
       });
-    } else {
-      expect(result.details).toMatchObject({ nodeId: "allowed-node", ...payload });
-    }
-  });
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(invoke).toHaveBeenCalledWith({
+        nodeId: "allowed-node",
+        command,
+        params: discovery ? params : { ...params, timeoutMs },
+        timeoutMs,
+        scopes: ["operator.write"],
+      });
+      if (discovery) {
+        expect(result.details).toEqual({
+          nodes: [{ nodeId: "allowed-node", displayName: "Desk", ok: true, ...payload }],
+        });
+      } else {
+        expect(result.details).toMatchObject({ nodeId: "allowed-node", ...payload });
+      }
+    },
+  );
 });
 
 async function withAbortTestServer(

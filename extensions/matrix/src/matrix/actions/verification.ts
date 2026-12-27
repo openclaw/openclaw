@@ -1,12 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { formatMatrixEncryptionUnavailableError } from "../encryption-guidance.js";
 import type { MatrixDeviceVerificationStatus, MatrixOwnDeviceVerificationStatus } from "../sdk.js";
 import type { MatrixVerificationSummary } from "../sdk/verification-manager.js";
 import { withResolvedActionClient, withStartedActionClient } from "./client.js";
 import type { MatrixActionClientOpts } from "./types.js";
-
-const DEFAULT_MATRIX_SELF_VERIFICATION_TIMEOUT_MS = 180_000;
 
 type MatrixCryptoActionFacade = NonNullable<import("../sdk.js").MatrixClient["crypto"]>;
 type MatrixActionClient = import("../sdk.js").MatrixClient;
@@ -274,7 +273,8 @@ export async function runMatrixSelfVerification(
 ): Promise<MatrixSelfVerificationResult> {
   return await withStartedActionClient(params, async (client) => {
     const crypto = requireCrypto(client, params);
-    const timeoutMs = params.timeoutMs ?? DEFAULT_MATRIX_SELF_VERIFICATION_TIMEOUT_MS;
+    const timeoutMs =
+      params.timeoutMs ?? resolveTimeoutMs("plugin.matrix.self-verification", 180_000, params.cfg);
     let requested: MatrixVerificationSummary | undefined;
     let requestCompleted = false;
     let handledByMismatch = false;

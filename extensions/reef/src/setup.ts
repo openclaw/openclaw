@@ -1,5 +1,6 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import type { OpenClawConfig, WizardPrompter } from "openclaw/plugin-sdk/core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import { fingerprint } from "../protocol/index.js";
 import {
@@ -153,7 +154,7 @@ export const reefSetupWizard = {
       );
       return await generateAndStoreKeys(runtime);
     });
-    const client = new ReefTransportClient(relayUrl, handle, keys);
+    const client = new ReefTransportClient(relayUrl, handle, keys, { config: cfg });
     let token: string | undefined;
     if (!setupSession) {
       const started = await client.authStart(email);
@@ -262,9 +263,21 @@ export const reefSetupWizard = {
             authProfileId,
             pinnedModel,
             policyVersion,
-            timeoutMs: 120_000,
+            timeoutMs: Math.min(
+              120_000,
+              Math.max(100, resolveTimeoutMs("plugin.reef.guard", 120_000)),
+            ),
           }
-        : { provider, pinnedModel, apiKeyEnv, policyVersion, timeoutMs: 30_000 };
+        : {
+            provider,
+            pinnedModel,
+            apiKeyEnv,
+            policyVersion,
+            timeoutMs: Math.min(
+              120_000,
+              Math.max(100, resolveTimeoutMs("plugin.reef.guard", 30_000)),
+            ),
+          };
     const reef: ReefChannelConfig = ReefChannelConfigSchema.parse({
       relayUrl,
       handle,

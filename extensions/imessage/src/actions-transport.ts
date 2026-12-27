@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   captureChannelReadAuthority,
   captureEffectAuthority,
@@ -6,6 +7,7 @@ import { runIMessageCliJsonCommand } from "./cli-output.js";
 import { createIMessageRpcClient } from "./client.js";
 
 export type IMessageActionTransportOptions = {
+  cfg?: OpenClawConfig;
   cliPath: string;
   dbPath?: string;
   remoteHost?: string;
@@ -38,6 +40,7 @@ export async function runIMessageAction(
     });
   }
   const client = await createIMessageRpcClient({
+    ...(options.cfg ? { timeouts: options.cfg.timeouts } : {}),
     cliPath: options.cliPath,
     dbPath: options.dbPath,
     remoteHost: options.remoteHost,

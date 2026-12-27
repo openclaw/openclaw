@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { parseBeamPacket, type BeamPacket } from "../packet-contract/packet-v2.generated.js";
 import { BEAM_MAX_BODY_BYTES, type BeamSourceModel, type BeamTranscriptItem } from "./types.js";
@@ -31,7 +32,7 @@ export async function cleanBeamCandidate(
     baseEnv: {},
     input,
     signal,
-    timeoutMs: 10_000,
+    timeoutMs: resolveTimeoutMs("plugin.beam.clean", 10_000),
     maxOutputBytes: { stdout: BEAM_MAX_BODY_BYTES },
     discardOutput: { stderr: true },
   });

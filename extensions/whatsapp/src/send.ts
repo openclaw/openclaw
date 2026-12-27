@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizePollInput, type PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -51,7 +52,15 @@ async function requireOutboundActiveWebListener(params: {
   listener: ActiveWebListener;
 }> {
   const resolvedAccountId = params.accountId?.trim() || resolveDefaultWhatsAppAccountId(params.cfg);
-  const deadline = Date.now() + (params.waitForReconnect === false ? 0 : OUTBOUND_LISTENER_WAIT_MS);
+  const timeoutMs =
+    params.waitForReconnect === false
+      ? 0
+      : resolveTimeoutMs(
+          "plugin.whatsapp.outbound-listener",
+          OUTBOUND_LISTENER_WAIT_MS,
+          params.cfg,
+        );
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     const controller = getWhatsAppConnectionController(resolvedAccountId);
     const listener = controller?.getActiveListener() ?? null;
@@ -67,9 +76,10 @@ async function requireOutboundActiveWebListener(params: {
         retryable: "when_connected",
       });
     }
-    if (Date.now() >= deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
       const cause = new Error(
-        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s.`,
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${timeoutMs / 1000}s.`,
       );
       throw new PlatformMessageNotDispatchedError(cause.message, {
         cause,
@@ -77,7 +87,7 @@ async function requireOutboundActiveWebListener(params: {
       });
     }
     await new Promise<void>((resolve) => {
-      setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
+      setTimeout(resolve, Math.min(remaining, OUTBOUND_LISTENER_POLL_MS));
     });
   }
 }

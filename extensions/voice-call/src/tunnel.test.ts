@@ -87,6 +87,42 @@ describe("voice-call tunnels", () => {
     expect(proc.killedWith).toBe(alreadyClosed ? null : "SIGKILL");
   });
 
+  it("applies separate startup, stop, and forced-close budgets to an unresponsive ngrok child", async () => {
+    vi.useFakeTimers();
+    const proc = new FakeChildProcess();
+    proc.closeOnKill = false;
+    mocks.spawn.mockReturnValueOnce(proc);
+    const outcome = vi.fn();
+    const result = startTunnel({
+      provider: "ngrok",
+      port: 3334,
+      path: "/voice",
+      cfg: {
+        timeouts: {
+          "plugin.voice-call.ngrok.start": 45_000,
+          "plugin.voice-call.ngrok.stop": 90,
+          "plugin.voice-call.ngrok.force-kill": 70,
+        },
+      },
+    }).catch((error: unknown) => {
+      outcome();
+      return error;
+    });
+
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(proc.killedWith).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(proc.killedWith).toBe("SIGTERM");
+    await vi.advanceTimersByTimeAsync(89);
+    expect(proc.killedWith).toBe("SIGTERM");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(proc.killedWith).toBe("SIGKILL");
+    await vi.advanceTimersByTimeAsync(69);
+    expect(outcome).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual(new Error("ngrok startup timed out (45s)"));
+  });
+
   it("unrefs startup and parses complete ngrok logs before bounding the incomplete tail", async () => {
     const timeout = vi.spyOn(globalThis, "setTimeout");
     const { proc, result } = nextProcess();

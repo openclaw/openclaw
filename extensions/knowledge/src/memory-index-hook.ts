@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
@@ -226,7 +227,11 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         appendContext: `${intro} both records ${ids.join(" and ")} before answering. ${read} ${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
       };
     },
-    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000, registrationId: "claim-search" },
+    {
+      requiresToolAuthority: "after-prefilter",
+      timeoutMs: resolveTimeoutMs("plugin.knowledge.claim-search", 1_000, api.config),
+      registrationId: "claim-search",
+    },
   );
   api.on(
     "before_prompt_build",
@@ -246,6 +251,9 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         return undefined;
       }
     },
-    { timeoutMs: 1_000, registrationId: "standing-memory-index" },
+    {
+      timeoutMs: resolveTimeoutMs("plugin.knowledge.standing-memory-index", 1_000, api.config),
+      registrationId: "standing-memory-index",
+    },
   );
 }

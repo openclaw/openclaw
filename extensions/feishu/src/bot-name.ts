@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createFeishuClient } from "./client.js";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
 import type { ResolvedFeishuAccount } from "./types.js";
@@ -15,7 +16,6 @@ const POSITIVE_TTL_MS = 10 * 60_000;
 const NEGATIVE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 5_000;
 const LOOKUP_BACKOFF_MS = 60_000;
-const REQUEST_TIMEOUT_MS = 1_500;
 
 const cache = new Map<string, CacheEntry>();
 const backoffUntilByAccount = new Map<string, number>();
@@ -71,11 +71,12 @@ export async function resolveFeishuBotName(params: {
     const query = new URLSearchParams({ bot_ids: openId });
     let result: BotBatchResponse | null = null;
     try {
+      const timeoutMs = resolveTimeoutMs("plugin.feishu.bot-name", 1_500, account.timeoutConfig);
       const client = createFeishuClient(account);
       const response = await client.request<BotBatchResponse>({
         method: "GET",
         url: `/open-apis/bot/v3/bots/basic_batch?${query.toString()}`,
-        timeout: REQUEST_TIMEOUT_MS,
+        timeout: timeoutMs,
       });
       const code = response.code ?? 0;
       if (code === 0) {

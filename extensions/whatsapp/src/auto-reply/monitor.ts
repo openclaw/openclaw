@@ -5,7 +5,7 @@ import { shouldDebounceTextInbound } from "openclaw/plugin-sdk/channel-inbound";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
-import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { resolvePromptHistoryLimit, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
   registerUnhandledRejectionHandler,
@@ -105,7 +105,7 @@ export async function monitorWebChannel(
   const maxMediaBytes = resolveWhatsAppMediaMaxBytes(account);
   const heartbeatSeconds = resolveHeartbeatSeconds(tuning.heartbeatSeconds);
   const reconnectPolicy = resolveReconnectPolicy(tuning.reconnect);
-  const socketTiming = resolveWhatsAppSocketTiming(tuning.socketTiming);
+  const socketTiming = resolveWhatsAppSocketTiming(tuning.socketTiming, cfg);
   const groupHistoryLimit = resolvePromptHistoryLimit(
     account.historyLimit ??
       cfg.channels?.whatsapp?.historyLimit ??
@@ -133,14 +133,19 @@ export async function monitorWebChannel(
   };
   process.once("SIGINT", handleSigint);
 
-  const transportTimeoutMs = tuning.transportTimeoutMs ?? DEFAULT_TRANSPORT_TIMEOUT_MS;
-  const messageTimeoutMs = tuning.messageTimeoutMs ?? 30 * 60 * 1000;
+  const transportTimeoutMs =
+    tuning.transportTimeoutMs ??
+    resolveTimeoutMs("plugin.whatsapp.watchdog.transport", DEFAULT_TRANSPORT_TIMEOUT_MS, cfg);
+  const messageTimeoutMs =
+    tuning.messageTimeoutMs ??
+    resolveTimeoutMs("plugin.whatsapp.watchdog.message", 30 * 60_000, cfg);
   const appendReplyMaxAgeMs = Math.min(
-    Math.max(messageTimeoutMs, 60_000),
+    Math.max(tuning.messageTimeoutMs ?? WHATSAPP_APPEND_REPLY_MAX_AGE_MS, 60_000),
     WHATSAPP_APPEND_REPLY_MAX_AGE_MS,
   );
   const watchdogCheckMs = tuning.watchdogCheckMs ?? 60 * 1000;
   const controller = new WhatsAppConnectionController({
+    cfg,
     accountId: account.accountId,
     authDir: account.authDir,
     verbose,

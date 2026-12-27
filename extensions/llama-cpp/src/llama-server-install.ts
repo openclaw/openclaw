@@ -13,7 +13,9 @@ import {
   type ArchiveExtractLimits,
 } from "openclaw/plugin-sdk/archive";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
@@ -107,12 +109,24 @@ async function extractVerifiedArchive(
   return rootDir;
 }
 
-async function runExpand(command: string, args: string[], signal?: AbortSignal): Promise<void> {
-  await runServerCommand(command, args, signal, EXPAND_TIMEOUT_MS, (error, stderr) => {
-    const detail = stderr.trim();
-    return new Error(`Failed to extract the Visual C++ runtime${detail ? `: ${detail}` : ""}`, {
-      cause: error,
-    });
+async function runExpand(
+  command: string,
+  args: string[],
+  options: LlamaServerInstallOptions,
+): Promise<void> {
+  await runServerCommand(command, args, {
+    ...options,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.llama-cpp.runtime-expand",
+      EXPAND_TIMEOUT_MS,
+      options.config,
+    ),
+    formatError: (error, stderr) => {
+      const detail = stderr.trim();
+      return new Error(`Failed to extract the Visual C++ runtime${detail ? `: ${detail}` : ""}`, {
+        cause: error,
+      });
+    },
   });
 }
 
@@ -167,15 +181,15 @@ const MACOS_MINIMUM = "13.3";
 
 async function assertSupportedMacosRuntime(
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
   cause?: unknown,
 ): Promise<void> {
   if (asset.platform !== "darwin") {
     return;
   }
-  const version = await runServerCommand("/usr/bin/sw_vers", ["-productVersion"], signal).catch(
+  const version = await runServerCommand("/usr/bin/sw_vers", ["-productVersion"], options).catch(
     () => {
-      signal?.throwIfAborted();
+      options.signal?.throwIfAborted();
       return "";
     },
   );
@@ -278,6 +292,7 @@ function readResponseSha256(response: Response): string | undefined {
 }
 
 export async function downloadVerifiedFile(params: {
+  config?: OpenClawConfig;
   url: string;
   destination: string;
   expectedSha256?: string;
@@ -299,7 +314,11 @@ export async function downloadVerifiedFile(params: {
     const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
       url: params.url,
       signal: params.signal,
-      timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs(
+        "plugin.llama-cpp.download-idle",
+        DOWNLOAD_IDLE_TIMEOUT_MS,
+        params.config,
+      ),
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url),
       requireHttps: true,
       auditContext: "llama-cpp-download",
@@ -375,11 +394,18 @@ export async function downloadVerifiedFile(params: {
 export async function runServerCommand(
   command: string,
   args: string[],
-  signal?: AbortSignal,
-  timeoutMs = PROBE_TIMEOUT_MS,
-  formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
+  options: {
+    config?: OpenClawConfig;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    formatError?: (error: Error, stderr: string) => Error;
+    launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals };
+  },
 ): Promise<string> {
+  const { signal, formatError = formatRuntimeDependencyError, launch } = options;
+  const timeoutMs =
+    options.timeoutMs ??
+    resolveTimeoutMs("plugin.llama-cpp.server-command-probe", PROBE_TIMEOUT_MS, options.config);
   return await new Promise((resolve, reject) => {
     if (launch) {
       signal?.throwIfAborted();
@@ -423,8 +449,15 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-function queryServerVersion(command: string, signal?: AbortSignal): Promise<string> {
-  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
+function queryServerVersion(command: string, options: LlamaServerInstallOptions): Promise<string> {
+  return runServerCommand(command, ["--version"], {
+    ...options,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.llama-cpp.server-version",
+      VERSION_TIMEOUT_MS,
+      options.config,
+    ),
+  });
 }
 
 function validateServerVersionOutput(command: string, version: string): void {
@@ -444,10 +477,10 @@ export const CUDA_DEVICE_PATTERN = /^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu
 async function validateCudaServer(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
   if (asset.backend === "cuda") {
-    const devices = await runServerCommand(command, ["--list-devices"], signal);
+    const devices = await runServerCommand(command, ["--list-devices"], options);
     if (!CUDA_DEVICE_PATTERN.test(devices)) {
       throw new Error(
         "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
@@ -459,13 +492,14 @@ async function validateCudaServer(
 async function validateInstalledServer(
   command: string,
   asset: LlamaServerAsset,
-  signal?: AbortSignal,
+  options: LlamaServerInstallOptions,
 ): Promise<void> {
-  validateServerVersionOutput(command, await queryServerVersion(command, signal));
-  await validateCudaServer(command, asset, signal);
+  validateServerVersionOutput(command, await queryServerVersion(command, options));
+  await validateCudaServer(command, asset, options);
 }
 
 type LlamaServerInstallOptions = {
+  config?: OpenClawConfig;
   asset?: LlamaServerAsset;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
@@ -479,6 +513,7 @@ async function downloadLlamaServerArchive(
   const url = assetUrl(archive);
   try {
     await downloadVerifiedFile({
+      config: options.config,
       url,
       destination,
       expectedSha256: archive.sha256,
@@ -520,14 +555,14 @@ async function installLlamaServer(
       .catch(() => false)
   ) {
     try {
-      await validateInstalledServer(command, asset, options.signal);
+      await validateInstalledServer(command, asset, options);
     } catch (error) {
-      await assertSupportedMacosRuntime(asset, options.signal, error);
+      await assertSupportedMacosRuntime(asset, options, error);
       throw error;
     }
     return command;
   }
-  await assertSupportedMacosRuntime(asset, options.signal);
+  await assertSupportedMacosRuntime(asset, options);
   const dataDir = resolveLlamaCppDataDir();
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
@@ -608,20 +643,12 @@ async function installLlamaServer(
         } finally {
           await source.close();
         }
-        await runExpand(
-          expandCommand,
-          [`-F:${nestedCabinet}`, containerPath, nestedDir],
-          options.signal,
-        );
+        await runExpand(expandCommand, [`-F:${nestedCabinet}`, containerPath, nestedDir], options);
         const nestedPath = path.join(nestedDir, nestedCabinet);
         await assertRegularFile(nestedPath, `file ${nestedCabinet}`, "Visual C++ runtime");
         for (const file of files) {
           options.signal?.throwIfAborted();
-          await runExpand(
-            expandCommand,
-            [`-F:${file.source}`, nestedPath, filesDir],
-            options.signal,
-          );
+          await runExpand(expandCommand, [`-F:${file.source}`, nestedPath, filesDir], options);
           const sourcePath = path.join(filesDir, file.source);
           await assertRegularFile(sourcePath, `file ${file.source}`, "Visual C++ runtime");
           await fsp.copyFile(
@@ -668,7 +695,7 @@ async function installLlamaServer(
     if (windowsRuntimeDependencies.length > 0) {
       let version: string;
       try {
-        version = await queryServerVersion(extractedCommand, options.signal);
+        version = await queryServerVersion(extractedCommand, options);
       } catch (startupError) {
         options.signal?.throwIfAborted();
         try {
@@ -680,16 +707,16 @@ async function installLlamaServer(
           throw formatVcRuntimeFallbackError(startupError, stagingError);
         }
         try {
-          version = await queryServerVersion(extractedCommand, options.signal);
+          version = await queryServerVersion(extractedCommand, options);
         } catch (retryError) {
           options.signal?.throwIfAborted();
           throw formatVcRuntimeFallbackError(startupError, retryError);
         }
       }
       validateServerVersionOutput(extractedCommand, version);
-      await validateCudaServer(extractedCommand, asset, options.signal);
+      await validateCudaServer(extractedCommand, asset, options);
     } else {
-      await validateInstalledServer(extractedCommand, asset, options.signal);
+      await validateInstalledServer(extractedCommand, asset, options);
     }
     await fsp.mkdir(path.dirname(installDir), { recursive: true });
     options.signal?.throwIfAborted();

@@ -16,7 +16,7 @@ creating key to continue the same session.
 Model, environment, effective HTTP MCP configuration, and native web-search policy
 changes still require a session reset.
 
-Native startup has a 120-second first-event deadline, in addition to any shorter
+Native startup defaults to a 120-second first-event deadline, in addition to any shorter
 attempt deadline. It covers session creation or reasoning updates, saved-state
 reads, stream connection, and the first native event. HTTP acknowledgments and
 stream keepalives do not satisfy it. Once native events arrive, the existing turn
@@ -30,6 +30,31 @@ Existing bindings need no migration. They can continue if the native service
 recovers; otherwise reset must settle the original work before clearing the binding.
 If reset cannot settle it, resolve the native service failure and retry reset.
 Attempt-start and binding logs include the native session ID for diagnosis.
+
+### Request and cleanup timeouts
+
+Set a millisecond value in the top-level `timeouts` map, for example
+`"timeouts": { "plugin.agentsapi.startup": 180000 }`. Prefix each key below
+with `plugin.agentsapi.`. Shorter parent deadlines and cancellation still apply
+to active work. After input is admitted, its acknowledgement and native cleanup
+have independent budgets so that stopping the attempt does not abandon remote work.
+
+| Key               | Default | What it limits                                                                                                                                            |
+| ----------------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startup`         | 120,000 | Wait for the first native event                                                                                                                           |
+| `http-request`    | 600,000 | OpenAI SDK HTTP request; when set, also applies to direct connection setup and stream inactivity rather than the total lifetime of a healthy event stream |
+| `submission`      |  60,000 | Acknowledgement of an admitted message or tool result                                                                                                     |
+| `cancellation`    |  30,000 | Native cancellation request and wait for idle                                                                                                             |
+| `settlement`      |  30,000 | Attempt settlement, including final reconciliation and transcript drain                                                                                   |
+| `drain`           |  95,000 | Wait for an active run to drain on reset, deletion or harness shutdown                                                                                    |
+| `history-prefix`  |   5,000 | Optional history read before relaying function calls                                                                                                      |
+| `usage-read`      |   5,000 | Wait for settled turns to report usage                                                                                                                    |
+| `isolated-create` |  60,000 | Isolated session creation within the overall completion deadline                                                                                          |
+| `isolated-delete` |  30,000 | Deletion of a settled isolated session                                                                                                                    |
+| `binding-access`  |  30,000 | Check remote session access when migrating a legacy binding                                                                                               |
+| `binding-wait`    |  70,000 | Wait for a busy binding, not its lease lifetime                                                                                                           |
+| `cleanup-auth`    |  30,000 | Resolve authentication for unprepared reset or deletion cleanup                                                                                           |
+| `binding-cleanup` |  30,000 | Read and settle the remote session before clearing a binding                                                                                              |
 
 ### Upgrading saved sessions
 

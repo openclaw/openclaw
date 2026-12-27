@@ -6,7 +6,6 @@ import type {
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  MATRIX_QA_CLEANUP_TIMEOUT_MS,
   isMatrixVersionsReachable,
   waitForReachableMatrixBaseUrl,
   writeMatrixQaHarnessFiles,
@@ -134,27 +133,40 @@ describe("matrix harness runtime", () => {
     });
   });
 
-  it("bounds the full homeserver restart and readiness phase", async () => {
-    vi.useFakeTimers();
-    io.execCommand.mockImplementation(
-      runCommands({
-        "restart matrix-qa-homeserver": () => new Promise<never>(() => {}),
-        "ps --format json": () => '[{"State":"running"}]\n',
-      }),
-    );
-    try {
-      await withStartedMatrixHarness(async ({ result }) => {
-        const restarting = result.restartService();
-        const rejection = expect(restarting).rejects.toThrow(
-          `Matrix homeserver restart timed out after ${MATRIX_QA_CLEANUP_TIMEOUT_MS}ms`,
-        );
-        await vi.advanceTimersByTimeAsync(MATRIX_QA_CLEANUP_TIMEOUT_MS);
-        await rejection;
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    [undefined, 90_000],
+    [5, 5],
+    [120_000, 120_000],
+    [-1, 90_000],
+  ] as const)(
+    "bounds the full restart with configured timeout %s",
+    async (configured, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.qa-lab.matrix.homeserver.restart": configured }),
+      );
+      vi.useFakeTimers();
+      io.execCommand.mockImplementation(
+        runCommands({
+          "restart matrix-qa-homeserver": () => new Promise<never>(() => {}),
+          "ps --format json": () => '[{"State":"running"}]\n',
+        }),
+      );
+      try {
+        await withStartedMatrixHarness(async ({ result }) => {
+          const restarting = result.restartService();
+          const rejection = expect(restarting).rejects.toThrow(
+            `Matrix homeserver restart timed out after ${expected}ms`,
+          );
+          await vi.advanceTimersByTimeAsync(expected);
+          await rejection;
+        });
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("lets Docker atomically assign an unpinned loopback port", async () => {
     const calls: string[] = [];

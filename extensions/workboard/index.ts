@@ -94,10 +94,11 @@ export default definePluginEntry({
   description: "Dashboard workboard for agent-owned issues and sessions.",
   register(api) {
     api.registerCli(
-      async ({ program }) => {
+      async ({ program, config }) => {
         const { registerWorkboardCli } = await import("./src/cli.js");
         registerWorkboardCli({
           program,
+          config,
           withStore: async (action) => {
             const cliStore = WorkboardStore.openSqlite(
               resolveWorkboardSqliteWorkerModuleUrl(api.runtimeSource),

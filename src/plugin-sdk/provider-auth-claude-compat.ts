@@ -5,6 +5,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
 
@@ -13,7 +14,8 @@ const CLAUDE_CLI_USER_SETTINGS_FILE = "settings.json";
 const CLAUDE_MANAGED_SETTINGS_FILE = "managed-settings.json";
 const CLAUDE_MANAGED_SETTINGS_DROP_IN_DIR = "managed-settings.d";
 const CLAUDE_CLI_KEYCHAIN_SERVICE = "Claude Code-credentials";
-const CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS = 2_000;
+const getClaudeCliKeychainTimeoutMs = () =>
+  resolveTimeoutMs("plugin-sdk.claude-cli-keychain", 2_000);
 const CLAUDE_CLI_KEYCHAIN_ACCOUNT_FALLBACK = "claude-code-user";
 const MACOS_SECURITY_PATH = "/usr/bin/security";
 const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
@@ -238,7 +240,9 @@ export async function attestClaudeNativeLoginOwner(
         "User-Agent": "openclaw",
       },
       redirect: "error",
-      signal: AbortSignal.timeout(CLAUDE_OAUTH_PROFILE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        resolveTimeoutMs("plugin-sdk.claude-oauth-profile", CLAUDE_OAUTH_PROFILE_TIMEOUT_MS),
+      ),
     });
     if (response.ok) {
       const account = asNonArrayRecord(asNonArrayRecord(await response.json()).account);
@@ -282,7 +286,12 @@ function readClaudeNativeLoginCredential(
   const service = resolveClaudeCliKeychainService(homeDir, env);
   let stored: ClaudeCliCredential | null = null;
   if ((options.platform ?? process.platform) === "darwin") {
-    const password = readClaudeKeychain(execSyncImpl, CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS, service, env);
+    const password = readClaudeKeychain(
+      execSyncImpl,
+      getClaudeCliKeychainTimeoutMs(),
+      service,
+      env,
+    );
     if (password.state === "ok") {
       stored = parseClaudeCliOauthCredential(password.value.claudeAiOauth);
       if (!stored) {
@@ -442,7 +451,7 @@ function probeClaudeKeychainItem(
       `${MACOS_SECURITY_PATH} find-generic-password -a "${resolveClaudeCliKeychainAccount(env)}" -s "${service}"`,
       {
         encoding: "utf8",
-        timeout: CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS,
+        timeout: getClaudeCliKeychainTimeoutMs(),
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
@@ -479,7 +488,7 @@ function readClaudeCliCredentials(
   if (tryKeychain) {
     const keychain = readClaudeKeychain(
       execSyncImpl,
-      options.tryKeychainWithoutPrompt ? CLAUDE_CLI_KEYCHAIN_TIMEOUT_MS : undefined,
+      options.tryKeychainWithoutPrompt ? getClaudeCliKeychainTimeoutMs() : undefined,
       keychainService,
     );
     const credential = parseClaudeCliOauthCredential(

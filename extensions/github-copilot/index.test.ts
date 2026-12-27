@@ -390,20 +390,19 @@ describe("github-copilot plugin", () => {
         catalogModel("gpt-5.4", { max_context_window_tokens: 200_000, max_output_tokens: 64_000 }),
       ]);
       const env = override ? { COPILOT_GITHUB_DOMAIN: override } : {};
-      const result = await catalog(
-        dir,
-        {
-          auth: { order: { [ID]: ["github-copilot:preferred"] } },
-          ...copilotConfig({
-            baseUrl: "https://api.githubcopilot.com",
-            models: [],
-            params: { githubDomain: "other.ghe.com" },
-          }),
-        },
-        env,
-      );
+      const config = {
+        auth: { order: { [ID]: ["github-copilot:preferred"] } },
+        ...copilotConfig({
+          baseUrl: "https://api.githubcopilot.com",
+          models: [],
+          params: { githubDomain: "other.ghe.com" },
+        }),
+        timeouts: { "plugin.github-copilot.runtime-auth": override ? 90_000 : 250 },
+      };
+      const result = await catalog(dir, config, env);
       expect(runtimeAuth).toHaveBeenCalledWith({
         githubToken: "durable-github-token",
+        config,
         env,
         githubDomain: expectedDomain,
       });
@@ -595,6 +594,7 @@ describe("github-copilot plugin", () => {
       }
       for (const [i, context] of [first, second].entries()) {
         expect(runtimeAuth).toHaveBeenNthCalledWith(i + 1, {
+          config: context.config,
           githubToken: tokens[i],
           env: process.env,
           githubDomain: "github.com",

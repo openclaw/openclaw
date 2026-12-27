@@ -104,7 +104,7 @@ export function registerGoogleMeetCreateCommands(context: GoogleMeetCliCommandCo
         const delegated = await callGoogleMeetGateway({
           method: "googlemeet.create",
           payload: { ...options, ...joinOptions },
-          timeoutMs: operationTimeoutMs,
+          timeoutMs: operationTimeoutMs(),
         });
         if (delegated.ok) {
           const payload = delegated.payload as GoogleMeetCreateOutput;

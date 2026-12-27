@@ -14,7 +14,7 @@ import {
   SHAREPOINT_HOSTS,
 } from "../microsoft-hosts.js";
 import type { MSTeamsMonitorLogger } from "../monitor-types.js";
-import { MSTEAMS_REQUEST_TIMEOUT_MS } from "../request-timeout.js";
+import { resolveMSTeamsRequestTimeoutMs } from "../request-timeout.js";
 import type { MSTeamsAccessTokenProvider } from "./types.js";
 
 const DEFAULT_MEDIA_HOST_ALLOWLIST = [
@@ -187,7 +187,7 @@ export async function safeFetchWithPolicy(params: {
     retainAuthorizationRedirectHostnameAllowlist:
       resolveRetainedAuthorizationRedirectHostnameAllowlist(authAllowHosts),
     auditContext: "msteams.attachment",
-    timeoutMs: params.timeoutMs ?? MSTEAMS_REQUEST_TIMEOUT_MS,
+    timeoutMs: params.timeoutMs ?? resolveMSTeamsRequestTimeoutMs(),
   });
   return responseWithRelease(guarded.response, guarded.release);
 }

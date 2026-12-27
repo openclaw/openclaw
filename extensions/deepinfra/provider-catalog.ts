@@ -10,6 +10,8 @@ import { discoverDeepInfraModels } from "./provider-models.js";
 
 export async function buildDeepInfraProvider(options?: {
   hasApiKey?: boolean;
+  config?: ProviderCatalogContext["config"];
+  signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   agentDir?: string;
   discoveryMode?: "strict";
@@ -38,6 +40,8 @@ export function buildDeepInfraApiKeyCatalog(
           buildDeepInfraProvider({
             hasApiKey: true,
             discoveryMode: "strict",
+            config: ctx.config,
+            signal: ctx.signal,
             env: ctx.env,
             agentDir: ctx.agentDir,
           }),

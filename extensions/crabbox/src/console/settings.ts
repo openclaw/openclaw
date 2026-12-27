@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExistsSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolveCrabboxBinary } from "../crabbox-binary.js";
 import { resolveManagedCrabboxBinaryPath } from "../crabbox-managed-binary.js";
@@ -56,7 +57,10 @@ function parseCoordinator(raw: unknown): ConsoleCoordinatorSettings | undefined 
   return { url, token, mode };
 }
 
-export function consoleSettings(raw: unknown): ConsoleSettings {
+export function consoleSettings(
+  raw: unknown,
+  cfg?: Parameters<typeof resolveTimeoutSeconds>[2],
+): ConsoleSettings {
   if (!record(raw)) {
     throw new Error("Expected Crabbox console settings.");
   }
@@ -137,6 +141,8 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
     }
     return value;
   };
+  const explicitTimeout =
+    raw.timeoutSeconds == null ? undefined : limit("timeoutSeconds", 900, 86400);
   return {
     mode,
     access,
@@ -152,7 +158,12 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
           ),
     guardedRun: guardedRun === undefined ? undefined : path(guardedRun),
     passEnv: [...passEnv],
-    timeoutSeconds: limit("timeoutSeconds", 900, 86400),
+    get timeoutSeconds() {
+      return (
+        explicitTimeout ??
+        Math.min(86400, resolveTimeoutSeconds("plugin.crabbox.console.command", 900, cfg))
+      );
+    },
     maxOutputKiB: limit("maxOutputKiB", 512, 4096, 16),
     maxConcurrent: limit("maxConcurrent", 4, 16),
     requireDoctor: raw.requireDoctor === true || mode === "guarded",

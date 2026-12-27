@@ -137,6 +137,7 @@ it.each([
   ["status", undefined, auth, authenticated, () => auth.mockResolvedValueOnce(true)],
 ] as const)("returns %s", async (action, query, mock, expected, setup) => {
   setup();
-  expect(await execute({ action, profile: "work", query })).toEqual(expected);
-  expect(mock).toHaveBeenCalledWith(...(query === undefined ? ["work"] : ["work", query]));
+  const cfg = { timeouts: { "plugin.zalouser.session-restore": 7500 } };
+  expect(await execute({ action, profile: "work", query }, { config: cfg })).toEqual(expected);
+  expect(mock).toHaveBeenCalledWith(...(query === undefined ? ["work"] : ["work", query]), { cfg });
 });

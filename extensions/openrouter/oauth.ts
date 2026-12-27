@@ -1,5 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildApiKeyCredential,
@@ -30,7 +31,6 @@ const OPENROUTER_OAUTH_REDIRECT_URI = `http://localhost:${OPENROUTER_OAUTH_CALLB
 const OPENROUTER_OAUTH_CODE_CHALLENGE_METHOD = "S256";
 
 const OPENROUTER_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
-const OPENROUTER_OAUTH_FETCH_TIMEOUT_MS = 30 * 1000;
 const OPENROUTER_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const OPENROUTER_OAUTH_PROFILE_ID = "openrouter:default";
 
@@ -112,7 +112,11 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       if (ctx.oauth.authorize) {
         const result = await ctx.oauth.authorize({
           state,
-          timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
+          timeoutMs: resolveTimeoutMs(
+            "plugin.openrouter.oauth-callback",
+            OPENROUTER_OAUTH_TIMEOUT_MS,
+            ctx.config,
+          ),
           buildAuthorizationUrl,
         });
         return result.code;
@@ -123,7 +127,11 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
       const linkShown = createDeferred();
       const callback = waitForLocalOAuthCallback({
         expectedState: state,
-        timeoutMs: OPENROUTER_OAUTH_TIMEOUT_MS,
+        timeoutMs: resolveTimeoutMs(
+          "plugin.openrouter.oauth-callback",
+          OPENROUTER_OAUTH_TIMEOUT_MS,
+          ctx.config,
+        ),
         port: OPENROUTER_OAUTH_CALLBACK_PORT,
         callbackPath: OPENROUTER_OAUTH_CALLBACK_PATH,
         redirectUri: OPENROUTER_OAUTH_REDIRECT_URI,
@@ -157,7 +165,9 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
     progress = ctx.prompter.progress("Exchanging OpenRouter OAuth code...");
     ctx.signal?.throwIfAborted();
     ctx.assertCurrent?.();
-    const signal = ctx.signal;
+    const exchangeSignal = AbortSignal.timeout(
+      resolveTimeoutMs("plugin.openrouter.oauth-key-exchange", 30_000, ctx.config),
+    );
     const { response, release } = await fetchWithSsrFGuard({
       url: OPENROUTER_OAUTH_TOKEN_URL,
       init: {
@@ -171,9 +181,7 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
           code_verifier: pkce.verifier,
           code_challenge_method: OPENROUTER_OAUTH_CODE_CHALLENGE_METHOD,
         }),
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(OPENROUTER_OAUTH_FETCH_TIMEOUT_MS)])
-          : AbortSignal.timeout(OPENROUTER_OAUTH_FETCH_TIMEOUT_MS),
+        signal: ctx.signal ? AbortSignal.any([ctx.signal, exchangeSignal]) : exchangeSignal,
       },
       beforeRequest: () => ctx.assertCurrent?.(),
       mode: "trusted_env_proxy",

@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -23,6 +25,7 @@ import {
 } from "./nostr-profile-url-safety.js";
 
 interface NostrProfileHttpContext {
+  cfg?: OpenClawConfig;
   getConfigProfile: (accountId: string) => NostrProfile | undefined;
   updateConfigProfile: (accountId: string, profile: NostrProfile) => Promise<void>;
   getAccountInfo: (accountId: string) => { pubkey: string; relays: string[] } | null;
@@ -93,10 +96,10 @@ function restoreProfileUpdateUrlInputs(profile: NostrProfile, value: unknown): N
   };
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, cfg?: OpenClawConfig): Promise<unknown> {
   const result = await readJsonBodyWithLimit(req, {
     maxBytes: 64 * 1024,
-    timeoutMs: 30_000,
+    timeoutMs: resolveTimeoutMs("plugin.nostr.profile-body-read", 30_000, cfg),
     emptyObjectOnEmpty: true,
   });
   if (result.ok) {
@@ -308,7 +311,7 @@ async function handleUpdateProfile(
 
   let body: unknown;
   try {
-    body = await readJsonBody(req);
+    body = await readJsonBody(req, ctx.cfg);
   } catch (err) {
     sendJson(res, 400, { ok: false, error: String(err) });
     return true;
@@ -347,7 +350,7 @@ async function handleUpdateProfile(
   try {
     const result = await publishLocks.enqueue(accountId, async () => {
       await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
-      return await publishNostrProfile(accountId, mergedProfile);
+      return await publishNostrProfile(accountId, mergedProfile, ctx.cfg);
     });
 
     if (result.successes.length > 0) {
@@ -398,7 +401,7 @@ async function handleImportProfile(
 
   let autoMerge = false;
   try {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req, ctx.cfg);
     if (typeof body === "object" && body !== null) {
       autoMerge = (body as { autoMerge?: boolean }).autoMerge === true;
     }
@@ -408,6 +411,7 @@ async function handleImportProfile(
   ctx.log?.info(`[${accountId}] Importing profile for ${pubkey.slice(0, 8)}...`);
 
   const result = await importProfileFromRelays({
+    cfg: ctx.cfg,
     pubkey,
     relays,
   });

@@ -295,6 +295,7 @@ function createOAuthHandler(region: MiniMaxRegion) {
     try {
       const { loginMiniMaxPortalOAuth } = await import("./oauth.js");
       const result = await loginMiniMaxPortalOAuth({
+        config: ctx.config,
         openUrl: ctx.openUrl,
         note: (message, title) => ctx.prompter.note(message, title),
         deviceCode: ctx.prompter.deviceCode,
@@ -434,7 +435,10 @@ export default definePluginEntry({
         "region" in resolveMiniMaxRefreshRegion(tokenEndpoint, portalBaseUrl(config)),
       refreshOAuth: async (credential, config) => {
         const { refreshMiniMaxPortalOAuthCredential } = await import("./oauth.js");
-        return await refreshMiniMaxPortalOAuthCredential(credential, portalBaseUrl(config));
+        const cfg = config ?? api.runtime.config.current();
+        return await refreshMiniMaxPortalOAuthCredential(credential, portalBaseUrl(config), {
+          timeouts: cfg.timeouts,
+        });
       },
       ...MINIMAX_PROVIDER_HOOKS,
       resolveDynamicModel: (ctx) =>

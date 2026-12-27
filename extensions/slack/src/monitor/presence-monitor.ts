@@ -1,7 +1,8 @@
 import { type WebClient, WebAPIRateLimitedError } from "@slack/web-api";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
-import type { SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -9,7 +10,9 @@ import { formatSlackTarget } from "../target-parsing.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 
 export const SLACK_PRESENCE_GREETING_COOLDOWN_MS = 8 * 60 * 60 * 1000;
-export const SLACK_PRESENCE_REQUEST_TIMEOUT_MS = 30_000;
+export function resolveSlackPresenceRequestTimeoutMs(cfg?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.slack.presence.request", 30_000, cfg);
+}
 const SLACK_PRESENCE_POLL_INTERVAL_MS = 60_000;
 const SLACK_PRESENCE_AUTO_MAX_PARTICIPANTS = 8;
 const SLACK_PRESENCE_TARGET_TTL_MS = 24 * 60 * 60 * 1000;
@@ -150,6 +153,7 @@ export function createSlackPresenceMonitor(params: {
   scheduler: PluginServiceSchedulerV1;
   accountId: string;
   accountConfig?: SlackPresenceEventsConfig;
+  requestTimeoutMs?: number;
   resolveClient: (teamId?: string) => SlackPresenceClient;
   cooldownStore: PluginStateKeyedStore<number>;
   log?: (message: string) => void;
@@ -335,13 +339,10 @@ export function createSlackPresenceMonitor(params: {
       let consumed = false;
       try {
         const client = params.resolveClient(teamId);
-        const response = await withTimeout(
-          client.getPresence({ user: userId }),
-          SLACK_PRESENCE_REQUEST_TIMEOUT_MS,
-          {
-            message: `Slack presence request timed out after ${SLACK_PRESENCE_REQUEST_TIMEOUT_MS}ms`,
-          },
-        );
+        const timeoutMs = params.requestTimeoutMs ?? resolveSlackPresenceRequestTimeoutMs();
+        const response = await withTimeout(client.getPresence({ user: userId }), timeoutMs, {
+          message: `Slack presence request timed out after ${timeoutMs}ms`,
+        });
         if (scheduler.signal.aborted) {
           return;
         }

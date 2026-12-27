@@ -7,7 +7,7 @@ import { crabboxState } from "./crabbox-state.test-support.js";
 import { scenario } from "./crabbox-warm-provider-scenarios.test-support.js";
 import { expectText, updateWarmImage } from "./crabbox-warm-scenarios.test-support.js";
 import { destroyAndWait, commandResult } from "./crabbox-worker-provider.test-support.js";
-import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
+import { buildCrabboxWarmImageScrubScript } from "./crabbox-worker-warm-image-scrub.js";
 import { listCrabboxWarmImages } from "./crabbox-worker-warm-image-store.js";
 import {
   captureWarmImage,
@@ -237,6 +237,7 @@ it.each([
   ["SIGTERM", "ESRCH"],
   ["SIGKILL", "ESRCH"],
   ["mismatch", ""],
+  ["still-owned", ""],
 ])("scrubs stale node PIDs but refuses live mismatches (%s %s)", (failure, code) => {
   const home = tempDirs.make("openclaw-crabbox-scrub-race-");
   const state = path.join(home, ".openclaw/cloud-workers/worker");
@@ -276,31 +277,50 @@ fs.realpathSync = (file, ...args) => {
   return realpath(file, ...args);
 };
 process.kill = (pid, signal) => {
-  if (pid !== -424242 || !${JSON.stringify(failure)}.startsWith("SIG")) {
+  if (pid !== -424242 || !(${JSON.stringify(failure)}.startsWith("SIG") || ${JSON.stringify(failure === "still-owned")})) {
     throw new Error("Unexpected signal");
   }
   fail(signal);
 };
-global.setTimeout = (callback) => callback();
+global.setTimeout = (callback, delay) => {
+  fs.appendFileSync(${JSON.stringify(path.join(home, "delays"))}, delay + "\\n");
+  callback();
+};
 `,
   );
+  if (failure === "still-owned") {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.crabbox.warm-image-scrub-term-grace": 29,
+        "plugin.crabbox.warm-image-scrub-exit-wait": 47,
+      }),
+    );
+  }
   const runScrub = () =>
-    execFileSync("/bin/bash", ["-c", SCRUB_WORKER_STATE.replace('"/tmp"', JSON.stringify(tmp))], {
-      cwd: home,
-      env: {
-        HOME: home,
-        TMPDIR: tmp,
-        PATH: process.env.PATH,
-        NODE_OPTIONS: `--require=${preload}`,
+    execFileSync(
+      "/bin/bash",
+      ["-c", buildCrabboxWarmImageScrubScript().replace('"/tmp"', JSON.stringify(tmp))],
+      {
+        cwd: home,
+        env: {
+          HOME: home,
+          TMPDIR: tmp,
+          PATH: process.env.PATH,
+          NODE_OPTIONS: `--require=${preload}`,
+        },
+        stdio: "pipe",
       },
-      stdio: "pipe",
-    });
+    );
   if (failure === "mismatch") {
     expect(runScrub).toThrow("Cannot scrub a worker whose live node ownership does not match");
+  } else if (failure === "still-owned") {
+    expect(runScrub).toThrow("Cloud worker node did not exit before image capture");
+    expect(fs.readFileSync(path.join(home, "delays"), "utf8")).toBe("29\n20\n20\n7\n");
   } else {
     runScrub();
   }
-  expect(fs.existsSync(state)).toBe(failure === "mismatch");
+  expect(fs.existsSync(state)).toBe(failure === "mismatch" || failure === "still-owned");
   expect(fs.existsSync(runtime)).toBe(true);
 });
 
@@ -355,6 +375,33 @@ it.each([
     expect(calls.some(({ argv }) => argv[2] === "inspect")).toBe(false);
     expect(calls.find(({ argv }) => argv[2] === "fork")?.argv[3]).toBe(CHECKPOINT_ID);
     expect(calls.some(({ argv }) => argv[1] === "warmup")).toBe(false);
+  },
+);
+
+it.each([
+  { nativeWait: 12_345, roundTrip: 89_111, capture: undefined, expected: 101_456 },
+  { nativeWait: 2_800_001, roundTrip: 190_009, capture: undefined, expected: 2_990_010 },
+  { nativeWait: 12_345, roundTrip: 89_111, capture: 112_222, expected: 112_222 },
+])(
+  "passes the configured deadline to checkpoint create ($expected ms)",
+  async ({ nativeWait, roundTrip, capture, expected }) => {
+    const { provider, calls } = createWarmProvider();
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.crabbox.warm-image-native-wait": nativeWait,
+        "plugin.crabbox.warm-image-command-round-trip": roundTrip,
+        "plugin.crabbox.checkpoint-capture": capture,
+      }),
+    );
+    await captureWarmImage(provider);
+    const create = calls.find(({ argv }) => argv[2] === "create");
+    expect(create?.argv).toContain(`${nativeWait}ms`);
+    expect(create?.options.timeoutMs).toBe(expected);
+    const scrub = calls.find(({ options }) =>
+      options.input?.toString().includes("CRABBOX_SCRUB_NODE_SCRIPT"),
+    );
+    expect(scrub?.options.timeoutMs).toBe(roundTrip);
   },
 );
 

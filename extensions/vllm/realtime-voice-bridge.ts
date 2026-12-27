@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceBridge,
@@ -288,7 +289,7 @@ export function createVllmOmniVoiceBridge(
     fatalEventError: () => ({ code: 1011, reason: "Invalid realtime event" }),
     maxReconnectAttempts: 0,
     reconnectDelayMs: 1000,
-    connectTimeoutMs: 10000,
+    connectTimeoutMs: resolveTimeoutMs("plugin.vllm.realtime-connect", 10_000, request.cfg),
   });
   return {
     connect: () => transport.connect(),

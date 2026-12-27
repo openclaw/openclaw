@@ -13,6 +13,7 @@ import {
   formatMcpCodexApprovalRemedy,
   materializeStaticMcpToolsForHarnessRun,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
 import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
@@ -434,6 +435,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       allowedDecisions: ExecApprovalDecision[],
     ) => {
       const outcome = await requestPluginApprovalOutcome({
+        config: params.config,
         hostCapabilities: params.hostCapabilities,
         signal: approval.signal,
         title: `Run MCP tool ${approval.serverName}/${approval.toolName}`,
@@ -619,7 +621,10 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             cwd,
             request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
               client.request<T>(method, requestParams, {
-                timeoutMs: Math.min(connection.appServer.requestTimeoutMs, 2500),
+                timeoutMs: Math.min(
+                  connection.appServer.requestTimeoutMs,
+                  resolveTimeoutMs("plugin.codex.direct-tool-endpoint.probe", 2_500, params.config),
+                ),
                 signal: runAbortController.signal,
               }),
           });
@@ -682,6 +687,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           canResolveScheduledCodexAppAuthority && scheduledCodexAppAuth
             ? appSource
               ? await captureScheduledCodexAppAuthority({
+                  config: params.config,
                   ...appSource,
                   auth: scheduledCodexAppAuth,
                   signal: options?.signal,

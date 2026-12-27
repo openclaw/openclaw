@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildControlUiCatalogSharePath } from "openclaw/plugin-sdk/session-catalog-runtime";
 import {
   beginWebhookRequestPipelineOrReject,
@@ -75,7 +76,7 @@ export function createBeamRequestHandler(params: {
         req,
         res,
         maxBytes: BEAM_MAX_BODY_BYTES,
-        timeoutMs: 10_000,
+        timeoutMs: Math.min(10_000, resolveTimeoutMs("plugin.beam.webhook-read", 10_000)),
         emptyObjectOnEmpty: false,
         invalidJsonMessage: "invalid Beam request body",
       });

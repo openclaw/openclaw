@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -197,7 +198,12 @@ async function tryTerminateExecutionViaCdp(opts: {
       id?: string;
       webSocketDebuggerUrl?: string;
     }>
-  >(listUrl, 2000, undefined, cdpControlPolicy);
+  >(
+    listUrl,
+    resolveTimeoutMs("plugin.browser.playwright.target-discovery", 2000),
+    undefined,
+    cdpControlPolicy,
+  );
   if (!pages || pages.length === 0 || !opts.isCurrent()) {
     return;
   }
@@ -236,7 +242,11 @@ async function tryTerminateExecutionViaCdp(opts: {
         void send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
     },
-    { handshakeTimeoutMs: 2000, commandTimeoutMs: 1500, lookup: wsPin?.lookup },
+    {
+      handshakeTimeoutMs: resolveTimeoutMs("plugin.browser.playwright.target-handshake", 2000),
+      commandTimeoutMs: resolveTimeoutMs("plugin.browser.playwright.target-command", 1500),
+      lookup: wsPin?.lookup,
+    },
   );
 }
 
@@ -307,7 +317,7 @@ export async function listPagesViaPlaywright(opts: {
     typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs)
       ? Math.max(1, Math.floor(opts.timeoutMs))
       : opts.requireCompleteTargetList
-        ? DEFAULT_BROWSER_ACTION_TIMEOUT_MS
+        ? resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS)
         : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
@@ -594,7 +604,11 @@ export async function createPageViaPlaywright(
           page,
           url: targetUrl,
           timeoutMs: resolveBrowserNavigationTimeoutMs(
-            opts.timeoutMs ?? DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS,
+            opts.timeoutMs ??
+              resolveTimeoutMs(
+                "plugin.browser.client.open-tab",
+                DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS,
+              ),
           ),
           ...navigationPolicy,
           targetId: createdTargetId ?? undefined,

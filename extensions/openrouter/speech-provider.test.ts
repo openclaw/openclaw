@@ -298,6 +298,11 @@ describe("openrouter speech provider", () => {
   it("defaults to a live-proven OpenRouter TTS model", () => {
     const provider = buildOpenRouterSpeechProvider();
     expect(provider.defaultTimeoutMs).toBe(120_000);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.openrouter.speech-synthesis": 150_000 }),
+    );
+    expect(provider.defaultTimeoutMs).toBe(150_000);
     expect(provider.voices).toEqual(["af_alloy"]);
 
     expect(

@@ -45,7 +45,7 @@ try {
   );
   port.on("message", (command: QuicksilverSocketCommand) => {
     if (command.type === "close" && !closeTimer) {
-      closeTimer = setTimeout(() => socket.terminate(), 1_000);
+      closeTimer = setTimeout(() => socket.terminate(), data.socketCloseTimeoutMs);
       closeTimer.unref();
     }
     runtime.command(command);

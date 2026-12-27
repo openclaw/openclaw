@@ -63,28 +63,39 @@ describe("createSequentialQueue", () => {
     }
   });
 
-  it("unblocks same-key work at the five-minute task deadline", async () => {
-    vi.useFakeTimers();
-    const onTaskTimeout = vi.fn();
-    const enqueue = createSequentialQueue({ onTaskTimeout });
-    const order: string[] = [];
+  it.each([
+    [undefined, 300_000],
+    [75, 75],
+    [600_000, 600_000],
+    [0, 300_000],
+  ] as const)(
+    "unblocks same-key work at the configured deadline (%s)",
+    async (setting, expected) => {
+      vi.useFakeTimers();
+      const onTaskTimeout = vi.fn();
+      const enqueue = createSequentialQueue({
+        onTaskTimeout,
+        cfg: setting === undefined ? {} : { timeouts: { "plugin.feishu.chat-task": setting } },
+      });
+      const order: string[] = [];
 
-    const stuck = gatedTask(enqueue, "stuck", "stuck", order);
+      const stuck = gatedTask(enqueue, "stuck", "stuck", order);
 
-    const followUp = enqueue("stuck", async () => {
-      order.push("follow-up:ran");
-    });
+      const followUp = enqueue("stuck", async () => {
+        order.push("follow-up:ran");
+      });
 
-    await vi.advanceTimersByTimeAsync(299_999);
-    expect(order).toEqual(["stuck:start"]);
-    expect(onTaskTimeout).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await followUp;
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(order).toEqual(["stuck:start"]);
+      expect(onTaskTimeout).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await followUp;
 
-    expect(order).toEqual(["stuck:start", "follow-up:ran"]);
-    expect(onTaskTimeout).toHaveBeenCalledExactlyOnceWith("stuck", 300_000);
+      expect(order).toEqual(["stuck:start", "follow-up:ran"]);
+      expect(onTaskTimeout).toHaveBeenCalledExactlyOnceWith("stuck", expected);
 
-    stuck.release();
-    await stuck.done;
-  });
+      stuck.release();
+      await stuck.done;
+    },
+  );
 });

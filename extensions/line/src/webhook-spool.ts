@@ -8,7 +8,9 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { danger, type RuntimeEnv, warn } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -86,6 +88,7 @@ function resolveLineInboundImageSet(
 }
 
 export function createLineWebhookSpool(options: {
+  cfg?: OpenClawConfig;
   accountId: string;
   runtime: RuntimeEnv;
   deliver: (
@@ -309,16 +312,21 @@ export function createLineWebhookSpool(options: {
         const pauseTask = monitor.pause();
         await pauseTask;
         try {
+          const graceMs = resolveTimeoutMs(
+            "plugin.line.webhook-stop",
+            LINE_WEBHOOK_ACTIVE_DELIVERY_STOP_GRACE_MS,
+            options.cfg,
+          );
           const deliveriesSettled = await raceWithTimeout(
             Promise.allSettled(activeDeliveries).then(() => true),
-            LINE_WEBHOOK_ACTIVE_DELIVERY_STOP_GRACE_MS,
+            graceMs,
             () => false,
             { ref: false },
           );
           if (!deliveriesSettled) {
             options.runtime.log(
               warn(
-                `line: timed out after ${LINE_WEBHOOK_ACTIVE_DELIVERY_STOP_GRACE_MS}ms waiting for active webhook deliveries; releasing drain ownership`,
+                `line: timed out after ${graceMs}ms waiting for active webhook deliveries; releasing drain ownership`,
               ),
             );
           }

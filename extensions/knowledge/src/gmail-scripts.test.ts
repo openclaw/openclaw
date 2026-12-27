@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
@@ -573,6 +573,10 @@ if (args[1] === "GMAIL_GET_PROFILE") {
 
 it("reads Gmail through the Composio CLI with read-only tools only", async () => {
   const dir = tempDirs.make("gmail-read-");
+  for (const name of ["gmail-read.mjs", "ingest-options.mjs"]) {
+    await copyFile(path.join(scripts, name), path.join(dir, name));
+  }
+  const reader = path.join(dir, "gmail-read.mjs");
   const bin = path.join(dir, "bin");
   await mkdir(bin);
   await writeFile(path.join(bin, "composio.cjs"), FAKE_CLI);
@@ -583,7 +587,7 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   await chmod(path.join(bin, "composio"), 0o755);
   const log = path.join(dir, "calls.jsonl");
   const read = (args: string[], mode = "ok") =>
-    spawnSync(process.execPath, [path.join(scripts, "gmail-read.mjs"), ...args], {
+    spawnSync(process.execPath, [reader, ...args], {
       encoding: "utf8",
       cwd: dir,
       env: {
@@ -604,6 +608,7 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   };
 
   const check = read(["check"]);
+  expect(check.status, check.stderr).toBe(0);
   expect(JSON.parse(check.stdout)).toStrictEqual({ ok: true, account: "owner@example.com" });
   expect(await calls()).toStrictEqual([
     ["whoami"],
@@ -676,7 +681,7 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   const longError = read(["check"], "long-error");
   expect(JSON.parse(longError.stdout).problem).toBe("gmail-error");
   expect(JSON.parse(longError.stdout).detail.isWellFormed()).toBe(true);
-  const missing = spawnSync(process.execPath, [path.join(scripts, "gmail-read.mjs"), "check"], {
+  const missing = spawnSync(process.execPath, [reader, "check"], {
     encoding: "utf8",
     env: { ...process.env, PATH: path.join(dir, "empty") },
   });

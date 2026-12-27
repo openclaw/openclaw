@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   measureTranscriptDeltaBytes,
   type RealtimeTranscriptionProviderConfig,
@@ -387,7 +388,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
             "websocket",
           );
         },
-        connectTimeoutMs: 10_000,
+        connectTimeoutMs: resolveTimeoutMs("plugin.openai.transcription-connect", 10_000, req.cfg),
         maxReconnectAttempts: 5,
         reconnectDelayMs: 1000,
         connectTimeoutMessage: "OpenAI realtime transcription connection timeout",

@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   executeProviderOperationWithRetry,
@@ -116,6 +117,7 @@ async function requestGoogleVideoJson(params: {
   url: string;
   headers: Record<string, string>;
   deadline: ReturnType<typeof createProviderOperationDeadline>;
+  requestTimeoutMs: number;
   beforeRequest: () => void;
 }): Promise<unknown> {
   function createHttpError(response: Response, detail: unknown): Error {
@@ -147,7 +149,7 @@ async function requestGoogleVideoJson(params: {
         init: { method: "GET", headers: params.headers },
         timeoutMs: resolveProviderOperationTimeoutMs({
           deadline: params.deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: params.requestTimeoutMs,
         }),
       });
       try {
@@ -273,6 +275,11 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       }
     }
     input.push({ type: "text", text: req.prompt });
+    const requestTimeoutMs = resolveTimeoutMs(
+      "plugin.google.video-request",
+      DEFAULT_TIMEOUT_MS,
+      req.cfg,
+    );
     const deadline = createProviderOperationDeadline({
       timeoutMs: req.timeoutMs,
       label: "Google video generation",
@@ -339,7 +346,11 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           retries: { strategy: "none" },
           timeout_ms: resolveProviderOperationTimeoutMs({
             deadline,
-            defaultTimeoutMs: CREATE_TIMEOUT_MS,
+            defaultTimeoutMs: resolveTimeoutMs(
+              "plugin.google.video-submit",
+              CREATE_TIMEOUT_MS,
+              req.cfg,
+            ),
           }),
         },
       )
@@ -401,6 +412,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         url: `${restBaseUrl}/${fileName}`,
         headers: authHeaders,
         deadline,
+        requestTimeoutMs,
         beforeRequest: () => {
           if (fileStateRequests >= MAX_FILE_STATE_REQUESTS) {
             throw new Error(pollTimeoutMessage);
@@ -441,7 +453,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       operation: async (): Promise<GeneratedVideoAsset> => {
         const timeoutMs = resolveProviderOperationTimeoutMs({
           deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          defaultTimeoutMs: requestTimeoutMs,
         });
         const { response, release } = await fetchWithSsrFGuard({
           url: `${restBaseUrl}/${fileName}:download?alt=media`,

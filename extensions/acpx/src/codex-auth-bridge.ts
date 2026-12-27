@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { tryReadJson } from "@openclaw/fs-safe/json";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord as isConfigRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -94,7 +96,7 @@ async function resolveInstalledAcpPackageBinPath(
   }
 }
 
-type AdapterLaunch = { standalone: boolean; installedBinPath?: string };
+type AdapterLaunch = { orphanGraceMs: number; standalone: boolean; installedBinPath?: string };
 
 function buildCodexAcpWrapperScript(launch: AdapterLaunch): string {
   return buildAdapterWrapperScript({
@@ -245,6 +247,7 @@ async function writeAdapterWrapper(params: {
   packageName: string;
   binName: string;
   runtimeSource?: string;
+  orphanGraceMs: number;
   buildScript: (launch: AdapterLaunch) => string;
 }): Promise<string[]> {
   const wrapperPath = path.join(params.baseDir, `${params.binName}-wrapper.mjs`);
@@ -257,7 +260,11 @@ async function writeAdapterWrapper(params: {
         params.binName,
         params.runtimeSource,
       );
-  const script = params.buildScript({ standalone, installedBinPath });
+  const script = params.buildScript({
+    standalone,
+    installedBinPath,
+    orphanGraceMs: params.orphanGraceMs,
+  });
   await fs.writeFile(wrapperPath, script, {
     encoding: "utf8",
   });
@@ -443,6 +450,7 @@ function buildClaudeAcpWrapperCommand(
 
 export async function prepareAcpxCodexAuthConfig(params: {
   pluginConfig: ResolvedAcpxPluginConfig;
+  config?: Pick<OpenClawConfig, "timeouts">;
   runtimeSource?: string;
   stateDir: string;
 }): Promise<ResolvedAcpxPluginConfig> {
@@ -455,11 +463,13 @@ export async function prepareAcpxCodexAuthConfig(params: {
     workspaceDir: params.pluginConfig.cwd,
     migratedConfig: codexLaunch?.migratedConfig,
   });
+  const orphanGraceMs = resolveTimeoutMs("plugin.acpx.adapter-orphan-grace", 1_500, params.config);
   const codexWrapper = await writeAdapterWrapper({
     baseDir: codexBaseDir,
     binName: CODEX_ACP_BIN,
     packageName: CODEX_ACP_PACKAGE,
     runtimeSource: params.runtimeSource,
+    orphanGraceMs,
     buildScript: buildCodexAcpWrapperScript,
   });
   const claudeWrapper = await writeAdapterWrapper({
@@ -467,6 +477,7 @@ export async function prepareAcpxCodexAuthConfig(params: {
     binName: CLAUDE_ACP_BIN,
     packageName: CLAUDE_ACP_PACKAGE,
     runtimeSource: params.runtimeSource,
+    orphanGraceMs,
     buildScript: buildClaudeAcpWrapperScript,
   });
 

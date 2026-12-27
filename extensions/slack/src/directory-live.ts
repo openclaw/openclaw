@@ -17,7 +17,7 @@ type SlackUser = NonNullable<UsersListResponse["members"]>[number];
 function createSlackDirectoryClient(params: DirectoryConfigParams) {
   const account = resolveSlackAccount({ cfg: params.cfg, accountId: params.accountId });
   const token = account.userToken ?? account.botToken?.trim();
-  return token ? createSlackLookupClient(token) : null;
+  return token ? createSlackLookupClient(token, { cfg: params.cfg }) : null;
 }
 
 function buildUserRank(user: SlackUser): number {

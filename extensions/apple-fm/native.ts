@@ -4,12 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { parseJsonPreservingUnsafeIntegers } from "openclaw/plugin-sdk/json-unsafe-integers";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
 
-type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeoutMs?: number };
+type NativeOptions = {
+  config?: OpenClawConfig;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+};
 const SETUP_REQUIRED = "Run Apple Foundation Models setup again to build its native helper.";
 const infoSchema = z.object({
   available: z.boolean(),
@@ -101,7 +108,11 @@ export function createAppleFmNative(pluginRoot: string) {
     options: NativeOptions,
   ): Promise<unknown> {
     options.signal?.throwIfAborted();
-    const timeoutMs = args[0] === "info" ? 15_000 : (options.timeoutMs ?? 120_000);
+    const timeoutMs =
+      args[0] === "info"
+        ? resolveTimeoutMs("plugin.apple-fm.helper-info", 15_000, options.config)
+        : (options.timeoutMs ??
+          resolveTimeoutMs("plugin.apple-fm.inference", 120_000, options.config));
     const result = await runCommandBuffered([command, ...args], {
       input,
       baseEnv: nativeEnvironment(options.env),
@@ -143,7 +154,9 @@ export function createAppleFmNative(pluginRoot: string) {
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-apple-fm-probe-"),
     );
     const temporary = path.join(directory, "helper");
-    const timeout = AbortSignal.timeout(30_000);
+    const timeout = AbortSignal.timeout(
+      resolveTimeoutMs("plugin.apple-fm.setup-probe", 30_000, options.config),
+    );
     const probeOptions = {
       ...options,
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
@@ -166,7 +179,7 @@ export function createAppleFmNative(pluginRoot: string) {
       input: "",
       baseEnv: nativeEnvironment(options.env),
       signal: options.signal,
-      timeoutMs: 10_000,
+      timeoutMs: resolveTimeoutMs("plugin.apple-fm.developer-tools", 10_000, options.config),
       maxOutputBytes: 4 * 1024,
     });
     options.signal?.throwIfAborted();
@@ -193,7 +206,7 @@ export function createAppleFmNative(pluginRoot: string) {
         input: "",
         baseEnv: nativeEnvironment(options.env),
         signal: options.signal,
-        timeoutMs: 120_000,
+        timeoutMs: resolveTimeoutMs("plugin.apple-fm.compile-helper", 120_000, options.config),
         maxOutputBytes: 64 * 1024,
         killProcessTree: true,
       },

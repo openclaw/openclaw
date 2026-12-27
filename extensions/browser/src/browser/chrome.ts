@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import { isPidAlive, prepareOomScoreAdjustedSpawn } from "openclaw/plugin-sdk/process-runtime";
 import { ensurePortAvailable, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
@@ -194,7 +195,13 @@ async function signalChromeProcess(
 }
 
 async function terminateChromeForRetry(proc: ChildProcess, userDataDir: string): Promise<boolean> {
-  if (!(await signalChromeProcess(proc, "SIGKILL", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS))) {
+  if (
+    !(await signalChromeProcess(
+      proc,
+      "SIGKILL",
+      resolveTimeoutMs("plugin.browser.chrome.bootstrap-exit", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS),
+    ))
+  ) {
     return false;
   }
   await clearStaleChromeSingletonLocks(userDataDir);
@@ -219,7 +226,7 @@ async function terminateOwnedStaleChromeProcess(
     profile: ResolvedBrowserProfile;
     userDataDir: string;
   },
-  timeoutMs = CHROME_STOP_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.chrome.stop", CHROME_STOP_TIMEOUT_MS),
 ): Promise<boolean> {
   const readCurrentIdentity = () =>
     readOwnedManagedChromeIdentity({
@@ -230,7 +237,10 @@ async function terminateOwnedStaleChromeProcess(
     });
   for (const [signal, waitMs] of [
     ["SIGTERM", timeoutMs],
-    ["SIGKILL", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS],
+    [
+      "SIGKILL",
+      resolveTimeoutMs("plugin.browser.chrome.bootstrap-exit", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS),
+    ],
   ] as const) {
     const current = readCurrentIdentity();
     if (!current || !sameManagedChromeIdentity(params.identity, current)) {
@@ -266,8 +276,8 @@ async function recoverOwnedStaleManagedChromeCdpListener(params: {
   try {
     diagnostic = await diagnoseChromeCdp(
       params.profile.cdpUrl,
-      CHROME_REACHABILITY_TIMEOUT_MS,
-      CHROME_WS_READY_TIMEOUT_MS,
+      resolveTimeoutMs("plugin.browser.chrome.reachability", CHROME_REACHABILITY_TIMEOUT_MS),
+      resolveTimeoutMs("plugin.browser.chrome.ws-ready", CHROME_WS_READY_TIMEOUT_MS),
       undefined,
       params.signal,
     );
@@ -400,7 +410,10 @@ async function canOpenWebSocket(
 
 export async function isChromeReachable(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
 ): Promise<boolean> {
@@ -430,7 +443,10 @@ export async function isChromeReachable(
 
 async function fetchChromeVersion(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
 ): Promise<ChromeVersion | null> {
@@ -444,7 +460,10 @@ async function fetchChromeVersion(
 
 export async function getChromeWebSocketEndpoint(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
 ): Promise<ChromeWebSocketEndpoint | null> {
@@ -474,8 +493,14 @@ export async function getChromeWebSocketEndpoint(
 
 export async function isChromeCdpReady(
   cdpUrl: string,
-  timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
-  handshakeTimeoutMs = CHROME_WS_READY_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.reachability",
+    CHROME_REACHABILITY_TIMEOUT_MS,
+  ),
+  handshakeTimeoutMs = resolveTimeoutMs(
+    "plugin.browser.chrome.ws-ready",
+    CHROME_WS_READY_TIMEOUT_MS,
+  ),
   ssrfPolicy?: SsrFPolicy,
   options?: {
     signal?: AbortSignal;
@@ -687,7 +712,12 @@ async function launchOpenClawChromeLocked(
     const { pid: bootstrapPid, proc: bootstrap, releaseAbort } = await spawnOnce();
     let bootstrapError: Error | undefined;
     try {
-      const deadline = performance.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+      const deadline =
+        performance.now() +
+        resolveTimeoutMs(
+          "plugin.browser.chrome.bootstrap-prefs",
+          CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS,
+        );
       while (performance.now() < deadline) {
         signal?.throwIfAborted();
         if ((await canAccess(localStatePath)) && (await canAccess(preferencesPath))) {
@@ -699,9 +729,17 @@ async function launchOpenClawChromeLocked(
       bootstrapError =
         err instanceof Error ? err : new Error("Managed Chrome bootstrap failed.", { cause: err });
     }
-    let exited = await signalChromeProcess(bootstrap, "SIGTERM", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
+    let exited = await signalChromeProcess(
+      bootstrap,
+      "SIGTERM",
+      resolveTimeoutMs("plugin.browser.chrome.bootstrap-exit", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS),
+    );
     if (!exited) {
-      exited = await signalChromeProcess(bootstrap, "SIGKILL", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
+      exited = await signalChromeProcess(
+        bootstrap,
+        "SIGKILL",
+        resolveTimeoutMs("plugin.browser.chrome.bootstrap-exit", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS),
+      );
     }
     releaseAbort();
     if (!exited) {
@@ -758,7 +796,10 @@ async function launchOpenClawChromeLocked(
         }
         const reachable = await isChromeReachable(
           profile.cdpUrl,
-          MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+          resolveTimeoutMs(
+            "plugin.browser.cdp.managed-ready-http",
+            MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+          ),
           undefined,
           signal,
         );
@@ -778,8 +819,11 @@ async function launchOpenClawChromeLocked(
         try {
           finalDiagnostic = await diagnoseChromeCdp(
             profile.cdpUrl,
-            MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
-            CHROME_WS_READY_TIMEOUT_MS,
+            resolveTimeoutMs(
+              "plugin.browser.cdp.managed-ready-http",
+              MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+            ),
+            resolveTimeoutMs("plugin.browser.chrome.ws-ready", CHROME_WS_READY_TIMEOUT_MS),
             undefined,
             signal,
           );
@@ -799,7 +843,13 @@ async function launchOpenClawChromeLocked(
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {
           const timeoutMs = Math.max(
             CDP_READY_AFTER_LAUNCH_MIN_TIMEOUT_MS,
-            Math.min(MANAGED_CDP_READY_HTTP_TIMEOUT_MS, cdpDeadline - performance.now()),
+            Math.min(
+              resolveTimeoutMs(
+                "plugin.browser.cdp.managed-ready-http",
+                MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+              ),
+              cdpDeadline - performance.now(),
+            ),
           );
           const { httpTimeoutMs, wsTimeoutMs } = resolveCdpReachabilityTimeouts({
             profileIsLoopback: profile.cdpIsLoopback,
@@ -828,7 +878,10 @@ async function launchOpenClawChromeLocked(
         if (hasExited()) {
           if (proc.stderr && !proc.stderr.destroyed && !proc.stderr.readableEnded) {
             const drain = new AbortController();
-            const timer = setTimeout(() => drain.abort(), CHROME_LAUNCH_READY_POLL_MS);
+            const timer = setTimeout(
+              () => drain.abort(),
+              resolveTimeoutMs("plugin.browser.chrome.stderr-drain", CHROME_LAUNCH_READY_POLL_MS),
+            );
             try {
               await once(proc.stderr, "close", {
                 signal: signal ? AbortSignal.any([signal, drain.signal]) : drain.signal,
@@ -903,7 +956,14 @@ async function launchOpenClawChromeLocked(
     } catch (err) {
       if (proc) {
         const pid = proc.pid;
-        const exited = await signalChromeProcess(proc, "SIGKILL", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
+        const exited = await signalChromeProcess(
+          proc,
+          "SIGKILL",
+          resolveTimeoutMs(
+            "plugin.browser.chrome.bootstrap-exit",
+            CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS,
+          ),
+        );
         if (!exited && typeof pid === "number") {
           throw new ManagedChromeCleanupError(
             `Managed Chrome process ${pid} survived launch cleanup.`,
@@ -970,7 +1030,13 @@ export async function inspectLocalChromeHeadlessMode(params: {
     return undefined;
   }
   try {
-    const timeoutMs = Math.max(1, Math.min(params.timeoutMs, CHROME_WS_READY_TIMEOUT_MS));
+    const timeoutMs = Math.max(
+      1,
+      Math.min(
+        params.timeoutMs,
+        resolveTimeoutMs("plugin.browser.chrome.ws-ready", CHROME_WS_READY_TIMEOUT_MS),
+      ),
+    );
     const directEndpoint =
       isDirectCdpWebSocketEndpoint(params.profile.cdpUrl) &&
       params.browserWebSocketUrl === params.profile.cdpUrl;
@@ -1055,13 +1121,22 @@ async function requestGracefulChromeClose(
 ): Promise<boolean> {
   const commandTimeoutMs = Math.max(
     1,
-    Math.min(timeoutMs, CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS),
+    Math.min(
+      timeoutMs,
+      resolveTimeoutMs(
+        "plugin.browser.chrome.close-command",
+        CHROME_GRACEFUL_CLOSE_COMMAND_TIMEOUT_MS,
+      ),
+    ),
   );
   let commandSent = false;
   try {
     const endpoint = await getChromeWebSocketEndpoint(
       `http://127.0.0.1:${running.cdpPort}`,
-      Math.min(commandTimeoutMs, CHROME_STOP_PROBE_TIMEOUT_MS),
+      Math.min(
+        commandTimeoutMs,
+        resolveTimeoutMs("plugin.browser.chrome.stop-probe", CHROME_STOP_PROBE_TIMEOUT_MS),
+      ),
       MANAGED_CHROME_CDP_POLICY,
     );
     if (!endpoint) {
@@ -1123,7 +1198,7 @@ async function managedChromeProfileReleaseReason(
 export async function stopOwnedOpenClawChrome(
   resolved: ResolvedBrowserConfig,
   profile: ResolvedBrowserProfile,
-  timeoutMs = CHROME_STOP_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.chrome.stop", CHROME_STOP_TIMEOUT_MS),
 ): Promise<ManagedChromeStopResult> {
   if (!profile.cdpIsLoopback || profile.attachOnly || profile.driver !== "openclaw") {
     return { status: "not-running" };
@@ -1205,7 +1280,7 @@ async function stopOwnedOpenClawChromeLocked(
 
 export async function stopOpenClawChrome(
   running: RunningChrome,
-  timeoutMs = CHROME_STOP_TIMEOUT_MS,
+  timeoutMs = resolveTimeoutMs("plugin.browser.chrome.stop", CHROME_STOP_TIMEOUT_MS),
 ) {
   const proc = running.proc;
   if (proc.exitCode != null || proc.signalCode != null) {

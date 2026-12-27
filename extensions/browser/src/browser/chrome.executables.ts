@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExistsSync as isExecutable } from "openclaw/plugin-sdk/path-existence-runtime";
 import { pathExistsSync as exists } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -108,7 +109,7 @@ function detectDefaultChromiumExecutable(platform: NodeJS.Platform): BrowserExec
     const handlersRaw = execBrowserProbe(
       "/usr/bin/plutil",
       ["-extract", "LSHandlers", "json", "-o", "-", "--", plistPath],
-      2000,
+      resolveTimeoutMs("plugin.browser.executable.launch-services", 2000),
       5 * 1024 * 1024,
     );
     if (!handlersRaw) {
@@ -244,7 +245,13 @@ function detectDefaultChromiumExecutable(platform: NodeJS.Platform): BrowserExec
     if (!cleaned) {
       return null;
     }
-    const resolved = cleaned.startsWith("/") ? cleaned : execBrowserProbe("which", [cleaned], 800);
+    const resolved = cleaned.startsWith("/")
+      ? cleaned
+      : execBrowserProbe(
+          "which",
+          [cleaned],
+          resolveTimeoutMs("plugin.browser.executable.which", 800),
+        );
     if (!resolved || !isExecutable(resolved, "linux")) {
       return null;
     }

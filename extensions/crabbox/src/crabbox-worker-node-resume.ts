@@ -1,10 +1,8 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { crabboxCommandError, leaseRunArgs, runCrabboxCommand } from "./crabbox-worker-command.js";
 import { createCrabboxNodeResumeScript } from "./crabbox-worker-node-process.js";
 import { assertCrabboxLeaseId, parseCrabboxProfile } from "./crabbox-worker-profile.js";
-
-const RESUME_WORK_TIMEOUT_MS = 120_000;
-const RESUME_KILL_GRACE_MS = 20_000;
 
 export function createCrabboxNodeResumer(options: {
   signal: AbortSignal;
@@ -23,12 +21,13 @@ export function createCrabboxNodeResumer(options: {
     }
     assertCrabboxLeaseId(request.leaseId);
     const { binary } = await options.resolveBinary(profile.binary, signal);
-    const deadline = performance.now() + RESUME_WORK_TIMEOUT_MS;
+    const budgetMs = resolveTimeoutMs("plugin.crabbox.node-resume", 120_000);
+    const deadline = performance.now() + budgetMs;
     for (const phase of ["inspect", "launch"] as const) {
       assertCurrent();
       const timeoutMs = Math.ceil(deadline - performance.now());
       if (timeoutMs <= 0) {
-        throw new Error(`Crabbox node resume exceeded its ${RESUME_WORK_TIMEOUT_MS}ms deadline`);
+        throw new Error(`Crabbox node resume exceeded its ${budgetMs}ms deadline`);
       }
       const result = await runCrabboxCommand({
         action: "node resume",
@@ -40,7 +39,7 @@ export function createCrabboxNodeResumer(options: {
         input: createCrabboxNodeResumeScript(request, phase),
         signal,
         timeoutMs,
-        killGraceMs: RESUME_KILL_GRACE_MS,
+        killGraceMs: resolveTimeoutMs("plugin.crabbox.node-resume-kill-grace", 20_000),
       });
       assertCurrent();
       if (result.termination !== "exit" || result.code !== 0) {

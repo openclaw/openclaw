@@ -9,6 +9,7 @@ import {
   createChannelDirectoryAdapter,
   type DirectoryConfigParams,
 } from "openclaw/plugin-sdk/directory-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
 import {
   createComputedAccountStatusAdapter,
@@ -45,8 +46,6 @@ import {
   type ResolvedBuzzAccount,
 } from "./types.js";
 
-const DIRECTORY_LIVE_TIMEOUT_MS = 10_000;
-
 async function loadBuzzDirectoryState(
   params: DirectoryConfigParams,
   refreshRooms: boolean,
@@ -79,7 +78,7 @@ async function loadBuzzDirectoryState(
     return activeBus.directory;
   }
 
-  const timeoutSignal = AbortSignal.timeout(DIRECTORY_LIVE_TIMEOUT_MS);
+  const timeoutSignal = AbortSignal.timeout(resolveTimeoutMs("plugin.buzz.directory-live", 10_000));
   const { relay, relayPublicKey } = await connectAuthenticatedBuzzRelaySession({
     relayUrl: account.relayUrl,
     secretKey: decodeBuzzPrivateKey(account.privateKey),

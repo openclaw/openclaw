@@ -1,4 +1,5 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { refreshCodexAppServerAuthTokens } from "./auth-bridge.js";
 import { createCodexChatgptAuthHandoff } from "./auth-handoff.js";
@@ -40,7 +41,17 @@ type ThreadRelease = CodexAppServerLiveThreadOwnership["release"];
 
 function defaultThreadRelease(client: CodexAppServerClient): ThreadRelease {
   return async (threadId, assertCurrent, withCurrent) => {
-    await unsubscribeCodexAppServerLiveThread(client, threadId, 5_000, assertCurrent, withCurrent);
+    await unsubscribeCodexAppServerLiveThread(
+      client,
+      threadId,
+      resolveTimeoutMs(
+        "plugin.codex.thread.unsubscribe",
+        5_000,
+        configuredClients.get(client)?.context.config ?? client.timeoutConfig,
+      ),
+      assertCurrent,
+      withCurrent,
+    );
   };
 }
 
@@ -177,7 +188,10 @@ export function ensureCodexAppServerClientRuntime(
             : {}),
           config: runtime.context.config,
         }),
-        CODEX_EXTERNAL_AUTH_REFRESH_TIMEOUT_MS,
+        resolveTimeoutMs(
+          "plugin.codex.external-auth-refresh",
+          CODEX_EXTERNAL_AUTH_REFRESH_TIMEOUT_MS,
+        ),
         "Codex app-server ChatGPT token refresh timed out before its external-auth deadline. Retry the request; if it persists, sign in again with OpenClaw.",
       );
       if (runtime.closed) {

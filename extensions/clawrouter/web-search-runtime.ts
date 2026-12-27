@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createProviderOperationDeadline,
@@ -38,9 +39,15 @@ export async function searchClawRouter(
     throw new Error("ClawRouter search requires 1-4000 query characters");
   }
   const count = readPositiveIntegerParam(args, "count", { max: 10 }) ?? 5;
+  const searchSeconds =
+    ctx.searchConfig?.timeoutSeconds ?? ctx.config?.tools?.web?.search?.timeoutSeconds;
+  const budgetMs =
+    typeof searchSeconds === "number" && Number.isSafeInteger(searchSeconds) && searchSeconds > 0
+      ? searchSeconds * 1_000
+      : resolveTimeoutMs("plugin.clawrouter.web-search", 30_000, ctx.config);
   const timeoutMs = createProviderOperationTimeoutResolver({
-    deadline: createProviderOperationDeadline({ timeoutMs: 30_000, label: "ClawRouter search" }),
-    defaultTimeoutMs: 30_000,
+    deadline: createProviderOperationDeadline({ timeoutMs: budgetMs, label: "ClawRouter search" }),
+    defaultTimeoutMs: budgetMs,
   });
   execution?.signal?.throwIfAborted();
   execution?.assertCurrent?.();
@@ -57,7 +64,8 @@ export async function searchClawRouter(
   const context = resolveClawRouterCapabilityHttpContext(cfg, auth.apiKey);
   const offers = await fetchClawRouterCapabilityOffers({
     context,
-    timeoutMs,
+    cfg: ctx.config,
+    remainingOperationMs: timeoutMs,
     signal: execution?.signal,
   });
   const offer = offers.find((candidate) => {

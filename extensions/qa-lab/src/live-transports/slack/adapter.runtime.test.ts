@@ -173,7 +173,7 @@ async function nativeAdapterFixture(
   capturedEvents: Array<Record<string, unknown>> = [],
 ) {
   const deadlines = new WeakMap<AbortSignal, AbortController>();
-  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+  const requestTimeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
     const deadline = new AbortController();
     deadlines.set(deadline.signal, deadline);
     return deadline.signal;
@@ -231,6 +231,7 @@ async function nativeAdapterFixture(
     outputDir,
     requests,
     requestMethods,
+    requestTimeout,
     deletedMessageIds: () =>
       requests
         .filter((request) => request.method === "chat.delete")
@@ -461,6 +462,7 @@ describe("Slack agent E2E request settlement", () => {
   );
 
   it("continues cleanup after a stuck deletion settles and releases the lease", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.qa-lab.slack.web-api": 91_250 }));
     const response = holdSlackResponse();
     let deletes = 0;
     const f = await nativeAdapterFixture((method, init) =>
@@ -470,6 +472,7 @@ describe("Slack agent E2E request settlement", () => {
     const second = await f.driver.send({ text: "second receipt" });
     const cleaned = expect(f.cleanup()).rejects.toThrow(privateEvidence);
     const signal = await response.started;
+    expect(f.requestTimeout).toHaveBeenLastCalledWith(91_250);
     f.expire(signal);
     await cleaned;
 

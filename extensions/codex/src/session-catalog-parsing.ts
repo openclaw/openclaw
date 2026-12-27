@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asFiniteNumber,
   isRecord,
@@ -27,6 +29,10 @@ export const CODEX_CATALOG_TRANSCRIPT_READ_COMMAND = "codex.sessionCatalog.trans
 export const CODEX_LOCAL_SESSION_HOST_ID = "gateway:local";
 export const CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT = 100;
 export const NODE_INVOKE_TIMEOUT_MS = 65_000;
+export function codexCatalogNodeInvokeTimeoutMs(config?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.codex.catalog.node-invoke", NODE_INVOKE_TIMEOUT_MS, config);
+}
+
 const MAX_SEARCH_LENGTH = 500;
 export const MAX_CURSOR_LENGTH = 4096;
 const MAX_CURSOR_COUNT = 100;

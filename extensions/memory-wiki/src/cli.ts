@@ -5,7 +5,7 @@ import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeStringEntries,
@@ -53,7 +53,6 @@ import {
 } from "./status.js";
 import { initializeMemoryWikiVault } from "./vault.js";
 
-const WIKI_GATEWAY_TIMEOUT_MS = "30000";
 const GATEWAY_TERMINAL_STRING_MAX_CHARS = 2_000;
 const GATEWAY_RESPONSE_MAX_ARRAY_ITEMS = 10_000;
 const GATEWAY_RESPONSE_MAX_STRING_CHARS = 10_000;
@@ -250,10 +249,13 @@ function isMemoryWikiImportResult(value: unknown): value is MemoryWikiImportedSo
 async function callWikiGateway<T>(
   method: "wiki.status" | "wiki.doctor" | "wiki.bridge.import",
   isResult: (value: unknown) => value is T,
+  appConfig?: OpenClawConfig,
   agentId?: string,
   signal?: AbortSignal,
 ): Promise<T> {
-  const options = { timeout: WIKI_GATEWAY_TIMEOUT_MS };
+  const options = {
+    timeout: String(resolveTimeoutMs("plugin.memory-wiki.gateway-call", 30_000, appConfig)),
+  };
   const params = agentId ? { agentId } : undefined;
   const result = await callGatewayFromCli(method, options, params, { progress: false, signal });
   signal?.throwIfAborted();
@@ -422,7 +424,13 @@ async function runWikiStatus(params: {
     if (params.doctor) {
       const report = localStatus
         ? buildMemoryWikiDoctorReport(localStatus)
-        : await callWikiGateway("wiki.doctor", isMemoryWikiDoctorReport, params.agentId, signal);
+        : await callWikiGateway(
+            "wiki.doctor",
+            isMemoryWikiDoctorReport,
+            params.appConfig,
+            params.agentId,
+            signal,
+          );
       if (!report.healthy) {
         process.exitCode = 1;
       }
@@ -431,7 +439,13 @@ async function runWikiStatus(params: {
     }
     const status =
       localStatus ??
-      (await callWikiGateway("wiki.status", isMemoryWikiStatus, params.agentId, signal));
+      (await callWikiGateway(
+        "wiki.status",
+        isMemoryWikiStatus,
+        params.appConfig,
+        params.agentId,
+        signal,
+      ));
     writeOutput(format(status, params.json, renderMemoryWikiStatus));
   } catch (error) {
     if (!signal?.aborted) {
@@ -452,6 +466,7 @@ async function runWikiBridgeImport(params: {
     const result = await callWikiGateway(
       "wiki.bridge.import",
       isMemoryWikiImportResult,
+      params.appConfig,
       params.agentId,
     );
     writeOutput(formatGatewayJsonOrText(result, params.json, render));
@@ -828,9 +843,9 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
     command.option("--json", "Print JSON");
     const run = async (value: string | undefined, opts: WikiJsonOptions) => {
-      const { config } = requireCommandContext();
+      const { config, appConfig } = requireCommandContext();
       assertOfficialObsidianCliSupported(config);
-      const result = await runObsidianAction({ config, action, value });
+      const result = await runObsidianAction({ config, appConfig, action, value });
       writeOutput(
         opts.json ? JSON.stringify(result, null, 2) : result.stdout.trim() || action.success,
       );

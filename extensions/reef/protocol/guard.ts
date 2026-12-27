@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { canonicalBytes, sha256Hex } from "./canonical.js";
 
@@ -93,9 +94,9 @@ export function assertPinnedModel(model: string): void {
   throw new Error("guard model must be a dated snapshot or a documented immutable model id");
 }
 
-export function admitGuardAdapter(raw: RawGuardAdapter, timeoutMs = 10_000): GuardAdapter {
+export function admitGuardAdapter(raw: RawGuardAdapter, timeoutMs?: number): GuardAdapter {
   assertPinnedModel(raw.pinnedModel);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
     throw new Error("invalid guard timeout");
   }
   return {
@@ -106,7 +107,7 @@ export function admitGuardAdapter(raw: RawGuardAdapter, timeoutMs = 10_000): Gua
       try {
         const rawVerdict = await raceWithTimeout(
           () => raw.classifyRaw(request, controller.signal),
-          timeoutMs,
+          timeoutMs ?? resolveTimeoutMs("plugin.reef.guard-classify", 10_000),
           () => {
             controller.abort();
             throw new Error("guard timeout");

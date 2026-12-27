@@ -93,6 +93,32 @@ it.each(["probe", "prepare"] as const)("cleans up canceled %s", async (operation
   expect(await fs.readdir(root)).toEqual([]);
 });
 
+it("applies the probe budget across development tools, compilation, and helper inspection", async () => {
+  const outer = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(outer.signal);
+  const signal = new AbortController().signal;
+  await expect(
+    native.probe({
+      signal,
+      config: {
+        timeouts: {
+          "plugin.apple-fm.setup-probe": 241_000,
+          "plugin.apple-fm.developer-tools": 20_000,
+          "plugin.apple-fm.compile-helper": 240_000,
+          "plugin.apple-fm.helper-info": 1_500,
+        },
+      },
+    }),
+  ).resolves.toEqual(facts);
+  expect(timeout).toHaveBeenCalledWith(241_000);
+  expect(command.mock.calls.map(([, options]) => options?.timeoutMs)).toEqual([
+    20_000, 240_000, 1_500,
+  ]);
+  const signals = command.mock.calls.map(([, options]) => options?.signal);
+  outer.abort();
+  expect(signals.map((s) => s?.aborted)).toEqual([true, true, true]);
+});
+
 it("does not probe or compile on non-Mac hosts", async () => {
   Object.defineProperty(process, "platform", { ...originalPlatform, value: "linux" });
   expect(await native.probe()).toBeNull();
@@ -192,55 +218,62 @@ it.each([
 
 for (const hook of ["createStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
   it.each([
-    [600, 600_000],
-    [undefined, 120_000],
-  ] as const)(`honors timeoutSeconds=%s through ${hook}`, async (timeoutSeconds, timeoutMs) => {
-    await native.prepare({ timeoutMs: 600_000 });
-    expect(command).toHaveBeenLastCalledWith(
-      expect.arrayContaining(["info"]),
-      expect.objectContaining({ timeoutMs: 15_000 }),
-    );
-    command.mockClear();
-    command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
+    [600, 750, undefined, 600_000],
+    [600, 750, 1_234, 1_234],
+    [undefined, undefined, undefined, 120_000],
+    [undefined, 750, undefined, 750],
+    [undefined, 350_000, undefined, 350_000],
+  ] as const)(
+    `honors provider=%s, root=%s, and call=%s timeout through ${hook}`,
+    async (timeoutSeconds, rootMs, callMs, timeoutMs) => {
+      await native.prepare({ timeoutMs: 600_000 });
+      expect(command).toHaveBeenLastCalledWith(
+        expect.arrayContaining(["info"]),
+        expect.objectContaining({ timeoutMs: 15_000 }),
+      );
+      command.mockClear();
+      command.mockResolvedValue({ ...success(), code: null, termination: "timeout" });
 
-    const registerProvider = vi.fn<OpenClawPluginApi["registerProvider"]>();
-    plugin.register(
-      createTestPluginApi({
-        registerProvider,
-        rootDir: fileURLToPath(new URL(".", import.meta.url)),
-      }),
-    );
-    const provider = registerProvider.mock.calls[0]?.[0];
-    const model = makeProviderModel("openai-completions", "apple-fm", "system");
-    const streamFn = provider?.[hook]?.({
-      config: {
-        models: {
-          providers: { "apple-fm": { ...buildAppleFmProviderConfig(facts), timeoutSeconds } },
+      const registerProvider = vi.fn<OpenClawPluginApi["registerProvider"]>();
+      plugin.register(
+        createTestPluginApi({
+          registerProvider,
+          rootDir: fileURLToPath(new URL(".", import.meta.url)),
+        }),
+      );
+      const provider = registerProvider.mock.calls[0]?.[0];
+      const model = makeProviderModel("openai-completions", "apple-fm", "system");
+      const streamFn = provider?.[hook]?.({
+        config: {
+          timeouts: rootMs === undefined ? {} : { "plugin.apple-fm.inference": rootMs },
+          models: {
+            providers: { "apple-fm": { ...buildAppleFmProviderConfig(facts), timeoutSeconds } },
+          },
         },
-      },
-      provider: "apple-fm",
-      modelId: "system",
-      model,
-    });
-    assert(streamFn);
-    const signal = new AbortController().signal;
-    const stream = await streamFn(model, { messages: [] }, { signal });
-    const result = await stream.result();
+        provider: "apple-fm",
+        modelId: "system",
+        model,
+      });
+      assert(streamFn);
+      const signal = new AbortController().signal;
+      const stream = await streamFn(model, { messages: [] }, { signal, timeoutMs: callMs });
+      const result = await stream.result();
 
-    expect(command).toHaveBeenCalledExactlyOnceWith(
-      expect.arrayContaining(["run"]),
-      expect.objectContaining({
-        signal,
-        timeoutMs,
-        maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
-        killProcessTree: true,
-      }),
-    );
-    expect(result).toMatchObject({
-      stopReason: "error",
-      errorMessage: expect.stringContaining(`stopped after ${timeoutMs / 1000} seconds`),
-    });
-  });
+      expect(command).toHaveBeenCalledExactlyOnceWith(
+        expect.arrayContaining(["run"]),
+        expect.objectContaining({
+          signal,
+          timeoutMs,
+          maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
+          killProcessTree: true,
+        }),
+      );
+      expect(result).toMatchObject({
+        stopReason: "error",
+        errorMessage: expect.stringContaining(`stopped after ${timeoutMs / 1000} seconds`),
+      });
+    },
+  );
 }
 
 it("preserves native context errors and rejects malformed helper output", async () => {

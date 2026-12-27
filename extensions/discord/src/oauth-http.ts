@@ -1,3 +1,5 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { getDiscordEndpointRuntime, type DiscordEndpointRuntime } from "./endpoint-runtime.js";
@@ -6,6 +8,7 @@ const DISCORD_OAUTH_REQUEST_TIMEOUT_MS = 15_000;
 const JSON_MAX_BYTES = 64 * 1024;
 
 export async function fetchDiscordJson(params: {
+  cfg?: OpenClawConfig;
   fetchImpl?: typeof fetch;
   url: string;
   init: RequestInit;
@@ -25,6 +28,11 @@ export async function fetchDiscordJson(params: {
   if (endpoint && !endpointPath) {
     throw new Error("Discord request is outside the configured endpoint routes");
   }
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.discord.oauth-request",
+    DISCORD_OAUTH_REQUEST_TIMEOUT_MS,
+    params.cfg,
+  );
   const guarded = endpoint
     ? {
         response: await endpoint.fetch(
@@ -32,11 +40,8 @@ export async function fetchDiscordJson(params: {
           {
             ...params.init,
             signal: params.init.signal
-              ? AbortSignal.any([
-                  params.init.signal,
-                  AbortSignal.timeout(DISCORD_OAUTH_REQUEST_TIMEOUT_MS),
-                ])
-              : AbortSignal.timeout(DISCORD_OAUTH_REQUEST_TIMEOUT_MS),
+              ? AbortSignal.any([params.init.signal, AbortSignal.timeout(timeoutMs)])
+              : AbortSignal.timeout(timeoutMs),
           },
         ),
         release: async () => {},
@@ -47,7 +52,7 @@ export async function fetchDiscordJson(params: {
         init: params.init,
         policy: { allowedHostnames: [DISCORD_HOST] },
         auditContext: params.auditContext,
-        timeoutMs: DISCORD_OAUTH_REQUEST_TIMEOUT_MS,
+        timeoutMs,
       });
   const { response, release } = guarded;
   try {
@@ -59,6 +64,7 @@ export async function fetchDiscordJson(params: {
       ok: true,
       body: await readProviderJsonResponse<Record<string, unknown>>(response, "Discord OAuth", {
         maxBytes: JSON_MAX_BYTES,
+        chunkTimeoutMs: timeoutMs,
       }),
     };
   } finally {

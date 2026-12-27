@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
   parseWindowsManagementResponse,
@@ -31,7 +32,7 @@ export async function runWindowsManagement(
   const result = await runCommandBuffered([executable, "--manage"], {
     baseEnv: env,
     input,
-    timeoutMs: 60000,
+    timeoutMs: resolveTimeoutMs("plugin.browser.extension.windows-management", 60000),
     signal: options.signal,
     maxOutputBytes: { stdout: WINDOWS_MANAGEMENT_LIMIT, stderr: 1 },
     maxCombinedOutputBytes: WINDOWS_MANAGEMENT_LIMIT,

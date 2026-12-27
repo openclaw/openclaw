@@ -34,7 +34,8 @@ export async function resolveManagedGoogleMeetAccessToken(
 ) {
   const lineage = lineageOf(oauth);
   const assertCurrent = () => {
-    const entry = runtime.config.current().plugins?.entries?.["google-meet"];
+    const fullConfig = runtime.config.current();
+    const entry = fullConfig.plugins?.entries?.["google-meet"];
     const current = resolveGoogleMeetConfig(entry?.config);
     if (entry?.enabled === false || !current.enabled) {
       throw new Error("Google Meet is disabled; enable it before using its OAuth grant");
@@ -42,6 +43,7 @@ export async function resolveManagedGoogleMeetAccessToken(
     if (lineageOf(current.oauth) !== lineage) {
       throw new Error("Google Meet OAuth account changed; retry with its current configuration");
     }
+    return fullConfig;
   };
   assertCurrent();
   const pending = tasks.get(runtime)?.get(lineage);
@@ -119,13 +121,14 @@ export async function resolveManagedGoogleMeetAccessToken(
       }
       assertCurrent();
     };
-    assertCurrent();
+    const fullConfig = assertCurrent();
     let refreshed: Awaited<ReturnType<typeof refreshGoogleMeetAccessToken>>;
     try {
       refreshed = await refreshGoogleMeetAccessToken({
         clientId: oauth.clientId,
         clientSecret: oauth.clientSecret,
         refreshToken: credential.refreshToken,
+        fullConfig,
       });
     } catch (error) {
       if (isRecoverableOAuthRefreshFailure(error)) {

@@ -1,5 +1,6 @@
 import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { AgentsApiClient, type AgentsApiItem } from "./agentsapi-client.js";
 import { resolveAgentsApiReasoningEffort } from "./agentsapi-reasoning.js";
 import { createAgentsApiSession } from "./agentsapi-session.js";
@@ -34,15 +35,25 @@ export async function runAgentsApiIsolatedCompletion(
     params.assertCurrent?.();
     signal.throwIfAborted();
   };
-  const client = new AgentsApiClient(apiKey, assertCurrent);
-  const cleanupClient = new AgentsApiClient(apiKey, assertHarnessCurrent);
-  const creationClient = new AgentsApiClient(apiKey, assertHarnessCurrent, assertCurrent);
+  const client = new AgentsApiClient(apiKey, assertCurrent, params.config);
+  const cleanupClient = new AgentsApiClient(apiKey, assertHarnessCurrent, params.config);
+  const creationClient = new AgentsApiClient(
+    apiKey,
+    assertHarnessCurrent,
+    params.config,
+    assertCurrent,
+  );
   let sessionId: string | undefined;
   let native: ReturnType<typeof createAgentsApiSession> | undefined;
   try {
     assertCurrent();
     const session = await creationClient.createIsolated(
-      AbortSignal.any([timeout, AbortSignal.timeout(60_000)]),
+      AbortSignal.any([
+        timeout,
+        AbortSignal.timeout(
+          resolveTimeoutMs("plugin.agentsapi.isolated-create", 60_000, params.config),
+        ),
+      ]),
       params.systemPrompt,
       params.prompt,
       model.id,
@@ -52,6 +63,7 @@ export async function runAgentsApiIsolatedCompletion(
     );
     sessionId = session.id;
     native = createAgentsApiSession({
+      config: params.config,
       client,
       cleanupClient,
       sessionId,
@@ -112,7 +124,12 @@ export async function runAgentsApiIsolatedCompletion(
       await native?.close();
     } finally {
       if (sessionId && (!native || !native.wasSubmitted() || native.isSettled())) {
-        await cleanupClient.deleteSession(sessionId, AbortSignal.timeout(30_000));
+        await cleanupClient.deleteSession(
+          sessionId,
+          AbortSignal.timeout(
+            resolveTimeoutMs("plugin.agentsapi.isolated-delete", 30_000, params.config),
+          ),
+        );
       }
     }
   }

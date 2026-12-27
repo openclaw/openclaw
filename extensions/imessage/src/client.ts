@@ -1,10 +1,12 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   captureChannelReadAuthority,
   captureEffectAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
   isRecord,
@@ -45,6 +47,7 @@ type IMessageRpcNotification = {
 };
 
 type IMessageRpcClientOptions = {
+  timeouts?: OpenClawConfig["timeouts"];
   cliPath?: string;
   dbPath?: string;
   remoteHost?: string;
@@ -140,6 +143,7 @@ function createLfLineFramer(onLine: (line: string) => void): {
 }
 
 export class IMessageRpcClient {
+  private readonly cfg?: Pick<OpenClawConfig, "timeouts">;
   private readonly cliPath: string;
   private readonly configuredCliPath: string;
   private readonly dbPath?: string;
@@ -159,6 +163,7 @@ export class IMessageRpcClient {
   private publicProcessError: string | null = null;
 
   constructor(opts: IMessageRpcClientOptions = {}) {
+    this.cfg = "timeouts" in opts ? { timeouts: opts.timeouts } : undefined;
     this.configuredCliPath = opts.cliPath?.trim() || "imsg";
     this.cliPath = expandIMessageUserPath(this.configuredCliPath);
     const dbPath = opts.dbPath?.trim();
@@ -277,7 +282,9 @@ export class IMessageRpcClient {
       params: params ?? {},
     };
     const line = `${JSON.stringify(payload)}\n`;
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS;
+    const timeoutMs =
+      opts?.timeoutMs ??
+      resolveTimeoutMs("plugin.imessage.rpc", DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS, this.cfg);
 
     const key = String(id);
     const pendingResponse = new Promise<T>((resolve, reject) => {
@@ -309,7 +316,7 @@ export class IMessageRpcClient {
       if (isIMessageBridgeStall(err)) {
         invalidateCachedIMessagePrivateApiStatus(this.configuredCliPath);
         try {
-          await recoverIMessageBridge(this.configuredCliPath);
+          await recoverIMessageBridge(this.configuredCliPath, this.cfg);
         } catch (recoveryError) {
           this.runtime?.error?.(
             normalizeIMessageFullDiskAccessError(formatErrorMessage(recoveryError)) ??
@@ -328,15 +335,20 @@ export class IMessageRpcClient {
     } catch (err) {
       this.failTransport(err, child);
     }
-    if (await this.waitForReap(IMESSAGE_RPC_CLOSE_GRACE_MS)) {
+    const closeGraceMs = resolveTimeoutMs(
+      "plugin.imessage.rpc-close-grace",
+      IMESSAGE_RPC_CLOSE_GRACE_MS,
+      this.cfg,
+    );
+    if (await this.waitForReap(closeGraceMs)) {
       return;
     }
     this.signalChild(child, "SIGTERM");
-    if (await this.waitForReap(IMESSAGE_RPC_CLOSE_GRACE_MS)) {
+    if (await this.waitForReap(closeGraceMs)) {
       return;
     }
     this.signalChild(child, "SIGKILL");
-    if (!(await this.waitForReap(IMESSAGE_RPC_CLOSE_GRACE_MS))) {
+    if (!(await this.waitForReap(closeGraceMs))) {
       throw new Error("imsg rpc did not exit after SIGKILL");
     }
   }

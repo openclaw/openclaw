@@ -250,6 +250,7 @@ async function inspectCodexComputerUse(
 ): Promise<CodexComputerUseStatus> {
   const resolvedRuntime = resolveCodexAppServerRuntimeOptions({
     pluginConfig: params.pluginConfig,
+    config: params.config && { timeouts: params.config.timeouts },
     managedCommandOrder: "desktop-first",
   });
   const operationTimeoutMs = params.timeoutMs ?? resolvedRuntime.requestTimeoutMs;
@@ -561,6 +562,7 @@ async function prepareExplicitManagedComputerUseInstall(
     },
     agentDir: context.agentDir,
     pluginConfig: { computerUse: { ...params.computerUseConfig, autoInstall: true } },
+    config: params.config,
     ownsIsolatedCodexHome: true,
     desktopGeneration: context.desktopGeneration,
     forceCacheRefresh: true,
@@ -864,11 +866,15 @@ function statusFromPlugin(params: {
 }
 
 function resolveComputerUseConfig(
-  params: Pick<CodexComputerUseSetupParams, "pluginConfig" | "overrides" | "forceEnable">,
+  params: Pick<
+    CodexComputerUseSetupParams,
+    "config" | "pluginConfig" | "overrides" | "forceEnable"
+  >,
 ): ResolvedCodexComputerUseConfig {
   const overrides = params.forceEnable ? { ...params.overrides, enabled: true } : params.overrides;
   return resolveCodexComputerUseConfig({
     pluginConfig: params.pluginConfig,
+    config: params.config,
     overrides,
   });
 }

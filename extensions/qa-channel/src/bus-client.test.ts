@@ -179,6 +179,16 @@ describe("qa-bus client", () => {
     },
   );
 
+  it.each([1_500, 60_000])(
+    "passes the configured message deadline (%i) to the HTTP request",
+    async (timeoutMs) => {
+      const baseUrl = await json(() => ({ body: JSON.stringify({ message: { id: "sent" } }) }));
+      const deadline = vi.spyOn(AbortSignal, "timeout");
+      await send(baseUrl, { cfg: { timeouts: { "plugin.qa-channel.bus-message": timeoutMs } } });
+      expect(deadline).toHaveBeenCalledWith(timeoutMs);
+    },
+  );
+
   it("does not classify a lost response after request acceptance as not dispatched", async () => {
     let accepted = 0;
     const server = createServer((req) => {

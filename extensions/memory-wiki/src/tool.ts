@@ -1,6 +1,7 @@
 import path from "node:path";
 import { optionalFiniteNumberSchema } from "openclaw/plugin-sdk/channel-actions";
 import type { MemoryCallerContext } from "openclaw/plugin-sdk/memory-host-search";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -19,8 +20,6 @@ import { WIKI_SEARCH_MODES } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { syncMemoryWikiImportedSources } from "./source-sync.js";
 import { renderMemoryWikiStatus, resolveMemoryWikiStatus } from "./status.js";
-
-const WIKI_SEARCH_TIMEOUT_MS = 30_000;
 
 function formatWikiToolReportPath(config: ResolvedMemoryWikiConfig, reportPath: string): string {
   const vaultRoot = path.resolve(config.vault.path);
@@ -173,13 +172,11 @@ export function createWikiSearchTool(
     parameters: WikiSearchSchema,
     execute: async (_toolCallId, rawParams, callerSignal) => {
       const params = rawParams as Static<typeof WikiSearchSchema>;
+      const timeoutMs = resolveTimeoutMs("plugin.memory-wiki.search", 30_000, appConfig);
       const deadline = new AbortController();
       const timer = setTimeout(
-        () =>
-          deadline.abort(
-            new Error(`wiki_search timed out after ${WIKI_SEARCH_TIMEOUT_MS / 1000}s`),
-          ),
-        WIKI_SEARCH_TIMEOUT_MS,
+        () => deadline.abort(new Error(`wiki_search timed out after ${timeoutMs / 1000}s`)),
+        timeoutMs,
       );
       timer.unref?.();
       const signal = AbortSignal.any(

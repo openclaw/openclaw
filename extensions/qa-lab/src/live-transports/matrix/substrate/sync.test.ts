@@ -6,7 +6,10 @@ import { createMatrixQaRoomObserver, primeMatrixQaRoom } from "./sync.js";
 
 const defaultRoomId = "!room:matrix-qa.test";
 const baseUrl = "http://127.0.0.1:28008/";
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 function message(
   eventId: string,
@@ -65,6 +68,38 @@ describe("matrix sync helpers", () => {
     );
   });
 
+  it.each([
+    [undefined, undefined, 60_000, 10_000, 15_000],
+    [40_000, 9_000, 60_000, 40_000, 49_000],
+    [500, 200, 60_000, 500, 700],
+    [40_000, 100, 15, 15, 15],
+  ] as const)(
+    "propagates the sync budget (poll %s, response grace %s, caller %s)",
+    async (pollMs, graceMs, callerMs, expectedQueryMs, expectedRequestMs) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.qa-lab.matrix.sync.long-poll": pollMs,
+          "plugin.qa-lab.matrix.sync.response-grace": graceMs,
+        }),
+      );
+      vi.spyOn(Date, "now").mockReturnValue(100);
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValue(new AbortController().signal);
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        syncResponse([message("$sent", "text")]),
+      );
+      const observer = makeObserver(fetch);
+      await observer.waitForRoomEvent(eventWait("$sent", defaultRoomId, callerMs));
+      expect(fetch).toHaveBeenCalledOnce();
+      const input = fetch.mock.calls[0]?.[0];
+      expect(
+        new URL(input instanceof Request ? input.url : (input ?? "")).searchParams.get("timeout"),
+      ).toBe(String(expectedQueryMs));
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(expectedRequestMs);
+    },
+  );
   it("shares an in-flight poll and reuses its later same-batch events", async () => {
     const fetchStarted = createDeferred<void>();
     const fetchCanComplete = createDeferred<void>();

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
-import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   captureWsEventAsync,
@@ -14,6 +14,7 @@ import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { assertDiscordEndpointGatewayUrl, getDiscordEndpointRuntime } from "../endpoint-runtime.js";
+import { discordGatewayWebSocketOptions } from "../internal/gateway-websocket-options.js";
 import * as discordGateway from "../internal/gateway.js";
 import { createDiscordDnsLookup, createDiscordEndpointDnsLookup } from "../network-config.js";
 import { validateDiscordProxyUrl } from "../proxy-fetch.js";
@@ -22,7 +23,6 @@ import { DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT } from "./gateway-handle.js";
 import {
   fetchDiscordGatewayInfoWithTimeout,
   fetchDiscordGatewayMetadataGuarded,
-  resolveDiscordGatewayInfoTimeoutMs,
   resolveGatewayInfoWithFallback,
   type DiscordGatewayFetch,
 } from "./gateway-metadata.js";
@@ -127,6 +127,7 @@ export function resolveDiscordGatewayIntents(params?: ResolveDiscordGatewayInten
 }
 
 export function createDiscordGatewayPlugin(params: {
+  cfg?: OpenClawConfig;
   discordConfig: DiscordAccountConfig;
   runtime: RuntimeEnv;
 }): discordGateway.GatewayPlugin {
@@ -136,9 +137,6 @@ export function createDiscordGatewayPlugin(params: {
   });
   const proxy = resolveEffectiveDebugProxyUrl(params.discordConfig?.proxy);
   const debugProxySettings = resolveDebugProxySettings();
-  const gatewayInfoTimeoutMs = resolveDiscordGatewayInfoTimeoutMs({
-    env: process.env,
-  });
   const endpointRuntime = getDiscordEndpointRuntime();
   const endpoint = endpointRuntime
     ? {
@@ -199,7 +197,8 @@ export function createDiscordGatewayPlugin(params: {
           token: client.options.token,
           ...(endpoint ? { gatewayBotUrl: endpoint.gatewayBotUrl } : {}),
           fetchImpl,
-          timeoutMs: gatewayInfoTimeoutMs,
+          cfg: params.cfg,
+          env: process.env,
         })
           .then((info) => ({
             info,
@@ -224,7 +223,7 @@ export function createDiscordGatewayPlugin(params: {
       assertDiscordEndpointGatewayUrl(url, endpoint?.gatewayOrigin);
       const wsFlowId = randomUUID();
       const socket = new WebSocket(url, {
-        ...discordGateway.DISCORD_GATEWAY_WS_CLIENT_OPTIONS,
+        ...discordGatewayWebSocketOptions(params.cfg),
         ...(wsAgent ? { agent: wsAgent } : {}),
       });
       let lastTransportError: DiscordGatewayTransportErrorDetails | undefined;

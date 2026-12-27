@@ -977,12 +977,19 @@ describe("ensureLlamaServerInstalled", () => {
     });
 
     const { command } = resolveManagedLlamaServerPaths(asset);
-    await expect(ensureLlamaServerInstalled({ asset })).resolves.toMatchObject({ command });
+    await expect(
+      ensureLlamaServerInstalled({
+        asset,
+        config: { timeouts: { "plugin.llama-cpp.server-version": 170_000 } },
+      }),
+    ).resolves.toMatchObject({ command });
     await expect(ensureLlamaServerInstalled({ asset })).resolves.toMatchObject({ command });
 
-    expect(calls).toEqual(
-      [false, false, true].map((published) => [published, ["--version"], 120_000]),
-    );
+    expect(calls).toEqual([
+      [false, ["--version"], 170_000],
+      [false, ["--version"], 170_000],
+      [true, ["--version"], 120_000],
+    ]);
     await expectFile(command, "server");
     await expectRuntime(command, runtime.files);
     await expectPublished(root);

@@ -1,4 +1,5 @@
 import { addAbortListener, once } from "node:events";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isSelectableCdpBrowserTarget } from "../cdp-target-filter.js";
@@ -164,7 +165,11 @@ export class ExtensionRelayBridge {
     let candidateState: "awaiting-hello" | "active" | "rejected" = "awaiting-hello";
     this.extensionCandidates.add(socket);
     const helloTimer =
-      onHelloTimeout && setTimeout(onHelloTimeout, EXTENSION_HELLO_TIMEOUT_MS).unref();
+      onHelloTimeout &&
+      setTimeout(
+        onHelloTimeout,
+        resolveTimeoutMs("plugin.browser.relay.hello", EXTENSION_HELLO_TIMEOUT_MS),
+      ).unref();
     const rejectCandidate = (code: number, reason: string) => {
       candidateState = "rejected";
       this.extensionCandidates.delete(socket);
@@ -308,11 +313,15 @@ export class ExtensionRelayBridge {
   private startPing(): void {
     this.stopPing();
     const owner = this.extension;
+    const missedPongLimit = Math.ceil(
+      resolveTimeoutMs("plugin.browser.relay.heartbeat", EXTENSION_PING_INTERVAL_MS * 3) /
+        EXTENSION_PING_INTERVAL_MS,
+    );
     this.pingTimer = setInterval(() => {
       if (!owner || this.extension !== owner) {
         return;
       }
-      if (++this.missedPongs > 2) {
+      if (++this.missedPongs >= missedPongLimit) {
         owner.socket.close(4000, "extension heartbeat timeout");
         if (this.extension === owner) {
           this.handleExtensionGone();

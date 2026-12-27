@@ -4,6 +4,7 @@ import {
   resolveIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   isRequestBodyLimitError,
@@ -39,15 +40,21 @@ export {
 export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   preAuth: {
     maxBytes: 64 * 1024,
-    timeoutMs: 5_000,
+    get timeoutMs() {
+      return resolveTimeoutMs("webhook.body.pre-auth", 5_000);
+    },
   },
   postAuth: {
     maxBytes: 1024 * 1024,
-    timeoutMs: 30_000,
+    get timeoutMs() {
+      return resolveTimeoutMs("webhook.body.post-auth", 30_000);
+    },
   },
   postAuthResponseFirst: {
     maxBytes: 1024 * 1024,
-    timeoutMs: 30_000,
+    get timeoutMs() {
+      return resolveTimeoutMs("webhook.body.response-first", 30_000);
+    },
     destroyOnLimit: false,
   },
 });

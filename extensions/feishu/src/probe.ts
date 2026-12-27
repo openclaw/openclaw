@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeoutAndAbort } from "./async.js";
 import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
 import type { FeishuProbeResult } from "./types.js";
@@ -9,7 +10,6 @@ const probeCache = new Map<string, { result: FeishuProbeResult; expiresAt: numbe
 const PROBE_SUCCESS_TTL_MS = 10 * 60 * 1000;
 const PROBE_ERROR_TTL_MS = 60 * 1000;
 const MAX_PROBE_CACHE_SIZE = 64;
-const FEISHU_PROBE_REQUEST_TIMEOUT_MS = 10_000;
 type ProbeFeishuOptions = {
   timeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -66,7 +66,8 @@ export async function probeFeishu(
     };
   }
 
-  const timeoutMs = options.timeoutMs ?? FEISHU_PROBE_REQUEST_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ?? resolveTimeoutMs("plugin.feishu.probe", 10_000, creds.timeoutConfig);
 
   const cacheKey = buildProbeCacheKey(creds);
   const cacheError = (error: string) =>
@@ -80,7 +81,7 @@ export async function probeFeishu(
   }
 
   try {
-    const client = createFeishuClient(creds);
+    const client = createFeishuClient(creds, timeoutMs);
     const responseResult = await raceWithTimeoutAndAbort(
       client.request<FeishuBotInfoResponse>({
         method: "GET",
@@ -147,16 +148,21 @@ export async function registerFeishuAiAgent(
     return { ok: false, reason: "aborted" };
   }
 
+  const timeoutMs = resolveTimeoutMs(
+    "plugin.feishu.ai-agent-registration",
+    10_000,
+    creds.timeoutConfig,
+  );
   try {
-    const client = createFeishuClient(creds);
+    const client = createFeishuClient(creds, timeoutMs);
     const responseResult = await raceWithTimeoutAndAbort(
       client.request<FeishuAiAgentRegistrationResponse>({
         method: "POST",
         url: "/open-apis/bot/v1/openclaw_bot/ping",
         data: { needBotInfo: true },
-        timeout: FEISHU_PROBE_REQUEST_TIMEOUT_MS,
+        timeout: timeoutMs,
       }),
-      { timeoutMs: FEISHU_PROBE_REQUEST_TIMEOUT_MS, abortSignal: options.abortSignal },
+      { timeoutMs, abortSignal: options.abortSignal },
     );
     if (responseResult.status === "aborted" || options.abortSignal?.aborted) {
       return { ok: false, reason: "aborted" };

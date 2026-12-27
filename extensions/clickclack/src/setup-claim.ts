@@ -1,4 +1,5 @@
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   readProviderJsonResponse,
@@ -21,7 +22,6 @@ import {
 
 const CLICKCLACK_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const CLICKCLACK_SETUP_CODE_CLAIM_JSON_LIMIT_BYTES = 64 * 1024;
-const CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS = 30_000;
 
 function requireRecord(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -119,24 +119,25 @@ export async function claimClickClackSetupCode(params: {
   ) {
     throw new Error("ClickClack setup code claim URL must be a valid HTTP(S) endpoint.");
   }
+  const timeoutMs = resolveTimeoutMs("plugin.clickclack.setup-claim", 30_000);
   const deadline = createProviderOperationDeadline({
     label: "ClickClack setup code claim",
-    timeoutMs: CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS,
+    timeoutMs,
   });
   let pinnedHttpTarget: { hostname: string; addresses: string[] } | undefined;
   if (parsedClaimUrl.protocol === "http:") {
-    const resolveTimeoutMs = resolveProviderOperationTimeoutMs({
+    const lookupTimeoutMs = resolveProviderOperationTimeoutMs({
       deadline,
-      defaultTimeoutMs: CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS,
+      defaultTimeoutMs: timeoutMs,
     });
     const pinned = await withTimeout(
       resolvePinnedHostnameWithPolicy(parsedClaimUrl.hostname, {
         lookupFn: params.lookupFn,
         policy: { dangerouslyAllowPrivateNetwork: true },
       }),
-      resolveTimeoutMs,
+      lookupTimeoutMs,
       {
-        message: `ClickClack setup code claim timed out after ${CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS}ms`,
+        message: `ClickClack setup code claim timed out after ${timeoutMs}ms`,
       },
     );
     if (!pinned.addresses.every((address) => isClickClackSetupLoopbackHost(address))) {
@@ -158,7 +159,7 @@ export async function claimClickClackSetupCode(params: {
     maxRedirects: 0,
     timeoutMs: resolveProviderOperationTimeoutMs({
       deadline,
-      defaultTimeoutMs: CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS,
+      defaultTimeoutMs: timeoutMs,
     }),
     requireHttps: parsedClaimUrl.protocol === "https:",
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.claimUrl),

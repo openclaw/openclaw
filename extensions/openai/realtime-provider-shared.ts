@@ -1,4 +1,7 @@
-import { resolveExpiresAtMsFromEpochSeconds } from "openclaw/plugin-sdk/number-runtime";
+import {
+  resolveTimeoutMs,
+  resolveExpiresAtMsFromEpochSeconds,
+} from "openclaw/plugin-sdk/number-runtime";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -77,7 +80,10 @@ export async function createOpenAIRealtimeClientSecret(
       body: JSON.stringify({ session: params.session }),
     },
     policy: OPENAI_REALTIME_SSRF_POLICY,
-    timeoutMs: OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS,
+    timeoutMs: resolveTimeoutMs(
+      "plugin.openai.realtime-client-secret",
+      OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS,
+    ),
     auditContext: params.auditContext,
   });
   let payload: unknown;

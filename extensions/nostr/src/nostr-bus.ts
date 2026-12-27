@@ -1,8 +1,10 @@
 import { SimplePool, finalizeEvent, getPublicKey, verifyEvent, type Event } from "nostr-tools";
 import { decrypt, encrypt } from "nostr-tools/nip04";
 import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDirectDmPreCryptoGuardPolicy } from "openclaw/plugin-sdk/direct-dm-guard-policy";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createFixedWindowRateLimiter } from "openclaw/plugin-sdk/webhook-ingress";
 import type { NostrProfile } from "./config-schema.js";
 import { DEFAULT_RELAYS } from "./default-relays.js";
@@ -15,6 +17,7 @@ import {
 } from "./nostr-ingress.js";
 import { validatePrivateKey } from "./nostr-key-utils.js";
 import { publishProfile as publishProfileFn, type ProfilePublishResult } from "./nostr-profile.js";
+import { publishWithAckTimeout } from "./nostr-relay-publish.js";
 import {
   readNostrBusState,
   writeNostrBusState,
@@ -44,6 +47,7 @@ type NostrEventRejection =
   | "rate_limited";
 
 interface NostrBusOptions {
+  cfg?: OpenClawConfig;
   privateKey: string;
   relays?: string[];
   accountId?: string;
@@ -70,7 +74,7 @@ interface NostrBusOptions {
 type NostrDmSendOptions = Pick<
   ChannelOutboundContext,
   "assertDirectAdapterHandoff" | "onPlatformSendDispatch"
->;
+> & { cfg?: OpenClawConfig };
 
 export type NostrBusHandle = Awaited<ReturnType<typeof startNostrBus>>;
 
@@ -382,6 +386,11 @@ export async function startNostrBus(options: NostrBusOptions) {
       void task;
     };
 
+    const confirmMs = resolveTimeoutMs(
+      "plugin.nostr.backfill-confirm",
+      DEFAULT_EOSE_CONFIRM_DEADLINE_MS,
+      options.cfg,
+    );
     for (const relay of subscriptionRelays) {
       let relayClosed = false;
       let deadlineReached = false;
@@ -389,7 +398,7 @@ export async function startNostrBus(options: NostrBusOptions) {
         deadlineTimers.delete(deadlineTimer);
         deadlineReached = true;
         settleBackfill(relay, "incomplete");
-      }, DEFAULT_EOSE_CONFIRM_DEADLINE_MS);
+      }, confirmMs);
       deadlineTimer.unref?.();
       deadlineTimers.add(deadlineTimer);
 
@@ -419,7 +428,7 @@ export async function startNostrBus(options: NostrBusOptions) {
               );
             }
           },
-          maxWait: DEFAULT_EOSE_CONFIRM_DEADLINE_MS + LIBRARY_EOSE_TIMEOUT_MARGIN_MS,
+          maxWait: confirmMs + LIBRARY_EOSE_TIMEOUT_MARGIN_MS,
           abort: relayAbort.signal,
         }),
       );
@@ -429,11 +438,14 @@ export async function startNostrBus(options: NostrBusOptions) {
     throw error;
   }
 
-  const publishProfile = async (profile: NostrProfile): Promise<ProfilePublishResult> => {
+  const publishProfile = async (
+    profile: NostrProfile,
+    cfg = options.cfg,
+  ): Promise<ProfilePublishResult> => {
     const profileState = await readNostrProfileState({ accountId });
     const lastPublishedAt = profileState?.lastPublishedAt ?? undefined;
 
-    const result = await publishProfileFn(pool, sk, relays, profile, lastPublishedAt);
+    const result = await publishProfileFn(pool, sk, relays, profile, lastPublishedAt, cfg);
 
     const publishResults: Record<string, "ok" | "failed" | "timeout"> = {};
     for (const relay of result.successes) {
@@ -500,6 +512,7 @@ export async function startNostrBus(options: NostrBusOptions) {
       (left, right) => Number(right === preferredRelay) - Number(left === preferredRelay),
     );
 
+    const cfg = sendOptions?.cfg ?? options.cfg;
     let lastError: Error | undefined;
     for (const relay of sortedRelays) {
       sendOptions?.assertDirectAdapterHandoff?.();
@@ -508,7 +521,13 @@ export async function startNostrBus(options: NostrBusOptions) {
         onError?.(lastError, `publish to ${relay}`);
       };
       const connection = await pool
-        .ensureRelay(relay, { connectionTimeout: pool.maxWaitForConnection })
+        .ensureRelay(relay, {
+          connectionTimeout: resolveTimeoutMs(
+            "plugin.nostr.dm-connect",
+            pool.maxWaitForConnection,
+            cfg,
+          ),
+        })
         .catch((err: unknown) => {
           recordFailure(new Error(`connection failure: ${String(err)}`));
         });
@@ -525,7 +544,11 @@ export async function startNostrBus(options: NostrBusOptions) {
         await effect.initiate(() => {
           sendOptions?.assertDirectAdapterHandoff?.();
           initiated = true;
-          return connection.publish(reply);
+          return publishWithAckTimeout(
+            connection,
+            reply,
+            resolveTimeoutMs("plugin.nostr.dm-publish-ack", connection.publishTimeout, cfg),
+          );
         });
         preferredRelay = relay;
 

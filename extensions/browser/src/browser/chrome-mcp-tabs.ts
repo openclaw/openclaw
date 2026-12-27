@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   appendCdpPath,
   fetchJson,
@@ -6,7 +8,10 @@ import {
   normalizeCdpHttpBaseForJsonEndpoints,
   resolveCdpTabOwnership,
 } from "./cdp.helpers.js";
-import { navigateChromeMcpPageOnTarget } from "./chrome-mcp-actions.js";
+import {
+  navigateChromeMcpPageOnTarget,
+  resolveChromeMcpNavigateCallTimeoutMs,
+} from "./chrome-mcp-actions.js";
 import {
   CHROME_MCP_NAVIGATE_TIMEOUT_MS,
   CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
@@ -137,8 +142,11 @@ export async function openChromeMcpTab(
   const targetUrl = url.trim() || "about:blank";
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
     const { session, profileOptions: normalizedProfileOptions } = operation;
+    const newPageTimeoutMs =
+      options.timeoutMs ??
+      resolveTimeoutMs("plugin.browser.mcp.new-page", CHROME_MCP_NEW_PAGE_TIMEOUT_MS);
     const existingPages = await operation.listTargets({
-      timeoutMs: CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
+      timeoutMs: newPageTimeoutMs,
       signal: options.signal,
     });
     const canUseMcpCompensation = existingPages.length > 0;
@@ -151,10 +159,21 @@ export async function openChromeMcpTab(
       ? `about:blank#openclaw-${randomUUID()}`
       : undefined;
     const initialUrl = markerUrl ?? "about:blank";
-    const result = await operation.callTool("new_page", {
-      url: initialUrl,
-      timeout: CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
-    });
+    const result = await operation.callTool(
+      "new_page",
+      {
+        url: initialUrl,
+        timeout: newPageTimeoutMs,
+      },
+      {
+        timeoutMs:
+          options.timeoutMs ??
+          Math.max(
+            resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
+            resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
+          ),
+      },
+    );
     const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
       authoritative: false,
     });
@@ -203,7 +222,7 @@ export async function openChromeMcpTab(
       await operation.callTool(
         "close_page",
         { pageId: created.page.id },
-        { timeoutMs: CHROME_MCP_NEW_PAGE_TIMEOUT_MS },
+        { timeoutMs: newPageTimeoutMs },
       );
       const routing = getChromeMcpRoutingState(session);
       routing.targetIdByPageId.delete(created.page.id);
@@ -228,7 +247,9 @@ export async function openChromeMcpTab(
           {
             targetId: created.targetId,
             url: targetUrl,
-            timeoutMs: CHROME_MCP_NAVIGATE_TIMEOUT_MS,
+            timeoutMs:
+              options.timeoutMs ??
+              resolveTimeoutMs("plugin.browser.mcp.navigation", CHROME_MCP_NAVIGATE_TIMEOUT_MS),
             signal: options.signal,
           },
           { ...operation, pageId: created.page.id },

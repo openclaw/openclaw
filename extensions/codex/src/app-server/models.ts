@@ -1,5 +1,5 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { floorPositiveFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
@@ -256,7 +256,13 @@ async function withCodexAppServerModelRequest<T>(
   if (options.request) {
     return await run(options.request);
   }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs ??
+    resolveTimeoutMs(
+      "plugin.codex.model-discovery",
+      DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+      options.config,
+    );
   const { getLeasedSharedCodexAppServerClient, releaseLeasedSharedCodexAppServerClient } =
     await loadSharedClient();
   const { requestCodexAppServerClientJson } = await loadRequest();

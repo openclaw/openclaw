@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createLazyRuntimeModule,
   createLazyRuntimeSurface,
@@ -21,10 +22,11 @@ const loadOllamaNodeInference = createLazyRuntimeModule(() => import("./node-inf
 
 function createLazyNodeHostCommand(
   command: (typeof OLLAMA_NODE_INFERENCE_COMMANDS)[number],
+  config?: OpenClawConfig,
 ): OpenClawPluginNodeHostCommand {
   const loadRuntimeCommand = createLazyRuntimeSurface(loadOllamaNodeInference, (runtime) => {
     const runtimeCommand = runtime
-      .createOllamaNodeHostCommands()
+      .createOllamaNodeHostCommands({ config })
       .find((candidate) => candidate.command === command);
     if (!runtimeCommand) {
       throw new Error(`Ollama node inference runtime missing ${command}`);
@@ -42,10 +44,12 @@ function createLazyNodeHostCommand(
   };
 }
 
-export function createLazyOllamaNodeHostCommands(): OpenClawPluginNodeHostCommand[] {
+export function createLazyOllamaNodeHostCommands(
+  config?: OpenClawConfig,
+): OpenClawPluginNodeHostCommand[] {
   return [
-    createLazyNodeHostCommand(OLLAMA_MODELS_COMMAND),
-    createLazyNodeHostCommand(OLLAMA_CHAT_COMMAND),
+    createLazyNodeHostCommand(OLLAMA_MODELS_COMMAND, config),
+    createLazyNodeHostCommand(OLLAMA_CHAT_COMMAND, config),
   ];
 }
 
