@@ -240,11 +240,15 @@ describe("info command handlers", () => {
         skills: skillCommands.map(({ name, skillName }) => ({ name, label: skillName })),
       }),
     );
-    expect(await run("/skill plan trip")).toContain("matching “plan trip” (1)");
+    const search = await run("/skill plan trip");
+    expect(search).toContain("matching “plan trip” (1)");
+    expect(await run("/skill /plan trip")).toBe(search);
     expect(buildSkillsListChannelData).toHaveBeenLastCalledWith(
       expect.objectContaining({ skills: [{ name: "trip_plan", label: "trip-plan" }] }),
     );
-    expect(await run("/skill nothing")).toContain("No skills match “nothing”");
+    const missing = await run("/skill nothing");
+    expect(missing).toContain("No skills match “nothing”");
+    expect(await run("/skill /nothing")).toBe(missing);
     expect(await run("/skill trip_plan to Goa")).toBeUndefined();
   });
 

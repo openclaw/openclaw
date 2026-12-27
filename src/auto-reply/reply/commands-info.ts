@@ -114,7 +114,8 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
     const commandPlugin = params.ctx.Surface ? getChannelPlugin(params.ctx.Surface) : null;
     const buildChannelData = commandPlugin?.commands?.buildSkillsListChannelData;
     if (buildChannelData && skillCommands.length > 0) {
-      const list = buildSkillsMessagePaginated(skillCommands, { query });
+      const searchQuery = query.startsWith("/") ? query.slice(1) : query;
+      const list = buildSkillsMessagePaginated(skillCommands, { query: searchQuery });
       const channelData = buildChannelData({
         skills: list.skills,
         currentPage: list.currentPage,
@@ -126,7 +127,7 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
       return commandReply(
         channelData
           ? { text: list.text, channelData }
-          : buildSkillsMessagePaginated(skillCommands, { query, buttons: false }).text,
+          : buildSkillsMessagePaginated(skillCommands, { query: searchQuery, buttons: false }).text,
       );
     }
     const prefix = rawName ? `Unknown skill: ${rawName}\n\n` : "";

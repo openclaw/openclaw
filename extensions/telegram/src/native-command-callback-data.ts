@@ -19,7 +19,10 @@ export function parseTelegramNativeCommandCallbackData(data?: string | null): st
   }
   const commandText = trimmed.slice(TELEGRAM_NATIVE_COMMAND_CALLBACK_PREFIX.length).trim();
   return commandText.startsWith("/")
-    ? commandText.replace(/^\/skill\s+([a-z0-9_]+)$/u, "/skill /$1")
+    ? commandText.replace(
+        /^(\/skill(?:@[A-Za-z0-9_]+)?(?:\s*:\s*|\s+))([a-z0-9_]+)(?=\s|$)/iu,
+        "$1/$2",
+      )
     : null;
 }
 

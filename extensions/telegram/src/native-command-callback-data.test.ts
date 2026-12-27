@@ -14,8 +14,17 @@ describe("parseTelegramNativeCommandCallbackData", () => {
       currentPage: 1,
       totalPages: 1,
     });
-    for (const data of [keyboard[0]![0]!.callback_data, "tgcmd:/skill skill_creator"]) {
-      expect(parseTelegramNativeCommandCallbackData(data)).toBe("/skill /skill_creator");
+    for (const [data, expected] of [
+      [keyboard[0]![0]!.callback_data, "/skill /skill_creator"],
+      ["tgcmd:/skill skill_creator", "/skill /skill_creator"],
+      ["tgcmd:/SKILL SKILL_CREATOR", "/SKILL /SKILL_CREATOR"],
+      ["tgcmd:/skill skill_creator first\nsecond", "/skill /skill_creator first\nsecond"],
+      ["tgcmd:/skill:skill_creator draft", "/skill:/skill_creator draft"],
+      ["tgcmd:/skill@sample_bot skill_creator draft", "/skill@sample_bot /skill_creator draft"],
+      ["tgcmd:/skill /skill_creator draft", "/skill /skill_creator draft"],
+      ["tgcmd:/skill : /skill_creator draft", "/skill : /skill_creator draft"],
+    ]) {
+      expect(parseTelegramNativeCommandCallbackData(data)).toBe(expected);
     }
     expect(parseTelegramNativeCommandCallbackData(keyboard[0]![1]!.callback_data)).toBe(
       "/skill /skill_creator_2",
