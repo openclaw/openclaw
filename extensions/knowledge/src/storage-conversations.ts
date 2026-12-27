@@ -451,7 +451,11 @@ export class StorageConversations extends StorageIngestion {
               }
             }
           }
-          const fields = { ...inherited, ...claimFields(lesson, item), owner: lesson.owner };
+          const fields = {
+            ...inherited,
+            ...claimFields(lesson, item),
+            ...(lesson.owner ? { owner: lesson.owner } : {}),
+          };
           if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
             fields.entities = inherited.entities;
           }
