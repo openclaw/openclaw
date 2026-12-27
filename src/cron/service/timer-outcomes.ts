@@ -543,7 +543,7 @@ export function applyJobResult(
         nextRunAtMs !== job.state.startupCatchupAtMs &&
         result.status === "ok" &&
         completionStatus === "succeeded" &&
-        (opts.scheduledRetry || priorRunFailed || lastRunIncomplete) &&
+        (priorRunFailed || lastRunIncomplete) &&
         isJobEnabled(job) &&
         isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined

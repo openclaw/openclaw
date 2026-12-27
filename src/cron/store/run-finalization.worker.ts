@@ -1,7 +1,9 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
+import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
+import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
@@ -29,7 +31,6 @@ import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
 } from "./run-receipt-delivery.js";
-import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
@@ -312,13 +313,40 @@ export function finalizeCronRunsInWorker(
               !quietTrigger
                 ? executeSqliteQueryTakeFirstSync(
                     db,
-                    getNodeSqliteKysely<CronRunReceiptDatabase>(db)
+                    getNodeSqliteKysely<Pick<DB, "task_runs" | "cron_run_receipts">>(db)
                       .selectFrom("cron_run_receipts")
                       .select("status")
                       .where("store_key", "=", input.storeKey)
                       .where("job_id", "=", job.id)
                       .where("request_run_id", "is", null)
                       .where("started_at_ms", ">=", job.state.scheduleActivatedAtMs ?? 0)
+                      .where("started_at_ms", ">", (eb) =>
+                        eb
+                          .selectFrom("task_runs")
+                          .select((history) =>
+                            history.fn
+                              .coalesce(history.fn.max<number>("started_at"), history.val(0))
+                              .as("latest_success_at"),
+                          )
+                          .where("runtime", "=", "cron")
+                          .where("source_id", "=", job.id)
+                          .where("status", "=", "succeeded")
+                          .where((history) =>
+                            history(
+                              jsonExtractText(db, history.ref("detail_json"), "kind"),
+                              "=",
+                              "cron-run",
+                            ),
+                          )
+                          .where((history) =>
+                            history(
+                              jsonExtractText(db, history.ref("detail_json"), "storeKey"),
+                              "=",
+                              input.storeKey,
+                            ),
+                          )
+                          .where("started_at", "<", completed.startedAt),
+                      )
                       .orderBy("started_at_ms", "desc")
                       .limit(1),
                   )

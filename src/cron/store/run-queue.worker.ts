@@ -299,7 +299,9 @@ function requestCronRunsInDatabase(
       delete job.state.pacedNextRunAtMs;
       delete job.state.forcePreservedNextRunAtMs;
     } else if (request.preserveSchedule) {
-      retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
+      if (job.schedule.kind !== "every") {
+        retainManualOneShotOccurrence(job, request.scheduleOwnershipAtMs ?? input.nowMs);
+      }
     } else {
       delete job.state.forcePreservedNextRunAtMs;
     }

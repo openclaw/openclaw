@@ -424,6 +424,87 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "does not revive an old error after successful due runs (trigger: %s)",
+  async (triggered) => {
+    const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+    const everyMs = 60 * 60_000;
+    let now = anchorMs;
+    const job = recurringJob("completed-retry", anchorMs, {
+      schedule: { kind: "every", everyMs, anchorMs },
+      trigger: triggered ? { script: "return { fire: true }" } : undefined,
+      delivery: { mode: "none" },
+    });
+    const runIsolatedAgentJob = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        provider: "openai",
+        rateLimitResetAt: anchorMs + 30 * 60_000,
+      })
+      .mockResolvedValue({ status: "ok" });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob,
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    state.deps.cronEnabled = false;
+    now = anchorMs + 30 * 60_000;
+    await run(state, job.id, "due");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
+    now = anchorMs + 65 * 60_000;
+    await run(state, job.id, "due");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 125 * 60_000);
+    now = anchorMs + 70 * 60_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 125 * 60_000);
+    if (triggered) {
+      runIsolatedAgentJob.mockResolvedValueOnce({ status: "error", error: "temporary timeout" });
+      now = anchorMs + 72 * 60_000;
+      await run(state, job.id, "force");
+      now = anchorMs + 75 * 60_000;
+      await run(state, job.id, "force");
+      expect((await saved())?.nextRunAtMs).toBe(anchorMs + 125 * 60_000);
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps a late interval slot across manual failures (trigger: %s)",
+  async (triggered) => {
+    const anchorMs = Date.parse("2026-03-02T00:00:00Z");
+    const everyMs = 60 * 60_000;
+    let now = anchorMs + 50 * 60_000;
+    const job = recurringJob("preserved-interval", now, {
+      schedule: { kind: "every", everyMs, anchorMs },
+      trigger: triggered ? { script: "return { fire: true }" } : undefined,
+      delivery: { mode: "none" },
+    });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: vi
+        .fn()
+        .mockResolvedValueOnce({ status: "ok" })
+        .mockResolvedValueOnce({ status: "error", error: "temporary timeout" })
+        .mockResolvedValue({ status: "ok" }),
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    state.deps.cronEnabled = false;
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
+    now = anchorMs + 65 * 60_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
+    now = anchorMs + 70 * 60_000;
+    await run(state, job.id, "force");
+    expect((await saved())?.nextRunAtMs).toBe(anchorMs + 110 * 60_000);
+  },
+);
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;
