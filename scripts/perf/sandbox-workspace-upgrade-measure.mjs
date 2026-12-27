@@ -169,7 +169,7 @@ try {
           clientName: "cli",
           mode: "cli",
           role: "operator",
-          scopes: ["operator.read"],
+          scopes: [params?.admin ? "operator.admin" : "operator.read"],
           onHelloOk: ready.resolve,
           onConnectError: ready.reject,
         });
@@ -656,6 +656,9 @@ async function fixture(arm, sampleIndex) {
   ]) {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   }
+  if (process.getuid?.() === 0) {
+    await fs.chown(path.join(data, "state", "sandboxes"), 1000, 1000);
+  }
   await fs.writeFile(path.join(proof, "bin", "docker"), wrapper, { mode: 0o700 });
   token = randomUUID();
   const entries = {
@@ -754,6 +757,9 @@ async function fixture(arm, sampleIndex) {
   ]);
   const old = inspect((await admit("main")).containerName);
   owned.add(old.Id);
+  const originalOwner = await fs.stat(path.join(data, "state", "sandboxes"));
+  assert.notEqual(originalOwner.uid, 0);
+  assert.equal(old.Config.User, `${originalOwner.uid}:${originalOwner.gid}`);
   assert.equal(
     old.Mounts.find((mount) => mount.Destination === "/workspace").Source,
     path.join(data, "state", "sandboxes"),
@@ -887,9 +893,22 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   let firstFilesMs;
   let firstFilesStartedAtMs;
   let firstFilesFinishedAtMs;
+  let ownershipRecovered = false;
   try {
     readyMs = await launchGateway(`${arm} candidate`, trace);
     readyAtMs = Date.now();
+    if (!legacyBaseline) {
+      await filesCall("connect", { admin: true });
+      await assert.rejects(
+        filesCall("list", { sessionKey: sessionKey("main") }),
+        /would change the container user/u,
+      );
+      assert.equal(inspect(old.Id).State.Running, false);
+      const privateFiles = await filesCall("list", { sessionKey: sessionKey("private0") });
+      assert.equal(privateFiles.response.root, privateRuntimes[0].workspaceDir);
+      dexec(["chown", "--reference=/data/state/sandboxes", expectedFilesRoot]);
+      ownershipRecovered = true;
+    }
     await filesCall("connect");
     const firstFiles = await filesCall("list", { sessionKey: sessionKey("main") });
     assert.equal(firstFiles.response.root, expectedFilesRoot);
@@ -953,6 +972,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     const verificationStart = servingRecords().length;
     const replacement = inspect((await admit("main")).containerName);
     owned.add(replacement.Id);
+    assert.equal(replacement.Config.User, old.Config.User);
     if (!legacyBaseline) {
       assert.notEqual(replacement.Id, old.Id);
     }
@@ -1107,6 +1127,8 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     preparedEngineMs: preparedRecords.reduce((total, command) => total + command.ms, 0),
     allEngineMs: allRecords.reduce((total, command) => total + command.ms, 0),
     fileIdentity,
+    ownershipRecovered,
+    containerUser: old.Config.User,
     healthMs,
     postReadyHealthMs: postReadyRequests.map((request) => request.ms),
     preparedFilesMs,
