@@ -1,3 +1,4 @@
+import { listen } from "../lib/reactive/listener.ts";
 import {
   hovercardBootstrapIntentActive,
   LazyHovercardBootstrap,
@@ -40,7 +41,30 @@ installSessionTitleRegistrar((target, label, display) => {
   };
 });
 
+const sidebarSession = (event: Event) => {
+  const target = sessionProgressHoverTargetFromEvent(event);
+  return target?.matches(".sidebar-recent-session") ? target.dataset.sessionKey : undefined;
+};
+let pressed: string | undefined;
+const stopPress = listen(
+  document,
+  "pointerdown",
+  (event) => (pressed = sidebarSession(event)),
+  true,
+);
+
 async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigger): Promise<void> {
+  const session = sidebarSession(event);
+  const eventTarget = event.target;
+  if (
+    session !== pressed ||
+    (trigger === "focus" && eventTarget instanceof Element && eventTarget.matches(":focus-visible"))
+  ) {
+    pressed = undefined;
+  }
+  if (pressed) {
+    return;
+  }
   if (trigger === "pointer" && !globalThis.matchMedia?.("(hover: hover)").matches) {
     return;
   }
@@ -49,8 +73,9 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
     return;
   }
   await bootstrap.define();
-  const eventTarget = event.target;
+  stopPress();
   if (
+    (session && session === pressed) ||
     !(eventTarget instanceof EventTarget) ||
     !target.isConnected ||
     !hovercardBootstrapIntentActive(target, trigger, true)
