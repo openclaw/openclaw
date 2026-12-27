@@ -194,6 +194,25 @@ async function readConfigPreflightSnapshot(
               heartbeatMigration,
               env,
             );
+            if (!repair && captured.snapshot.issues.length > result.snapshot.issues.length) {
+              // Planning ran on the captured write snapshot; carry any candidate
+              // validation issues it recorded onto the snapshot startup reports.
+              const seen = new Set(
+                result.snapshot.issues.map((issue) => JSON.stringify([issue.path, issue.message])),
+              );
+              const extraIssues = captured.snapshot.issues.filter(
+                (issue) => !seen.has(JSON.stringify([issue.path, issue.message])),
+              );
+              if (extraIssues.length > 0) {
+                result = {
+                  ...result,
+                  snapshot: {
+                    ...result.snapshot,
+                    issues: [...result.snapshot.issues, ...extraIssues],
+                  },
+                };
+              }
+            }
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
                 ? planLegacyConfigWithPluginContracts(

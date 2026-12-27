@@ -164,7 +164,7 @@ async function planConfigRepair(
     return null;
   }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
-  const { writeConfig, validation } = await withPluginContracts(async () => {
+  const { writeConfig, validation, candidateIssues } = await withPluginContracts(async () => {
     const authoredConfig = contracts
       ? restoreDoctorConfigReferences(
           contracts,
@@ -193,19 +193,28 @@ async function planConfigRepair(
           issue.path !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.path ||
           issue.message !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.message),
     );
-    if (reportValidationFailure && (!validated.ok || issues.length > 0)) {
-      throw createConfigValidationFailedError(
-        dedupeByKey([...(!validated.ok ? validated.issues : []), ...issues], (issue) =>
-          JSON.stringify([issue.path, issue.message]),
-        ),
-      );
+    const candidateIssues = dedupeByKey(
+      [...(!validated.ok ? validated.issues : []), ...issues],
+      (issue) => JSON.stringify([issue.path, issue.message]),
+    );
+    if (reportValidationFailure && candidateIssues.length > 0) {
+      throw createConfigValidationFailedError(candidateIssues);
     }
     return {
       writeConfig: authoredConfig,
       validation: validated.ok && issues.length === 0 ? validated : null,
+      candidateIssues,
     };
   });
   if (!validation) {
+    if (pluginContracts && candidateIssues.length > 0) {
+      // The refused candidate is never persisted, but its validation issues are
+      // the diagnostics startup needs (e.g. a plugin setting hidden behind a
+      // repairable core error), so carry them on the snapshot being refused.
+      snapshot.issues = dedupeByKey([...snapshot.issues, ...candidateIssues], (issue) =>
+        JSON.stringify([issue.path, issue.message]),
+      );
+    }
     return null;
   }
   const runtimeConfig = deferredPluginMigrations?.length ? validation.config : config;

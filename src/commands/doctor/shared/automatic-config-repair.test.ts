@@ -519,4 +519,30 @@ describe("automatic config repair", () => {
     expect(await planAutomaticConfigRepair(snapshot)).toBeNull();
     expect(await resolveLegacyConfigSnapshotForBackup(snapshot)).toBeUndefined();
   });
+
+  it("keeps candidate plugin validation issues when repair is refused", async () => {
+    await withOpenClawTestState({ label: "doctor-repair-diagnostics" }, async (state) => {
+      await state.writeConfig({
+        gateway: { mode: "local" },
+        agents: { entries: { main: {}, helper: {} } },
+        plugins: { entries: { "team-reports": { enabled: true, config: {} } } },
+      });
+      const raw = await fs.readFile(state.configPath, "utf8");
+      const snapshot = await readFixture(state.configPath);
+      expect(snapshot.valid).toBe(false);
+      expect(snapshot.issues.map((issue) => issue.path)).not.toContain(
+        "plugins.entries.team-reports.config.github",
+      );
+
+      expect(await planAutomaticConfigRepair(snapshot)).toBeNull();
+
+      expect(snapshot.issues).toContainEqual(
+        expect.objectContaining({
+          path: "plugins.entries.team-reports.config.github",
+          message: expect.stringContaining("github"),
+        }),
+      );
+      expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
+    });
+  });
 });
