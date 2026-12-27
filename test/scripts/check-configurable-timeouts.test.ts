@@ -28,6 +28,36 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "server-reconfigure",
+      'import http from "node:http";const srv=http.createServer(); srv.setTimeout(configured,logIdle);srv.setTimeout(5000);srv.listen(port);',
+      false,
+    ],
+    [
+      "ts",
+      "server-reuse",
+      'import http from "node:http";const srv=http.createServer(); srv.setTimeout(configured,socket=>socket.destroy());srv.setTimeout(5000);',
+      true,
+    ],
+    [
+      "ts",
+      "deferred-timeout",
+      'import net from "node:net";const s=net.connect(443); function run(){const {promise, reject}=Promise.withResolvers();s.setTimeout(5000,()=>reject(Error()));return promise;}',
+      true,
+    ],
+    [
+      "ts",
+      "renamed-timeout",
+      'import net from "node:net";const s=net.connect(443); function run(){const {promise, reject: fail}=Promise.withResolvers();s.setTimeout(5000,fail);return promise;}',
+      true,
+    ],
+    [
+      "ts",
+      "fake-deferred",
+      'import net from "node:net";const s=net.connect(443); const {reject}=logger;s.setTimeout(5000,reject);',
+      false,
+    ],
+    [
+      "ts",
       "server-default",
       'import http from "node:http";const srv=http.createServer(); srv.setTimeout(5000);srv.listen(port)',
       true,

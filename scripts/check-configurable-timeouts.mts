@@ -1234,6 +1234,34 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
   const listeners = new Map<ts.Expression, ts.Expression[]>();
   function isPromiseSettlement(name: ts.Identifier) {
     const parameter = checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
+    if (
+      parameter &&
+      ts.isBindingElement(parameter) &&
+      ts.isObjectBindingPattern(parameter.parent)
+    ) {
+      const property = parameter.propertyName ?? parameter.name;
+      const declaration = parameter.parent.parent;
+      const initializer = ts.isVariableDeclaration(declaration)
+        ? declaration.initializer
+        : undefined;
+      if (
+        !property ||
+        !ts.isIdentifier(property) ||
+        !["resolve", "reject"].includes(property.text) ||
+        !initializer ||
+        !ts.isCallExpression(initializer)
+      ) {
+        return false;
+      }
+      const method = initializer.expression;
+      return (
+        ts.isPropertyAccessExpression(method) &&
+        method.name.text === "withResolvers" &&
+        ts.isIdentifier(method.expression) &&
+        method.expression.text === "Promise" &&
+        !checker.getSymbolAtLocation(method.expression)?.declarations?.length
+      );
+    }
     if (!parameter || !ts.isParameterDeclaration(parameter)) {
       return false;
     }
@@ -1256,9 +1284,6 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     }
     const server = /^https?\.createServer$/u.test(timerMember(receiver.expression) ?? "");
     const callbacks = (listeners.get(receiver) ?? []).filter((cb) => blockOf(cb) === blockOf(node));
-    if (node.arguments[1]) {
-      callbacks.push(node.arguments[1]);
-    }
     if (!callbacks.length) {
       return server;
     }
@@ -1403,10 +1428,11 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.expression) &&
-        /^(?:on|once|addListener)$/u.test(node.expression.name.text) &&
-        node.arguments[0] &&
-        ts.isStringLiteral(node.arguments[0]) &&
-        node.arguments[0].text === "timeout"
+        (node.expression.name.text === "setTimeout" ||
+          (/^(?:on|once|addListener)$/u.test(node.expression.name.text) &&
+            node.arguments[0] &&
+            ts.isStringLiteral(node.arguments[0]) &&
+            node.arguments[0].text === "timeout"))
       ) {
         const receiver = deadlineReceiver(node.expression.expression);
         if (receiver && node.arguments[1]) {
