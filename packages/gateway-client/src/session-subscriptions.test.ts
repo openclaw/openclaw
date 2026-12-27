@@ -88,6 +88,20 @@ it.each([false, true])(
   },
 );
 
+const subscribe = "sessions.messages.subscribe";
+const unsubscribeMethod = "sessions.messages.unsubscribe";
+it("times out public bundled history without a compensating request", async () => {
+  vi.useFakeTimers();
+  const { client, request } = createStalledRequestClient(subscribe, "main");
+  const timeoutMs = 30_000;
+  const opening = new Coordinator(client).acquire("main", { initialHistory: { limit: 10 } });
+  const failed = expect(opening).rejects.toMatchObject({ requestSent: true, timeoutMs });
+  expect(request.mock.calls[0]?.[2]).toEqual({ timeoutMs, initialHistoryResponseWindow: true });
+  await vi.advanceTimersByTimeAsync(timeoutMs);
+  await failed;
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it("unsubscribes when the only provisional owner leaves before admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const view = new AbortController();
@@ -176,6 +190,9 @@ it("restores the full stream after a canceled chat's downgrade applies without a
   reply.resolve();
   await expect(pending).rejects.toBe(timeout);
   expect(gatewayMode).toBe("narration");
+  request.mockRejectedValueOnce(timeout);
+  await expect(coordinator.acquire("main")).rejects.toBe(timeout);
+  expect(request).toHaveBeenCalledTimes(4);
   const reopened = await coordinator.acquire("main");
   expect(gatewayMode).toBe("full");
   expectWire(request, "subscribe", { includeApprovals: true });
@@ -594,6 +611,30 @@ it("lets concurrent plain observers recover when the first approval request is u
   expect(request).toHaveBeenCalledTimes(2);
   expectWireCalls(request, "subscribe", [{ includeApprovals: true }, {}]);
 });
+it.each([false, true])(
+  "keeps a later listener when opening expires (approvals: %s)",
+  async (includeApprovals) => {
+    vi.useFakeTimers();
+    const { client, request } = createStalledRequestClient(subscribe, "main");
+    const coordinator = new Coordinator(client);
+    const opening = coordinator.acquire("main", {
+      initialHistory: { limit: 8 },
+      includeApprovals,
+      opening: { timeoutMs: 45_000 },
+    });
+    const expired = expect(opening).rejects.toMatchObject({ timeoutMs: 45_000, requestSent: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    const joining = coordinator.acquire("main", { includeApprovals });
+    const admitted = expect(joining).resolves.toMatchObject({ key: "main" });
+    await Promise.all([expired, admitted, vi.advanceTimersByTimeAsync(25_000)]);
+    expect(request.mock.lastCall?.[1].initialHistory).toBeUndefined();
+    expect(request.mock.lastCall?.[2]).toEqual({ timeoutMs: 5_000 });
+    await coordinator.release(await joining);
+    expect(request.mock.calls.filter(([, params]) => params.initialHistory)).toHaveLength(1);
+    expect(request.mock.lastCall?.[0]).toBe(unsubscribeMethod);
+  },
+);
+
 it("releases the last plain owner after its provisional approval upgrade fails", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");

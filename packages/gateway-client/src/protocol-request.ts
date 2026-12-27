@@ -19,7 +19,7 @@ export function isGatewayProtocolResponseError(
 
 export type GatewayProtocolRequestOptions = {
   timeoutMs?: number | null;
-  initialHistoryResponseWindow?: true;
+  initialHistoryResponseWindow?: boolean | "afterHello" | { beforeHelloMs: number };
   expectFinal?: boolean;
   onSent?: (requestId: string) => void;
   onAccepted?: (payload: unknown) => void;

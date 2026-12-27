@@ -15,7 +15,12 @@ import {
   retainGatewayResponsePayload,
   type GatewayProtocolRequestOptions,
 } from "./protocol-request.js";
-import { resolveFiniteTimeoutDelayMs, resolveSafeTimeoutDelayMs } from "./timeouts.js";
+import {
+  addSafeTimeoutDelayGraceMs,
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  resolveFiniteTimeoutDelayMs,
+  resolveSafeTimeoutDelayMs,
+} from "./timeouts.js";
 
 export type GatewayProtocolRequestTiming = {
   id: string;
@@ -57,6 +62,7 @@ type GatewayPendingRequestsOptions = Pick<
   | "createRequestError"
   | "createRequestTimeoutError"
   | "createRequestAbortError"
+  | "connectTimeoutMs"
   | "requestTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
@@ -175,7 +181,7 @@ export class GatewayPendingRequests {
       return Promise.reject(toStringifiedError(error));
     }
     const { signal, timeoutMs: requestedTimeoutMs = this.opts.requestTimeoutMs } = options ?? {};
-    const timeoutMs =
+    const requestTimeoutMs =
       typeof requestedTimeoutMs === "number" && Number.isFinite(requestedTimeoutMs)
         ? resolveSafeTimeoutDelayMs(requestedTimeoutMs, { minMs: 0 })
         : undefined;
@@ -190,7 +196,7 @@ export class GatewayPendingRequests {
         reject,
         expectFinal: options?.expectFinal === true,
         onAccepted: options?.onAccepted,
-        unbounded: timeoutMs === undefined,
+        unbounded: requestTimeoutMs === undefined,
         method,
         startedAtMs: this.nowMs(),
         prepareRetry: () => {
@@ -242,7 +248,7 @@ export class GatewayPendingRequests {
       }
       pending.cleanup = cleanup;
       let deadline: number | undefined;
-      const armTimeout = (start: number) => {
+      const armTimeout = (start: number, timeoutMs = requestTimeoutMs) => {
         if (timeoutMs === undefined) {
           return;
         }
@@ -258,6 +264,7 @@ export class GatewayPendingRequests {
         }, timeoutMs);
         timeout.unref?.();
       };
+      const responseWindow = options?.initialHistoryResponseWindow;
       if (deferUntilHello === "cursor") {
         this.settleCursor = (error) => {
           this.settleCursor = undefined;
@@ -265,12 +272,24 @@ export class GatewayPendingRequests {
             if (retire(error.code)) {
               reject(error);
             }
-          } else if (isPending()) {
+          } else if (isPending() && responseWindow !== false) {
             armTimeout(this.nowMs());
           }
         };
-      } else {
+      }
+      if (!deferUntilHello || responseWindow === false) {
         armTimeout(pending.startedAtMs);
+      } else if (deferUntilHello === true && requestTimeoutMs !== undefined) {
+        const waitMs =
+          responseWindow === "afterHello"
+            ? addSafeTimeoutDelayGraceMs(
+                this.opts.connectTimeoutMs ?? DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+                requestTimeoutMs,
+              )
+            : typeof responseWindow === "object"
+              ? responseWindow.beforeHelloMs
+              : requestTimeoutMs;
+        armTimeout(pending.startedAtMs, waitMs);
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       this.#pending.set(id, pending);
@@ -312,16 +331,16 @@ export class GatewayPendingRequests {
             if (limit !== undefined && bytes > limit) {
               throw new GatewayPayloadLimitError(bytes, limit);
             }
+            if (startInitialHistoryWindow) {
+              clearTimeout(timeout);
+              armTimeout(this.nowMs());
+            }
             inFlight = true;
             sender.send(frame);
             if (!isPending()) {
               return;
             }
             requestSent = inFlight;
-            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
-              clearTimeout(timeout);
-              armTimeout(this.nowMs());
-            }
             this.#invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             failSend(error);
@@ -347,7 +366,7 @@ export class GatewayPendingRequests {
           pending.resend = send;
         }
         if (deferUntilHello === true) {
-          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
+          pending.afterHello = responseWindow ? () => send(true) : send;
         } else {
           send();
         }
