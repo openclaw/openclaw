@@ -155,7 +155,7 @@ async function repositoryPermission(io, login) {
   }
 }
 
-async function outstandingChangeRequestAt(io, pr, reviews, timeline) {
+async function outstandingChangeRequests(io, pr, reviews, timeline) {
   if (
     !pr.head ||
     !(
@@ -166,7 +166,7 @@ async function outstandingChangeRequestAt(io, pr, reviews, timeline) {
       )
     )
   ) {
-    return 0;
+    return [];
   }
   const decisions = new Map();
   for (const review of reviews) {
@@ -186,14 +186,14 @@ async function outstandingChangeRequestAt(io, pr, reviews, timeline) {
       decisions.set(author.id, { at, state, login: author.login });
     }
   }
-  let requested = 0;
+  const requested = [];
   for (const [id, { at, state, login }] of decisions) {
-    if (state !== "CHANGES_REQUESTED" || !login || at <= requested) {
+    if (state !== "CHANGES_REQUESTED" || !login || !at) {
       continue;
     }
     const permission = await repositoryPermission(io, login);
     if (permission?.writer && permission.id === id) {
-      requested = at;
+      requested.push(at);
     }
   }
   return requested;
@@ -886,9 +886,9 @@ export async function snapshotOf(
     editHistory.activityProtection = "unknown-activity-identity";
   }
   const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns, timeline) : {};
-  const changeRequestedAt = inspectChecks
-    ? await outstandingChangeRequestAt(io, pr, reviews, timeline)
-    : 0;
+  const changeRequests = inspectChecks
+    ? await outstandingChangeRequests(io, pr, reviews, timeline)
+    : [];
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -900,7 +900,8 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
-    changeRequestedAt,
+    changeRequests,
+    changeRequestedAt: Math.max(0, ...changeRequests),
     timeline,
     runs,
     workflowRuns,

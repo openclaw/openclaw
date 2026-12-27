@@ -1119,6 +1119,33 @@ describe("Barnacle maintainer handoffs", () => {
     });
   }
 
+  it("checks each outstanding writer return at the start of CI approval", async () => {
+    const seed = requestedChanges("2026-10-02T00:00:00Z", READY);
+    seed.workflowRuns = [{ ...blockedCi(), created_at: "2026-10-12T00:00:00Z" }];
+    seed.reviews.unshift({
+      ...seed.reviews[0],
+      id: 6,
+      node_id: "review-6",
+      author: { id: 6, login: "later", __typename: "User" },
+      submittedAt: RECENT,
+    });
+    const h = harness(seed);
+    const repos = h.options.github.rest.repos;
+    const original = repos.getCollaboratorPermissionLevel;
+    const writers = new Map([
+      ["reviewer", 5],
+      ["later", 6],
+    ]);
+    repos.getCollaboratorPermissionLevel = async (params) =>
+      writers.has(params.username)
+        ? { data: { user: { id: writers.get(params.username) }, permission: "write" } }
+        : original(params);
+    const scan = async () => (await runStaleLifecycle(h.options)).maintainerQueue;
+    assert.deepEqual(await scan(), []);
+    writers.delete("reviewer");
+    assert.equal((await scan())[0]?.since, "2026-09-01T00:00:00.000Z");
+  });
+
   it("keeps a mismatched active status unknown despite author or writer returns", async () => {
     const h = harness(requestedChanges(RECENT, READY));
     const author = "status: ⏳ waiting on author";
@@ -1376,8 +1403,18 @@ describe("Barnacle maintainer handoffs", () => {
       (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
     const deadline = Date.parse(RECENT) + 7 * DAY;
     assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
+    h.state.workflowRuns.push({ ...run, id: 890, created_at: "2026-09-08T00:00:00Z" });
+    h.state.timeline.push({
+      event: "head_ref_force_pushed",
+      actor: bot,
+      created_at: "2026-09-09T00:00:00Z",
+      commit_id: HEAD,
+    });
+    assert.equal((await scan(NOW)).eligibleAt, new Date(deadline).toISOString());
     run.pull_requests = [{ number: 12 }];
     assert.equal((await scan(NOW)).reason, "unknown-maintainer-handoff");
+    h.state.workflowRuns.pop();
+    h.state.timeline.pop();
     run.pull_requests = [];
     h.state.timeline.push(
       statusEvent(DECISION, "2026-09-02T00:00:00Z", "unlabeled"),

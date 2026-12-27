@@ -572,7 +572,10 @@ function restoredHeadRelease(snapshot, witnesses, after, removed = Infinity) {
 }
 
 function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = Infinity) {
-  const pushes = witnesses.filter(({ source }) => source.startsWith("workflow-run:"));
+  const pushed = time(latestForcePush(snapshot)?.created_at);
+  const pushes = witnesses.filter(
+    ({ source, at }) => source.startsWith("workflow-run:") && at >= pushed,
+  );
   if (marker.head !== snapshot.pr.head.sha) {
     const witness = pushes.find(({ at }) => at > Math.max(applied, marker.at));
     return matchesHandoff(marker, status) &&
@@ -799,6 +802,10 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (!marker || marker.head !== snapshot.pr.head.sha) {
     return approvalStart;
   }
+  const changeRequestedAt = Math.max(
+    0,
+    ...(snapshot.changeRequests ?? []).filter((at) => at <= approvalStart),
+  );
   const timeline = snapshot.timeline.filter((entry) => time(entry.created_at) <= approvalStart);
   const labels = rewindRouting(
     snapshot.pr,
@@ -826,7 +833,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||
       (authorAt && authorAt >= assigned) ||
-      (snapshot.changeRequestedAt > assigned && snapshot.changeRequestedAt <= approvalStart)
+      changeRequestedAt > assigned
     ) {
       return approvalStart;
     }
@@ -837,8 +844,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
       ...snapshot,
       timeline,
       pr: { ...snapshot.pr, labels },
-      changeRequestedAt:
-        snapshot.changeRequestedAt <= approvalStart ? snapshot.changeRequestedAt : 0,
+      changeRequestedAt,
     },
     [],
   );
