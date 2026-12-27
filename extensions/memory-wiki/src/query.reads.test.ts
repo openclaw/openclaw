@@ -4,6 +4,7 @@ import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { compileMemoryWikiVault } from "./compile.js";
 import { loadMemoryWikiCompiledCache } from "./compiled-cache.js";
+import * as reader from "./query-reader.js";
 import { buildDigestCandidatePaths } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -273,6 +274,22 @@ describe("wiki query page reads", () => {
       }
     },
   );
+
+  it("reads only the intact compiled title when a spaced alias also exists", async () => {
+    const { page, search, config } = await createReadVault();
+    const query = "cron定时任务没发消息";
+    const exact = "sources/jobs.md";
+    await page(exact, { pageType: "source", title: query });
+    await page("sources/alias.md", {
+      pageType: "source",
+      title: "Schedule",
+      aliases: ["cron 定时任务没发消息"],
+    });
+    await compileMemoryWikiVault(config);
+    const reads = vi.spyOn(reader, "readMemoryWikiPages");
+    expect(sortedPaths(await search(query, 1))).toEqual([exact]);
+    expect(reads.mock.calls.map(([scope]) => scope.relativePaths)).toEqual([[exact]]);
+  });
 
   it("backfills underfilled digest candidates from the rest of the vault", async () => {
     const { page, search, config, relativePath } = await createReadVault();

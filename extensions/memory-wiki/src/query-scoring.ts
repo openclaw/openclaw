@@ -99,7 +99,7 @@ export type WikiResultMetadata = {
 
 export type WikiSearchResult = WikiResultMetadata & {
   score: number;
-  fallbackOnly?: boolean;
+  wikiFallback?: "split" | "partial";
   snippet: string;
   startLine?: number;
   endLine?: number;
@@ -249,16 +249,16 @@ function buildQueryTokens(queryLower: string): string[] {
   ];
 }
 
-function buildSearchTokens(tokens: string[], mode: WikiSearchMode): string[] {
-  if (mode !== "auto") {
-    return tokens;
-  }
+function splitCjkTokens(tokens: readonly string[]): string[] {
   return tokens.flatMap((token) =>
     token
       .split(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]{4,})/u)
       .filter(Boolean),
   );
 }
+
+// Ordinary auto matches start at 1. Keep split terms ahead of partial pairs but below that floor.
+const SPLIT_MATCH_SCORE = 0.5;
 
 function partialCjkScore(text: string, tokens: readonly string[]): number {
   let score = 1;
@@ -283,7 +283,7 @@ function partialCjkScore(text: string, tokens: readonly string[]): number {
     partial = true;
     score = Math.min(score, hits / (pairs.size + 1));
   }
-  return partial ? score : 0;
+  return partial ? score * SPLIT_MATCH_SCORE : 0;
 }
 
 function buildRouteQuestionTokens(queryLower: string): string[] {
@@ -418,8 +418,7 @@ export function buildDigestCandidatePaths(params: {
   mode: WikiSearchMode;
 }): string[] {
   const queryLower = normalizeWikiSearchText(params.query);
-  const wholeTokens = buildQueryTokens(queryLower);
-  const queryTokens = buildSearchTokens(wholeTokens, params.mode);
+  const queryTokens = buildQueryTokens(queryLower);
   const claimsByPage = new Map<string, MemoryWikiCompiledClaim[]>();
   for (const claim of params.snapshot.claims) {
     const current = claimsByPage.get(claim.pagePath) ?? [];
@@ -427,7 +426,7 @@ export function buildDigestCandidatePaths(params: {
     claimsByPage.set(claim.pagePath, current);
   }
 
-  const candidates = params.snapshot.digest.pages
+  return params.snapshot.digest.pages
     .map((page) => {
       const claims = claimsByPage.get(page.path) ?? [];
       const metadataLower = normalizeWikiSearchText(buildDigestPageSearchText(page, claims));
@@ -451,10 +450,7 @@ export function buildDigestCandidatePaths(params: {
         queryTokens,
         mode: params.mode,
       });
-      const expandedOnly =
-        queryTokens.length !== wholeTokens.length &&
-        !lineMatchesQuery(metadataLower, queryLower, wholeTokens);
-      return { path: page.path, score, expandedOnly };
+      return { path: page.path, score };
     })
     .filter((candidate) => candidate.score > 0)
     .toSorted((left, right) => {
@@ -463,11 +459,8 @@ export function buildDigestCandidatePaths(params: {
       }
       return left.path.localeCompare(right.path);
     })
-    .slice(0, Math.max(params.maxResults * 4, 20));
-  if (candidates.some((candidate) => candidate.expandedOnly)) {
-    return [];
-  }
-  return candidates.map((candidate) => candidate.path);
+    .slice(0, Math.max(params.maxResults * 4, 20))
+    .map((candidate) => candidate.path);
 }
 
 function getMatchingClaims<Claim extends Pick<WikiClaim, "id" | "text">>(
@@ -595,7 +588,17 @@ function scorePage(params: {
       mode === "route-question" && hasRouteQuestionMatch(buildRouteQuestionFields(page), queryLower)
     )
   ) {
-    return mode === "auto" ? partialCjkScore(combinedLower, queryTokens) : 0;
+    if (mode !== "auto") {
+      return 0;
+    }
+    const split = splitCjkTokens(queryTokens);
+    if (
+      split.length > queryTokens.length &&
+      split.every((token) => combinedLower.includes(token))
+    ) {
+      return SPLIT_MATCH_SCORE;
+    }
+    return partialCjkScore(combinedLower, split);
   }
   score += Math.min(10, rawLower.split(queryLower).length - 1);
   for (const token of queryTokens) {
@@ -650,7 +653,7 @@ export function toWikiSearchResult(
   mode: WikiSearchMode,
 ): WikiSearchResult {
   const queryLower = normalizeWikiSearchText(query);
-  const queryTokens = buildSearchTokens(buildQueryTokens(queryLower), mode);
+  const queryTokens = buildQueryTokens(queryLower);
   const matchingClaims = getMatchingClaims(page.claims, queryLower, queryTokens, (claim) =>
     scoreClaimMatch({
       ...claim,
@@ -669,15 +672,16 @@ export function toWikiSearchResult(
     mode,
   });
   const fallbackOnly = mode === "auto" && score > 0 && score < 1;
+  const snippetTokens = fallbackOnly ? splitCjkTokens(queryTokens) : queryTokens;
   return {
     corpus: "wiki",
     path: page.relativePath,
     title: page.title,
     kind: page.kind,
     score,
-    ...(fallbackOnly ? { fallbackOnly: true } : {}),
+    ...(fallbackOnly ? { wikiFallback: score === SPLIT_MATCH_SCORE ? "split" : "partial" } : {}),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, queryLower, queryTokens, fallbackOnly),
+      matchingClaim?.text ?? buildSnippet(page.raw, queryLower, snippetTokens, fallbackOnly),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

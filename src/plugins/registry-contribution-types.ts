@@ -96,7 +96,6 @@ export type PreparedMemoryPromptSection = Readonly<{
 export type MemoryCorpusSearchResult = {
   corpus: string;
   path: string;
-  fallbackOnly?: boolean;
   title?: string;
   kind?: string;
   score: number;

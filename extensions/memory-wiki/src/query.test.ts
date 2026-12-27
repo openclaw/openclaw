@@ -332,15 +332,28 @@ describe("searchMemoryWiki", () => {
     expect(await searchPaths("cron定时任务没发消息")).toEqual(["entities/exact.md"]);
   });
 
-  it("keeps the top mixed-script title match after compiling the vault", async () => {
+  it("keeps an intact alias ahead of a spaced title before and after compilation", async () => {
     const { config, writeNote, searchPaths } = await createQueryVault();
     const query = "cron定时任务没发消息";
     await writeNote("entities/alias.md", "Schedule", "Notes", { aliases: [query] });
     await writeNote("entities/jobs.md", "Cron 定时任务没发消息", "Notes");
     const top = () => searchPaths(query, { maxResults: 1 });
-    expect(await top()).toEqual(["entities/jobs.md"]);
+    expect(await top()).toEqual(["entities/alias.md"]);
     await compileMemoryWikiVault(config);
-    expect(await top()).toEqual(["entities/jobs.md"]);
+    expect(await top()).toEqual(["entities/alias.md"]);
+  });
+
+  it("keeps an intact body match ahead of split terms and stale aliases", async () => {
+    const { config, writeNote, searchPaths } = await createQueryVault();
+    const query = "项目进度2026";
+    const top = () => searchPaths(query, { maxResults: 1 });
+    await writeNote("entities/exact.md", "记录", query);
+    await writeNote("entities/archive.md", "项目进度", "2026");
+    expect(await top()).toEqual(["entities/exact.md"]);
+    await writeNote("entities/archive.md", "项目进度", "2026", { aliases: [query] });
+    await compileMemoryWikiVault(config);
+    await writeNote("entities/archive.md", "项目进度", "2026", { aliases: ["项目进度 2026"] });
+    expect(await top()).toEqual(["entities/exact.md"]);
   });
 
   it("does not stop at a spaced alias when the body contains the literal mixed query", async () => {

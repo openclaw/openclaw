@@ -228,7 +228,7 @@ export async function searchMemoryWiki(
     );
     if (
       candidatePaths.length === 0 ||
-      results.filter((hit) => !hit.fallbackOnly).length >= maxResults
+      results.filter((hit) => !hit.wikiFallback).length >= maxResults
     ) {
       return results;
     }
@@ -240,7 +240,7 @@ export async function searchMemoryWiki(
   const matches = shouldSearchWiki(effectiveConfig)
     ? await searchWikiCorpus(resolveWikiPageVisibility(params))
     : [];
-  const wikiResults = matches.filter((hit) => !hit.fallbackOnly);
+  const wikiResults = matches.filter((hit) => !hit.wikiFallback);
   params.signal?.throwIfAborted();
 
   const memoryResults = shouldSearchSharedMemory(effectiveConfig, params.appConfig)
@@ -251,7 +251,9 @@ export async function searchMemoryWiki(
   const sortedWiki = sortWikiSearchResults(wikiResults);
   const sortedMemory = sortWikiSearchResults(memoryResults);
   if (sortedWiki.length === 0) {
-    return [...sortedMemory, ...sortWikiSearchResults(matches)].slice(0, maxResults);
+    const split = matches.filter((hit) => hit.wikiFallback === "split");
+    const fallback = sortWikiSearchResults(split.length > 0 ? split : matches);
+    return [...sortedMemory, ...fallback].slice(0, maxResults);
   }
   if (!balanceCorpora || sortedMemory.length === 0) {
     return sortWikiSearchResults([...sortedWiki, ...sortedMemory]).slice(0, maxResults);
