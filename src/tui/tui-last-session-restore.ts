@@ -19,7 +19,6 @@ export function createTuiLastSessionRestore(params: {
   const { state } = params;
   let applied = params.explicitSession;
   let superseded = false;
-  let lookupFailed = false;
   let withheldReason: string | undefined;
   let restoredDifferentSession = false;
   let provisionalSessionKey: string | null = null;
@@ -179,7 +178,6 @@ export function createTuiLastSessionRestore(params: {
       const confirmingPreview = provisionalSessionKey === rememberedKey;
       provisionalSessionKey = null;
       if (!description) {
-        lookupFailed = true;
         return;
       }
       applied = true;
@@ -196,8 +194,8 @@ export function createTuiLastSessionRestore(params: {
         } else {
           applySessionSelection({ key: restored, agentId: currentAgentId });
         }
-      } else if (lookupFailed) {
-        withheldReason = "remembered chat deleted";
+      } else {
+        withheldReason = "remembered chat no longer available";
       }
     },
   };
