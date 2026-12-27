@@ -3,8 +3,10 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DesktopWindows
@@ -60,6 +62,7 @@ internal fun SessionDashboardScreen(
         )
       }
     },
+    fullWidthContent = true,
   ) {
     val page = controlPage
     if (isConnected && page != null && dashboardUrl != null) {
@@ -85,6 +88,7 @@ internal fun SessionDashboardScreen(
           } else {
             nativeString("Connect to your gateway to open this session dashboard.")
           },
+        modifier = Modifier.padding(horizontal = ClawTheme.spacing.lg),
       )
     }
   }

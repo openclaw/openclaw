@@ -90,10 +90,12 @@ internal fun ControlUiScreenFrame(
   modifier: Modifier = Modifier,
   headerActions: @Composable () -> Unit = {},
   compact: Boolean = false,
+  fullWidthContent: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
+  val horizontalPadding = if (fullWidthContent) 0.dp else ClawTheme.spacing.lg
   ClawScaffold(
-    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp),
+    contentPadding = PaddingValues(start = horizontalPadding, top = if (compact) 4.dp else 14.dp, end = horizontalPadding, bottom = if (compact) 4.dp else 6.dp),
   ) {
     val touchTarget = ClawTheme.spacing.touchTarget
     // Keep the content at one composition site when the header moves beside it.
@@ -101,7 +103,7 @@ internal fun ControlUiScreenFrame(
       modifier = Modifier.fillMaxSize().then(modifier),
       content = {
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = if (fullWidthContent && !compact) ClawTheme.spacing.lg else 0.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
@@ -146,9 +148,10 @@ internal fun ControlUiScreenFrame(
 internal fun ControlUiUnavailable(
   title: String,
   detail: String,
+  modifier: Modifier = Modifier,
 ) {
   Column(
-    modifier = Modifier.fillMaxWidth().padding(top = 48.dp),
+    modifier = modifier.fillMaxWidth().padding(top = 48.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {

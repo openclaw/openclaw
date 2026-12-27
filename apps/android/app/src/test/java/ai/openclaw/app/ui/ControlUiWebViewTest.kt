@@ -14,11 +14,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -149,6 +153,41 @@ class ControlUiWebViewTest {
     } finally {
       controller.pause().stop().destroy()
       idleMainLooper()
+    }
+  }
+
+  @Test
+  @Config(sdk = [31], qualifiers = "w411dp-h915dp-mdpi")
+  fun dashboardPageUsesTheFullWidth() {
+    listOf(true to 411, false to 363).forEach { (fullWidthContent, expectedWidth) ->
+      val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+      var headerActionsRight = 0f
+      controller.get().setContent {
+        OpenClawTheme(themeMode = AppearanceThemeMode.System) {
+          Box(Modifier.width(411.dp).height(600.dp)) {
+            ControlUiScreenFrame(
+              title = "Dashboard",
+              icon = SettingsRoute.Desktop.icon,
+              onBack = {},
+              headerActions = {
+                Box(Modifier.size(1.dp).onGloballyPositioned { headerActionsRight = it.boundsInRoot().right })
+              },
+              fullWidthContent = fullWidthContent,
+            ) {
+              TestControlUiWebView()
+            }
+          }
+        }
+      }
+      try {
+        idleMainLooper()
+        val webView = requireNotNull(findWebView(controller.get().window.decorView))
+        assertEquals("page width, fullWidthContent=$fullWidthContent", expectedWidth, webView.measuredWidth)
+        assertEquals("header inset, fullWidthContent=$fullWidthContent", 354f, headerActionsRight, 0f)
+      } finally {
+        controller.pause().stop().destroy()
+        idleMainLooper()
+      }
     }
   }
 
