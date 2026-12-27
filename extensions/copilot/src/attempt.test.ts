@@ -781,6 +781,46 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it.each([false, true])(
+    "applies the native model profile inside prompt hooks (replace=%s)",
+    async (replace) => {
+      const { sdk, run } = makeAttempt();
+      const llmInput = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({
+          prependSystemContext: "PRE-RULE",
+          appendSystemContext: "POST-RULE",
+          ...(replace ? { systemPrompt: "REPLACEMENT-RULE" } : {}),
+        }),
+        llm_input: llmInput,
+      });
+      const model = makeCopilotModel();
+      const runtimePlan = agentHarnessRuntime.buildAgentRuntimePlan({
+        config: {},
+        agentId: "agent-1",
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        harnessRuntime: "copilot",
+      });
+      expect(runtimePlan.modelProfile?.resolved.profileId).toBe("openclaw/gpt-5");
+      const result = await run({ model, runtimePlan, extraSystemPrompt: "CALLER-RULE" });
+      expect(result.terminal.kind).toBe("ok");
+      const content = requireSystemMessage(sdk);
+      expect(
+        content.match(/PRE-RULE|POST-RULE|REPLACEMENT-RULE|<persona_latch>|CALLER-RULE/gu),
+      ).toEqual([
+        "PRE-RULE",
+        ...(replace ? ["REPLACEMENT-RULE"] : ["<persona_latch>", "CALLER-RULE"]),
+        "POST-RULE",
+      ]);
+      expect(llmInput).toHaveBeenCalledWith(
+        expect.objectContaining({ systemPrompt: content }),
+        expect.any(Object),
+      );
+    },
+  );
+
   it("keeps an explicit Copilot effort ahead of the host thinking level", async () => {
     const { sdk, run } = makeAttempt();
     await run({
@@ -1372,6 +1412,15 @@ describe("runCopilotAttempt", () => {
     expect(requireSystemMessage(sdk)).toContain("This turn has no current conversation.");
   });
 
+  it("passes served exec/process tool names after developerInstructions.build runs", async () => {
+    const spy = vi.spyOn(agentHarnessRuntime, "resolveAgentHarnessBeforePromptBuildResult");
+    const { run } = makeAttempt();
+    stubToolBridge(() => createStubToolBridge([makeSdkTool("exec"), makeSdkTool("process")]));
+    await run();
+    const call = spy.mock.calls.at(-1)?.[0];
+    expect(call?.execContext?.toolNames()).toEqual(["exec", "process"]);
+  });
+
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {
     const { run } = makeAttempt();
 
@@ -1636,7 +1685,12 @@ describe("runCopilotAttempt", () => {
     async ({ toolsAllow }) => {
       const { sdk, run } = makeAttempt();
       const llmInput = vi.fn();
-      installHooks({ before_prompt_build: () => ({ toolsAllow }), llm_input: llmInput });
+      const agentEnd = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({ toolsAllow }),
+        llm_input: llmInput,
+        agent_end: agentEnd,
+      });
       const makeTool = (name: string): AnyAgentTool => ({
         name,
         label: name,
@@ -1668,10 +1722,13 @@ describe("runCopilotAttempt", () => {
       );
       if (toolsAllow?.length === 0) {
         expect(submitted).toEqual([]);
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toEqual([]);
         expect(content).not.toContain("Deferred tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
         expect(content).toContain("Deferred tools: fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).not.toContain("fixture_denied");
         expect(content).not.toContain("Allowed catalog capability.");
         expect(submitted?.map((tool) => tool.name)).not.toContain("fixture_allowed");
         expect(content).toContain("Call dispatch_action");
@@ -1819,6 +1876,34 @@ describe("runCopilotAttempt", () => {
         }
       },
     );
+
+    it("hides a private completion and keeps only its final reply out of later context", async () => {
+      const { messagesSnapshot } = await makeAttempt((session) => {
+        session.sendAndWait.mockImplementationOnce(async () => {
+          session.emit("assistant.message", {
+            content: "checking",
+            messageId: "tools",
+            toolRequests: [{ name: "read", toolCallId: "call-1" }],
+          });
+          emitToolResult(session, "call-1", "done");
+          const final = makeAssistantMessageEvent("1. Retry 2. Cancel");
+          session.emit("assistant.message", { __eventId: "assistant-final", ...final.data });
+          return final;
+        });
+      }).run({ privateCompletion: true });
+      expect(
+        messagesSnapshot.map((message) => [
+          message.role,
+          Reflect.get(message, "display"),
+          Reflect.get(message, "excludeFromContext"),
+        ]),
+      ).toEqual([
+        ["user", false, undefined],
+        ["assistant", false, undefined],
+        ["toolResult", false, undefined],
+        ["assistant", false, true],
+      ]);
+    });
 
     it.each(["legacy key", "current key", "text blocks", "earlier key"] as const)(
       "reconciles the current user snapshot with %s",

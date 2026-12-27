@@ -380,6 +380,13 @@ export function captureUpdateRecoveryBaseline(params: {
       if (!databaseOwners) {
         throw new Error("Original update database ownership inventory is unavailable.");
       }
+      for (const owner of databaseOwners) {
+        if (owner.role === "agent") {
+          const trajectoryDirectory = declare(owner.path + ".trajectories", "directory");
+          roots.add(trajectoryDirectory);
+          await visit(trajectoryDirectory, "directory");
+        }
+      }
       for (const pathname of [...databases.sourcePaths, ...databasePaths]) {
         const canonical = canonicalEntryPath(pathname);
         roots.add(canonical);

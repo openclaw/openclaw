@@ -2,6 +2,8 @@
   "id": "xai",
   "name": "xAI (Grok)",
   "description": "xAI provider for Grok models, Grok web and X search, code execution, speech, and media generation.",
+  "homepage": "https://grok.com/product/api",
+  "termsOfServiceUrl": "https://spacexsi.com/legal/terms-of-service-enterprise",
   "categories": ["models"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "configContracts": {

@@ -136,7 +136,6 @@ it("mounts only visible activity pills without disturbing the mobile draft or fo
 
   const goal: NonNullable<ChatActivityPillsProps["goal"]> = {
     value: createSessionGoalFixture("mobile-goal", "Verify the release", { updatedAt: 2 }),
-    executionConfirmed: false,
     onOpen: vi.fn(),
   };
   renderComposerInto(container, { ...props, mobileActivityPills: { ...empty, goal } });

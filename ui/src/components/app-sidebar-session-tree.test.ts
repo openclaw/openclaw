@@ -1,12 +1,13 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { compareSessionRowsByUpdatedAt } from "../lib/sessions/navigation.ts";
 import { runningRow } from "../test-helpers/app-sidebar-session-narration.ts";
-import { projectSessionTree } from "./app-sidebar-session-tree.ts";
+import { projectSessionTree, SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const homeKey = "agent:main:main";
@@ -20,8 +21,8 @@ function present(row: GatewaySessionRow, isChild = false): SidebarRecentSession 
     isChild,
     hasActiveRun: row.hasActiveRun === true,
     backgroundProcessCount: row.backgroundProcessCount,
+    yieldWaitReasons: row.yieldWaitReasons,
     subagentRunState: row.subagentRunState,
-    active: row.key === conversationKey,
     unread: row.unread === true,
     status: row.status,
   };
@@ -66,7 +67,6 @@ it("reattaches a persistent session through hidden runs and reveals its visible 
   expect(tree[0]?.children.map((row) => row.key)).toEqual([conversationKey]);
   expect(tree[0]).toMatchObject({
     childSessionKeys: [conversationKey],
-    containsActiveDescendant: true,
     runningChildCount: 2,
     unreadChildCount: 1,
     subagentSummary: { runningChildCount: 1, unreadChildCount: 0 },
@@ -127,6 +127,31 @@ it.each([
     expect(summarizeTeamSessionSlots([present(rows[1]!)], true).active).toBe(folds);
   },
 );
+
+it.each(["background-command", "children"] as const)(
+  "signals a nested chat waiting for %s without counting another active run",
+  (reason) => {
+    const rows = [
+      makeRow(homeKey),
+      makeRow(conversationKey, {
+        spawnedBy: homeKey,
+        hasActiveRun: false,
+        yieldWaitReasons: [reason],
+      }),
+    ];
+    const root = project(rows)[0]!;
+    expect(showsSessionActivity(root)).toBe(true);
+    expect(root.runningChildCount).toBe(0);
+  },
+);
+
+it("keeps the unloaded subagent cue when an ordinary child is waiting", () => {
+  const rows = [
+    makeRow(homeKey, { hasActiveSubagentRun: true }),
+    makeRow(conversationKey, { spawnedBy: homeKey, yieldWaitReasons: ["background-command"] }),
+  ];
+  expect(project(rows)[0]?.subagentSummary?.runningChildCount).toBe(1);
+});
 
 it("counts background work once per descendant without marking its parent active", () => {
   const rows = [
@@ -242,4 +267,77 @@ it("does not let failed hidden runs hold their parent's unread count", () => {
   expect(unreadChildren("done")).toBe(1);
   expect(unreadChildren("failed")).toBe(0);
   expect(unreadChildren("timeout")).toBe(0);
+});
+
+it.each([false, true])(
+  "renders a root once when its parent loads from another branch (parent moved: %s)",
+  (moved) => {
+    const a = makeRow("agent:main:dashboard:a"),
+      b = makeRow(
+        "agent:main:dashboard:b",
+        moved ? { sidebarParentKey: a.key } : { parentSessionKey: a.key },
+      ),
+      c = makeRow(
+        conversationKey,
+        moved ? { parentSessionKey: b.key } : { sidebarParentKey: b.key },
+      );
+    expect(project([a, c]).map((r) => r.key)).toEqual([a.key, c.key]);
+    const tree = project([a, c], [a, b, c]);
+    expect(tree[0]?.children[0]?.children.map((r) => r.key)).toEqual([c.key]);
+    expect(tree.map((r) => r.key)).toEqual([a.key]);
+  },
+);
+
+it("rebuilds a dirty root that is placed but not listed, such as an unlisted lineage root", () => {
+  const parent = makeRow("agent:main:lineage-parent", { childSessions: [conversationKey] });
+  const child = makeRow(conversationKey, { spawnedBy: parent.key });
+  const params = (rows: GatewaySessionRow[]) => ({
+    roots: [parent],
+    rowsByKey: new Map(rows.map((row) => [row.key, row])),
+    mainSessionKeys: new Set([homeKey]),
+    loadingChildKeys: new Set<string>(),
+    resolveAttention: () => SIDEBAR_SESSION_NO_ATTENTION,
+    toSidebarSession: present,
+  });
+  const tree = new SidebarSessionTree();
+  expect(tree.project(params([child]), [], undefined)[0]).toMatchObject({ runningChildCount: 0 });
+
+  const running = { ...child, hasActiveRun: true, status: "running" as const };
+  const change = {
+    replaced: new Map([[running.key, running]]),
+    removed: new Set<string>(),
+    reordered: false,
+  };
+  const [root] = tree.project(params([running]), [], change);
+  expect(root).toMatchObject({ key: parent.key, runningChildCount: 1 });
+  expect(root?.children[0]).toMatchObject({ key: conversationKey, hasActiveRun: true });
+});
+
+it("keeps a row that is also a root candidate nested when its parent is rebuilt", () => {
+  vi.useFakeTimers({ now: 1_797_958_248_000 });
+  const parent = makeRow(homeKey, { childSessions: [workerKey] });
+  const worker = makeRow(workerKey, { spawnedBy: homeKey, childSessions: [conversationKey] });
+  const chat = makeRow(conversationKey, { parentSessionKey: workerKey, spawnedBy: workerKey });
+  const params = (rows: GatewaySessionRow[]) => ({
+    roots: [parent, chat],
+    rowsByKey: new Map(rows.map((row) => [row.key, row])),
+    mainSessionKeys: new Set([homeKey]),
+    loadingChildKeys: new Set<string>(),
+    resolveAttention: () => SIDEBAR_SESSION_NO_ATTENTION,
+    toSidebarSession: present,
+  });
+  const tree = new SidebarSessionTree();
+  tree.project(params([parent, worker, chat]), [], undefined);
+
+  const done = { ...worker, status: "done" as const };
+  const change = {
+    replaced: new Map([[done.key, done]]),
+    removed: new Set<string>(),
+    reordered: false,
+  };
+  const rows = [parent, done, chat];
+  const incremental = tree.project(params(rows), [], change);
+  expect(incremental[0]?.children[0]).toMatchObject({ key: conversationKey, isChild: true });
+  expect(incremental).toEqual(new SidebarSessionTree().project(params(rows), [], undefined));
+  vi.useRealTimers();
 });

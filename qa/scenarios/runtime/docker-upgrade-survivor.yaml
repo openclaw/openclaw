@@ -15,8 +15,8 @@ scenario:
     - Package update plus non-interactive doctor completes without live provider or channel keys.
     - Gateway startup, `/healthz`, `/readyz`, and `gateway status --require-rpc --json` pass within survivor budgets.
   docsRefs:
-    - docs/help/testing.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing.md
+    - contributing/help/testing-updates-plugins.md
     - contributing/reference/test.md
   codeRefs:
     - scripts/e2e/upgrade-survivor-docker.sh

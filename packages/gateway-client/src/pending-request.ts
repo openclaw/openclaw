@@ -27,6 +27,12 @@ export type GatewayProtocolRequestTiming = {
   errorCode?: string;
 };
 
+/** Client span for one request, ended with that request's settlement timing. */
+export type GatewayRequestTrace = {
+  traceparent: string;
+  end: (timing: GatewayProtocolRequestTiming) => void;
+};
+
 type GatewayPendingRequest = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -37,6 +43,7 @@ type GatewayPendingRequest = {
   unbounded: boolean;
   method: string;
   startedAtMs: number;
+  trace?: GatewayRequestTrace;
   resend?: () => void;
   retryStartup?: (retryAfterMs?: number) => void;
   prepareRetry: () => boolean;
@@ -53,6 +60,7 @@ type GatewayPendingRequestsOptions = Pick<
   | "requestTimeoutMs"
   | "nowMs"
   | "onRequestTiming"
+  | "traceRequest"
   | "onCallbackError"
 >;
 
@@ -272,7 +280,14 @@ export class GatewayPendingRequests {
         }
       };
       try {
-        const frame = JSON.stringify({ type: "req", id, method, params });
+        // Tracing is best effort: a failing tracer must not fail the request.
+        this.#invoke("trace", () => {
+          pending.trace = this.opts.traceRequest?.(method);
+        });
+        const traceparent = pending.trace?.traceparent;
+        // Accepted edge case: a request within ~70 bytes of the payload limit can exceed it
+        // only because traceparent was added; it fails visibly with GatewayPayloadLimitError.
+        const frame = JSON.stringify({ type: "req", id, method, params, traceparent });
         const send = (startInitialHistoryWindow = false) => {
           if (
             !isPending() ||
@@ -439,17 +454,20 @@ export class GatewayPendingRequests {
 
   #finishTiming(id: string, pending: GatewayPendingRequest, ok: boolean, errorCode?: string): void {
     const endedAtMs = this.nowMs();
-    this.#invoke("request timing", () =>
-      this.opts.onRequestTiming?.({
-        id,
-        method: pending.method,
-        ok,
-        durationMs: Math.max(0, endedAtMs - pending.startedAtMs),
-        startedAtMs: pending.startedAtMs,
-        endedAtMs,
-        errorCode,
-      }),
-    );
+    const timing = {
+      id,
+      method: pending.method,
+      ok,
+      durationMs: Math.max(0, endedAtMs - pending.startedAtMs),
+      startedAtMs: pending.startedAtMs,
+      endedAtMs,
+      errorCode,
+    };
+    this.#invoke("request timing", () => this.opts.onRequestTiming?.(timing));
+    if (pending.trace) {
+      const trace = pending.trace;
+      this.#invoke("trace", () => trace.end(timing));
+    }
   }
 
   #invoke(label: string, callback: () => void): void {

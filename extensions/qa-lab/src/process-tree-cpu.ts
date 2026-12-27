@@ -302,3 +302,109 @@ export function readProcessTreeRssBytes(
   }
   return rss;
 }
+
+let linuxClockTicksPerSecond: number | undefined;
+
+function readLinuxProcessCpuMs(pid: number): number | null {
+  if (linuxClockTicksPerSecond === undefined) {
+    const clock = spawnSync("getconf", ["CLK_TCK"], {
+      encoding: "utf8",
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (clock.status !== 0) {
+      return null;
+    }
+    linuxClockTicksPerSecond = parseStrictPositiveInteger(clock.stdout.trim());
+    if (linuxClockTicksPerSecond === undefined) {
+      return null;
+    }
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/u);
+    const user = parseStrictNonNegativeInteger(fields[11]);
+    const system = parseStrictNonNegativeInteger(fields[12]);
+    return user === undefined || system === undefined
+      ? null
+      : ((user + system) / linuxClockTicksPerSecond) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+export function readQaProcessTreeResourceSnapshot(rootPid: number | null | undefined): {
+  rssBytes: number | null;
+  cpuMs: number | null;
+  rootRssBytes: number | null;
+  rootCpuMs: number | null;
+} {
+  const unavailable = { rssBytes: null, cpuMs: null, rootRssBytes: null, rootCpuMs: null };
+  if (!Number.isSafeInteger(rootPid) || !rootPid || rootPid < 1) {
+    return unavailable;
+  }
+  let snapshot: ProcessTreeSnapshot | null;
+  if (process.platform === "win32") {
+    snapshot = readWindowsProcessTreeSnapshot();
+  } else {
+    const result = spawnSync("ps", ["-eo", "pid=,ppid=,time=,rss="], {
+      encoding: "utf8",
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
+    });
+    if (result.status !== 0) {
+      return unavailable;
+    }
+    snapshot = { childrenByParent: new Map(), cpuByPid: new Map(), rssByPid: new Map() };
+    for (const line of result.stdout.split("\n")) {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(\d+)$/u);
+      if (!match) {
+        continue;
+      }
+      const pid = Number(match[1]);
+      const parent = Number(match[2]);
+      const cpuMs = parsePsCpuTimeMs(match[3] ?? "");
+      const rssBytes = parsePsRssBytes(match[4] ?? "");
+      snapshot.childrenByParent.set(parent, [
+        ...(snapshot.childrenByParent.get(parent) ?? []),
+        pid,
+      ]);
+      if (cpuMs !== null) {
+        snapshot.cpuByPid.set(pid, cpuMs);
+      }
+      if (rssBytes !== null) {
+        snapshot.rssByPid.set(pid, rssBytes);
+      }
+    }
+  }
+  if (!snapshot) {
+    return unavailable;
+  }
+  const requiredRss =
+    process.platform === "linux"
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid)
+      : undefined;
+  return {
+    rssBytes: collectProcessTreeMetric(
+      rootPid,
+      snapshot.childrenByParent,
+      snapshot.rssByPid,
+      requiredRss,
+    ),
+    cpuMs: collectProcessTreeMetric(
+      rootPid,
+      snapshot.childrenByParent,
+      snapshot.cpuByPid,
+      process.platform === "linux" ? readLinuxProcessCpuMs : undefined,
+    ),
+    rootRssBytes: requiredRss ? requiredRss(rootPid) : (snapshot.rssByPid.get(rootPid) ?? null),
+    rootCpuMs:
+      process.platform === "linux"
+        ? readLinuxProcessCpuMs(rootPid)
+        : (snapshot.cpuByPid.get(rootPid) ?? null),
+  };
+}

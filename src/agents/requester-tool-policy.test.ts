@@ -13,6 +13,7 @@ import { resolvePluginHarnessToolPolicies } from "./harness/execution-environmen
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -441,6 +442,66 @@ describe("resolveRequesterToolPolicies", () => {
     });
     expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
     expect((await scheduled("agent:main:fork:plugin-projection")).groupPolicy).toBeUndefined();
+  });
+
+  it("caps a run with its requesting group's policy and never with the requester's sender grants", async () => {
+    const requesting = { toolsBySender: { "*": { deny: ["exec"] }, "id:3333": {} } };
+    const own = { toolsBySender: { "*": { deny: ["read"] } } };
+    const cfg = config({ channels: { telegram: { groups: { "-100500": requesting, dev: own } } } });
+    const toolPolicyCeilingOrigin = {
+      sessionKey: "agent:main:telegram:group:-100500",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-100500",
+      senderId: "3333",
+    } as const;
+    const callee = {
+      config: cfg,
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+    };
+
+    const today = await resolvePolicy(callee);
+    const capped = await resolvePolicy({ ...callee, toolPolicyCeilingOrigin });
+    const cappedGroup = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin,
+    });
+
+    expect(today.groupPolicy).toBeUndefined();
+    expect(capped.groupPolicy).toEqual({ deny: ["exec"] });
+    expect(capped.senderPolicy).toEqual(today.senderPolicy);
+    expect(cappedGroup.groupPolicy).toEqual({ deny: ["read", "exec"] });
+  });
+
+  it("treats an empty allowlist as no limit when a requesting group caps a run", async () => {
+    const cfg = config({
+      channels: {
+        telegram: {
+          groups: {
+            "-100500": { tools: { allow: ["read"] } },
+            dev: { tools: { allow: [], deny: ["write"] } },
+          },
+        },
+      },
+    });
+    const capped = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:telegram:group:-100500",
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "-100500",
+      },
+    });
+
+    expect(isToolAllowedByPolicyName("read", capped.groupPolicy)).toBe(true);
+    expect(isToolAllowedByPolicyName("write", capped.groupPolicy)).toBe(false);
+    expect(isToolAllowedByPolicyName("exec", capped.groupPolicy)).toBe(false);
   });
 
   it("does not re-resolve group sender policy for a verified child", async () => {

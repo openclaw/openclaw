@@ -351,6 +351,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           label: tab.label,
           title: tab.title || tab.label,
           hostedTab: tab,
+          audio: tab.audio,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
           className: tab.className,
@@ -478,13 +479,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     }
     if (desktop() && panel.slot === "conversation") {
       return false;
-    }
-    if (desktop() && panel.slot === "companion") {
-      const clear = props.panelDefinitions.find((definition) => definition.slot === "companion")
-        ?.view?.onClearCompanion;
-      if (!clear || !(await clear()) || !current() || !hasPanel(panel.id)) {
-        return false;
-      }
     }
     props.callbacks?.closeSlot(panel.slot);
     await settle();
@@ -671,12 +665,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           {hostedActions()}
           <Show when={desktop()}>
             <Show when={activeDefinition()}>
-              {(definition) => (
-                <ChatPanelHeaderActions
-                  headerActionView={definition().headerActionView}
-                  headerLink={definition().headerLink}
-                />
-              )}
+              {(definition) => <ChatPanelHeaderActions headerLink={definition().headerLink} />}
             </Show>
             <DesktopFrameControls
               {...props}

@@ -45,7 +45,12 @@ const { withPreparedEmbeddedRunToolAuthority } = requireHost(
 vi.mock("../agents/model-profiles/plugin-bindings.generated.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../agents/model-profiles/plugin-bindings.generated.js")>();
-  const profile = actual.META_MUSE_SPARK_1_3_MODEL_PROFILE;
+  const profile = expectDefined(
+    actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+      ([resource]) => resource.metadata.name === "meta-muse-spark-1-3",
+    )?.[0],
+    "shipped Muse Spark profile",
+  );
   const { common } = profile.spec;
   const behavior = common?.behavior;
   const chat = behavior?.chat;
@@ -72,7 +77,6 @@ vi.mock("../agents/model-profiles/plugin-bindings.generated.js", async (importOr
   };
   return {
     ...actual,
-    META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile,
     PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
       ([resource, selector]) =>
         [resource === profile ? alternateProfile : resource, selector] as const,

@@ -44,6 +44,7 @@ import {
 } from "./bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 // mock-isolation: Only model inference is synthetic; Stop, reply admission and processes are real.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -123,8 +124,7 @@ test.for([
             context: { channel: "telegram", to: "synthetic-stop-target" },
           }),
         });
-        const entered = createDeferred();
-        const releaseModel = createDeferred();
+        const modelGate = createEnteredGate();
         const completionCreated =
           createDeferred<ReturnType<typeof sessionEvents.enqueueSessionEventForHost>>();
         const enqueue = sessionEvents.enqueueSessionEventForHost;
@@ -184,8 +184,7 @@ test.for([
               "continued process",
             );
           }
-          entered.resolve();
-          await releaseModel.promise;
+          await modelGate.hold();
           return {
             payloads: [
               {
@@ -199,7 +198,7 @@ test.for([
         });
         let predecessor: ReturnType<typeof enqueue> | undefined;
         let completion: ReturnType<typeof enqueue> | undefined;
-        const onAbort = () => releaseModel.resolve();
+        const onAbort = () => modelGate.release();
         signal.addEventListener("abort", onAbort, { once: true });
         try {
           if (stopAt === "origin") {
@@ -211,7 +210,7 @@ test.for([
               abortSignal: signal,
             });
             await expect(predecessor.accepted).resolves.toEqual({ ok: true });
-            await withinTest(entered.promise, signal);
+            await withinTest(modelGate.entered, signal);
           }
           const command = nodeCommand(`
             const fs = require("node:fs");
@@ -252,7 +251,7 @@ test.for([
             "neighbor occurrence",
           );
           if (stopAt === "active destination") {
-            await withinTest(entered.promise, signal);
+            await withinTest(modelGate.entered, signal);
             await cancelRequest(continuation, "foreign-device", false);
             expect(continuedProcess?.exited).toBe(false);
             expect(continuedProcess?.cancellationRequested).not.toBe(true);
@@ -269,7 +268,7 @@ test.for([
             await cancelRequest(origin, "foreign-device", false);
             await cancelRequest(origin, "origin-device", true);
           }
-          releaseModel.resolve();
+          modelGate.release();
           await Promise.all([completion.settled, predecessor?.settled]);
           expect(await completion.settled).toMatchObject({ status: "cancelled", delivered: false });
           expect(continuationRuns).toBe(stopAt === "origin" ? 0 : 1);
@@ -296,7 +295,7 @@ test.for([
           expect(continuationRuns).toBe(stopAt === "origin" ? 0 : 1);
           expect(send).not.toHaveBeenCalled();
         } finally {
-          releaseModel.resolve();
+          modelGate.release();
           await fs.writeFile(releasePath, "release");
           getProcessSupervisor().cancelScope(origin.sessionKey, "manual-cancel");
           getProcessSupervisor().cancelScope(continuationScope, "manual-cancel");

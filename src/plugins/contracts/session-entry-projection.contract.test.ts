@@ -152,6 +152,16 @@ describe("plugin session extension SessionEntry projection", () => {
     });
   });
 
+  it("keeps sidebarParentKey available to existing plugin projections", async () => {
+    setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "sidebarParentKey" }));
+    await withProjectionSessionStore(async ({ storePath, patch, readEntry }) => {
+      await seedPluginSessionEntry(storePath);
+      const value = "agent:main:dashboard:existing";
+      await expectOkResult(patch({ pluginId: "room-plugin", namespace: "room", value }), "patch");
+      expect(readEntry().sidebarParentKey).toBe(value);
+    });
+  });
+
   it("keeps a plugin projection named conversationScope", async () => {
     setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "conversationScope" }));
 

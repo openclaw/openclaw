@@ -1,5 +1,10 @@
 import type { Static } from "typebox";
 import type { GatewayCompletionRouteSchema } from "../../packages/gateway-protocol/src/schema/model-runtime-options.js";
+import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
+import {
+  isSessionObserverPurpose,
+  runWithSessionObserverTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { formatAgentRuntimeName } from "../status/agent-runtime-label.js";
 import { assertOperatorModelAllowed } from "./admitted-run-context.js";
@@ -72,14 +77,25 @@ function resolveUtilityCompletionForAgent(
   };
 }
 
+type UtilityCompletionParams = Parameters<typeof runIsolatedCompletion>[0] & {
+  useUtilityModel?: boolean;
+  onAttempt?: (attempt: UtilityCompletionAttempt) => void;
+  classifyResult?: ModelFallbackResultClassifier<Awaited<ReturnType<typeof runIsolatedCompletion>>>;
+};
+
 export async function runUtilityCompletion(
-  params: Parameters<typeof runIsolatedCompletion>[0] & {
-    useUtilityModel?: boolean;
-    onAttempt?: (attempt: UtilityCompletionAttempt) => void;
-    classifyResult?: ModelFallbackResultClassifier<
-      Awaited<ReturnType<typeof runIsolatedCompletion>>
-    >;
-  },
+  params: UtilityCompletionParams,
+  run?: typeof runIsolatedCompletion,
+) {
+  const { purpose } = params;
+  const execute = () => runUtilityCompletionInScope(params, run);
+  return isSessionObserverPurpose(purpose) && isDiagnosticsEnabled(params.config)
+    ? runWithSessionObserverTrace(purpose, execute)
+    : execute();
+}
+
+async function runUtilityCompletionInScope(
+  params: UtilityCompletionParams,
   run?: typeof runIsolatedCompletion,
 ) {
   const { onAttempt, classifyResult, ...request } = params;

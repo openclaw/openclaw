@@ -8,10 +8,19 @@ import {
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import {
+  createModelVisibilityPolicy,
+  needsSelectionCatalog,
+} from "../../agents/model-visibility-policy.js";
 import { createModelCatalogIdentityKeyResolver } from "../../agents/openai-model-routes.js";
 import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
-import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionConfiguredDefault,
+} from "../../agents/session-model-ref.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveStoredSelection } from "../../agents/stored-model-decision.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionAcpMeta } from "../../config/sessions/types.js";
@@ -176,6 +185,78 @@ export async function prepareChatMetadataModelProjection(params: {
   };
 }
 
+export function resolveSessionCatalogRuntime(
+  entry: ChatMetadataSessionEntry | undefined,
+  replacement?: { cfg: OpenClawConfig; provider: string },
+) {
+  if (replacement) {
+    return resolveSessionRuntimeOverrideForProvider({
+      cfg: replacement.cfg,
+      provider: replacement.provider,
+      entry,
+    });
+  }
+  const pinned = resolveSessionPinnedHarnessId(entry);
+  return isDefaultAgentRuntimeId(pinned)
+    ? normalizeOptionalAgentRuntimeId(entry?.agentRuntimeOverride)
+    : pinned;
+}
+
+export function previewSessionCatalogEntry(
+  entry: ChatMetadataSessionEntry | undefined,
+  cfg: OpenClawConfig,
+  agentId: string,
+  catalog: ModelCatalogSnapshot,
+  scope?: Pick<ChatMetadataReadParams, "sessionKey" | "turnModel">,
+) {
+  if (
+    !entry?.authProfileOverride ||
+    !entry.modelOverride ||
+    entry.modelSelectionLocked ||
+    entry.modelOverrideSource === "default"
+  ) {
+    return entry;
+  }
+  const stored = resolveSessionModelRef(cfg, entry, agentId, { allowPluginNormalization: false });
+  if (!stored) {
+    return entry;
+  }
+  const primary = resolveSessionConfiguredDefault(cfg, agentId, {
+    allowPluginNormalization: false,
+  });
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    catalog: [],
+    defaultProvider: primary?.provider ?? stored.provider,
+    defaultModel: primary,
+    allowManifestNormalization: true,
+    allowPluginNormalization: false,
+  });
+  const incoming = scope?.turnModel?.channelSelection ?? primary;
+  const decision = resolveStoredSelection({
+    cfg,
+    sessionKey: scope?.sessionKey,
+    agentId,
+    entry,
+    model: stored,
+    primary: incoming,
+    incoming,
+    catalog: catalog.entries,
+    visibility,
+    authoritative: catalog.authoritative !== false || !needsSelectionCatalog(visibility, primary),
+    normalization: { allowPluginNormalization: false, allowManifestNormalization: true },
+  });
+  if (!decision.clearAccount) {
+    return entry;
+  }
+  const preview = { ...entry };
+  delete preview.authProfileOverride;
+  delete preview.authProfileOverrideSource;
+  delete preview.authProfileOverrideCompactionCount;
+  return preview;
+}
+
 export function resolveSessionCatalogProfiles(
   sessionEntry: ChatMetadataSessionEntry | undefined,
   config: OpenClawConfig,
@@ -187,16 +268,20 @@ export function resolveSessionCatalogProfiles(
   runtimeOverride?: string;
 } {
   const profileId = sessionEntry?.authProfileOverride?.trim();
-  const runtime = sessionEntry?.agentRuntimeOverride?.trim();
+  const requestedRuntime = sessionEntry?.agentRuntimeOverride?.trim();
   const provider =
     (sessionEntry?.modelOverrideSource === "default"
       ? undefined
       : sessionEntry?.providerOverride) ??
-    (runtime
+    (requestedRuntime
       ? resolveSessionModelRef(config, sessionEntry, agentId, {
           allowPluginNormalization: false,
         })?.provider
       : undefined);
+  const runtime =
+    requestedRuntime && provider
+      ? resolveSessionCatalogRuntime(sessionEntry, { cfg: config, provider })
+      : undefined;
   const context = {
     ...(provider ? { profileProvider: provider } : {}),
     ...(runtime ? { runtimeOverride: runtime } : {}),
@@ -242,9 +327,7 @@ export function resolveRequiredWorkerInferenceProfileId(
 ): string | undefined {
   const required = config.cloudWorkers?.requiredProfile;
   const profile = required ? config.cloudWorkers?.profiles?.[required] : undefined;
-  const runtime =
-    resolveSessionPinnedHarnessId(readParams.sessionEntry) ??
-    normalizeOptionalAgentRuntimeId(readParams.sessionEntry?.agentRuntimeOverride);
+  const runtime = resolveSessionCatalogRuntime(readParams.sessionEntry);
   return (isDefaultAgentRuntimeId(runtime) || runtime === "openclaw") &&
     profile &&
     workerInferenceMetadata({ providerId: profile.provider, profileSnapshot: profile }).inference

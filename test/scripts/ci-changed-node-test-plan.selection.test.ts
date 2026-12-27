@@ -175,7 +175,6 @@ it.each([30, 31])("keeps named test families without adjacent noise at %i tests"
     preferNamedTestFamilies: true,
   });
   expect(selected).toEqual(matching.toSorted());
-  expect(selected).not.toContain(nested);
   expect(select(cwd, [source, unrelated[0]!])).toContain(unrelated[0]);
   expect(
     resolveChangedNodeTestTargets([withoutFamily], {

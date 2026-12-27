@@ -134,6 +134,19 @@ describe("isStaleChunkImportError", () => {
       initiatorType: "script",
       responseStatus: 404,
     };
+    const webKitImport = {
+      name: `${location.origin}/dashboard/assets/templates-catalog-AbCd1234.js`,
+      initiatorType: "other",
+      transferSize: 0,
+      decodedBodySize: 0,
+    };
+    const resources = [
+      failed,
+      webKitImport,
+      { ...webKitImport, name: `${location.origin}/assets/cached-AbCd1234.js`, transferSize: 300 },
+      { ...webKitImport, name: `${location.origin}/api/status?next=/assets/module-AbCd1234.js` },
+      { ...webKitImport, name: "https://other.example/assets/module-AbCd1234.js" },
+    ];
     vi.stubGlobal(
       "PerformanceObserver",
       class {
@@ -160,7 +173,7 @@ describe("isStaleChunkImportError", () => {
       .fn<() => Promise<string>>()
       .mockImplementationOnce(async () => {
         observe?.(
-          { getEntries: () => [failed] } as unknown as PerformanceObserverEntryList,
+          { getEntries: () => resources } as unknown as PerformanceObserverEntryList,
           {} as PerformanceObserver,
         );
         throw new TypeError("Failed to fetch dynamically imported module");
@@ -170,7 +183,10 @@ describe("isStaleChunkImportError", () => {
       const pending = retryControlUiImport(load);
       await vi.advanceTimersByTimeAsync(0);
       await expect(pending).resolves.toBe("loaded");
-      expect(requests).toContain(`reload ${failed.name}`);
+      expect(requests.filter((request) => request.startsWith("reload "))).toEqual([
+        `reload ${failed.name}`,
+        `reload ${webKitImport.name}`,
+      ]);
       expect(requests.indexOf(`reload ${failed.name}`)).toBeGreaterThan(0);
     } finally {
       uninstall();

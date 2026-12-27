@@ -18,12 +18,14 @@ import {
   createSessionEntryWithTranscript,
   type SessionEntryCreateWithTranscriptOptions,
 } from "../config/sessions/session-accessor.js";
+import { readSessionEntryCreationDatabaseIdentity } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { SessionEntryCreationNotCommittedError } from "../config/sessions/session-creation-operation.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
+import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -31,6 +33,7 @@ import {
 } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -110,6 +113,7 @@ import {
   rollbackGatewaySessionPreparation,
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
+import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
@@ -130,6 +134,8 @@ export class SessionCreationNotCommittedError extends Error {
     super("session creation failed before write admission", { cause });
   }
 }
+
+const log = createSubsystemLogger("gateway/session-create");
 
 export async function createGatewaySession(
   params: CreateGatewaySessionParams,
@@ -710,6 +716,13 @@ async function createGatewaySessionInScope(
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
           existingEntry: targetEntry,
+          validationSelection:
+            currentParentSessionEntry &&
+            !requestedModel &&
+            !params.catalogTarget &&
+            (requestedContextWindow || requestedThinkingLevel)
+              ? inheritSessionSelection(currentParentSessionEntry)
+              : undefined,
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
@@ -768,6 +781,27 @@ async function createGatewaySessionInScope(
         const catalogResolvedModel = params.catalogTarget
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
+        const projectWorkspace = (entry: InternalSessionEntry) =>
+          projectPreparedSessionWorkspace(existingEntry, {
+            entry,
+            setupDatabaseIdentity:
+              preparedLifecycle?.worktreeSetupSource && creationOperation
+                ? readSessionEntryCreationDatabaseIdentity(creationOperation, {
+                    agentId: target.agentId,
+                    sessionKey: target.canonicalKey,
+                  })
+                : undefined,
+            projectId,
+            pendingProjectGitUrl,
+            pendingWorktree,
+            spawnedCwd,
+            preparedLifecycle,
+          });
+        const pendingForkSetup =
+          params.fork &&
+          createdNewEntry &&
+          pendingWorktree &&
+          preparedLifecycle?.worktreeSetupSource;
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
@@ -789,13 +823,7 @@ async function createGatewaySessionInScope(
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
-          ...projectPreparedSessionWorkspace(existingEntry, {
-            projectId,
-            pendingProjectGitUrl,
-            pendingWorktree,
-            spawnedCwd,
-            preparedLifecycle,
-          }),
+          ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
             ? {
                 providerOverride: catalogResolvedModel.provider,
@@ -958,7 +986,13 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
-        return forkResult.ok ? { ...patched, ...forkResult } : forkResult;
+        if (!forkResult.ok) {
+          return forkResult;
+        }
+        if (pendingForkSetup) {
+          Object.assign(forkResult.entry, projectWorkspace(forkResult.entry));
+        }
+        return { ...patched, ...forkResult };
       },
       {
         onPhase,
@@ -1133,6 +1167,15 @@ async function createGatewaySessionInScope(
     });
     if (!result.ok) {
       return result;
+    }
+    if (createdContext && !atomicTarget) {
+      await recordSessionOperatorSource({
+        agentId: createdContext.agentId,
+        sessionKey: createdContext.key,
+        storePath: createdContext.storePath,
+        authority: operatorAuthority,
+        log,
+      });
     }
     onPhase?.("initialTurn");
     return await completeGatewaySessionCreation(

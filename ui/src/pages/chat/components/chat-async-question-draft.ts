@@ -2,6 +2,10 @@ import type {
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "../../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  readDurableComposerDraft,
+} from "../../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../../lib/chat/outbox-store-draft-state.ts";
 import type { AsyncQuestionDraft } from "./chat-async-question.types.ts";
 
@@ -21,8 +25,6 @@ export type AsyncQuestionDraftSession = {
   error?: "storage" | "conflict";
   onChange: () => void;
 };
-
-const store = () => import("../../../lib/chat/composer-draft-store.runtime.ts");
 
 function snapshot(session: AsyncQuestionDraftSession): DurableQuestionDraft[] {
   return [...session.drafts].flatMap(([itemId, draft]) =>
@@ -53,7 +55,7 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
     return;
   }
   session.load = (async () => {
-    const result = await (await store()).readDurableComposerDraft(session.scope);
+    const result = await readDurableComposerDraft(session.scope);
     if (result.status === "storage-failed") {
       session.error = "storage";
       session.onChange();
@@ -131,7 +133,7 @@ export function persistAsyncQuestionDrafts(
       session.attempted = signature;
       const revision = nextDraftRevision(session.revision);
       const writeId = `question:${crypto.randomUUID()}`;
-      const owner = await store();
+      const owner = await loadDurableComposerStore();
       if (session.invalidated) {
         return;
       }

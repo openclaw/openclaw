@@ -19,7 +19,7 @@ const pageStyles = {
   ],
   agents: [
     "ui/src/styles/agents.css",
-    "ui/src/styles/dreams.css",
+    "ui/src/styles/memory-wiki-panel.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
     "ui/src/styles/sidebar-markdown.css",
@@ -669,7 +669,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/components/tooltip.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -708,7 +708,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/lib/chat/outbox-store.ts",
       "ui/src/pages/chat/components/chat-sent-comments.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch("ui/src/e2e/chat-send-ack-ownership.e2e.test.ts", ["chat", "config"]),
@@ -724,7 +724,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/pages/chat/chat-pane.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -732,7 +732,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -742,7 +742,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       ...sessionMenuOwnerRoots,
       "ui/src/components/command-palette.tsx",
       "ui/src/pages/chat/chat-pane.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -759,7 +759,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -784,7 +784,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -1557,7 +1557,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat", "terminal"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(

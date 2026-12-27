@@ -2,8 +2,9 @@ name: Full Release Validation Nightly
 
 on:
   schedule:
-    # Every 3 hours while main moves toward a release; one pinned main SHA per run.
-    - cron: "7 */3 * * *"
+    # Boat admits the first schedule. Other backends keep all eight daily slots.
+    - cron: "7 6,18 * * *"
+    - cron: "7 0,3,9,12,15,21 * * *"
   workflow_dispatch:
     inputs:
       operation:
@@ -22,7 +23,9 @@ permissions:
 concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' &&
-    'full-release-validation-nightly-canary' || 'full-release-validation-nightly' }}
+    'full-release-validation-nightly-canary' ||
+    (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && github.event.schedule == '7 0,3,9,12,15,21 * * *' &&
+    'full-release-validation-nightly-idle' || 'full-release-validation-nightly') }}
   cancel-in-progress: false
 
 env:
@@ -31,7 +34,10 @@ env:
 jobs:
   boat_nightly_runner:
     name: Provision Boat nightly runner
-    if: github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && !cancelled() && (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
+    if: >-
+      github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && !cancelled() &&
+      ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && (github.event_name != 'schedule' || github.event.schedule == '7 6,18 * * *')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
     runs-on: ubuntu-24.04
     # Reserve 10 minutes for recovery plus the original 30-minute provisioning budget.
     timeout-minutes: 40
@@ -158,14 +164,17 @@ jobs:
       - name: Run Full Release Validation for the scheduled main SHA
         env:
           GH_TOKEN: ${{ github.token }}
+          HOSTED_NPM: ${{ github.event_name == 'schedule' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' }}
           VALIDATION_SHA: ${{ github.sha }}
         run: |
           pnpm ci:full-release \
             --sha "$VALIDATION_SHA" \
             --workflow-sha "$VALIDATION_SHA" \
             --trusted-workflow-ref main \
+            --fail-on-blocked \
             -f validation_purpose=main-qualification \
             -f release_profile=stable \
+            -f npm_preflight_use_github_hosted_runners="$HOSTED_NPM" \
             -f run_release_soak=true \
             -f reuse_evidence=true \
             -f rerun_group=all \
@@ -184,7 +193,10 @@ jobs:
   cleanup_boat_nightly_runner:
     name: Remove Boat nightly runner
     needs: [boat_nightly_runner, validate]
-    if: always() && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
+    if: >-
+      always() && github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' &&
+      needs.boat_nightly_runner.result != 'skipped' &&
+      (vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary'))
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' && 25 || 15 }}
     permissions:

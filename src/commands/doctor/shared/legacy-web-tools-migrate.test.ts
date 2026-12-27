@@ -69,24 +69,46 @@ it("strips empty search records without mutating input or inventing a change", (
   expect(input.tools.web.search).toEqual({ provider: "grok", grok: {} });
 });
 
-it.each([false, true])(
-  "removes the Firecrawl switch and migrates its payload (empty=%s)",
-  (empty) => {
-    const firecrawl = empty
-      ? { enabled: false }
-      : { enabled: false, apiKey: "dummy", onlyMainContent: false };
-    const result = migrateLegacyWebFetchConfig({
-      tools: { web: { fetch: { timeoutSeconds: 15, firecrawl } } },
-    });
-    expect(result.config.tools.web.fetch).toEqual({ timeoutSeconds: 15 });
-    if (empty) {
-      expect(result.config).not.toHaveProperty("plugins");
-    } else {
-      expect(result.config).toHaveProperty("plugins.entries.firecrawl", {
-        enabled: true,
-        config: { webFetch: { apiKey: "dummy", onlyMainContent: false } },
+it.each([undefined, true, false])(
+  "reports the old fetch opt-out with Firecrawl enabled=%s",
+  (enabled) => {
+    const plugins =
+      enabled === undefined ? {} : { plugins: { entries: { firecrawl: { enabled } } } };
+    const migrate = (firecrawl: Record<string, unknown>) =>
+      migrateLegacyWebFetchConfig({
+        ...plugins,
+        tools: { web: { fetch: { timeoutSeconds: 15, firecrawl } } },
       });
-    }
+    const empty = migrate({});
+    expect(empty.config).toEqual({ ...plugins, tools: { web: { fetch: { timeoutSeconds: 15 } } } });
+    expect(empty.changes).toEqual(["Removed empty tools.web.fetch.firecrawl."]);
+
+    const disabled = migrate({ enabled: false });
+    expect(disabled.config).toEqual(empty.config);
+    expect(disabled.changes).toEqual([
+      expect.stringContaining("tools.web.fetch.firecrawl.enabled=false"),
+    ]);
+
+    expect(disabled.changes[0]).toContain(
+      enabled === undefined
+        ? "The fetch migration left plugins.entries.firecrawl.enabled unset"
+        : `plugins.entries.firecrawl.enabled=${enabled}`,
+    );
+
+    const result = migrate({ enabled: false, apiKey: "dummy", onlyMainContent: false });
+    expect(result.config.tools.web.fetch).toEqual({ timeoutSeconds: 15 });
+    expect(result.config).toHaveProperty("plugins.entries.firecrawl", {
+      enabled: enabled ?? true,
+      config: { webFetch: { apiKey: "dummy", onlyMainContent: false } },
+    });
+    const message = result.changes.at(-1);
+    expect(message).toContain("tools.web.fetch.firecrawl.enabled=false");
+    expect(message).toContain(`plugins.entries.firecrawl.enabled=${enabled ?? true}`);
+    expect(result.changes.join(" ")).not.toContain("dummy");
+    expect(migrateLegacyWebFetchConfig(result.config)).toEqual({
+      config: result.config,
+      changes: [],
+    });
   },
 );
 

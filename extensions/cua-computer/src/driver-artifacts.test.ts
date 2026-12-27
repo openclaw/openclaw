@@ -7,14 +7,12 @@ import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { inspectCuaDriverArtifacts } from "./driver-artifact-verification.js";
 
-function inspect(
-  options: {
-    platformVersion?: string;
-    omitPlatformPackage?: boolean;
-    expectedDigest?: string;
-    linuxLibc?: "gnu" | "musl";
-  } = {},
-) {
+function inspect(options: {
+  platformVersion?: string;
+  omitPlatformPackage?: boolean;
+  expectedDigest?: string;
+  linuxLibc?: "gnu" | "musl";
+}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-cua-artifacts-"));
   onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
   const version = "0.20.0";

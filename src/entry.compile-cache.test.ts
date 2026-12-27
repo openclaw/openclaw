@@ -357,3 +357,23 @@ it("loads packaged startup without the optional compile-cache export", async () 
     }),
   ).resolves.toBe(false);
 });
+
+it("leaves the file thread setting to the operator's environment", async () => {
+  const { execFileSync } =
+    await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const { UV_THREADPOOL_SIZE: _, ...env } = process.env;
+  const readSetting = (override: NodeJS.ProcessEnv) =>
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        'await import("./node-compile-cache.mjs"); console.log(process.env.UV_THREADPOOL_SIZE ?? "unset");',
+        "openclaw",
+        "gateway",
+      ],
+      { encoding: "utf8", env: { ...env, ...override } },
+    ).trim();
+  expect(readSetting({})).toBe("unset");
+  expect(readSetting({ UV_THREADPOOL_SIZE: "2" })).toBe("2");
+});

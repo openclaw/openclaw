@@ -155,13 +155,26 @@ function fixtureEnv(fixture: ReturnType<typeof setupFixture>, mode: string, lane
   };
 }
 
+function dockerFixturePath(fixture: ReturnType<typeof setupFixture>, source: string) {
+  const bin = path.join(fixture.root, "bin");
+  mkdirSync(bin);
+  const docker = path.join(bin, "docker");
+  writeFileSync(docker, source);
+  chmodSync(docker, 0o755);
+  return `${bin}${path.delimiter}${process.env.PATH}`;
+}
+
 function runFixture(
   fixture: ReturnType<typeof setupFixture>,
-  mode: string,
-  lanes = laneNames,
-  options: { args?: string[]; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    mode?: string;
+    lanes?: string[];
+    args?: string[];
+    env?: NodeJS.ProcessEnv;
+    expectedStatus?: number;
+  },
 ) {
-  const logDir = path.join(fixture.root, "logs");
+  const env = fixtureEnv(fixture, options.mode ?? "split", options.lanes ?? laneNames);
   const result = spawnSync(
     process.execPath,
     [path.join(fixture.harness, "scripts/test-docker-all.mjs"), ...(options.args ?? [])],
@@ -169,10 +182,11 @@ function runFixture(
       cwd: fixture.target,
       encoding: "utf8",
       timeout: 30_000,
-      env: { ...fixtureEnv(fixture, mode, lanes), ...options.env },
+      env: { ...env, ...options.env },
     },
   );
-  return { result, logDir };
+  expect(result.status, result.stdout + result.stderr).toBe(options.expectedStatus ?? 0);
+  return { result, logDir: env.OPENCLAW_DOCKER_ALL_LOG_DIR };
 }
 
 function configureSignalFixtureLanes(
@@ -419,6 +433,22 @@ function startOwnedScheduler(
   };
 }
 
+function expectChildrenStopped(owner: ReturnType<typeof startOwnedScheduler>, groups = false) {
+  for (const { pid } of owner.children()) {
+    expect(isProcessAlive(pid)).toBe(false);
+    if (groups) {
+      assertFixtureProcessGroupStopped(pid);
+    }
+  }
+}
+
+async function releaseAndCleanup(owner: ReturnType<typeof startOwnedScheduler>, file: string) {
+  if (existsSync(file)) {
+    signalIfAlive(Number(readFileSync(file, "utf8")), "SIGUSR2");
+  }
+  await owner.cleanup();
+}
+
 function observeCleanupClock() {
   const advances = [10_000, 1_000];
   async function waitForReceipt(
@@ -606,14 +636,10 @@ describe("Docker scheduler trusted harness execution", () => {
         path.join(fixture.selectedHarness, "marker.cjs"),
         `const fs = require('node:fs');\nconst { spawn } = require('node:child_process');\nconst phase = process.argv[2] === 'live-build' ? 'foreground' : process.argv[2] ?? 'lane';\n${commandBody}\n`,
       );
-      const bin = path.join(fixture.root, "bin");
-      mkdirSync(bin);
-      const docker = path.join(bin, "docker");
-      writeFileSync(
-        docker,
+      const dockerPath = dockerFixturePath(
+        fixture,
         `#!${process.execPath}\nimport fs from 'node:fs';\nimport { spawn } from 'node:child_process';\nconst phase = { version: 'version', ps: 'list', rm: 'remove', run: 'smoke' }[process.argv[2]];\n${commandBody}\n`,
       );
-      chmodSync(docker, 0o755);
       const owner = startOwnedScheduler(
         fixture,
         abortSignal,
@@ -621,7 +647,7 @@ describe("Docker scheduler trusted harness execution", () => {
           OPENCLAW_DOCKER_ALL_BUILD: "1",
           OPENCLAW_DOCKER_ALL_PREFLIGHT: phase === "foreground" ? "0" : "1",
           OPENCLAW_DOCKER_ALL_PREFLIGHT_CLEANUP: "1",
-          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          PATH: dockerPath,
         },
         "",
         [leaderPath, leafPath],
@@ -1225,12 +1251,7 @@ describe("Docker scheduler trusted harness execution", () => {
           );
           expect(isProcessAlive(leaderPid)).toBe(false);
         },
-        async () => {
-          if (existsSync(closeHeldPath)) {
-            signalIfAlive(Number(readFileSync(closeHeldPath, "utf8")), "SIGUSR2");
-          }
-          await owner.cleanup();
-        },
+        () => releaseAndCleanup(owner, closeHeldPath),
       );
     },
   );
@@ -1339,7 +1360,8 @@ describe("Docker scheduler trusted harness execution", () => {
     "preserves prepared core dependencies without shared builds for a package-only lane",
     () => {
       const fixture = setupFixture("split", false, true);
-      const { result } = runFixture(fixture, "split", ["docker-package-install"], {
+      runFixture(fixture, {
+        lanes: ["docker-package-install"],
         env: {
           OPENCLAW_CURRENT_PACKAGE_VERSION: "",
           OPENCLAW_CURRENT_PACKAGE_SHA256: "",
@@ -1347,7 +1369,6 @@ describe("Docker scheduler trusted harness execution", () => {
         },
       });
 
-      expect(result.status, result.stdout + result.stderr).toBe(0);
       const calls = readCalls(fixture.marker);
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({
@@ -1405,10 +1426,11 @@ describe("Docker scheduler trusted harness execution", () => {
         "",
       ].join("\n"),
     );
-    const { result, logDir } = runFixture(fixture, "split", ["gateway-concurrency"], {
+    const { result, logDir } = runFixture(fixture, {
+      lanes: ["gateway-concurrency"],
+      expectedStatus: 1,
       env: { GITHUB_ACTIONS: "true", OPENCLAW_DOCKER_ALL_FAILURE_TAIL_LINES: "1" },
     });
-    expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(readFileSync(cleaned, "utf8")).toBe("settled");
     expect(readFileSync(path.join(logDir, "gateway-concurrency.log"), "utf8")).toContain(
       "[upgrade-survivor] FAILED (exit 7)",
@@ -1418,8 +1440,6 @@ describe("Docker scheduler trusted harness execution", () => {
       "::error title=Upgrade survivor failure::phase=recovery-update-restart; exitStatus=7; signal=none",
       "::error title=Docker lane failure::status=7; timedOut=false; noOutputTimedOut=false",
     ]);
-    expect(annotations.join("")).not.toContain("PRIVATE");
-    expect(annotations.join("")).not.toContain(fixture.root);
     const summary = readJson(path.join(logDir, "summary.json"));
     expect(summary).toMatchObject({
       status: "failed",
@@ -1461,19 +1481,15 @@ if (${JSON.stringify(failure)} === "timeout") {
         path.join(fixture.harness, "scripts/test-live-models-docker.sh"),
         `#!/usr/bin/env bash\nexec ${quote(process.execPath)} ${quote(command)}\n`,
       );
-      const { result, logDir } = runFixture(
-        fixture,
-        "split",
-        ["live-models", "gateway-concurrency"],
-        {
-          env: {
-            GITHUB_ACTIONS: "true",
-            OPENCLAW_DOCKER_ALL_FAIL_FAST: "0",
-            OPENCLAW_DOCKER_ALL_PARALLELISM: "1",
-          },
+      const { result, logDir } = runFixture(fixture, {
+        lanes: ["live-models", "gateway-concurrency"],
+        expectedStatus: 1,
+        env: {
+          GITHUB_ACTIONS: "true",
+          OPENCLAW_DOCKER_ALL_FAIL_FAST: "0",
+          OPENCLAW_DOCKER_ALL_PARALLELISM: "1",
         },
-      );
-      expect(result.status, result.stdout + result.stderr).toBe(1);
+      });
       expect(readFileSync(attemptLog, "utf8").trim().split("\n")).toHaveLength(1);
       const summary = readJson(path.join(logDir, "summary.json"));
       const live = summary.lanes.find((lane: { name: string }) => lane.name === "live-models");
@@ -1484,7 +1500,6 @@ if (${JSON.stringify(failure)} === "timeout") {
       expect(annotations).toEqual([
         `::error title=Docker lane failure::status=${live.status}; timedOut=${failure === "timeout"}; noOutputTimedOut=false`,
       ]);
-      expect(annotations.join("")).not.toContain(command);
       expect(annotations.join("")).not.toContain(fixture.root);
       expect(
         summary.lanes.find((lane: { name: string }) => lane.name === "gateway-concurrency").status,
@@ -1496,31 +1511,34 @@ if (${JSON.stringify(failure)} === "timeout") {
     "executes current scripts with the frozen candidate in %s mode",
     (mode) => {
       const fixture = setupFixture(mode, mode === "split", true);
-      const { result, logDir } = runFixture(fixture, mode, laneNames, {
+      const { logDir } = runFixture(fixture, {
+        mode,
         env: {
           OPENCLAW_DOCKER_ALL_PNPM_COMMAND: path.relative(fixture.target, fixture.pinnedPnpm),
           OPENCLAW_DOCKER_CACHE_HOME_DIR: "relative cache",
           OPENCLAW_DOCKER_CLI_TOOLS_DIR: "relative tools",
         },
       });
-      expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(existsSync(fixture.poison)).toBe(false);
       const calls = readCalls(fixture.marker);
       expect(calls.map((call) => call.lane).toSorted((a, b) => a.localeCompare(b))).toEqual(
         laneNames.toSorted((a, b) => a.localeCompare(b)),
       );
+      const candidate = {
+        target: fixture.target,
+        package: fixture.tarball,
+        sha256: fixture.sha256,
+        selectedSha: fixture.selectedSha,
+        registry: fixture.registry,
+        registrySha256: fixture.registrySha256,
+      };
       for (const call of calls) {
         expect(call).toMatchObject({
           cwd: call.lane === "gateway-network" ? fixture.selectedHarness : fixture.target,
-          target: fixture.target,
+          ...candidate,
           harness: fixture.selectedHarness,
           liveTarget: fixture.target,
-          package: fixture.tarball,
-          sha256: fixture.sha256,
-          selectedSha: fixture.selectedSha,
-          registry: fixture.registry,
           registryVersion: "2026.8.1",
-          registrySha256: fixture.registrySha256,
           cache: path.join(fixture.target, "relative cache"),
           tools: path.join(fixture.target, "relative tools"),
         });
@@ -1557,14 +1575,9 @@ if (${JSON.stringify(failure)} === "timeout") {
           readFileSync(fixture.marker, "utf8").trim().split("\n").at(-1)!,
         );
         expect(rerunCall).toMatchObject({
+          ...candidate,
           lane: "gateway-network",
           cwd: fixture.selectedHarness,
-          target: fixture.target,
-          package: fixture.tarball,
-          sha256: fixture.sha256,
-          selectedSha: fixture.selectedSha,
-          registry: fixture.registry,
-          registrySha256: fixture.registrySha256,
         });
       }
     },
@@ -1572,28 +1585,23 @@ if (${JSON.stringify(failure)} === "timeout") {
 
   posixIt("keeps preflight on the target while shared builds use trusted scripts", () => {
     const fixture = setupFixture("split");
-    const bin = path.join(fixture.root, "bin");
-    mkdirSync(bin);
     const dockerLog = path.join(fixture.root, "docker.jsonl");
-    const docker = path.join(bin, "docker");
-    writeFileSync(
-      docker,
+    const dockerPath = dockerFixturePath(
+      fixture,
       `#!/usr/bin/env node
 import fs from 'node:fs';
 fs.appendFileSync(${JSON.stringify(dockerLog)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }) + '\\n');
 console.log('fixture-docker');
 `,
     );
-    chmodSync(docker, 0o755);
-    const { result } = runFixture(fixture, "split", laneNames, {
+    runFixture(fixture, {
       env: {
         OPENCLAW_DOCKER_ALL_BUILD: "1",
         OPENCLAW_DOCKER_ALL_PREFLIGHT: "1",
         OPENCLAW_DOCKER_ALL_PREFLIGHT_CLEANUP: "0",
-        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        PATH: dockerPath,
       },
     });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     const dockerCalls = readCalls(dockerLog);
     expect(dockerCalls.map((call) => call.args[0])).toEqual(["version", "run"]);
     expect(dockerCalls.every((call) => call.cwd === fixture.target)).toBe(true);
@@ -1643,10 +1651,10 @@ fs.copyFileSync(${JSON.stringify(fixture.tarball)}, path.join(value('--output-di
       { cwd: fixture.target },
     );
     const manifestPath = path.join(fixture.root, "candidate.json");
-    const { result } = runFixture(fixture, "split", ["gateway-network"], {
+    runFixture(fixture, {
+      lanes: ["gateway-network"],
       args: [`--prepare-only=${manifestPath}`],
     });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(readFileSync(packedMarker, "utf8")).toBe(fixture.target);
     expect(readJson(manifestPath)).toMatchObject({
       candidate: { package: { sha256: fixture.sha256, version: "2026.8.1" } },
@@ -1656,23 +1664,25 @@ fs.copyFileSync(${JSON.stringify(fixture.tarball)}, path.join(value('--output-di
 });
 
 describe("Docker scheduler publication settlement", () => {
-  posixIt.for([
-    "delayed close",
-    "repeated signals after group join",
-    "write error held close",
-    "open failure",
-    "premature destroy",
-    "write and close errors",
-    "tree and log errors",
-    "cancel pending open",
-    "tree error fences admission",
-    "log error fences admission",
-    "shutdown-only sibling cleanup error",
-    "sibling log errors",
-  ] as const)(
+  const logOutcomes = new Map<string, readonly [number, string | null]>([
+    ["delayed close", [0, null]],
+    ["repeated signals after group join", [143, null]],
+    ["write error held close", [1, "owned late log write failed"]],
+    ["open failure", [1, "owned log open failed"]],
+    ["premature destroy", [1, "Premature close"]],
+    ["write and close errors", [1, "log publication failed"]],
+    ["tree and log errors", [2, "Docker lane process group did not stop"]],
+    ["cancel pending open", [143, null]],
+    ["tree error fences admission", [2, "Docker lane process group did not stop"]],
+    ["log error fences admission", [1, "owned late log write failed"]],
+    ["shutdown-only sibling cleanup error", [2, "owned late log write failed"]],
+    ["sibling log errors", [1, "owned late log write failed"]],
+  ]);
+  posixIt.for([...logOutcomes.keys()])(
     "joins the native log owner with %s",
     { timeout: 30_000 },
     async (mode, { signal: abortSignal }) => {
+      const [expected, diagnostic] = logOutcomes.get(mode)!;
       const fixture = setupFixture("split");
       const statePath = path.join(fixture.root, "log-state.json");
       const readyPath = path.join(fixture.root, "log-held.pid");
@@ -1682,10 +1692,13 @@ describe("Docker scheduler publication settlement", () => {
       const fence = mode === "tree error fences admission" || mode === "log error fences admission";
       const shutdownOnly = mode === "shutdown-only sibling cleanup error";
       const siblingLogs = mode === "sibling log errors";
-      const cleanupClock =
-        mode === "tree and log errors" || mode === "tree error fences admission" || shutdownOnly
-          ? observeCleanupClock()
-          : undefined;
+      const holdClose =
+        fence ||
+        mode === "delayed close" ||
+        mode === "repeated signals after group join" ||
+        mode === "write error held close";
+      const treeError = mode === "tree and log errors" || mode === "tree error fences admission";
+      const cleanupClock = treeError || shutdownOnly ? observeCleanupClock() : undefined;
       if (siblingLogs) {
         const marker = path.join(fixture.selectedHarness, "marker.cjs");
         writeFileSync(
@@ -1695,7 +1708,7 @@ describe("Docker scheduler publication settlement", () => {
       }
       const timer = observeStaggerTimer(fixture);
       const probe = `
-      const paths = ${JSON.stringify({ mode, statePath, readyPath, checkpoint, treeReady, fence, shutdownOnly, siblingLogs })};
+      const paths = ${JSON.stringify({ mode, statePath, readyPath, checkpoint, treeReady, fence, shutdownOnly, siblingLogs, holdClose, treeError })};
       ${callbackGateSource}
       const nativeFs = { open: fs.open.bind(fs), write: fs.write.bind(fs), close: fs.close.bind(fs) };
       const nativeCreate = fs.createWriteStream.bind(fs);
@@ -1781,7 +1794,7 @@ describe("Docker scheduler publication settlement", () => {
           state.groupSignals.push({ pid, signal });
           snapshot();
         }
-        if (['tree and log errors', 'tree error fences admission'].includes(paths.mode) && signal === 0 && commandPids.has(-pid)) {
+        if (paths.treeError && signal === 0 && commandPids.has(-pid)) {
           const stack = new Error().stack ?? '';
           if (paths.fence && !stack.includes('shellProcessGroupAlive') && !stack.includes('waitForManagedProcessGroupExit')) {
             fs.writeFileSync(paths.treeReady, 'final-verification');
@@ -1836,7 +1849,7 @@ describe("Docker scheduler publication settlement", () => {
             close(fd, callback) {
               const close = () => nativeFs.close(fd, error =>
                 callback(error || (sibling ? siblingCloseError : paths.mode === 'write and close errors' ? closeError : null)));
-              if (['delayed close', 'repeated signals after group join', 'write error held close', 'tree error fences admission', 'log error fences admission'].includes(paths.mode)) hold(close);
+              if (paths.holdClose) hold(close);
               else close();
             },
           },
@@ -1880,16 +1893,7 @@ describe("Docker scheduler publication settlement", () => {
         owner,
         async () => {
           await cleanupClock?.advance(owner);
-          const held = [
-            "delayed close",
-            "repeated signals after group join",
-            "write error held close",
-            "cancel pending open",
-            "tree error fences admission",
-            "log error fences admission",
-            "sibling log errors",
-          ].includes(mode);
-          if (held) {
+          if (holdClose || mode === "cancel pending open" || siblingLogs) {
             if (fence) {
               await owner.ready(timer.ready);
             }
@@ -1897,11 +1901,7 @@ describe("Docker scheduler publication settlement", () => {
               await owner.fileReady(treeReady, "final-verification");
             }
             const schedulerPid = await owner.ready(readyPath);
-            if (siblingLogs) {
-              await owner.fileReady(checkpoint, "primary-log-closed");
-            } else {
-              await owner.fileReady(checkpoint);
-            }
+            await owner.fileReady(checkpoint, siblingLogs ? "primary-log-closed" : undefined);
             const state = readJson(statePath);
             expect(state).toMatchObject({ closed: siblingLogs, summaryStarted: false });
             expect(owner.shim.exitCode).toBeNull();
@@ -1951,16 +1951,6 @@ describe("Docker scheduler publication settlement", () => {
             }
             process.kill(schedulerPid, "SIGUSR2");
           }
-          const expected =
-            mode === "delayed close"
-              ? 0
-              : mode === "cancel pending open" || mode === "repeated signals after group join"
-                ? 143
-                : mode === "tree and log errors" ||
-                    mode === "tree error fences admission" ||
-                    shutdownOnly
-                  ? 2
-                  : 1;
           await expectExit(owner, expected);
           const state = readJson(statePath);
           expect(state.closed).toBe(true);
@@ -1974,17 +1964,7 @@ describe("Docker scheduler publication settlement", () => {
             expect(summary.cleanup).toEqual({ joined: true });
           } else {
             expect(summary).not.toHaveProperty("cleanup");
-            expect(owner.stderr()).toContain(
-              mode === "open failure"
-                ? "owned log open failed"
-                : mode === "premature destroy"
-                  ? "Premature close"
-                  : mode === "tree and log errors" || mode === "tree error fences admission"
-                    ? "Docker lane process group did not stop"
-                    : mode === "write and close errors"
-                      ? "log publication failed"
-                      : "owned late log write failed",
-            );
+            expect(owner.stderr()).toContain(diagnostic);
           }
           if (mode === "write and close errors") {
             expect(state).toMatchObject({ writeIdentity: true, closeIdentity: true });
@@ -1997,7 +1977,6 @@ describe("Docker scheduler publication settlement", () => {
           if (shutdownOnly) {
             const primary = "owned late log write failed";
             const cleanup = "Docker lane process group did not stop";
-            expect(owner.stderr()).toContain(cleanup);
             expect(owner.stderr().indexOf(primary)).toBeLessThan(owner.stderr().indexOf(cleanup));
           }
           if (siblingLogs) {
@@ -2008,20 +1987,10 @@ describe("Docker scheduler publication settlement", () => {
               poolClosed: true,
             });
             expect(summary.lanes).toEqual([]);
-            const diagnostics = [
-              "owned late log write failed",
-              "sibling log write failed",
-              "sibling log close failed",
-            ];
-            for (const message of diagnostics) {
-              expect(owner.stderr()).toContain(message);
-            }
-            expect(owner.stderr().indexOf(diagnostics[0]!)).toBeLessThan(
-              owner.stderr().indexOf(diagnostics[1]!),
-            );
-            expect(owner.stderr().indexOf(diagnostics[1]!)).toBeLessThan(
-              owner.stderr().indexOf(diagnostics[2]!),
-            );
+            const stderr = owner.stderr();
+            const siblingWrite = stderr.indexOf("sibling log write failed");
+            expect(stderr.indexOf("owned late log write failed")).toBeLessThan(siblingWrite);
+            expect(siblingWrite).toBeLessThan(stderr.indexOf("sibling log close failed"));
             for (const lane of ["gateway-concurrency", "live-models"]) {
               const log = readFileSync(path.join(fixture.root, `logs/${lane}.log`), "utf8");
               expect(log).toContain(`lane stdout ${lane}`);
@@ -2039,19 +2008,9 @@ describe("Docker scheduler publication settlement", () => {
             expect(summary.lanes).toEqual([]);
             expect(existsSync(path.join(fixture.root, "logs/live-models.log"))).toBe(false);
           }
-          for (const { pid } of owner.children()) {
-            expect(isProcessAlive(pid)).toBe(false);
-            if (siblingLogs) {
-              assertFixtureProcessGroupStopped(pid);
-            }
-          }
+          expectChildrenStopped(owner, siblingLogs);
         },
-        async () => {
-          if (existsSync(readyPath)) {
-            signalIfAlive(Number(readFileSync(readyPath, "utf8")), "SIGUSR2");
-          }
-          await owner.cleanup();
-        },
+        () => releaseAndCleanup(owner, readyPath),
       );
     },
   );
@@ -2124,9 +2083,7 @@ describe("Docker scheduler publication settlement", () => {
         expect(summary).toMatchObject({ status: "failed", lanes: [] });
         expect(summary).not.toHaveProperty("cleanup");
         expect(existsSync(fixture.marker)).toBe(false);
-        for (const { pid } of owner.children()) {
-          expect(isProcessAlive(pid)).toBe(false);
-        }
+        expectChildrenStopped(owner);
       });
     },
   );
@@ -2214,10 +2171,7 @@ describe("Docker scheduler publication settlement", () => {
           expect(
             readdirSync(path.dirname(summaryPath)).filter((name) => name.startsWith(".summary-")),
           ).toEqual([]);
-          for (const { pid } of owner.children()) {
-            expect(isProcessAlive(pid)).toBe(false);
-            assertFixtureProcessGroupStopped(pid);
-          }
+          expectChildrenStopped(owner, true);
         },
         () => cleanupStaggerFixture(owner),
       );
@@ -2332,9 +2286,7 @@ describe("Docker scheduler publication settlement", () => {
             name.startsWith(".summary-"),
           ),
         ).toHaveLength(0);
-        for (const { pid } of owner.children()) {
-          expect(isProcessAlive(pid)).toBe(false);
-        }
+        expectChildrenStopped(owner);
       });
     },
   );

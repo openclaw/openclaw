@@ -1,7 +1,10 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.isHomeSession
+import ai.openclaw.app.ui.sessionPresentationTitle
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -12,6 +15,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -356,6 +360,7 @@ internal class ConversationReplyNotifier(
     owner: ChatComposerOwner,
     runId: String,
     assistantText: String,
+    session: ChatSessionEntry? = null,
   ): Boolean =
     synchronized(publicationLock) {
       val target = ConversationNotificationTarget.from(owner, runId) ?: return@synchronized false
@@ -371,6 +376,7 @@ internal class ConversationReplyNotifier(
             .setConversationTitle(nativeString("OpenClaw"))
             .setGroupConversation(false)
             .addMessage(text, System.currentTimeMillis(), assistant)
+        runCatching { ensureConversationShortcut(target, session) }
         post(
           target,
           baseBuilder(target, contentIntent, generation)
@@ -432,7 +438,6 @@ internal class ConversationReplyNotifier(
     notification: Notification,
   ) {
     ensureChannel()
-    ensureConversationShortcut(target)
     notificationManager().notify(target.notificationTag, conversationNotificationId, notification)
   }
 
@@ -520,18 +525,31 @@ internal class ConversationReplyNotifier(
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  private fun ensureConversationShortcut(target: ConversationNotificationTarget) {
+  private fun ensureConversationShortcut(
+    target: ConversationNotificationTarget,
+    session: ChatSessionEntry?,
+  ) {
+    val id = target.shortcutId
+    val home = isHomeSession(target.sessionKey, session)
+    val shortLabel =
+      session?.let { sessionPresentationTitle(it) { if (home) nativeString("Main thread") else nativeString("New chat") } }
+        ?: context
+          .getSystemService(ShortcutManager::class.java)
+          .dynamicShortcuts
+          .firstOrNull { it.id == id }
+          ?.shortLabel
+        ?: if (home) nativeString("Main thread") else nativeString("OpenClaw")
     val shortcut =
       ShortcutInfoCompat
-        .Builder(context, target.shortcutId)
-        .setShortLabel(nativeString("OpenClaw"))
+        .Builder(context, id)
+        .setShortLabel(shortLabel)
         .setLongLived(true)
         .setPerson(assistantPerson())
-        .setLocusId(LocusIdCompat(target.shortcutId))
+        .setLocusId(LocusIdCompat(id))
         .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
         .setIntent(conversationNotificationLaunchIntent(context, target))
         .build()
-    runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
+    ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
   }
 
   private fun assistantPerson(): Person =

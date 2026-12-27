@@ -1,3 +1,4 @@
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 
 // oxfmt-ignore
@@ -339,15 +340,13 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   const old = createActiveRun(collector.sessionKey, { ...collector, runId: "old-collector" });
   registerRpcSource("old-collector", old);
   test.context.chatRunState.getOrCreate("old-collector").buffer = "old collector partial";
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   const prepareSession = subagentControlSession.prepareSubagentKillSession;
   const readiness = vi
     .spyOn(subagentControlSession, "prepareSubagentKillSession")
     .mockImplementationOnce(async (...args) => {
       const prepared = await prepareSession(...args);
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return prepared;
     });
   const pending = test.send(collector.sessionKey, {
@@ -356,7 +355,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   });
   try {
     await Promise.race([
-      entered.promise,
+      gate.entered,
       pending.then((respond) => {
         throw new Error(
           `Stop did not reach collector cancellation preparation: ${JSON.stringify(respond.mock.calls)}`,
@@ -381,7 +380,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
     });
     registerRpcSource("successor-collector", successor);
     registerRpcSource("successor-queued", queued);
-    resume.resolve();
+    gate.release();
     const respond = await pending;
     expect(respond).toHaveBeenCalledWith(
       false,
@@ -408,7 +407,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
       expect(descendant.start).toHaveBeenCalledOnce();
     });
   } finally {
-    resume.resolve();
+    gate.release();
     try {
       await pending;
     } finally {

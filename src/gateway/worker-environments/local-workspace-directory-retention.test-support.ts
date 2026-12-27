@@ -271,7 +271,7 @@ export async function proveCorruptRetiredBaselineRejected(
     ).rejects.toThrow("Worker workspace manifest digest does not match its reference");
     expect(
       operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(retireSnapshot).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
     expect(await readLocalWorkspaceProjection(owner.worktree.id)).toBeDefined();

@@ -20,6 +20,7 @@ import {
 import * as prep from "./preparation-identity.schema.js";
 import * as projects from "./project-preparation.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
 import {
   prepareWorkerRetentionPolicy,
@@ -169,6 +170,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       profileSnapshot = validation.snapshotWorkerAllocationProfile(configuredProfile);
     }
     const snapshot = allocationSnapshot(profileSnapshot, createOptions);
+    assertWorkerProviderEnabled(provider, snapshot.executionMode);
     validation.requireWorkerProfile(snapshot);
     return {
       provider,
@@ -736,6 +738,7 @@ export function createWorkerProviderIntent(options: WorkerProviderIntentOptions)
       assertPreparedIntentCurrent(profileId, admitted);
       const { providerId, profileSnapshot } = admitted;
       const provider = providerFor(providerId);
+      assertWorkerProviderEnabled(provider, profileSnapshot.executionMode);
       const intent = await store.createIntent(
         {
           environmentId,

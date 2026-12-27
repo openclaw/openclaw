@@ -460,12 +460,17 @@ export function registerSessionInitializationAdmissionTests({
       [sessionKey]: {
         sessionId,
         lifecycleRevision: "header-generation",
+        skillsSnapshot: { prompt: "retained skills", skills: [] },
         updatedAt: Date.now(),
         lastInteractionAt: Date.now(),
       },
     });
     expect(loadSessionEntry(scope)?.sessionStartedAt).toBeUndefined();
     await using admitted = await admit(scope, sessionId, false);
+    const reader = getReplyOperationSessionReader(admitted.operation);
+    assert(reader);
+    const reads = vi.spyOn(reader, "withRead");
+    onTestFinished(() => reads.mockRestore());
     const separateHeaderPhase = vi.spyOn(lifecycleReads, "resolveSessionLifecycleTimestampsAsync");
     onTestFinished(() => separateHeaderPhase.mockRestore());
     const initialized = await initialize(scope, admitted, "hello", {
@@ -477,7 +482,10 @@ export function registerSessionInitializationAdmissionTests({
       sessionId,
       lifecycleRevision: "header-generation",
       sessionStartedAt: startedAt,
+      skillsSnapshot: { prompt: "retained skills", skills: [] },
     });
+    const restore = reads.mock.calls.find(([request]) => request.includeColdMetadata);
+    expect(restore?.[0].snapshotFields).toEqual([]);
     expect(admitted.databaseClaim.isCurrent()).toBe(true);
     expect(separateHeaderPhase).not.toHaveBeenCalled();
   });

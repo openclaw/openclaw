@@ -73,7 +73,7 @@ Deadlines include hydration. The larger maximum requires an explicit workflow
 `timeout_minutes` input; Crabbox does not forward that input, and `--ttl` does
 not extend a Testbox job. Runner classes are requested labels; verify actual
 CPU and RAM before selecting a workload. See the
-[observed runner capacity](https://docs.openclaw.ai/ci/runners#blacksmith-runner-capacity).
+[observed runner capacity](https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md#blacksmith-runner-capacity).
 
 Select with `--blacksmith-workflow .github/workflows/<workflow> --blacksmith-job check`
 on a fresh lease. Small profiles are opt-in qualification candidates, not proof
@@ -257,7 +257,7 @@ for known heavy gates. The standard workflow accepts an explicit
 workflow inputs and `--ttl` does not extend a Testbox job. Do not select a larger
 runner merely for more time. Direct-provider `--class` and `--type` flags do not size Testboxes;
 workflow selection owns the runner. A profile change needs a fresh lease.
-See [runner limits](https://docs.openclaw.ai/ci/runners#testbox-spending-limits) for queue behavior.
+See [runner limits](https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md#testbox-spending-limits) for queue behavior.
 
 ## Crabbox repository setup
 
@@ -386,12 +386,33 @@ Different worktrees share a short allocation lock. A busy allocator prints
 before falling back to a fresh capsule. Per-mirror validation, cold preparation,
 and eviction's payload deletion run under the slot lock without holding allocation.
 
-The sync root admits at most 32 mirror slots. Allocation evicts the least
-recently used idle mirror; active, corrupt-ownership, or interrupted slots remain
-protected and count toward the limit. If no slot can be safely reclaimed, the run
-uses ordinary fresh staging. `staging inspect` identifies idle mirrors, and
-`staging recover <id>` can remove one under its exclusive lock. Idle mirrors remain
-available for reuse until ordinary allocation eviction or explicit recovery.
+Before source preparation, including warm reuse, the wrapper trims completed idle
+mirrors toward an 8 GiB payload budget and expires copies idle for 24 hours.
+Copies whose source worktree disappeared go first, then the oldest copies;
+the requested worktree is kept last when alternatives exist. Cleanup also runs
+when free space falls below 2 GiB (or the configured minimum, if higher), before
+the existing disk guard, and rechecks free space after removal. Setting
+`OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES=0` disables disk-pressure cleanup and the
+disk guard; age, byte-budget, and mirror-slot cleanup still apply. Active, held,
+unknown, and interrupted copies stay protected.
+
+Each foreground pass removes at most four copies and starts no further inspection
+after five seconds. An inspection already started retains its native 60-second
+timeout, and a started deletion finishes before returning. A large copy can therefore
+extend the pass beyond five seconds. Timed-out or incomplete holder checks retain
+the copy; a busy host can delay cleanup on subsequent commands too. The next command
+can continue trimming once verification succeeds. Payload sizes, including private Git data, are recorded during
+normal preparation without scanning every cached tree. Older mirrors with unknown
+sizes still qualify by age, vanished source, or disk/capacity pressure; unknown size
+is reported separately from measured bytes. Older wrappers reject the additional
+receipt field conservatively; use the current wrapper for reuse and recovery.
+
+The sync root still admits at most 32 mirror slots. Cleanup uses exclusive locks
+and checks for live users before deletion; allocation never bypasses a refusal.
+Slot pressure applies only when a command needs a new mirror. Protected slots
+count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
+fresh staging. `staging inspect` identifies idle mirrors, and
+`staging recover <id>` can remove one under its exclusive lock.
 Interrupted commands retain the existing witness, claim, and diagnostic recovery
 requirements.
 An eviction records disposal before deleting bytes and keeps its slot reserved
@@ -442,6 +463,19 @@ independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
 
+When that writer runs a provider with SSH transport to a non-Windows target, the
+wrapper first starts the selected Crabbox binary's SSH transport owner outside
+the writer, in the run's working directory and environment, with the run options
+the owner lists. Persistent SSH connections then belong to that owner instead of
+the writer, so later runs can reuse them without delaying the closure receipt.
+The owner stops after the writer closes; the connections keep their normal idle
+expiry and lease cleanup. If the owner does not start, or checking for it times
+out, the wrapper stops before the run. Crabbox releases without this owner still
+run one-shot commands as before, but the wrapper stops before a run on a lease
+that can outlive it (`--id`, `--lease-id`, `--keep`, `--keep-on-failure`,
+`--pool`, or a `--stop-after` policy other than `always`) and asks for a newer
+release.
+
 Cleanup errors are reported and make an otherwise successful invocation fail;
 an existing nonzero command or cancellation status is preserved. If child
 termination cannot be verified, the wrapper retains its local inputs and reports
@@ -487,20 +521,28 @@ the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
 A prepared capsule with no admitted consumer can be recovered after its owner
-disappears. An admitted consumer requires a persisted writer-settlement receipt.
+disappears. After an interrupted run on macOS, retry `staging recover <id>`
+after the same Mac restarts. If the receipt identifies that Mac and an earlier
+boot, recovery can establish that the original writers have exited. A missing
+PID during the same boot is insufficient. Recovery still refuses live users
+and requires the original claim checks, retained source and saved diagnostics.
 On Linux, newly recorded runs can use a separate process owner to record closure
 after their entire writer tree exits, even if the wrapper was killed. A live
 writer, an interrupted process owner without recorded closure, and older admitted
 copies without settlement still prevent recovery. Supported recovery still checks
 claims, source, diagnostics, and live users before removing a copy.
 Git configurations that may launch preparation helpers, or additional local Git
-seed preparation, remain held because parent-command completion does not certify
-those helpers. Their ordinary execution is unchanged. Earlier experimental
-receipt versions also remain protected.
+seed preparation, can also leave a writer hold. Parent-command completion cannot
+certify those helpers. The macOS reboot check applies only to interrupted copies
+still marked as admitted. Earlier experimental receipt versions remain protected.
 Explicit recovery can retry pending diagnostic preservation after a destination
 problem is repaired. Artifact or claim failures remain held until resolved.
-Missing or changed saved outputs prevent removal; recovery never recreates a
-vanished original repository to invent a preservation destination.
+If the original checkout is gone or has been replaced, recovery saves the
+diagnostics under `.crabbox/wrapper-artifacts/` in the verified source's common
+Git directory. It leaves the old checkout path alone. If diagnostics were
+previously recorded, the staged files must still match their recorded paths
+and contents before recovery can save another copy. Once removal has started,
+the original saved diagnostics must still verify.
 
 Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
@@ -535,7 +577,7 @@ missing or unconnected objects.
 
 Recovery does not create backup repositories, archives, or permanent refs. A stage's
 own Git objects or bundle do not count as another copy. Live or uncertain owners,
-unrecorded writer settlement, interrupted recovery ownership, substituted metadata,
+unverified writer shutdown, interrupted recovery ownership, substituted metadata,
 other hosts or PID namespaces, and historical unmarked directories remain protected.
 New receipts record platform, stable host identity, boot ID, and PID namespace.
 A different boot on the same host and PID namespace proves the old producer is

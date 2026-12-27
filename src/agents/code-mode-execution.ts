@@ -40,6 +40,7 @@ import {
   type PendingBridgeRequest,
 } from "./code-mode-runtime.js";
 import { commitCodeModeSessionStore } from "./code-mode-session-store.js";
+import { describeStrayExecKeys } from "./code-mode-source.js";
 import {
   activeRuns,
   cancelPendingBridgeStates,
@@ -75,6 +76,7 @@ export async function runCodeModeExec(params: {
   code: string;
   assistantTurnId?: string;
   awaitResults?: boolean;
+  strayKeys?: readonly string[];
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
   onRuntime?: (runtime: ToolSearchRuntime) => void;
@@ -161,6 +163,9 @@ export async function runCodeModeExec(params: {
       ),
     );
     output.append(result.output);
+    if (result.status === "failed" && result.failurePhase === "input" && params.strayKeys) {
+      result.error += describeStrayExecKeys(result.error, params.strayKeys);
+    }
     return await settleCodeModeResult({
       ...context,
       pending,

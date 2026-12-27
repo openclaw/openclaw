@@ -947,6 +947,26 @@ describe("agentCommand", () => {
     expect(getLastEmbeddedCall()?.prompt).toContain("- release-notes");
   });
 
+  it("accepts image-only runs at the real ingress entry point while still rejecting empty prompts without images", async ({
+    cfg: _cfg,
+  }) => {
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await expect(runIngress({ message: "   ", agentId: "main" })).rejects.toThrow(
+      "Message (--message) is required",
+    );
+
+    await runIngress({
+      message: "",
+      images: [{ type: "image", data: tinyPngBase64, mimeType: "image/png" }],
+      agentId: "main",
+    });
+
+    const call = getLastEmbeddedCall();
+    expect(call?.prompt).toBe("");
+    expect(call?.images).toEqual([{ type: "image", data: tinyPngBase64, mimeType: "image/png" }]);
+  });
+
   it("enforces ingress model override authorization", async () => {
     await expect(
       agentCommandFromIngress(

@@ -1,4 +1,7 @@
-import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import {
+  readGatewayCredentialFailure,
+  parseApiErrorInfo,
+} from "../../shared/assistant-error-format.js";
 import { API_KEY_EXPIRED_ERROR_CODE } from "../../shared/provider-run-failure-shape.js";
 import { isRejectedApiKeyMessage } from "./message-patterns.js";
 
@@ -10,10 +13,16 @@ export function classifySpecificProviderAccessFailure(facts: {
   status?: number;
 }):
   | typeof API_KEY_EXPIRED_ERROR_CODE
+  | "gateway_credential_missing"
+  | "gateway_provider_not_in_session"
   | "api_key_rejected"
   | "free_tier_client_restricted"
   | undefined {
   const { message, body, code, errorType, status } = facts;
+  const gateway = readGatewayCredentialFailure(message, code, status, body);
+  if (gateway) {
+    return gateway;
+  }
   const response = parseApiErrorInfo(message);
   const bodyInfo = parseApiErrorInfo(body);
   const codes = [code, response?.code, bodyInfo?.code];

@@ -63,7 +63,20 @@ describe("vercel ai gateway thinking profile", () => {
         requestedDefaultLevel: "low",
       });
     }
+    expect(
+      provider.resolveThinkingProfile?.({
+        ...route,
+        params: { canonicalModelId: "claude-opus-4-6" },
+      }),
+    ).toMatchObject({ requestedDefaultLevel: "low" });
+    expect(
+      provider.resolveThinkingProfile?.({
+        ...route,
+        params: { canonicalModelId: "claude-haiku-4-5" },
+      }),
+    ).toBeUndefined();
     for (const change of [
+      { params: { canonicalModelId: "claude-sonnet-4-6" } },
       { provider: "anthropic" },
       { modelId: "anthropic/claude-opus-4-6" },
       { modelId: "anthropic/claude-opus-4.6-preview" },

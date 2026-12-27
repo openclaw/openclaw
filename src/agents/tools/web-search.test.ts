@@ -56,7 +56,10 @@ const normalizedProviderFixtures = [
     expected: {
       ...resultsMetadata,
       kind: "results",
-      results: [braveRow, { ...firecrawlRow, snippet: "description" }],
+      results: [
+        { ...braveRow, snippet: "snippet\n\nBrave second snippet" },
+        { ...firecrawlRow, snippet: "description" },
+      ],
     },
   },
   {
@@ -314,7 +317,7 @@ describe("web_search normalized output security", () => {
     const normalized = normalize({
       results: rows(10, {
         title: "t".repeat(15_000),
-        snippet: "s".repeat(15_000),
+        snippets: ["s".repeat(15_000), "later chunk"],
         siteName: "n".repeat(15_000),
       }),
     });

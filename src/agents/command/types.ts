@@ -122,6 +122,7 @@ export type AgentCommandOpts = {
   assertTurnAdmissionCurrent?: () => void;
   operatorAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   runtimePolicySessionKey?: string;
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
@@ -206,6 +207,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   assertTurnAdmissionCurrent: undefined,
   operatorAuthority: undefined,
   requesterOrigin: undefined,
+  toolPolicyCeilingOrigin: undefined,
   runtimePolicySessionKey: undefined,
   privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,

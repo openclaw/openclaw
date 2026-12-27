@@ -30,6 +30,7 @@ import {
   resolveAgentConfig,
   resolveAgentModelPrimary,
 } from "../../lib/agents/display.ts";
+import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
   isMonitoredAuthProvider,
@@ -622,8 +623,10 @@ export function listAgentUtilityOverrides(
   configObject: Record<string, unknown> | null,
   agents: AgentsListResult["agents"],
 ): AgentUtilityOverride[] {
+  const entryFor = agents.length > 1 ? createAgentConfigEntryLookup(configObject) : null;
   return agents.flatMap((agent) => {
-    const own = readModelSetting(resolveAgentConfig(configObject, agent.id).entry?.utilityModel);
+    const entry = entryFor ? entryFor(agent.id) : resolveAgentConfig(configObject, agent.id).entry;
+    const own = readModelSetting(entry?.utilityModel);
     const model = modelSettingPrimary(own);
     const fallbacks = modelSettingFallbacks(own);
     return model === undefined && fallbacks.length === 0

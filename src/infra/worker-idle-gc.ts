@@ -8,16 +8,16 @@ const IDLE_EXTERNAL_GC_DELAY_MS = 1_000;
 const IDLE_GC_GROWTH_BYTES = 32 * 1024 * 1024;
 const SLOW_IDLE_GC_MS = 1_000;
 const bun = typeof Bun === "object" ? Bun : undefined;
-let collectedMemory = { heapUsed: 0, external: 0 };
+let collectedMemory: NodeJS.MemoryUsage | undefined;
 let session: Session | undefined;
 let pending: NodeJS.Timeout | undefined;
 let collecting = false;
 
 function idleGcDelay(memory: NodeJS.MemoryUsage): number | undefined {
-  if (memory.external > collectedMemory.external + IDLE_GC_GROWTH_BYTES) {
+  if (memory.external > (collectedMemory?.external ?? 0) + IDLE_GC_GROWTH_BYTES) {
     return IDLE_EXTERNAL_GC_DELAY_MS;
   }
-  if (memory.heapUsed > collectedMemory.heapUsed + IDLE_GC_GROWTH_BYTES) {
+  if (!collectedMemory || memory.heapUsed > collectedMemory.heapUsed + IDLE_GC_GROWTH_BYTES) {
     return IDLE_HEAP_GC_DELAY_MS;
   }
   return undefined;

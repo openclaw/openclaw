@@ -93,6 +93,27 @@ afterEach(() => {
 });
 
 describe("process supervisor", () => {
+  it("releases the spawn caller while its process is running", async () => {
+    const adapter = prepare();
+    const { caller, started } = (() => {
+      const turn = {
+        launch() {
+          return spawn();
+        },
+      };
+      return { caller: new WeakRef(turn), started: turn.launch() };
+    })();
+    const run = await started;
+    try {
+      await expectCollected(caller);
+      expect(run.activity.resultSettled).toBe(false);
+    } finally {
+      adapter.settle(0);
+      await run.wait();
+      await supervisor.shutdown();
+    }
+  });
+
   it("keeps the cleanup error identity without retaining its expired caller", async () => {
     const formatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
     Reflect.deleteProperty(Error, "prepareStackTrace");

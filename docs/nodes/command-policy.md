@@ -10,21 +10,15 @@ sidebarTitle: "Command policy"
 
 ## Command policy
 
-After device pairing, node commands must satisfy three requirements before they
-can be invoked:
+A node command works only when all three are true:
 
-1. The node must declare the command in its authenticated connect metadata (`connect.commands`).
-2. The command must be in the node's approved command surface on its paired-device record.
-3. The Gateway's platform-and-approval-derived allowlist must include the declared command.
+1. The node declares the command when it connects.
+2. You approved the command for that node.
+3. The Gateway allows the command.
 
-Use `openclaw nodes pending` and `openclaw nodes approve <nodeRequestId>` to
-approve a pending surface. This request ID differs from the device request ID.
-An initial unapproved surface has no effective commands. During a pending
-expansion, only previously approved commands that remain declared and allowed
-stay effective. Local exec approvals and operating-system permissions still
-apply after these checks.
+Approve commands with `openclaw nodes pending` and `openclaw nodes approve <nodeRequestId>`. This ID differs from the device request ID. When a node declares more commands later, approve again; the commands you approved before keep working. Local exec approvals and OS permissions still apply.
 
-Default allowlists by platform (before plugin defaults and `commands.allow`/`commands.deny` overrides):
+Commands that the Gateway allows by default:
 
 | Platform | Commands allowed by default                                                                                                                                                                                                                                                                                                                                 |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -35,31 +29,17 @@ Default allowlists by platform (before plugin defaults and `commands.allow`/`com
 | Windows  | `camera.list`, `location.get`, `device.info`, `device.status`, `system.notify`, `computer.act`                                                                                                                                                                                                                                                              |
 | Linux    | `system.notify`, `computer.act` (node host commands like `system.run` are approval-gated, see below)                                                                                                                                                                                                                                                        |
 
-These rows describe the Gateway policy ceiling, not the commands implemented by every node app. A command is usable only when the connected node also declares it. In particular, Android advertises mobile UI commands only while Accessibility Control is enabled, and desktop nodes advertise `computer.act` only while their local Computer Control fulfiller is enabled. The current macOS app does not declare the device and personal-data families listed in the macOS policy row.
+A command also needs support from the node. Android offers mobile UI commands only while Accessibility Control is on. Desktop nodes offer `computer.act` only while Computer Control is on. The macOS app does not offer the device and personal-data commands in the macOS row.
 
-Plugin-owned defaults extend the platform table only for the plugin's supported
-surface:
+The Canvas plugin also allows `canvas.present`, `canvas.hide`, and `canvas.navigate` on macOS.
 
-| Plugin | Platform | Commands allowed by default                        |
-| ------ | -------- | -------------------------------------------------- |
-| Canvas | macOS    | `canvas.present`, `canvas.hide`, `canvas.navigate` |
+`talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once` are allowed by default for any node that supports Talk.
 
-The Canvas commands present hosted widget documents in the macOS app's native
-panel. iOS, Android, Windows, Linux, and unknown platforms do not receive Canvas
-plugin defaults.
+These desktop commands become available when you approve a pairing request that declares them: `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `mcp.tools.call.v1`, `screen.snapshot`, and `desktop.stream`. Desktop sharing is on by default on desktop nodes. On a Mac, change it under **Settings → This Mac → Capabilities → Desktop sharing**.
 
-`talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once` are allowed by default for any node that advertises the `talk` capability or declares `talk.*` commands, independent of platform label.
+These dangerous or private commands must also be listed in `gateway.nodes.commands.allow`: `camera.snap`, `camera.clip`, `camera.ptz.control`, `screen.record`, `contacts.add`, `calendar.add`, `reminders.add`, `health.summary`, `sms.send`, `sms.search`. Dangerous commands from plugins need this too. `gateway.nodes.commands.deny` always wins.
 
-Desktop host commands (`system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `mcp.tools.call.v1`, `screen.snapshot`, and `desktop.stream` on macOS/Windows/Linux) are not part of the static platform-default table above. They become available once the operator approves a pairing request that declares them, after which the node's approved command set carries them forward on reconnect. Desktop sharing is enabled by default on desktop nodes; the Mac app exposes its local switch under **Settings → This Mac → Capabilities → Desktop sharing**.
-
-Dangerous or privacy-heavy commands require a one-time persistent opt-in with `gateway.nodes.commands.allow`, even if a node declares them: `camera.snap`, `camera.clip`, `camera.ptz.control`, `screen.record`, `contacts.add`, `calendar.add`, `reminders.add`, `health.summary`, `sms.send`, `sms.search`. `gateway.nodes.commands.deny` always wins over defaults and extra allowlist entries. See [Paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops), [HealthKit summaries](/platforms/ios-healthkit), and [Computer use](/nodes/computer-use) for the local enablement, pairing, capability, and tool-policy gates around desktop access.
-
-Plugin-owned node commands can add a Gateway node-invoke policy. That policy runs after the allowlist check and before forwarding to the node, so raw `node.invoke`, CLI helpers, and dedicated agent tools share the same plugin permission boundary. Dangerous plugin node commands still require explicit `gateway.nodes.commands.allow` opt-in.
-
-After a node expands its declared commands, capabilities, or permissions,
-reconnect it, inspect `openclaw nodes pending`, and approve the widened surface
-with `openclaw nodes approve <nodeRequestId>`. Removing declarations does not
-grant new access or require approval for an expansion.
+See [Paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops), [HealthKit summaries](/platforms/ios-healthkit), and [Computer use](/nodes/computer-use) for their own setup steps.
 
 ## Config (`openclaw.json`)
 
@@ -70,18 +50,13 @@ Node-related settings live under `gateway.nodes` and `tools.exec`:
   gateway: {
     nodes: {
       // Auto-approve first-time node pairing from trusted networks (CIDR list).
-      // Disabled when unset. Only applies to first-time role:node requests
-      // with no requested scopes; does not auto-approve upgrades. This
-      // approves the device only: the node's command/capability surface still
-      // needs `openclaw nodes approve <requestId>` (see `openclaw nodes
-      // pending`), because device pairing alone must not grant commands.
-      // Silent same-host pairing behaves the same way. SSH-verified pairing
-      // and node-profile setup codes approve the initial surface, since both
-      // record explicit machine-ownership or admin consent.
+      // Disabled when unset. Never covers requests for scopes or upgrades.
+      // Approves the device only: its commands still need
+      // `openclaw nodes approve <requestId>`.
       pairing: {
         autoApproveCidrs: ["192.168.1.0/24"],
-        // SSH-verified auto-approval (default: enabled). Approves first-time
-        // node pairing on an exact device-key match read back over SSH.
+        // Approve a first-time node when its device key can be verified
+        // over SSH (default: true). This also approves its commands.
         sshVerify: true,
       },
       // Trust agent-visible plugin tools published by paired nodes (default: true).
@@ -109,7 +84,7 @@ Node-related settings live under `gateway.nodes` and `tools.exec`:
 }
 ```
 
-Use exact node command names. `commands.deny` removes a command even when a platform default or `commands.allow` entry would otherwise allow it. Paired nodes may publish agent-visible plugin tool descriptors by default, but each descriptor's command must still be in the node's approved command surface. Set `gateway.nodes.pluginTools.enabled: false` to ignore all such descriptors. See [Gateway configuration reference](/gateway/config-gateway#gateway) for gateway node pairing and command-policy field details.
+Use exact command names. Set `gateway.nodes.pluginTools.enabled: false` to ignore all tools that nodes publish. See the [Gateway configuration reference](/gateway/config-gateway#gateway) for field details.
 
 Per-agent exec node override:
 

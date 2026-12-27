@@ -16,6 +16,7 @@ export type TrustedAgentToolCaller = Readonly<{
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
+  workerMessageOwner?: string;
   requesterOrigin?: RequesterOrigin;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   /** Mode of the sending session when it is restricted; the target turn runs within it. */
@@ -39,6 +40,7 @@ export type GatewayClient = Pick<
   | "remoteControlUiIngress"
   | "browserOrigin"
   | "presenceKey"
+  | "presenceDeferred"
   | "presenceSnapshot"
   | "includeSessionMessageBodies"
   | "clientIp"

@@ -185,7 +185,7 @@ async function readConfigPreflightSnapshot(
               projectedHeartbeat && !isDeepStrictEqual(projectedHeartbeat, heartbeat.sourceConfig)
                 ? {
                     config: projectedHeartbeat,
-                    changes: heartbeat.changes,
+                    changes: [...heartbeat.changes, ...heartbeat.warnings],
                     pendingStateMigration: true as const,
                   }
                 : undefined;

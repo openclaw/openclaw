@@ -5,7 +5,7 @@ import type { PluginUiCapability } from "../../packages/gateway-protocol/src/plu
 import type { MediaUnderstandingProviderMetadata } from "../../packages/media-understanding-common/src/types.js";
 import type { PluginCategorySlug } from "../../packages/plugin-package-contract/src/index.js";
 import type { ChannelConfigRuntimeSchema } from "../channels/plugins/types.config.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { ConfigUiHint, ConfigUiGroup } from "../shared/config-ui-hints-types.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import type { DoctorSessionRouteStateOwner } from "./doctor-session-route-state-owner-types.js";
@@ -344,6 +344,9 @@ export type PluginManifest = {
   id: string;
   configSchema: JsonSchemaObject;
   categories?: PluginCategorySlug[];
+  homepage?: string;
+  privacyPolicyUrl?: string;
+  termsOfServiceUrl?: string;
   backupResources?: PluginManifestBackupResource[];
   requiresPlugins?: string[];
   enabledByDefault?: boolean;
@@ -356,7 +359,7 @@ export type PluginManifest = {
   contextEngineIds?: string[];
   reload?: PluginManifestReload;
   channels?: string[];
-  channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicy>;
+  channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicyInput>;
   providers?: string[];
   providerNames?: Record<string, string>;
   managesOwnAvailability?: boolean;

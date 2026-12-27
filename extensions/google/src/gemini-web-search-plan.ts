@@ -16,6 +16,10 @@ import { parseGoogleOauthApiKey } from "../oauth-token-shared.js";
 import { formatGooglePlanError, readGooglePlanAuthError } from "../plan-errors.js";
 import { finalResearchOutput } from "../research-output.js";
 
+const GEMINI_PLAN_SEARCH_GENERATION_CONFIG = {
+  thinking_level: "low",
+} as const;
+
 export async function executeGeminiPlanSearch(params: {
   apiKey: string;
   model: string;
@@ -65,6 +69,7 @@ export async function executeGeminiPlanSearch(params: {
           model: params.model,
           input: params.query,
           tools: [{ type: "google_search" }],
+          generation_config: GEMINI_PLAN_SEARCH_GENERATION_CONFIG,
           stream: false,
           store: false,
         }),

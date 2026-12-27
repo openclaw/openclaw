@@ -10,6 +10,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime";
 import {
   applyParentDefaultHelpAction,
+  displayPath,
   formatCliCommand,
   formatTimeAgo,
   routeSkillsCliRequest,
@@ -19,7 +20,6 @@ import {
   type SkillsRequestTarget,
 } from "openclaw/plugin-sdk/skill-workshop-host-cli";
 import { WORKSHOP_CHANGES_MAX_LIMIT } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
-import { displayPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   archiveWorkshopSkill,
   listWorkshopChanges,

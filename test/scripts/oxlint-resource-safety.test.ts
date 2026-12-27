@@ -24,7 +24,6 @@ it("the canonical CI scripts selection rejects unsafe test and root-script inven
     new Set(["scripts"]),
   );
   const selected = shards.find((shard) => shard.name === "scripts:resource-safety");
-  expect(selected, "CI must own the resource-safety lane").toBeDefined();
   if (!selected) {
     throw new Error("missing resource-safety lane");
   }

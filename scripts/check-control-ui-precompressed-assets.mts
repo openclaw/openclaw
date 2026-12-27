@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { listDirectoryTreeStrictSync } from "../src/infra/directory-walk.ts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 const repoRoot: string = resolveRepoRoot(import.meta.url);
 const outputDir = process.argv[2] ?? path.join(repoRoot, "dist/control-ui");
@@ -9,11 +10,11 @@ const assetsDir = path.join(outputDir, "assets");
 const errors = [];
 let checked = 0;
 
+const gzipAssets: string[] = [];
 const sidecarPaths = [
-  ...fs
-    .readdirSync(assetsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.join(assetsDir, entry.name)),
+  ...listDirectoryTreeStrictSync(assetsDir)
+    .filter(({ dirent }) => dirent.isFile())
+    .map(({ relativePath }) => path.join(assetsDir, relativePath)),
   ...["sw.js.br", "sw.js.gz"]
     .map((file) => path.join(outputDir, file))
     .filter((file) => fs.existsSync(file)),
@@ -24,6 +25,9 @@ for (const sidecarPath of sidecarPaths) {
     continue;
   }
   const sourcePath = sidecarPath.slice(0, -suffix.length);
+  if (suffix === ".gz" && sourcePath !== path.join(outputDir, "sw.js")) {
+    gzipAssets.push(path.relative(outputDir, sourcePath).split(path.sep).join("/"));
+  }
   try {
     const encoded = fs.readFileSync(sidecarPath);
     const decoded = suffix === ".br" ? brotliDecompressSync(encoded) : gunzipSync(encoded);
@@ -41,6 +45,11 @@ for (const sidecarPath of sidecarPaths) {
   checked += 1;
 }
 
+if (
+  fs.readFileSync(path.join(assetsDir, "gzip.list"), "utf8") !== gzipAssets.toSorted().join("\n")
+) {
+  errors.push("assets/gzip.list does not match finalized gzip sidecars");
+}
 if (checked === 0) {
   errors.push("no precompressed Control UI assets found");
 }

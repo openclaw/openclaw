@@ -11,10 +11,12 @@ import {
   resolveProviderEndpoint,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  createPayloadPatchStreamWrapper,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
+  resolveOpenAICompatibleEffortTiers,
+  retainOpenAICompatibleReasoningOptions,
   setQwenChatTemplateThinking,
+  streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
@@ -32,6 +34,7 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID,
   QWEN_TOKEN_PLAN_CN_BASE_URL,
   QWEN_TOKEN_PLAN_GLOBAL_BASE_URL,
+  resolveQwenDefault,
   supportsQwenTokenPlanGlmMaxThinking,
 } from "./models.js";
 
@@ -58,11 +61,53 @@ function resolveQwenThinking(
   forceThinking: boolean,
   contract: QwenThinkingContract | undefined,
   format: QwenThinkingFormat,
+  defaultLevel?: QwenThinkingLevel,
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
 ) {
   const runtimeOptions = (options ?? {}) as { reasoningEffort?: unknown; reasoning?: unknown };
-  const raw = runtimeOptions.reasoningEffort ?? runtimeOptions.reasoning ?? thinkingLevel;
-  const level = normalizeQwenThinkingLevel(raw, thinkingLevel);
-  const enabled = forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+  // Keep a generated default out of the selected-level alias lookup when
+  // a direct completion explicitly requests a different effort.
+  const fallback = thinkingLevel ?? defaultLevel;
+  const level = normalizeQwenThinkingLevel(
+    runtimeOptions.reasoningEffort ?? runtimeOptions.reasoning,
+    fallback,
+  );
+  const enabled =
+    forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel: fallback, options });
+  if (
+    contract?.family === "qwen" &&
+    (!format || format === "qwen" || format === "qwen-chat-template")
+  ) {
+    const tiers =
+      contract.modelGeneration === "3.8"
+        ? (["low", "medium", "xhigh"] as const)
+        : (["low", "high", "xhigh"] as const);
+    const {
+      allowed,
+      mapped,
+      disabled: inferredOff,
+      clearsEffort,
+      configuredSwitch,
+      override,
+      declared,
+      acceptsEdit,
+    } = resolveOpenAICompatibleEffortTiers(model, level, tiers, thinkingLevel, extraParams);
+    // An alias can imply off before session clamping. It must not reverse
+    // an explicit switch when a proxy omits the disabled scalar.
+    const disabled = inferredOff && configuredSwitch !== true;
+    return format
+      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort }
+      : {
+          level: mapped ?? level,
+          enabled: enabled && !disabled,
+          format,
+          allowed,
+          disabled,
+          acceptsEdit,
+          // Only a declared proxy can use a raw value outside Qwen's tiers.
+          override: declared || tiers.some((tier) => tier === override) ? override : undefined,
+        };
+  }
   if (!isTokenPlanEffortContract(contract)) {
     return { level, enabled, format };
   }
@@ -151,7 +196,7 @@ function resolveQwenStreamProviderId(ctx: ProviderWrapStreamFnContext): string |
 }
 
 function resolveQwenThinkingContract(
-  providerId: string,
+  providerId: string | undefined,
   modelId: string,
 ): QwenThinkingContract | undefined {
   if (isQwen38ModelId(modelId)) {
@@ -160,7 +205,7 @@ function resolveQwenThinkingContract(
   if (isQwen4MaxModelId(modelId)) {
     return { family: "qwen", modelGeneration: "4" };
   }
-  if (!isQwenTokenPlanProviderId(providerId)) {
+  if (!providerId || !isQwenTokenPlanProviderId(providerId)) {
     return undefined;
   }
   if (isQwenTokenPlanDeepSeekV4ModelId(modelId)) {
@@ -180,19 +225,43 @@ function patchQwenEffortPayload(
   thinkingLevel: QwenThinkingLevel,
   enableThinking: boolean,
   modelGeneration: "3.8" | "4",
+  allowed: ReturnType<typeof resolveQwenThinking>["allowed"],
+  override?: string,
 ): void {
   delete payload.thinking;
   if (!enableThinking || payload.thinking_budget !== undefined) {
     delete payload.reasoning_effort;
     return;
   }
+  // A proxy can accept an exact wire override such as max even though Qwen
+  // normally translates that logical choice to xhigh.
+  if (
+    override &&
+    override === payload.reasoning_effort &&
+    override !== "none" &&
+    override !== "off"
+  ) {
+    return;
+  }
+  const middle = modelGeneration === "3.8" ? "medium" : "high";
+  let effort: "low" | "medium" | "high" | "xhigh";
   if (thinkingLevel === "minimal" || thinkingLevel === "low") {
-    payload.reasoning_effort = "low";
+    effort = "low";
   } else if (modelGeneration === "3.8") {
-    payload.reasoning_effort = thinkingLevel === "medium" ? "medium" : "xhigh";
+    effort = thinkingLevel === "medium" ? "medium" : "xhigh";
   } else {
-    payload.reasoning_effort =
-      thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
+    effort = thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
+  }
+  const selected =
+    !allowed || allowed.includes(effort)
+      ? effort
+      : effort === "xhigh" && allowed.includes(middle)
+        ? middle
+        : allowed[0];
+  if (selected) {
+    payload.reasoning_effort = selected;
+  } else {
+    delete payload.reasoning_effort;
   }
 }
 
@@ -282,6 +351,11 @@ function setThinkingEnabled(
   enabled: boolean,
 ) {
   if (selection.format === "qwen-chat-template") {
+    delete payload.enable_thinking;
+    // Restoring an off alias must not recreate an explicitly cleared template.
+    if (payload.chat_template_kwargs === null) {
+      return;
+    }
     const template = setQwenChatTemplateThinking(payload, enabled);
     if (
       !enabled ||
@@ -292,7 +366,6 @@ function setThinkingEnabled(
     ) {
       delete template.reasoning_effort;
     }
-    delete payload.enable_thinking;
   } else {
     payload.enable_thinking = enabled;
   }
@@ -300,28 +373,24 @@ function setThinkingEnabled(
 
 function patchQwenThinkingPayload(
   payloadObj: Record<string, unknown>,
-  modelId: string,
   selection: ReturnType<typeof resolveQwenThinking>,
   tokenPlanContract: QwenThinkingContract | undefined,
 ): void {
   const { level, enabled, format } = selection;
   setThinkingEnabled(payloadObj, selection, enabled);
-  const qwenGeneration = tokenPlanContract
-    ? tokenPlanContract.family === "qwen"
-      ? tokenPlanContract.modelGeneration
-      : undefined
-    : isQwen4MaxModelId(modelId)
-      ? "4"
-      : isQwen38ModelId(modelId)
-        ? "3.8"
-        : undefined;
-  if (qwenGeneration && format === undefined) {
-    patchQwenEffortPayload(payloadObj, level, enabled, qwenGeneration);
+  if (tokenPlanContract?.family === "qwen" && format === undefined) {
+    patchQwenEffortPayload(
+      payloadObj,
+      level,
+      enabled,
+      tokenPlanContract.modelGeneration,
+      selection.allowed,
+    );
   } else if (isTokenPlanEffortContract(tokenPlanContract)) {
     patchTokenPlanEffortPayload(payloadObj, tokenPlanContract, level, enabled, selection);
   } else if (tokenPlanContract?.family === "kimi") {
     patchTokenPlanKimiPayload(payloadObj, false);
-  } else {
+  } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
     delete payloadObj.reasoning_effort;
   }
   delete payloadObj.reasoningEffort;
@@ -335,25 +404,46 @@ export function createQwenThinkingWrapper(
   forceThinking = false,
   tokenPlanContract?: QwenThinkingContract,
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
 ): StreamFn {
-  return createPayloadPatchStreamWrapper(
-    baseStreamFn,
-    ({ payload, model, options }) => {
-      const selection = resolveQwenThinking(
-        model,
-        thinkingLevel,
-        options,
-        forceThinking,
-        tokenPlanContract,
-        thinkingFormat ?? readQwenThinkingFormatFromModel(model, sourceApi),
-      );
-      patchQwenThinkingPayload(payload, model.id, selection, tokenPlanContract);
-    },
-    {
-      shouldPatch: ({ model }) =>
-        (sourceApi ?? model.api) === "openai-completions" && (model.reasoning || forceThinking),
-    },
-  );
+  const underlying = baseStreamFn ?? streamSimple;
+  return (model, context, options) => {
+    if ((sourceApi ?? model.api) !== "openai-completions" || (!model.reasoning && !forceThinking)) {
+      return underlying(model, context, options);
+    }
+    const contract = tokenPlanContract ?? resolveQwenThinkingContract(undefined, model.id);
+    const selection = resolveQwenThinking(
+      model,
+      thinkingLevel,
+      options,
+      forceThinking,
+      contract,
+      thinkingFormat ?? readQwenThinkingFormatFromModel(model, sourceApi),
+      undefined,
+      extraParams,
+    );
+    return streamWithPayloadPatch(
+      underlying,
+      model,
+      context,
+      options,
+      (payload) => patchQwenThinkingPayload(payload, selection, contract),
+      (payload, restore) => {
+        const { reasoning_effort, thinking_budget, reasoning } = payload;
+        if (
+          selection.disabled === true ||
+          (selection.allowed !== undefined &&
+            reasoning_effort !== undefined &&
+            (!selection.enabled ||
+              thinking_budget !== undefined ||
+              !selection.acceptsEdit?.(reasoning_effort)))
+        ) {
+          restore();
+          retainOpenAICompatibleReasoningOptions(payload, reasoning);
+        }
+      },
+    );
+  };
 }
 
 export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
@@ -385,7 +475,10 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
   if (useWireConstraints || isTokenPlanEffortContract(tokenPlanContract)) {
     const underlying = ctx.streamFn ?? streamSimple;
-    const thinkingLevel = ctx.thinkingLevel;
+    const defaultLevel =
+      useWireConstraints && ctx.thinkingLevel === undefined
+        ? resolveQwenDefault(ctx.provider, ctx.modelId)
+        : undefined;
     const wireSourceApi = ctx.sourceApi;
     return (model, context, options) => {
       if (
@@ -396,11 +489,13 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       }
       const selection = resolveQwenThinking(
         model,
-        thinkingLevel,
+        ctx.thinkingLevel,
         options,
         forceThinking,
         tokenPlanContract,
         thinkingFormat ?? readQwenThinkingFormatFromModel(model, wireSourceApi),
+        defaultLevel,
+        ctx.extraParams,
       );
       return underlying(model, context, {
         ...options,
@@ -424,7 +519,8 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                     : selection.level;
               if (
                 !forceThinking &&
-                (rawThinkingLevel === "off" ||
+                (selection.disabled ||
+                  rawThinkingLevel === "off" ||
                   (tokenPlanContract?.family === "qwen" && rawThinkingLevel === "none"))
               ) {
                 enableThinking = false;
@@ -455,6 +551,10 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   normalizeQwenThinkingLevel(rawThinkingLevel),
                   enableThinking,
                   tokenPlanContract.modelGeneration,
+                  selection.allowed,
+                  payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
+                    ? rawThinkingLevel
+                    : selection.override,
                 );
               } else if (isTokenPlanEffortContract(tokenPlanContract)) {
                 if (
@@ -486,7 +586,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           (payload) => {
             const payloadObj = asPayloadRecord(payload);
             if (payloadObj) {
-              patchQwenThinkingPayload(payloadObj, model.id, selection, tokenPlanContract);
+              patchQwenThinkingPayload(payloadObj, selection, tokenPlanContract);
             }
           },
         ),
@@ -500,5 +600,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     forceThinking,
     tokenPlanContract,
     ctx.sourceApi,
+    ctx.extraParams,
   );
 }

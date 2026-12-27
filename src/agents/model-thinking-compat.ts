@@ -1,5 +1,10 @@
-import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  ownsThinkingProfile,
+  THINKING_PROFILE_COMPAT_FIELDS,
+} from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ThinkingCatalogEntry } from "../auto-reply/thinking.shared.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import type { Model } from "../llm/types.js";
 import {
   copyProfileDefaultOrigin,
   mergeProfileDefaultOrigin,
@@ -33,15 +38,8 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
-const profileFields = [
-  "defaultThinkingLevel",
-  "thinkingLevels",
-  "adaptiveThinking",
-  "thinkingRequired",
-  "thinkingLevelLabels",
-] as const;
-const thinkingFields = [
-  ...profileFields,
+export const THINKING_COMPAT_FIELDS = [
+  ...THINKING_PROFILE_COMPAT_FIELDS,
   "thinkingFormat",
   "supportedReasoningEfforts",
   "supportsReasoningEffort",
@@ -55,11 +53,37 @@ export function projectCatalogThinkingFields(
   if (!compat) {
     return undefined;
   }
-  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const fields = scope === "profile" ? THINKING_PROFILE_COMPAT_FIELDS : THINKING_COMPAT_FIELDS;
   const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
   return selected.length
     ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
     : undefined;
+}
+
+// Compaction and probes must clamp against the final model's entire ladder,
+// including exclusions and mandatory thinking, without exposing transport headers.
+export function projectRuntimeThinkingEntry(model: Model): ThinkingCatalogEntry {
+  const {
+    provider,
+    id,
+    api,
+    baseUrl,
+    reasoning,
+    thinkingLevelMap,
+    params,
+    catalogReasoningEfforts,
+  } = model;
+  return {
+    provider,
+    id,
+    api,
+    baseUrl,
+    reasoning,
+    thinkingLevelMap,
+    params,
+    catalogReasoningEfforts,
+    compat: projectCatalogThinkingFields(model.compat, "request"),
+  };
 }
 
 export function resolveCatalogOwnedModelCompat(params: {

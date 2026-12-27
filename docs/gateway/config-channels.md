@@ -7,18 +7,15 @@ read_when:
 title: "Configuration — channels"
 ---
 
-Per-channel configuration keys under `channels.*`: DM and group access, multi-account setups, mention gating, and per-channel keys for Slack, Discord, Telegram, WhatsApp, Matrix, iMessage, and other channel plugins.
-
-For agents, tools, gateway runtime, and other top-level keys, see [Configuration reference](/gateway/configuration-reference).
+Channel settings live under `channels.*`. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
 ## Channels
 
-Each channel starts automatically when its config section exists (unless `enabled: false`). Telegram ships inside the core `openclaw` package. Other official channels (iMessage, Discord, Slack, WhatsApp, Matrix, Microsoft Teams, IRC, Google Chat, Signal, Mattermost, and more) install as separate plugins with `openclaw plugins install <spec>`; see [Channels](/channels) for the full list and install specs.
+A channel starts when its config section exists, unless it sets `enabled: false`. Telegram is included with OpenClaw. Install other official channels with `openclaw plugins install <spec>`. See [Channels](/channels) for the full list.
 
 ## Other plugin channels
 
-Many plugin channels are configured as `channels.<id>` and documented in their dedicated channel pages (for example Feishu, Nextcloud Talk, Nostr, QQ Bot, Synology Chat, Twitch, and Zalo).
-See the full channel index: [Channels](/channels).
+Channels not covered here, such as Feishu, Nextcloud Talk, Nostr, QQ Bot, Synology Chat, Twitch, and Zalo, have their settings on their own [channel pages](/channels).
 
 ## What each page covers
 
@@ -30,10 +27,6 @@ See the full channel index: [Channels](/channels).
 - [Configuration — chat commands](/gateway/config-channels/commands) — the `commands.*` block: command surfaces, bash and config gating, and owner allowlists.
 
 ## Where each section moved
-
-Every heading this page used to publish keeps its anchor here, so an existing
-link such as `/gateway/config-channels#imessage` still resolves. Each entry
-points at the page that now holds the content.
 
 - <a id="dm-and-group-access" />[DM and group access](/gateway/config-channels/shared-policies#dm-and-group-access)
 - <a id="channel-model-overrides" />[Channel model overrides](/gateway/config-channels/shared-policies#channel-model-overrides)

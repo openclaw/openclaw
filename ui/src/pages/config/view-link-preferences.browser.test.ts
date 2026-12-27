@@ -17,6 +17,14 @@ it("renders the external-link preference off by default and applies a personal c
   );
   const toggle = row?.querySelector<HTMLInputElement>(".settings-toggle__input");
   expect(toggle?.checked).toBe(false);
+  const choices = container.querySelectorAll<HTMLInputElement>(
+    '[aria-label="Open GitHub links in"] input',
+  );
+  expect(choices[0]?.checked).toBe(true);
+  choices[0]?.click();
+  expect(onAppearanceChange).toHaveBeenLastCalledWith({ openGitHubLinksExternally: false });
+  choices[1]?.click();
+  expect(onAppearanceChange).toHaveBeenLastCalledWith({ openGitHubLinksExternally: true });
   row?.click();
   expect(onAppearanceChange).toHaveBeenCalledWith({ openLinksExternally: true });
 });

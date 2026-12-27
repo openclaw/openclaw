@@ -10,7 +10,9 @@ import {
   UnresolvedSecretInputError,
 } from "../../../config/types.secrets.js";
 import { validateConfigObject } from "../../../config/validation-core.js";
+import * as eligibility from "../../../plugins/manifest-contract-eligibility.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
+import { expectPartialCall } from "../../../test-utils/expect-partial-call.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
 import { roleClient, rolePolicyConfig } from "../../session-sharing.test-utils.js";
 import { preparedTalkSessionProjection as projection } from "../test-helpers.js";
@@ -949,12 +951,10 @@ describe("talk.catalog handler", () => {
     const catalog = expectRespondOk(respond) as {
       realtime: { providers: Array<Record<string, unknown>> };
     };
-    expect(resolveBrowserSessionAuthRoute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentId: "voice",
-        providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
-      }),
-    );
+    expectPartialCall(resolveBrowserSessionAuthRoute, {
+      agentId: "voice",
+      providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
+    });
     expect(JSON.stringify(catalog)).not.toContain("synthetic-not-public");
     expect(catalog.realtime.providers[0]).toMatchObject({
       authRoute: "api-key",
@@ -976,12 +976,10 @@ describe("talk.catalog handler", () => {
       },
     });
     expect(JSON.stringify(catalog)).not.toContain("gpt-live-test-canary");
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerConfigOverrides: { model: "gpt-live-test-canary" },
-        agentId: expect.any(String),
-      }),
-    );
+    expectPartialCall(mocks.resolveConfiguredRealtimeVoiceProviderAsync, {
+      providerConfigOverrides: { model: "gpt-live-test-canary" },
+      agentId: expect.any(String),
+    });
     expect(catalog.realtime.providers[0]).toMatchObject({ configured: true });
   });
 
@@ -1146,6 +1144,45 @@ describe("talk.catalog handler", () => {
       });
     },
   );
+
+  it("keeps healthy streaming choices on the media route when an unloaded descriptor throws", async () => {
+    using ids = vi
+      .spyOn(eligibility, "listAvailableManifestContractValues")
+      .mockReturnValue(["broken-stt", "mistral", "openai"]);
+    const active = {
+      id: "openai",
+      label: "Active",
+      isConfigured: () => false,
+      createSession: vi.fn(),
+    };
+    mocks.listRealtimeTranscriptionProviders.mockImplementation(() => [active]);
+    mocks.getRealtimeTranscriptionProvider.mockImplementation((id) => {
+      if (id === "broken-stt") {
+        throw new Error("synthetic descriptor failure");
+      }
+      return id === "mistral" ? { ...active, id, label: "Unloaded" } : undefined;
+    });
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: { talk: { transcription: { provider: "media-understanding" } } },
+      client: readClient(),
+    });
+    expect(ids).toHaveBeenCalledWith(
+      expect.objectContaining({ contract: "realtimeTranscriptionProviders" }),
+    );
+    expect(mocks.getRealtimeTranscriptionProvider).toHaveBeenCalledWith(
+      "broken-stt",
+      expect.anything(),
+    );
+    expect(mockCallArg(respond, 0, 1)).toMatchObject({
+      transcription: {
+        source: "media-understanding",
+        streamingProviders: [
+          { id: "openai", configured: false },
+          { id: "mistral", configured: false },
+        ],
+      },
+    });
+  });
 
   it("includes a provider-map transcription provider missing from the active registry", async () => {
     const openai = {

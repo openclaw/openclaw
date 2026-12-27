@@ -1,6 +1,8 @@
 {
   "id": "byteplus",
   "categories": ["models"],
+  "homepage": "https://www.byteplus.com/en/product/modelark",
+  "termsOfServiceUrl": "https://docs.byteplus.com/en/docs/legal/docs-service-specific-terms",
   "activation": {
     "onStartup": false
   },

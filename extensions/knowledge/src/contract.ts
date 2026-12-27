@@ -51,7 +51,7 @@ import {
   SavePage,
   ClaimInput,
   RelationshipInput,
-  CorrectToolInput,
+  CorrectAgentInput,
   WithdrawInput,
   MergeInput,
   UnmergeInput,
@@ -212,6 +212,7 @@ const RevisionInput = Type.Object(
   { additionalProperties: false },
 );
 const RevisionOutput = Type.Object({
+  title: Type.Optional(Type.String()),
   raw: Type.Union([text(65536), Type.Null()]),
   content: Type.Union([TextWindowContent, Type.Null()]),
 });
@@ -403,7 +404,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "Save 1–20 claims supported by one verbatim passage. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
+        "Save 1–20 new claims from one verbatim passage. If the user updates an earlier assignment or other saved fact, correct the current claim; saving it here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
@@ -435,8 +436,8 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
-      input: CorrectToolInput,
+        "Correct one claim or relationship with authorization. Use correctionRef alone or id and verified expected fields from knowledge_record and knowledge_status. Read knowledge_record with includeEvidence=true and offset=0. If evidence lacks source, copy the full citation without excerpt, excerptTruncated or verified. Title defaults to body. claim_kind and assertion_origin carry over. Compact citations keep links. Pass entities with full citations. Set saved fields or list removals in clear. Supply attribution if citations differ. Use userExcerpt for direct statements, body and evidence for beliefs or structured fields.",
+      input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },

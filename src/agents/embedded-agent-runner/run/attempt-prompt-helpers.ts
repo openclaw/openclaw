@@ -17,6 +17,7 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { readToolGrant } from "../../../shared/tool-grant.js";
 import { truncateUtf16Safe } from "../../../utils.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
@@ -361,6 +362,12 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "config"
   | "skillsSnapshot"
   | "toolsAllow"
+  | "exactToolGrant"
+  | "disableTools"
+  | "conversationToolPolicy"
+  | "runtimePluginToolGrant"
+  | "scheduledToolPolicy"
+  | "senderIsOwner"
   | "senderId"
   | "provider"
   | "modelId"
@@ -423,7 +430,14 @@ export function buildAfterTurnRuntimeContext(params: {
         authProfileIdSource: params.attempt.authProfileIdSource,
         modelSelectionLocked: params.attempt.modelSelectionLocked,
         config: params.attempt.config,
-        toolsAllow: params.attempt.toolsAllow,
+        // The attempt projects exact grants onto a closed list for array consumers.
+        // The compactor understands the original typed grant, including literal names.
+        toolsAllow: readToolGrant(params.attempt),
+        disableTools: params.attempt.disableTools,
+        conversationToolPolicy: params.attempt.conversationToolPolicy,
+        runtimePluginToolGrant: params.attempt.runtimePluginToolGrant,
+        scheduledToolPolicy: params.attempt.scheduledToolPolicy,
+        senderIsOwner: params.attempt.senderIsOwner,
         skillsSnapshot: params.attempt.skillsSnapshot,
         senderId: params.attempt.senderId,
         provider: params.attempt.provider,

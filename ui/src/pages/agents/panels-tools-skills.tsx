@@ -6,6 +6,7 @@ import {
   SettingsSection,
   SettingsRow,
   SettingsSegmented,
+  SettingsToggleRow,
   SettingsLoadingSkeleton,
 } from "../../components/solid/settings-ui.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
@@ -88,8 +89,8 @@ export function AgentTools(
     return Array.isArray(tools.allow) && tools.allow.length > 0;
   };
   const hasConfig = () => params.canReadConfig && params.configForm !== null;
-  const canEdit = () =>
-    hasConfig() && params.canUpdateConfig && !hasAgentAllow() && !params.rawDraftPending;
+  const canWrite = () => hasConfig() && params.canUpdateConfig && !params.rawDraftPending;
+  const canEdit = () => canWrite() && !hasAgentAllow();
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
   const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
     agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
@@ -125,6 +126,71 @@ export function AgentTools(
   ) {
     const { alsoAllow, deny } = policy.change(ids, enabled);
     params.onOverridesChange(params.agentId, alsoAllow, deny);
+  }
+
+  function MachineAccess() {
+    const saved = () => config().ssh;
+    const allowed = () => agentTools().exec?.allowMachines;
+    const names = createMemo(() =>
+      [...new Set([...Object.keys(saved() ?? {}), ...(allowed() ?? [])])].toSorted(),
+    );
+    const disabled = () => !canWrite() || params.configLoading || params.configSaving;
+    return (
+      <SettingsSection title={t("agentTools.sshMachines")}>
+        <SettingsRow
+          setting="agent.tools.ssh"
+          title={t("agentTools.sshAccess")}
+          description={
+            allowed() === undefined
+              ? t("agentTools.sshAllHint")
+              : allowed()?.some((name) => Object.hasOwn(saved() ?? {}, name))
+                ? t("agentTools.sshSelectedHint")
+                : t("agentTools.sshNone")
+          }
+          stackedOnNarrow
+          control={
+            <SettingsSegmented
+              mode="buttons"
+              ariaLabel={t("agentTools.sshAccess")}
+              value={allowed() === undefined ? "all" : "selected"}
+              options={[
+                { value: "all", label: t("agentTools.sshAll") },
+                { value: "selected", label: t("agentTools.sshSelected") },
+              ]}
+              disabled={disabled()}
+              onChange={(mode) =>
+                params.onMachinesChange(params.agentId, mode === "all" ? undefined : [])
+              }
+            />
+          }
+        />
+        <Show when={allowed()}>
+          {(selected) => (
+            <For each={names()}>
+              {(name) => (
+                <SettingsToggleRow
+                  setting={`agent.tools.ssh.${encodeURIComponent(name)}`}
+                  title={<bdi translate="no">{name}</bdi>}
+                  description={
+                    Object.hasOwn(saved() ?? {}, name) ? undefined : t("agentTools.sshRemoved")
+                  }
+                  checked={selected().includes(name)}
+                  disabled={disabled()}
+                  onChange={(enabled) =>
+                    params.onMachinesChange(
+                      params.agentId,
+                      enabled
+                        ? [...selected(), name]
+                        : selected().filter((entry) => entry !== name),
+                    )
+                  }
+                />
+              )}
+            </For>
+          )}
+        </Show>
+      </SettingsSection>
+    );
   }
 
   function Configuration(props: {
@@ -512,6 +578,9 @@ export function AgentTools(
             <Configuration catalog={params.readCatalog()} />
           </Loading>
         </Errored>
+      </Show>
+      <Show when={hasConfig()}>
+        <MachineAccess />
       </Show>
       <ToolRuntime
         preview={preview()}
