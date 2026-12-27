@@ -12,10 +12,10 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { promoteDockerChannel } from "./docker-channel-promote.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveDockerReleasePolicy } from "./lib/docker-release-policy.mjs";
+import { resolveTimeoutMs } from "./lib/record-shared.mjs";
 import { releaseEvidenceProducerTuple } from "./lib/release-evidence-identity.mjs";
 import { resolveReleaseTagPackageIdentity } from "./lib/release-version.mjs";
 import {

@@ -21,6 +21,7 @@ import {
   sliceUtf16Safe,
   truncateUtf16Safe,
 } from "../../packages/normalization-core/src/utf16-slice.ts";
+import { resolveTimeoutMs } from "../../src/config/timeout-defaults.ts";
 import { createDiskSwap } from "./update-restart-swap-fixture.mjs";
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -145,6 +146,7 @@ async function fixture({
     normalizeOptionalString,
     normalizeLowercaseStringOrEmpty,
     expectDefined,
+    resolveTimeoutMs,
     resolveServiceRefreshEnv: (env) => env,
     resolveGatewayServiceManagementBlockMessageForUpdate: () => undefined,
     isPackageManagerUpdateMode: (mode) => ["npm", "pnpm", "bun"].includes(mode),

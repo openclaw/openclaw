@@ -3,12 +3,12 @@
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { parseArgs } from "node:util";
-import { resolveTimeoutMs } from "../node-runtime-env.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   inspectDockerImageVersion,
   resolveDockerReleasePolicy,
 } from "./lib/docker-release-policy.mjs";
+import { resolveTimeoutMs } from "./lib/record-shared.mjs";
 import { compareReleaseVersions } from "./lib/release-version.mjs";
 import { parsePlatform, verifyDockerAttestations } from "./verify-docker-attestations.mjs";
 

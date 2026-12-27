@@ -181,6 +181,7 @@ process.on("exit", () => {
 });\n`,
   );
   for (const file of [
+    "node-runtime-env.mjs",
     "scripts/lib",
     "packages/normalization-core/src",
     "packages/normalization-core/package.json",
