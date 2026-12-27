@@ -411,7 +411,8 @@ it("reopens a native generation lost between operations before dispatch", async 
     updatedAt: 1,
   });
   const execution = capture(env);
-  await using _execution = releaseOnExit(execution);
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.use(releaseOnExit(execution));
   await execution.prepare(source);
   expect(await readEntries(execution, "healthy")).toMatchObject({ entries: [] });
   const claim = execution.captureGenerationClaim();
@@ -419,7 +420,7 @@ it("reopens a native generation lost between operations before dispatch", async 
   const agentWorker = fault.ownerByGeneration.get(claim.authority.native);
   assert.isDefined(agentWorker);
   const { databaseClaim: admission } = await loadSessionEntryForAdmission(session);
-  await using _admission = releaseOnExit(admission);
+  cleanup.use(releaseOnExit(admission));
   const reader = "reader" in admission && admission.reader;
   if (!reader) {
     throw new Error("Expected a retained admission reader");
