@@ -69,6 +69,7 @@ function createBoardDocument(
   props: BoardDocumentProps,
   readPresentationScope: () => object | undefined,
   notify: () => void,
+  revealBoard: () => void,
 ) {
   let documentState: DashboardDocumentState = "loading";
   let ownedSnapshot: BoardSnapshot | undefined;
@@ -277,6 +278,7 @@ function createBoardDocument(
             provider.snapshot$.value.tabs.some((tab) => tab.tabId === command.tabId)
           ) {
             activeTabId = command.tabId;
+            revealBoard();
             notify();
           }
         }),
@@ -396,7 +398,8 @@ function BoardDocumentContent(
   const readPresentationScope = () =>
     context ? gatewayPresentationScope(context.gateway) : undefined;
   const { owner: document, view: projection } = projectCallbackOwner(
-    (notify) => createBoardDocument(host, readPresentationScope, notify),
+    (notify) =>
+      createBoardDocument(host, readPresentationScope, notify, () => selectSurface("dashboard")),
     (current) => current,
   );
   onSettled(() => {
@@ -460,6 +463,9 @@ function BoardDocumentContent(
       return key && sessionKey ? { sessionKey, key } : undefined;
     },
   );
+  function selectSurface(key: string): void {
+    select((current) => (current && current.key !== key ? { ...current, key } : current));
+  }
   const activeTab = () => selection()?.key;
   const panel = () => (activeTab() === "dashboard" ? undefined : selection());
   function sessionPanel(key: string, sessionKey: string, session: () => BoardGetParams) {
@@ -495,9 +501,7 @@ function BoardDocumentContent(
               throw new Error("A plugin can open only its own panel in the current session.");
             }
             back();
-            if (next !== key) {
-              select({ sessionKey, key: next });
-            }
+            selectSurface(next);
           },
         }}
       >
@@ -553,9 +557,7 @@ function BoardDocumentContent(
           ariaLabel={t("board.label")}
           tabs={tabs()}
           active={activeTab() ?? null}
-          onSelect={(key) =>
-            select((current) => (current && current.key !== key ? { ...current, key } : current))
-          }
+          onSelect={selectSurface}
           carapace
         />
       </Show>

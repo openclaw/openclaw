@@ -135,7 +135,7 @@ it("binds an acknowledged conversation only while the dashboard document is moun
   expect(request).toHaveBeenLastCalledWith("board.get", { sessionKey: "global", agentId: "work" });
 });
 
-it("opens a plugin page and returns to the same mobile panel without a saved widget", async () => {
+it("keeps the mobile panel through page navigation and board updates until a saved tab is focused", async () => {
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
   onTestFinished(() => {
     vi.unstubAllGlobals();
@@ -177,7 +177,10 @@ it("opens a plugin page and returns to the same mobile panel without a saved wid
       },
     },
   };
-  const client = createTestGatewayClient(async () => snapshot({ tabs: [], widgets: [] }));
+  let board = snapshot({ sessionKey: "global", tabs: [], widgets: [] });
+  const client = createTestGatewayClient(async () => board);
+  const source = createGatewayHarness(client);
+  client.addEventListener = source.gateway.subscribeEvents;
   const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
   const provider = createApplicationContextProvider({
     gateway: createApplicationGateway(gatewaySnapshot).gateway,
@@ -190,7 +193,7 @@ it("opens a plugin page and returns to the same mobile panel without a saved wid
   const element = mountDocument(
     {
       sessions: {
-        ...createTestSessionCapability(createGatewayHarness(client).gateway),
+        ...createTestSessionCapability(source.gateway),
         describe: describeGlobal,
       },
       sessionKey: "agent:work:main",
@@ -209,6 +212,24 @@ it("opens a plugin page and returns to the same mobile panel without a saved wid
   (await button("global")).click();
   (await button("commands agent:work:main")).click();
   await button("global");
+
+  board = snapshot({ sessionKey: "global", revision: 2 });
+  source.emitEvent({ type: "event", event: "board.changed", payload: { sessionKey: "global" } });
+  const view = await waitForView(element, 2);
+  expect(view.active).toBe(false);
+  source.emitEvent({
+    type: "event",
+    event: "board.command",
+    payload: {
+      sessionKey: "global",
+      agentId: "work",
+      command: { kind: "focus_tab", tabId: "ops" },
+    },
+  });
+  await waitForSolid(() => {
+    expect(view.activeTabId).toBe("ops");
+    expect(view.active).toBe(true);
+  });
 });
 
 it("uses a prepared gallery session without describing it again", async () => {
