@@ -1,8 +1,0 @@
-60
-# Profile-aware models set remedy hints fold into existing coverage: the
-# unstamped-primary repair plan asserts lab and default command forms inside
-# the existing doctor --fix preservation test; the gateway startup
-# model-details table gains named-profile and default missing-model rows;
-# the retired global-default diagnosis test asserts the retained-primary
-# remedy for both profiles. Default-profile assertions pin the bare command
-# as a control so the named-profile flag is the only behavioral delta.

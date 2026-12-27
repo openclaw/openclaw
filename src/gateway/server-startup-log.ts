@@ -11,7 +11,7 @@ import {
 } from "../agents/model-thinking-default-core.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -53,7 +53,7 @@ export async function logGatewayStartup(params: {
     });
   } else {
     params.log.info(
-      `agent model: not configured (choose one in Settings → Models or run \`${formatCliCommand("openclaw models set <provider/model>", params.env)}\`)`,
+      `agent model: not configured (choose one in Settings → Models or run \`${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}\`)`,
     );
   }
   const startupDurationMs =

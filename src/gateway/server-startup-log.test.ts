@@ -304,6 +304,13 @@ describe("gateway startup log", () => {
       cfg: {},
       env: { PATH: "" },
     },
+    {
+      name: "missing model when default is explicitly selected over an ambient profile",
+      expected:
+        "agent model: not configured (choose one in Settings → Models or run `openclaw --profile default models set <provider/model>`)",
+      cfg: {},
+      env: { PATH: "", OPENCLAW_PROFILE: "default" },
+    },
   ])(
     "logs $name in startup model details",
     async ({

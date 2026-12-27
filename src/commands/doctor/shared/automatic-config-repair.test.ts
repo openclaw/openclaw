@@ -155,6 +155,7 @@ describe("automatic config repair", () => {
         `The unstamped config's shared state was last written by OpenClaw 2020.1.1; change the preserved model with ${command}.`;
       for (const [profile, command] of [
         ["lab", "openclaw --profile lab models set <provider/model>"],
+        ["default", "openclaw --profile default models set <provider/model>"],
         [undefined, "openclaw models set <provider/model>"],
       ] as const) {
         const profilePlan = await planAutomaticConfigRepair(

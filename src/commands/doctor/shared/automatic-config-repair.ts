@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds, resolveAgentEffectiveModelPrimary } from "../../../agents/agent-scope.js";
-import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import {
   applyUnsetPathsForWrite,
   resolveManagedUnsetPathsForWrite,
@@ -280,7 +280,7 @@ export async function planAutomaticConfigRepair(
     )
   ) {
     plan.changes.push(
-      `The unstamped config's shared state was last written by OpenClaw ${startupStateAppVersion}; change the preserved model with ${formatCliCommand("openclaw models set <provider/model>", env)}.`,
+      `The unstamped config's shared state was last written by OpenClaw ${startupStateAppVersion}; change the preserved model with ${formatRecoveryCommand("openclaw models set <provider/model>", env)}.`,
     );
   }
   return plan;

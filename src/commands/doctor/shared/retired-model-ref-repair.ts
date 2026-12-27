@@ -24,7 +24,7 @@ import {
   canonicalizeProviderModelId,
   projectProviderModelRouteConfig,
 } from "../../../agents/provider-model-route.js";
-import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import { mergeAgentModelEntryForConfig } from "../../../config/model-input.js";
 import {
   findConfiguredProviderModel,
@@ -467,7 +467,7 @@ function createRetiredModelRefRewriter(params: ModelRefRewriteContext) {
       (path === `${params.path}.model` || path === `${params.path}.model.primary`)
     ) {
       params.warnings?.push(
-        `Retained retired ${path} "${modelRef}": no provider successor is declared and this global default has no agent default to inherit. Choose a supported default with ${formatCliCommand("openclaw models set <provider/model>", params.env)}.`,
+        `Retained retired ${path} "${modelRef}": no provider successor is declared and this global default has no agent default to inherit. Choose a supported default with ${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}.`,
       );
       return undefined;
     }

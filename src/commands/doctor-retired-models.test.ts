@@ -162,6 +162,10 @@ it("diagnoses a global default without a successor instead of selecting another 
   expect(profileResult.warnings).toContain(
     remedy("openclaw --profile lab models set <provider/model>"),
   );
+  const defaultResult = repairConfig(cfg, { ...state.env, OPENCLAW_PROFILE: "default" });
+  expect(defaultResult.warnings).toContain(
+    remedy("openclaw --profile default models set <provider/model>"),
+  );
   defaults.model = currentModel;
   main.model = "openai/retired-global-without-successor";
   const load = vi
