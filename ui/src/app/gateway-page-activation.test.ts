@@ -318,15 +318,18 @@ it.each([
   expect(wsInstances).toHaveLength(2);
 });
 
-it("replaces a socket that died in sleep while a read sent during the check is unanswered", async () => {
-  const { socket, snapshot } = await connectRecovery();
-  await sleepWithoutPageEvent();
-  await vi.advanceTimersByTimeAsync(600);
-  void snapshot.client.request("sessions.list", {}).catch(() => {});
-  answerWakeCheck(wsInstances[1]!);
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
-});
+it.each(["sessions.list", "sessions.viewers.set"])(
+  "replaces a socket that died in sleep while %s sent during the check is unanswered",
+  async (method) => {
+    const { socket, snapshot } = await connectRecovery();
+    await sleepWithoutPageEvent();
+    await vi.advanceTimersByTimeAsync(600);
+    void snapshot.client.request(method, {}).catch(() => {});
+    answerWakeCheck(wsInstances[1]!);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+  },
+);
 
 it("keeps the full deadline while an accepted install awaits its result", async () => {
   const { socket, snapshot } = await connectRecovery();
