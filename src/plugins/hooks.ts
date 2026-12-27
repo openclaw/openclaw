@@ -137,6 +137,12 @@ type PluginTargetedInboundClaimOutcome =
       error: string;
     };
 
+function omitConversationMessages<E extends { messages?: unknown[] }>(event: E): E {
+  const projected = { ...event };
+  delete projected.messages;
+  return projected;
+}
+
 type SyncHookName = "tool_result_persist" | "before_message_write";
 type SyncHookMessage = PluginHookToolResultPersistEvent["message"];
 type SyncMessageHookStepResult = { message?: SyncHookMessage; block?: true };
@@ -420,7 +426,7 @@ export function createHookRunner(
     hostCtx: HookContext<K>,
     optionsValue: VoidHookRunOptions = {},
     matcherToolName?: string,
-    projectContext?: VoidHookContextProjection<HookContext<K>, K>,
+    projectContext?: VoidHookContextProjection<HookContext<K>, K, HookEvent<K>>,
   ): Promise<void> {
     const ctx = projectHookRequesterDevice(hostCtx);
     const hooks = getHooksForName(registry, hookName, undefined, matcherToolName);
@@ -441,7 +447,7 @@ export function createHookRunner(
         try {
           const invoke = () =>
             (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              event,
+              projected?.event ?? event,
               projectHookTurnTaint(hookName, projected?.context ?? ctx),
             );
           const handlerPromise =
@@ -477,6 +483,15 @@ export function createHookRunner(
     <K extends PluginHookName>(hookName: K) =>
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runVoidHook(hookName, event, ctx);
+
+  const bindConversationMessagesHook =
+    <K extends "before_compaction" | "before_reset">(hookName: K) =>
+    (event: HookEvent<K>, ctx: HookContext<K>) =>
+      runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
+        context,
+        event: hook.conversationAccessAllowed === true ? event : omitConversationMessages(event),
+        dispose() {},
+      }));
 
   const bindModifyingHook =
     <K extends PluginHookName>(hookName: K, policy: ModifyingHookPolicy<K> = {}) =>
@@ -1060,9 +1075,9 @@ export function createHookRunner(
       ctx: HookContext<"agent_end">,
       optionsLocal?: VoidHookRunOptions,
     ) => runVoidHook("agent_end", projectAgentEndEvent(event, ctx), ctx, optionsLocal),
-    runBeforeCompaction: bindVoidHook("before_compaction"),
+    runBeforeCompaction: bindConversationMessagesHook("before_compaction"),
     runAfterCompaction: bindVoidHook("after_compaction"),
-    runBeforeReset: bindVoidHook("before_reset"),
+    runBeforeReset: bindConversationMessagesHook("before_reset"),
     runBeforeChannelIngress: createChannelIngressHookRunner({
       getHooks: () => getHooksForName(registry, "before_channel_ingress"),
       run: (event, context, policy) =>
