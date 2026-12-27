@@ -698,6 +698,14 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).reason, "warning-grace");
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    const application = h.state.timeline[0];
+    const owner = cleared.actor;
+    application.created_at = "2026-10-05T00:00:00Z";
+    cleared.actor = statusEvent(READY, RECENT).actor;
+    assert.equal((await scan(deadline + 7 * DAY)).reason, "unknown-maintainer-handoff");
+    cleared.actor = owner;
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    application.created_at = "2026-09-01T00:00:00Z";
     unrelated.body = reviewHistory(WARNING, "passed.") + unrelated.body;
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     const passed = handOff(snapshot(), READY, WARNING).comments.at(-1);

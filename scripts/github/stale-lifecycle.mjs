@@ -729,7 +729,7 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
         event,
         status,
         applied: time(application?.created_at),
-        automated: application?.actor?.id === CLAWSWEEPER && event.actor?.id === CLAWSWEEPER,
+        bySweeper: application?.actor?.id === CLAWSWEEPER,
         manual:
           application?.actor?.type === "User" &&
           Number.isSafeInteger(application.actor.id) &&
@@ -754,7 +754,8 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
       cleared <= released &&
       interval.applied &&
       interval.applied < overlap &&
-      interval.automated &&
+      interval.bySweeper &&
+      interval.event.actor?.id === CLAWSWEEPER &&
       marker?.at >= overlap &&
       marker.at <= cleared &&
       PR_HANDOFFS.some(
@@ -777,7 +778,12 @@ function clearedPrHandoff(snapshot, removed, witnesses, marker, statuses = PR_HA
   return released ? { released } : {};
 }
 
-function removedInterval(snapshot, { event, status, applied, manual }, witnesses, marker) {
+function removedInterval(
+  snapshot,
+  { event, status, applied, manual, bySweeper },
+  witnesses,
+  marker,
+) {
   const removed = time(event.created_at);
   if (!applied || applied >= removed) {
     return UNKNOWN_HANDOFF;
@@ -813,6 +819,7 @@ function removedInterval(snapshot, { event, status, applied, manual }, witnesses
     return push;
   }
   if (
+    bySweeper &&
     marker.publishedAt &&
     ((marker.ownership === "unassigned" &&
       marker.original &&
@@ -820,8 +827,7 @@ function removedInterval(snapshot, { event, status, applied, manual }, witnesses
       (marker.handback &&
         ((marker.state === "needs-changes" && marker.handback !== status) ||
           marker.ownership === "unassigned") &&
-        Math.max(marker.at, marker.publishedAt) < applied &&
-        assignedBySweeper(snapshot, status, applied)))
+        Math.max(marker.at, marker.publishedAt) < applied))
   ) {
     return {};
   }
