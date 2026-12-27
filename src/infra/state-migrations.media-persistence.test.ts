@@ -137,16 +137,36 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
     using database = openDatabase(databasePath);
     database.exec("CREATE TABLE generation_changed (id INTEGER PRIMARY KEY) STRICT;");
   }
-  const checks: string[] = [];
-  using _ = interceptStatements((_database, sql) => checks.push(sql));
+  const sibling = databasePath + ".other";
+  seedOpenClawDatabaseQuarantine({ env, kind: "agent", path: sibling, reason: "other failure" });
+  const before = readPersistedQuarantineRow(databasePath, { env });
+  const other = readPersistedQuarantineRow(sibling, { env });
+  expect(before?.reason).toBe("historical corruption");
+  expect(other?.reason).toBe("other failure");
+  let fullChecks = 0;
+  using _ = interceptStatements((database, sql) => {
+    if (database.location() !== databasePath || !/^PRAGMA\s+integrity_check;?$/iu.test(sql)) {
+      return;
+    }
+    fullChecks += 1;
+    if (fullChecks === 1) {
+      throw new Error("interrupted full check");
+    }
+  });
 
   await expectNoMigration(env);
-  expect(readPersistedQuarantineRow(databasePath, { env })).toBeDefined();
-  expect(checks.some((sql) => /^PRAGMA\s+integrity_check/iu.test(sql))).toBe(false);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(fullChecks).toBe(0);
+
+  const refused = await migrate({ env, integrityCheck: "quick" });
+  expect(fullChecks).toBe(1);
+  expect(refused.warnings.join("\n")).toContain("interrupted full check");
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
 
   expect((await migrate({ env, integrityCheck: "quick" })).warnings).toEqual([]);
-  expect(checks.some((sql) => /^PRAGMA\s+integrity_check/iu.test(sql))).toBe(true);
+  expect(fullChecks).toBeGreaterThan(1);
   expect(readPersistedQuarantineRow(databasePath, { env })).toBeUndefined();
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
 });
 
 it.each(["quick", "full"] as const)("honors %s during pre-v17 media migration", async (mode) => {

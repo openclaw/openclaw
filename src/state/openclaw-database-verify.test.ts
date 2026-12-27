@@ -193,11 +193,13 @@ it("clears historical quarantine rows with rollback journaling", () => {
   expect(f.row()).toBeUndefined();
 });
 
-it("expires a persisted quarantine when the verified database generation changes", () => {
-  const { env, databasePath } = f;
+function seedVerifiedQuarantine(suffix = "", content?: string) {
+  const { databasePath, env } = f;
   execDatabase(databasePath, "CREATE TABLE records (id INTEGER PRIMARY KEY) STRICT;");
+  if (content !== undefined) {
+    fs.writeFileSync(databasePath + suffix, content);
+  }
   const generation = readStableSqliteFileGeneration(databasePath);
-
   seedOpenClawDatabaseQuarantine({
     env,
     generation,
@@ -205,59 +207,72 @@ it("expires a persisted quarantine when the verified database generation changes
     path: databasePath,
     reason: "corrupt generation",
   });
-  const quarantineBefore = f.row();
-  expect(quarantineBefore?.reason).toBe("corrupt generation");
-  expect(f.read()).toMatchObject({ name: "SqliteIntegrityError" });
+  return generation;
+}
 
-  execDatabase(databasePath, "INSERT INTO records DEFAULT VALUES;");
-  expect(f.read()).toBeUndefined();
-  expect(f.row()).toEqual(quarantineBefore);
+it("checks the same resolved file as the persisted quarantine", () => {
+  seedVerifiedQuarantine();
+  const { dir, base } = path.parse(f.databasePath);
+  const pathname = [dir, "missing", "..", base].join(path.sep);
+  expect(readOpenClawDatabaseQuarantineFailure("agent", pathname, { env: f.env })).toMatchObject({
+    name: "SqliteIntegrityError",
+  });
 });
 
-it("expires a size-mismatched quarantine without hashing the database", () => {
-  const { env, databasePath } = f;
-  execDatabase(databasePath, "CREATE TABLE records (id INTEGER PRIMARY KEY) STRICT;");
-  const generation = readStableSqliteFileGeneration(databasePath);
-
-  seedOpenClawDatabaseQuarantine({
-    env,
-    generation,
-    kind: "agent",
-    path: databasePath,
-    reason: "corrupt generation",
-  });
+it("expires a persisted quarantine when the content changes at the same size", () => {
+  const generation = seedVerifiedQuarantine();
+  const before = f.row();
+  expect(before?.reason).toBe("corrupt generation");
   expect(f.read()).toMatchObject({ name: "SqliteIntegrityError" });
 
-  fs.appendFileSync(databasePath, Buffer.alloc(1));
+  execDatabase(f.databasePath, "INSERT INTO records DEFAULT VALUES;");
+  const current = readStableSqliteFileGeneration(f.databasePath);
+  const { dev, ino, size, sha256 } = generation.database;
+  expect(current.database).toMatchObject({ dev, ino, size });
+  expect(current.database.sha256).not.toBe(sha256);
   using generationReads = vi.spyOn(fileGenerationWorker, "readSqliteFileGenerationSync");
   expect(f.read()).toBeUndefined();
-  expect(generationReads).not.toHaveBeenCalled();
+  expect(generationReads).toHaveBeenCalledWith(path.resolve(f.databasePath));
+  expect(generationReads).toHaveReturnedWith(current);
+  expect(f.row()).toEqual(before);
 });
 
-it.each(["-journal", "-wal"])(
-  "expires a size-mismatched %s generation without hashing the database",
+it.each(["", "-journal", "-wal"])(
+  "expires size mismatches without hashing the database (suffix '%s')",
   (suffix) => {
-    const { env, databasePath } = f;
-    execDatabase(databasePath, "CREATE TABLE records (id INTEGER PRIMARY KEY) STRICT;");
-    const sidecarPath = `${databasePath}${suffix}`;
-    fs.writeFileSync(sidecarPath, "recorded");
-    const generation = readStableSqliteFileGeneration(databasePath);
-
-    seedOpenClawDatabaseQuarantine({
-      env,
-      generation,
-      kind: "agent",
-      path: databasePath,
-      reason: "corrupt generation",
-    });
+    seedVerifiedQuarantine(suffix, suffix ? "recorded" : undefined);
     expect(f.read()).toMatchObject({ name: "SqliteIntegrityError" });
 
-    fs.appendFileSync(sidecarPath, "changed");
+    fs.appendFileSync(f.databasePath + suffix, "changed");
     using generationReads = vi.spyOn(fileGenerationWorker, "readSqliteFileGenerationSync");
     expect(f.read()).toBeUndefined();
     expect(generationReads).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  { suffix: "-wal", initial: "absent" },
+  { suffix: "-wal", initial: "empty" },
+  { suffix: "-journal", initial: "absent" },
+  { suffix: "-journal", initial: "empty" },
+])("compares a previously $initial $suffix with its counterpart", ({ suffix, initial }) => {
+  const filename = f.databasePath + suffix;
+  seedVerifiedQuarantine(suffix, initial === "empty" ? "" : undefined);
+  if (initial === "empty") {
+    fs.unlinkSync(filename);
+  } else {
+    fs.writeFileSync(filename, "");
+  }
+
+  using generationReads = vi.spyOn(fileGenerationWorker, "readSqliteFileGenerationSync");
+  if (suffix === "-wal") {
+    expect(f.read()).toMatchObject({ name: "SqliteIntegrityError" });
+    expect(generationReads).toHaveBeenCalledOnce();
+  } else {
+    expect(f.read()).toBeUndefined();
+    expect(generationReads).not.toHaveBeenCalled();
+  }
+});
 
 it("reads schema-v1 quarantine rows and migrates them when clearing another path", () => {
   const { databasePath, storePath } = f;

@@ -290,11 +290,13 @@ function resolveQuarantineDecision(
     } catch {
       throw new Error(`OpenClaw quarantine store ${storePath} contains an invalid row.`);
     }
-    if (hasDefiniteSqliteFileGenerationMismatch(pathname, verifiedGeneration)) {
+    // The record key, metadata and content checks must all address the same file.
+    const resolved = path.resolve(pathname);
+    if (hasDefiniteSqliteFileGenerationMismatch(resolved, verifiedGeneration)) {
       return undefined;
     }
     try {
-      const currentGeneration = readSqliteFileGenerationSync(path.resolve(pathname));
+      const currentGeneration = readSqliteFileGenerationSync(resolved);
       if (!sameSqliteFileGeneration(verifiedGeneration, currentGeneration)) {
         return undefined;
       }
@@ -309,6 +311,7 @@ function resolveQuarantineDecision(
   };
 }
 
+// Checked Doctor must also clear stale rows. Runtime admission deliberately ignores them.
 export function hasOpenClawDatabaseQuarantineRecord(
   pathname: string,
   env: NodeJS.ProcessEnv,

@@ -54,53 +54,38 @@ export type SqliteFileGeneration = {
   wal?: SqliteFileFingerprint;
 };
 
-type CurrentFingerprintStat =
-  | { status: "file"; value: fs.BigIntStats }
-  | { status: "invalid" | "missing" | "unknown" };
-
-function readCurrentFingerprintStat(pathname: string): CurrentFingerprintStat {
-  try {
-    const value = fs.statSync(pathname, { bigint: true });
-    return value.isFile() ? { status: "file", value } : { status: "invalid" };
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    return code === "ENOENT" || code === "ENOTDIR" ? { status: "missing" } : { status: "unknown" };
-  }
-}
-
-function hasDefiniteFileFingerprintMismatch(
-  expected: SqliteFileFingerprint | undefined,
-  current: CurrentFingerprintStat,
-): boolean {
-  if (current.status === "unknown") {
-    return false;
-  }
-  if (!expected) {
-    return current.status !== "missing";
-  }
-  return current.status !== "file" || !sameFileStatFingerprint(expected, current.value);
+// A checkpoint can leave an empty WAL or remove it. A rollback journal has no such equivalence.
+function nonEmptyWal<T extends { size: bigint }>(wal: T | undefined): T | undefined {
+  return wal?.size === 0n ? undefined : wal;
 }
 
 export function hasDefiniteSqliteFileGenerationMismatch(
   pathname: string,
   expected: SqliteFileGeneration,
 ): boolean {
-  if (
-    hasDefiniteFileFingerprintMismatch(expected.database, readCurrentFingerprintStat(pathname)) ||
-    hasDefiniteFileFingerprintMismatch(
-      expected.journal,
-      readCurrentFingerprintStat(`${pathname}-journal`),
-    )
-  ) {
-    return true;
+  // Metadata can only rule a generation out. Uncertain reads and possible matches
+  // still need the stable descriptor and content checks.
+  function differs(suffix: "" | "-journal" | "-wal", recorded: SqliteFileFingerprint | undefined) {
+    let current: BigIntStats | undefined;
+    try {
+      current = fs.statSync(pathname + suffix, { bigint: true });
+      if (!current.isFile()) {
+        return false;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return false;
+      }
+    }
+    const before = suffix === "-wal" ? nonEmptyWal(recorded) : recorded;
+    const now = suffix === "-wal" ? nonEmptyWal(current) : current;
+    return before && now ? !sameFileStatFingerprint(before, now) : Boolean(before) !== Boolean(now);
   }
-  const expectedWal = expected.wal?.size === 0n ? undefined : expected.wal;
-  const currentWal = readCurrentFingerprintStat(`${pathname}-wal`);
-  const normalizedCurrentWal =
-    currentWal.status === "file" && currentWal.value.size === 0n
-      ? ({ status: "missing" } as const)
-      : currentWal;
-  return hasDefiniteFileFingerprintMismatch(expectedWal, normalizedCurrentWal);
+  return (
+    differs("", expected.database) ||
+    differs("-journal", expected.journal) ||
+    differs("-wal", expected.wal)
+  );
 }
 
 function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
@@ -299,10 +284,7 @@ export function sameSqliteFileGeneration(
   return (
     sameFileFingerprint(left.database, right.database) &&
     sameOptionalFileFingerprint(left.journal, right.journal) &&
-    sameOptionalFileFingerprint(
-      left.wal?.size === 0n ? undefined : left.wal,
-      right.wal?.size === 0n ? undefined : right.wal,
-    )
+    sameOptionalFileFingerprint(nonEmptyWal(left.wal), nonEmptyWal(right.wal))
   );
 }
 
