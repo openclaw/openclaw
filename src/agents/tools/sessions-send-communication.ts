@@ -61,11 +61,7 @@ const log = createSubsystemLogger("gateway/session-communication");
 class SessionCommunicationDeniedError extends Error {}
 
 export const THREAD_TARGET_REFUSAL =
-  "sessions_send cannot target a thread session with this request. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
-
-export function allowsThreadTarget(config: OpenClawConfig, selfFollowup: boolean) {
-  return config.tools?.sessions?.allowThreadTargets ?? selfFollowup;
-}
+  "sessions_send cannot target a thread session unless tools.sessions.allowThreadTargets is enabled. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
 
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
@@ -80,7 +76,6 @@ export async function prepareSessionsSendCommunication(params: {
   allowWorkerMessage?: boolean;
   inputProvenance?: InputProvenance;
   access?: {
-    selfFollowup?: boolean;
     sandboxed?: boolean;
     requesterOwned?: boolean;
     authorizationTargetSessionKey?: string;
@@ -99,13 +94,6 @@ export async function prepareSessionsSendCommunication(params: {
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
-  const selfFollowup =
-    params.access?.selfFollowup === true &&
-    isSessionCommunicationExempt({
-      source: params.source,
-      target: params.target,
-      ownedTask: false,
-    });
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
   const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
@@ -180,7 +168,9 @@ export async function prepareSessionsSendCommunication(params: {
     }
     if (
       targetsThread &&
-      policyConfigs.some((policy) => !allowsThreadTarget(policy, selfFollowup))
+      policyConfigs.some(
+        (policyConfig) => policyConfig.tools?.sessions?.allowThreadTargets !== true,
+      )
     ) {
       throw new Error(THREAD_TARGET_REFUSAL);
     }

@@ -29,11 +29,7 @@ import {
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
-import {
-  hasDeliveryTargetFields,
-  normalizeDeliveryContext,
-} from "../../utils/delivery-context.shared.js";
-import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
@@ -61,7 +57,6 @@ import {
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
 import {
-  allowsThreadTarget,
   prepareSessionsSendCommunication,
   THREAD_TARGET_REFUSAL,
 } from "./sessions-send-communication.js";
@@ -391,15 +386,10 @@ export async function executeSessionsSend(
       runId,
     );
   }
-  const selfFollowup =
-    sameSession &&
-    (mode === undefined || mode === "followup") &&
-    Boolean(opts.agentSessionId) &&
-    !opts.replyDestination &&
-    hasDeliveryTargetFields(requesterOrigin) &&
-    requesterOrigin.threadId !== undefined &&
-    !isInternalMessageChannel(requesterOrigin.channel);
-  if (!allowsThreadTarget(cfg, selfFollowup) && resolveSessionThreadInfo(resolvedKey).threadId) {
+  if (
+    cfg.tools?.sessions?.allowThreadTargets !== true &&
+    resolveSessionThreadInfo(resolvedKey).threadId
+  ) {
     return sendFailure("error", THREAD_TARGET_REFUSAL, unresolvedDisplayKey, runId);
   }
   const authorizationTargetKey =
@@ -581,7 +571,6 @@ export async function executeSessionsSend(
           inputProvenance: forwarded,
           allowWorkerMessage: mode !== "notify" && mode !== "resume" && params.user === undefined,
           access: {
-            selfFollowup,
             sandboxed: opts?.sandboxed,
             requesterOwned: !runKey && visibleSession.requesterOwned,
             authorizationTargetSessionKey: runKey ?? authorizationTargetKey,

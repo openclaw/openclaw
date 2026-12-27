@@ -107,11 +107,7 @@ export function describeSessionsSendTool(options?: { allowThreadTargets?: boolea
     "Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait. A timeoutSeconds:0 send to a busy session joins its active run at the next step, under that run's own permissions, without a separate completion notice; use mode:followup when the work needs its own separate turn. A waiting peer send (timeoutSeconds above 0) starts a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer joins an active run that accepts the input; otherwise it starts a new turn as a zero-wait followup, and targetDisposition reports which happened. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects positive timeoutSeconds.",
     ...(options?.allowThreadTargets
       ? []
-      : [
-          options?.allowThreadTargets === false
-            ? "Thread chats rejected."
-            : "For thread targets, only followups to the calling thread with timeoutSeconds:0 are allowed.",
-        ]),
+      : ["Thread chats rejected. Continue in the original thread."]),
     'Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.',
     "A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued.",
   ].join(" ");

@@ -356,7 +356,7 @@ Some targets behave differently:
 - **[A target with broader permissions](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session):** starts a separate turn.
 - **Supervised child to parent:** no new turn or reply. The parent reads it this turn or next.
 - **[Swarm collectors](/tools/swarm#how-collector-children-behave):** refuse `sessions_send`. Collect their results with `agents_wait`.
-- **Threads and topics:** by default, only the current thread accepts a zero-wait follow-up. Use its session key and omit `mode` or choose `followup`. See [thread permissions](/gateway/config-tools/sessions-and-subagents).
+- **Threads and topics:** require [`tools.sessions.allowThreadTargets: true`](/gateway/config-tools/sessions-and-subagents), even for a follow-up in the same thread.
 - **Scheduled jobs:** `cron:<jobId>` reaches only the latest run. See [isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 - **Archived or replaced sessions**, and sessions you cannot see: refused.
 

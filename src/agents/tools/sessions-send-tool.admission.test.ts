@@ -814,20 +814,9 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
-  it.each([
-    { name: "no session binding", agentSessionId: undefined, threadId: 42 },
-    { name: "no thread route", agentSessionId: "self-session", threadId: undefined },
-    {
-      name: "an explicit block",
-      agentSessionId: "self-session",
-      threadId: 42,
-      allowThreadTargets: false,
-    },
-    { name: "steer", agentSessionId: "self-session", threadId: 42, mode: "steer" },
-    { name: "notify", agentSessionId: "self-session", threadId: 42, mode: "notify" },
-  ])(
-    "refuses a thread self-send with $name before dispatch",
-    async ({ agentSessionId, threadId, allowThreadTargets, mode }) => {
+  it.each([undefined, false])(
+    "reports no queued follow-up without permission to send to a thread (%s)",
+    async (allowThreadTargets) => {
       const sessionKey = "agent:main:main:thread:42001:42";
       await putSession(sessionKey, { sessionId: "self-session", updatedAt: 1 });
       const callGateway = vi.fn().mockImplementation(async (request: GatewayRequest) => {
@@ -837,13 +826,16 @@ describe("sessions_send dispatch admission", () => {
         return unexpectedRequest(request);
       });
       const tool = createTool({
-        config: { ...config, tools: { sessions: { allowThreadTargets } } },
+        config: {
+          ...config,
+          tools: { ...config.tools, sessions: { ...config.tools.sessions, allowThreadTargets } },
+        },
         agentSessionKey: sessionKey,
-        agentSessionId,
-        requesterOrigin: { channel: "telegram", to: "original-recipient", threadId },
+        agentSessionId: "self-session",
+        requesterOrigin: { channel: "telegram", to: "original-recipient", threadId: 42 },
         callGateway,
       });
-      const result = await execute(tool, "refused", { sessionKey, mode: mode ?? "followup" });
+      const result = await execute(tool, "refused", { sessionKey, mode: "followup" });
       expect(result.details).toMatchObject({
         status: "error",
         error: expect.stringContaining("Nothing was queued"),
@@ -865,6 +857,17 @@ describe("sessions_send dispatch admission", () => {
     "keeps the admitted route for a self-send to $sourceKey",
     async ({ sourceKey, mode, threadId }) => {
       const sourceId = "self-session";
+      const currentConfig =
+        threadId === undefined
+          ? config
+          : {
+              ...config,
+              tools: {
+                ...config.tools,
+                sessions: { ...config.tools.sessions, allowThreadTargets: true },
+              },
+            };
+      setRuntimeConfigSnapshot(currentConfig);
       const originalRoute = {
         channel: "telegram",
         accountId: "default",
@@ -912,7 +915,7 @@ describe("sessions_send dispatch admission", () => {
           agentAccountId: originalRoute.accountId,
           agentThreadId: threadId,
           currentMessagingTarget: originalRoute.to,
-          config,
+          config: currentConfig,
           disableMessageTool: true,
           disablePluginTools: true,
           wrapBeforeToolCallHook: false,
