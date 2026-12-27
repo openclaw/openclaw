@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 /* @vitest-environment jsdom */
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
@@ -267,20 +267,151 @@ it.each(["`", "~~"])("keeps a complete match at the cut after closing %s", (mark
   );
 });
 
-it("shows a cut automatic link address only once", () => {
+it("renders a cut angle-bracket link without raw brackets or duplicate addresses", () => {
   const opening = `${"photos ".padEnd(130, "x")} [a](<https://example.com/restic`;
-  const messageHit = {
-    sessionKey: "agent:main:fixture",
-    sessionId: "fixture",
-    messageId: "message",
-    role: "user",
-    timestamp: 1,
-    snippet: `${opening}tools>) later restic`,
-    score: 1,
-  } as const;
-  const container = renderResult({ description: `${opening}…`, messageHit }, "restic photos");
-  const text = container.querySelector(".cmd-palette__item-desc")!.textContent;
-  expect(text.match(/https:/gu)).toHaveLength(1);
+  const uncut = renderResult(
+    {
+      description: `${opening}…`,
+      messageHit: {
+        sessionKey: "agent:main:fixture",
+        sessionId: "fixture",
+        messageId: "message",
+        role: "user",
+        timestamp: 1,
+        snippet: `${opening}tools>) later restic`,
+        score: 1,
+      },
+    },
+    "restic photos",
+  );
+  const uncutText = uncut.querySelector(".cmd-palette__item-desc")!.textContent;
+  expect(uncutText).not.toMatch(/\[a\]|<|>/u);
+  expect(uncutText).toMatch(/^photos x+ a$/u);
+
+  const whole = renderResult(
+    {
+      description: `${opening}…`,
+      messageHit: {
+        sessionKey: "agent:main:fixture",
+        sessionId: "fixture",
+        messageId: "message",
+        role: "user",
+        timestamp: 1,
+        snippet: `${opening}>) later`,
+        score: 1,
+      },
+    },
+    "restic photos",
+  );
+  const wholeText = whole.querySelector(".cmd-palette__item-desc")!.textContent;
+  expect(wholeText).not.toMatch(/\[a\]|<|>/u);
+  expect(wholeText).toContain("a (https://example.com/restic…)");
+  expect(wholeText.match(/https:/gu)).toHaveLength(1);
+});
+
+it.each([
+  ["at the end of an uncut message", "delimiter `](`", "delimiter ]("],
+  ["after an opening ellipsis", "… `](`", "… ]("],
+])("keeps intact inline code ]( unchanged %s", (_name, snippet, expected) => {
+  const container = renderResult(
+    {
+      description: snippet,
+      messageHit: {
+        sessionKey: "agent:main:fixture",
+        sessionId: "fixture",
+        messageId: "message",
+        role: "user",
+        timestamp: 1,
+        snippet,
+        score: 1,
+      },
+    },
+    "delimiter",
+  );
+  const description = container.querySelector(".cmd-palette__item-desc")!;
+  expect(description.textContent).toBe(expected);
+  expect(description.querySelector("code")?.textContent).toBe("](");
+});
+
+it("drops trailing context when it would push a match into the ellipsis", () => {
+  const wide = "W".repeat(30);
+  const snippet = `${"notes ".repeat(28)}${wide} followed by more text that wraps onto a third line`;
+  const descriptors = [
+    [HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 200 }],
+    [HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 36 }],
+    [
+      HTMLElement.prototype,
+      "scrollHeight",
+      {
+        configurable: true,
+        get(this: HTMLElement) {
+          return (this.textContent?.length ?? 0) > wide.length ? 54 : 36;
+        },
+      },
+    ],
+    [
+      HTMLElement.prototype,
+      "getBoundingClientRect",
+      {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 36, left: 0, right: 200 }) as DOMRect,
+      },
+    ],
+    [
+      Range.prototype,
+      "getClientRects",
+      {
+        configurable: true,
+        value: () => [{ top: 18, bottom: 36, left: 0, right: 196 }] as unknown as DOMRectList,
+      },
+    ],
+    [
+      window,
+      "getComputedStyle",
+      {
+        configurable: true,
+        value: vi.fn(
+          () => ({ direction: "ltr", fontSize: "12px", lineHeight: "18px" }) as CSSStyleDeclaration,
+        ),
+      },
+    ],
+  ] as const;
+  const originals = descriptors.map(
+    ([target, key]) => [target, key, Object.getOwnPropertyDescriptor(target, key)] as const,
+  );
+  for (const [target, key, descriptor] of descriptors) {
+    Object.defineProperty(target, key, descriptor);
+  }
+  onTestFinished(() => {
+    for (const [target, key, descriptor] of originals) {
+      if (descriptor) {
+        Object.defineProperty(target, key, descriptor);
+      } else {
+        Reflect.deleteProperty(target, key);
+      }
+    }
+  });
+
+  const container = renderResult(
+    {
+      description: `${snippet.slice(0, 159)}…`,
+      messageHit: {
+        sessionKey: "agent:main:fixture",
+        sessionId: "fixture",
+        messageId: "message",
+        role: "user",
+        timestamp: 1,
+        snippet,
+        score: 1,
+      },
+    },
+    wide,
+  );
+  const shown = container.querySelectorAll(
+    ".cmd-palette__item-desc:not(.cmd-palette__item-desc--measured)",
+  );
+  expect(shown).toHaveLength(1);
+  expect(shown[0]!.textContent).toBe(wide);
 });
 
 it("keeps code formatting around a whole word that touches other text", () => {

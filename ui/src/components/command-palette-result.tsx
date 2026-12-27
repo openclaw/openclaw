@@ -41,10 +41,51 @@ const snippetParser = new MarkdownIt({ html: false, linkify: false });
 snippetParser.normalizeLink = (url) => url;
 snippetParser.normalizeLinkText = (url) => url;
 
+function hasCutOpeningLink(tokens: readonly Token[]) {
+  for (const token of tokens) {
+    if (token.type === "code_inline") {
+      continue;
+    }
+    if (token.type === "text") {
+      if (token.content.includes("[")) {
+        return false;
+      }
+      const close = token.content.indexOf("](");
+      if (close >= 0) {
+        return !token.content.slice(0, close).includes("]");
+      }
+    }
+  }
+  return false;
+}
+
 function closeCutLinks(text: string) {
-  return text
-    .replace(/^(… ?)(?=[^[\]`]*\]\()/u, "$1[")
-    .replace(/\]\(((?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u, "](<$1>)");
+  let result = text;
+  if (result.endsWith("…")) {
+    const tokens = snippetParser.parseInline(result, {})[0]?.children ?? [];
+    const last = tokens.at(-1);
+    if (last?.type === "text") {
+      const suffix = /\]\((<[^>\n]*?|(?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u.exec(
+        last.content,
+      );
+      if (suffix && result.endsWith(suffix[0])) {
+        const destination = suffix[1]!;
+        const closed = destination.startsWith("<") ? `](${destination}>)` : `](<${destination}>)`;
+        result = result.slice(0, result.length - suffix[0].length) + closed;
+      }
+    }
+  }
+  if (result.startsWith("…")) {
+    const tokens = snippetParser.parseInline(result, {})[0]?.children ?? [];
+    if (
+      tokens[0]?.type === "text" &&
+      /^… ?/u.test(tokens[0].content) &&
+      hasCutOpeningLink(tokens)
+    ) {
+      result = result.replace(/^(… ?)/u, "$1[");
+    }
+  }
+  return result;
 }
 
 function renderSnippet(
@@ -327,13 +368,17 @@ export function CommandPaletteResult(props: {
     }));
     const crop = cropExcerpt(message, query, recovered);
     const tight = cropExcerpt(message, query, recovered, 0);
+    const matchOnly =
+      tight && tight.matches[0]!.end < tight.text.length
+        ? { ...tight, text: tight.text.slice(0, tight.matches[0]!.end) }
+        : null;
     return [
       {
         content: opening.parts,
         text: opening.segments.map((segment) => segment.text).join(""),
         matches: found.missing > (crop?.missing ?? 0) ? [] : found.matches,
       },
-      ...[crop, tight?.text === crop?.text ? null : tight].flatMap((shorter) =>
+      ...[crop, tight?.text === crop?.text ? null : tight, matchOnly].flatMap((shorter) =>
         shorter ? [{ ...shorter, content: highlightMatch(shorter.text, query) }] : [],
       ),
     ];
