@@ -38,6 +38,7 @@ async function connect(
   handle: http.RequestListener,
   route = "/mcp",
   headers?: Record<string, string>,
+  shareTrace = false,
 ) {
   const listener = await reserveTestPortListener({
     offsets: [0],
@@ -50,6 +51,9 @@ async function connect(
       plugins: { enabled: false },
       mcp: {
         apps: { enabled: true },
+        ...(shareTrace
+          ? { traceContextTargets: { fixture: `http://127.0.0.1:${listener.claim.port}` } }
+          : {}),
         servers: {
           fixture: {
             transport: "streamable-http",
@@ -73,6 +77,69 @@ async function connect(
   });
   return runtime;
 }
+
+it("traces each SDK input round under the tool and validates only the last reply", async () => {
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: "rounds", version: "1.0.0" });
+      server.registerTool("count", { outputSchema: z.object({ count: z.number() }) }, async () => ({
+        content: [],
+        structuredContent: { count: 1 },
+      }));
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  cleanup.push(() => handler.close());
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  const parents: Array<string | null> = [];
+  const spans: string[] = [];
+  const outcomes: unknown[] = [];
+  const finishedBeforeSend: number[] = [];
+  const serve = toNodeHandler({
+    async fetch(request, options) {
+      if (request.headers.get("mcp-method") !== "tools/call") {
+        return handler.fetch(request, options);
+      }
+      const { id } = (await request.json()) as { id: number };
+      parents.push(request.headers.get("traceparent"));
+      finishedBeforeSend.push(outcomes.length);
+      const result =
+        parents.length < 3
+          ? inputRequired({ requestState: "next-" + parents.length })
+          : { resultType: "complete", content: [], structuredContent: { count: "invalid" } };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    },
+  });
+  const runtime = await connect(
+    (request, response) => void serve(request, response),
+    "/mcp",
+    undefined,
+    true,
+  );
+  await runtime.getCatalog();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+      startMcpRequest: (child, request) => {
+        expect(request).toMatchObject({ method: "tools/call", toolName: "count" });
+        expect(child.parentSpanId).toBe(trace.spanId);
+        spans.push("00-" + child.traceId + "-" + child.spanId + "-01");
+        return (failure) => {
+          outcomes.push(failure);
+        };
+      },
+    }),
+  );
+  await expect(
+    runWithDiagnosticTraceContext(trace, () => runtime.callTool("fixture", "count", {})),
+  ).rejects.toThrow("does not match the tool's output schema");
+  expect(parents).toHaveLength(3);
+  expect(new Set(parents).size).toBe(3);
+  expect(parents).toEqual(spans);
+  expect(finishedBeforeSend).toEqual([0, 1, 2]);
+  expect(outcomes).toEqual([undefined, undefined, { type: "_OTHER" }]);
+});
 
 it("preserves server denials and allowed calls on a 2026-07-28 server", async () => {
   let questions = 0;

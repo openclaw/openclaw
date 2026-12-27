@@ -1,5 +1,6 @@
 import {
   Client as SdkClient,
+  isInputRequiredResult,
   isSpecType,
   ProtocolError,
   SdkHttpError,
@@ -40,6 +41,16 @@ type SchemaArgs<S extends StandardSchemaV1> = [
 ];
 
 type RequestArgs = MethodArgs<RequestMethod> | SchemaArgs<StandardSchemaV1>;
+
+const inputRounds = Symbol("mcpInputRounds");
+const resolveNonCompleteResult = "_resolveNonCompleteResult";
+type TracedRequestOptions = RequestOptions &
+  McpToolTraceOptions & {
+    [inputRounds]?: {
+      received: () => void;
+      retry: (send: () => Promise<unknown>) => Promise<unknown>;
+    };
+  };
 
 function hasExplicitSchema(args: RequestArgs): args is SchemaArgs<StandardSchemaV1> {
   return args[1] !== undefined && "~standard" in args[1];
@@ -210,34 +221,59 @@ export class Client extends SdkClient {
   ): Promise<StandardSchemaV1.InferOutput<S>>;
   override request(...args: RequestArgs): Promise<unknown> {
     const { method, params } = args[0];
-    const span =
-      this.traceTarget &&
-      startDiagnosticMcpRequest({
-        ...this.traceTarget,
-        method,
-        toolName:
-          method === "tools/call" && typeof params?.name === "string" ? params.name : undefined,
-      });
-    if (!span) {
+    const parent = getActiveDiagnosticTraceContext();
+    if (!this.traceTarget || !parent) {
       return this.sendRequest(args);
     }
-    return runWithDiagnosticTraceContext(span.trace, async () => {
-      const options: (RequestOptions & McpToolTraceOptions) | undefined = hasExplicitSchema(args)
-        ? args[2]
-        : args[1];
+    const request = {
+      ...this.traceTarget,
+      method,
+      toolName:
+        method === "tools/call" && typeof params?.name === "string" ? params.name : undefined,
+    };
+    const initial = startDiagnosticMcpRequest(request, parent);
+    if (!initial) {
+      return this.sendRequest(args);
+    }
+    let active: typeof initial | undefined = initial;
+    const received = () => {
+      active?.end();
+      active = undefined;
+    };
+    const options: TracedRequestOptions = {
+      ...(hasExplicitSchema(args) ? args[2] : args[1]),
+      [inputRounds]: {
+        received,
+        async retry(send) {
+          active = startDiagnosticMcpRequest(request, parent);
+          const result = await runWithDiagnosticTraceContext(active?.trace ?? parent, send);
+          if (isInputRequiredResult(result)) {
+            received();
+          }
+          return result;
+        },
+      },
+    };
+    return runWithDiagnosticTraceContext(initial.trace, async () => {
       let result: unknown;
       try {
-        result = await this.sendRequest(args);
+        result = await this.sendRequest(
+          hasExplicitSchema(args) ? [args[0], args[1], options] : [args[0], options],
+        );
       } catch (error) {
-        span.end(failureForError(error, options?.signal));
+        active?.end(failureForError(error, options.signal));
         throw error;
+      }
+      const span = active;
+      if (!span) {
+        return result;
       }
       const completed =
         method === "tasks/get" && isRecord(result) && result.status === "completed"
           ? result
           : undefined;
       const output = completed ? completed.result : result;
-      const defer = (method === "tools/call" || completed) && options?.[deferMcpToolSuccess];
+      const defer = (method === "tools/call" || completed) && options[deferMcpToolSuccess];
       if (isRecord(output) && output.isError === true) {
         span.end({ type: "_OTHER" });
       } else if (defer) {
@@ -258,6 +294,21 @@ export class Client extends SdkClient {
 }
 
 export class SessionMcpClient extends Client {
+  protected override [resolveNonCompleteResult](
+    ...[decoded, flow]: Parameters<SdkClient[typeof resolveNonCompleteResult]>
+  ): Promise<unknown> {
+    const options: TracedRequestOptions | undefined = flow.options;
+    const rounds = options?.[inputRounds];
+    if (!rounds) {
+      return super[resolveNonCompleteResult](decoded, flow);
+    }
+    rounds.received();
+    return super[resolveNonCompleteResult](decoded, {
+      ...flow,
+      retry: (params, legOptions) => rounds.retry(() => flow.retry(params, legOptions)),
+    });
+  }
+
   protected override _getRequestHandler(method: string): never {
     throw new McpSessionInputRefusalError(method);
   }

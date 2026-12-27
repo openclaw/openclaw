@@ -57,6 +57,7 @@ export function resolveStdioTraceTarget(
   | {
       reason:
         | "ambiguous"
+        | "empty-path"
         | "docker"
         | "shell"
         | "windows-cwd"
@@ -103,6 +104,9 @@ export function resolveStdioTraceTarget(
     } else if (command.includes("/")) {
       executable = path.isAbsolute(command) ? command : cwd + "/" + command;
     } else if (env.PATH !== undefined) {
+      if (process.versions.bun && !env.PATH) {
+        return { reason: "empty-path" };
+      }
       const search =
         process.platform === "linux" ? [env.PATH] : new Set(env.PATH.split(path.delimiter));
       for (const entry of search) {

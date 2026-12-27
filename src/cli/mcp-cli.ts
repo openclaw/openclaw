@@ -61,6 +61,8 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
 );
 
 const traceTargetHints = {
+  "empty-path":
+    "Bun can use a different search path when PATH is empty. Set command to the absolute path of the executable you trust. Local MCP spans are still available.",
   ambiguous:
     "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
   docker:

@@ -320,6 +320,23 @@ describe("resolveMcpTransportConfig", () => {
     }
   });
 
+  it.runIf(Boolean(process.versions.bun) && process.platform !== "win32")(
+    "withholds a bare macOS Bun grant for an empty effective PATH",
+    () => {
+      const cwd = dirs.make("mcp-empty-path-");
+      const command = "probe";
+      const file = path.join(cwd, command);
+      fs.symlinkSync(process.execPath, file);
+      const server = { command, cwd, env: { PATH: "" } };
+      withMockedPlatform("darwin", () => {
+        expect(mcpStdioTraceTarget("probe", server, server.env)).toBeUndefined();
+        expect(mcpStdioTraceTarget("probe", { ...server, command: file }, server.env)).toMatch(
+          /^stdio:/,
+        );
+      });
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "withholds a bare macOS trace grant when PATH has different launch recipients",
     () => {
