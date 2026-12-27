@@ -761,6 +761,26 @@ struct IOSGatewayChatTransportTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func `a refused side chat does not keep chats left behind subscribed`() async throws {
+        let refused = "agent:reviewer:refused"
+        let first = "agent:reviewer:first"
+        let second = "agent:reviewer:second"
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let sideChat = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        try await self.withSessionTransport(gateway: gateway, refuses: {
+            $0.method == "sessions.messages.subscribe" && $0.params["key"]?.value as? String == refused
+        }, { _, recorder in
+            await #expect(throws: GatewayResponseError.self) { try await sideChat.setActiveSessionKey(refused) }
+            try await visible.setActiveSessionKey(first)
+            try await visible.setActiveSessionKey(second)
+            let left = await recorder.all().filter { $0.method == "sessions.messages.unsubscribe" }
+            #expect(left.map { $0.params["key"]?.value as? String } == [first])
+        })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func `returning to a chat whose slow opening failed subscribes it again`() async throws {
         let first = "agent:reviewer:first"
         let second = "agent:reviewer:second"

@@ -9,6 +9,7 @@ actor IOSChatMessageSubscriptions {
     private var route: GatewayNodeSessionRoute?
     private var subscribed: Set<OpenClawChatSessionTarget> = []
     private var unconfirmed: Set<OpenClawChatSessionTarget> = []
+    private var refused: Set<OpenClawChatSessionTarget> = []
     private var tail: Task<Void, Error>?
     private var rejectsOpeningPage = false
     private var wanted: [UUID: OpenClawChatSessionTarget] = [:]
@@ -70,6 +71,7 @@ actor IOSChatMessageSubscriptions {
                 self.route = nil
                 self.subscribed.removeAll()
                 self.unconfirmed.removeAll()
+                self.refused.removeAll()
                 self.openingReads.removeAll()
                 if target != nil { throw URLError(.notConnectedToInternet) }
                 return nil
@@ -79,6 +81,7 @@ actor IOSChatMessageSubscriptions {
                 self.rejectsOpeningPage = false
                 self.subscribed.removeAll()
                 self.unconfirmed.removeAll()
+                self.refused.removeAll()
                 self.openingReads.removeAll()
             }
             var openingRead: OpeningRead?
@@ -87,6 +90,7 @@ actor IOSChatMessageSubscriptions {
             for scope in missing.sorted(by: { first, _ in first == target })
                 where scope == target || !self.openingReads.values.contains(where: { $0.target == scope })
             {
+                self.refused.remove(scope)
                 var params = OpenClawChatGatewayRequests.subscribeSessionMessages(
                     sessionKey: scope.sessionKey, agentID: scope.agentID).params
                 if allowsApprovals, await Self.mayReceiveApprovals(gateway: gateway, route: route) {
@@ -108,6 +112,7 @@ actor IOSChatMessageSubscriptions {
                     try await self.subscribe(scope, params: params, gateway: gateway, route: route)
                 } catch {
                     guard scope != target else { throw error }
+                    self.refused.insert(scope)
                 }
             }
             return openingRead
@@ -250,7 +255,7 @@ actor IOSChatMessageSubscriptions {
 
     private func retireUnused(gateway: GatewayNodeSession) async throws {
         let desired = Set(self.owners.values)
-        guard let route = self.route, desired.isSubset(of: self.subscribed) else { return }
+        guard let route = self.route, desired.isSubset(of: self.subscribed.union(self.refused)) else { return }
         for scope in self.subscribed.union(self.unconfirmed).subtracting(desired) {
             try await self.unsubscribe(scope, gateway: gateway, route: route)
         }

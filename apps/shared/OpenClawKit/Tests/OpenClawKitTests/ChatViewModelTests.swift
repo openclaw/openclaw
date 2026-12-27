@@ -3932,6 +3932,8 @@ struct ChatViewModelTests {
 
         #expect(vm.pendingRuns == [liveRunID])
         #expect(vm.streamingAssistantText == "still writing")
+        #expect(vm.errorText == (historyFails ? "Couldn’t load newer messages." : nil))
+        #expect((vm.catchUpRetry(for: vm.errorText) != nil) == historyFails)
     }
 
     @Test(arguments: [

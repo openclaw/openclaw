@@ -40,6 +40,11 @@ extension OpenClawChatViewModel {
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error, catchingUp: catchingUp)
     }
 
+    var hasTranscriptContent: Bool {
+        !self.messages.isEmpty || self.hasBlockingRunActivity || self.hasStreamingAssistantText ||
+            !self.pendingToolCalls.isEmpty || !self.visibleQuestionCards.isEmpty
+    }
+
     func catchUpRetry(for errorText: String?) -> (@MainActor () -> Void)? {
         guard let failure = self.chatLoadFailure, failure.catchingUp, failure.errorText == errorText else { return nil }
         let session = self.currentSessionSnapshot()
@@ -61,7 +66,7 @@ extension OpenClawChatViewModel {
         }
         guard let failure, await self.transport.hasLiveConnection() != false,
               self.isCurrentSession(session) else { return }
-        self.reportChatLoadFailure(failure, catchingUp: !self.messages.isEmpty)
+        self.reportChatLoadFailure(failure, catchingUp: self.hasTranscriptContent)
     }
 
     func settleChatLoadFailure() {
@@ -70,7 +75,7 @@ extension OpenClawChatViewModel {
             self.dismissChatLoadFailure()
             return
         }
-        let catchingUp = !self.messages.isEmpty
+        let catchingUp = self.hasTranscriptContent
         guard self.errorText == failure.errorText, failure.catchingUp != catchingUp else { return }
         self.reportChatLoadFailure(error, catchingUp: catchingUp)
     }

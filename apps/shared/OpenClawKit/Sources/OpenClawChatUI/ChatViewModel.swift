@@ -1320,7 +1320,7 @@ extension OpenClawChatViewModel {
         guard self.chatLoadFailure != nil, self.liveUpdatesError != nil,
               await self.transport.hasLiveConnection() != false, self.isCurrentBootstrap(context),
               self.chatLoadFailure != nil, let error = self.liveUpdatesError else { return }
-        self.reportChatLoadFailure(error, catchingUp: !self.messages.isEmpty)
+        self.reportChatLoadFailure(error, catchingUp: self.hasTranscriptContent)
     }
 
     func fetchSessions(limit: Int?, sessionSnapshot: SessionSnapshot? = nil) async {
