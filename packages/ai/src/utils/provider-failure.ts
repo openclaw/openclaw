@@ -160,7 +160,13 @@ function diagnosticBody(text: string, hasHttpStatus: boolean) {
 // entire list. Field selection still requires a single response object.
 function readRetryDiagnostic(text: string) {
   const status = extractErrorHttpStatus(text, "rejection");
-  const body = diagnosticBody(status?.rest ?? text, Boolean(status));
+  // Interactions reports a failed HTTP response as a message, sometimes
+  // carrying an SSE error frame. Unwrap the transport prefix only. An
+  // arbitrary JSON fragment in a rejected value cannot supply a delay.
+  const body = diagnosticBody(status?.rest ?? text, Boolean(status)).replace(
+    /^(?:[a-z][\w-]*[ \t]+){0,4}api[ \t]+error[ \t]+http[ \t]+[45]\d{2}:[ \t]*(?:event:[ \t]*error[ \t]*\r?\ndata:[ \t]*)?(?=[{[])/i,
+    "",
+  );
   if (body.endsWith("]")) {
     const list = safeParseJson(body.replace(ERROR_PAYLOAD_PREFIX_RE, ""));
     return Array.isArray(list) ? list : undefined;
@@ -400,6 +406,8 @@ export function apiErrorInfo(
       extraFailureLabels(code, type, [
         selectedAttempt?.code,
         selectedAttempt?.type,
+        nestedError?.code,
+        nestedError?.type,
         payload.code,
         payload.type,
       ])),
@@ -478,11 +486,21 @@ export type ApiRejection = {
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 
-function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
+type RecordedFailure = ApiRejection & { resetAfterMs?: number };
+
+function readProviderFailure(value: unknown, message: string): RecordedFailure | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
-  const source = value as { [selectedFailure]?: ApiRejection } | undefined;
+  const source = value as { [selectedFailure]?: RecordedFailure } | undefined;
   const failure = source?.[selectedFailure];
   return failure?.message === message ? failure : undefined;
+}
+
+// An exhausted bucket is a fallback, not a minimum. Only the current
+// failure can use this header after selection discards a quoted or stale wait.
+export function readProviderResetAfterMs(value: { errorMessage?: string }) {
+  return value.errorMessage
+    ? readProviderFailure(value, value.errorMessage)?.resetAfterMs
+    : undefined;
 }
 
 // Only the transport can vouch for a redacted projection. Index it by the
@@ -513,6 +531,7 @@ export function copyProviderFailure(target: { errorMessage?: string }, source: o
 export function rememberProviderFailure(
   target: ProviderErrorProjection,
   failure: ApiRejection,
+  deferredResetSeconds?: number,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
   // Plain connection errors have no response facts to carry across copies.
@@ -520,6 +539,7 @@ export function rememberProviderFailure(
     !detail &&
     failure.status === undefined &&
     target.retryAfterMs === undefined &&
+    deferredResetSeconds === undefined &&
     !target.errorBody
   ) {
     return target;
@@ -545,6 +565,9 @@ export function rememberProviderFailure(
   // Tie replay to the whole failure so it preserves those headers too.
   const selected = Object.freeze({
     message: target.errorMessage,
+    ...(deferredResetSeconds === undefined
+      ? {}
+      : { resetAfterMs: Math.ceil(deferredResetSeconds * 1000) }),
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
   });

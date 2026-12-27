@@ -145,6 +145,23 @@ describe("provider error retry authority", () => {
     expect(googleDelay(JSON.stringify({ attempts: [discarded, null] }))).toBeUndefined();
   });
 
+  it.each(["", "event: error\r\ndata: "])(
+    "reads an HTTP API error frame without scanning its submitted values (%j)",
+    (prefix) => {
+      const response = (error: object) =>
+        "Interactions API error HTTP 429: " + prefix + JSON.stringify({ error });
+      const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1s" };
+      expect(googleDelay(response({ details: [info] }))).toBe(1);
+      expect(googleDelay(response({ received: info, trace: [info] }))).toBeUndefined();
+      expect(
+        googleDelay(response({ attempts: [{ details: [info] }, { status: 429 }] })),
+      ).toBeUndefined();
+      expect(
+        googleDelay("Invalid value for 'mode': " + response({ details: [info] })),
+      ).toBeUndefined();
+    },
+  );
+
   it("honors a typed response wait beside the selected attempt", () => {
     const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" };
     const earlier = { status: 503, details: { details: [{ ...info, retryDelay: "75s" }] } };

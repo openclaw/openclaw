@@ -17,6 +17,7 @@ import { extractHttpResponseBody } from "./http-error-response.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 export {
   captureApiRejection,
+  readProviderResetAfterMs,
   FAILOVER_DETAIL_KEYS,
   retryDetailKeys,
   visitRetryDetails,

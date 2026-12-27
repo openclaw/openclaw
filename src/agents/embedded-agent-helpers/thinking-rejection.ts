@@ -96,10 +96,12 @@ type ThinkingRejection =
 
 type RejectionDetail = Partial<NonNullable<ApiRejection["rejection"]>>;
 
+function diagnosticLabels(detail: RejectionDetail) {
+  return [detail.code, detail.type, ...(detail.additionalLabels ?? [])];
+}
+
 function rejectionLabels(failure: Partial<ApiRejection>, detail?: RejectionDetail | null) {
-  return detail
-    ? [detail.code, detail.type, ...(detail.additionalLabels ?? [])]
-    : [failure.errorCode, failure.errorType];
+  return detail ? diagnosticLabels(detail) : [failure.errorCode, failure.errorType];
 }
 
 function nonValidationStatus(status?: number, message?: string, labels?: (string | undefined)[]) {
@@ -428,6 +430,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
   const prose: string[] = [];
   let innerStatus: number | undefined;
   let selectedDepth = 0;
+  let selectedLabels: (string | undefined)[] | undefined;
   let attempt: Record<string, unknown> | undefined;
   let superseded = false;
 
@@ -497,6 +500,9 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
         if (inner) {
           innerStatus ??= nonValidationStatus(inner.upstreamStatus, inner.message);
           if (selectedDepth > depth) {
+            // An encoded diagnostic can select a deeper attempt. Keep its
+            // labels instead of pairing its prose with the enclosing type.
+            selectedLabels ??= diagnosticLabels(inner);
             return inner.hasRejectionField === true;
           }
           rejected ||= inner.hasRejectionField === true;
@@ -527,7 +533,12 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
   const status = isNonValidationClientStatus(innerStatus)
     ? innerStatus
     : (wrapper ?? innerStatus ?? selected?.upstreamStatus);
-  const evidence = { status, attempt, superseded, type: selected?.type };
+  const evidence = {
+    status,
+    attempt,
+    superseded,
+    labels: selectedLabels ?? (selected ? diagnosticLabels(selected) : undefined),
+  };
   if (selected?.hasRejectionField || (!selected && (proseField || REJECTED_PARAMETER.test(text)))) {
     return { kind: "field", ...evidence } as const;
   }
@@ -644,7 +655,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     return { signal: input, rejectedInput: undefined, retryMessage: raw, retryDiagnostic };
   }
   const signal = { ...input, message, details };
-  let selectedErrorType: string | undefined;
+  let selectedErrorLabels: (string | undefined)[] | undefined;
   // An SDK can append a transport header outside the attempted response.
   // Keep that floor even when a selected attempt replaces its headline.
   const timing = raw?.slice(stripRetryTiming(raw).length) ?? "";
@@ -663,7 +674,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
         signal.details = undefined;
         // Flattened text alone cannot distinguish a billing type from
         // an ambiguous balance message on a temporary rate limit.
-        selectedErrorType = rejection.type;
+        selectedErrorLabels = rejection.labels;
       } else {
         signal.message = outer?.rest ?? message;
       }
@@ -683,7 +694,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   return {
     signal,
     rejectedInput: rejection.kind,
-    selectedErrorType,
+    selectedErrorLabels,
     retryDiagnostic,
     retryMessage: keepHeadline ? `${message}\n${selected}` : (selected ?? signal.message),
   };

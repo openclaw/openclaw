@@ -23,6 +23,50 @@ describe("buildAssistantFailoverSignal provider timing", () => {
     expect(signalFor(error).retryAfterMs).toBe(delay);
   });
 
+  it.each([
+    ["Too many requests", 300_000],
+    [`Invalid value for 'mode': "Retry in 2 seconds."`, 300_000],
+    ["Please try again in 6 seconds.", 6_000],
+  ] as const)(
+    "keeps the bucket reset until the selected wait is known (%s)",
+    (current, expected) => {
+      const error = new APIError(
+        429,
+        { message: "Please retry in 2 seconds.", attempts: [{ status: 429, message: current }] },
+        undefined,
+        new Headers(exhaustedTokens),
+      );
+      const projection = projectProviderError(error);
+      expect(signal(message(projection)).retryAfterMs).toBe(expected);
+      expect(
+        signal(message({ ...projection, errorMessage: "429 busy", errorBody: undefined }))
+          .retryAfterMs,
+      ).toBeUndefined();
+      expect(JSON.stringify(projection)).not.toContain("resetAfterMs");
+    },
+  );
+
+  it.each([
+    { type: "insufficient_balance", code: "rate_limit_error" },
+    { code: "insufficient_balance", type: "rate_limit_error" },
+    { error: { type: "insufficient_balance" } },
+    {
+      details: JSON.stringify({
+        attempts: [
+          { type: "insufficient_balance", status: 429, message: "Insufficient account balance" },
+        ],
+      }),
+    },
+  ])("retains the selected attempt's billing labels (%j)", (fields) => {
+    const error = new APIError(
+      429,
+      { attempts: [{ status: 429, message: "Insufficient account balance", ...fields }] },
+      undefined,
+      new Headers(),
+    );
+    expect(classify(message(projectProviderError(error)), { providerOwner: null })).toBe("billing");
+  });
+
   it("keeps Gemini RetryInfo that body truncation would cut off, in any key order", () => {
     const body = JSON.stringify({
       error: {

@@ -1045,6 +1045,62 @@ describe("recoverEmbeddedRunAttempt", () => {
   }
   for (const source of ["assistant", "prompt"]) {
     it.each([
+      [
+        "billing type",
+        { type: "insufficient_balance", message: "Insufficient account balance" },
+        true,
+        0,
+      ],
+      [
+        "billing code",
+        { code: "insufficient_balance", message: "Insufficient account balance" },
+        true,
+        0,
+      ],
+      ["ambiguous balance", { message: "Insufficient account balance" }, true, 2_000],
+      ["stale wait", { message: "Too many requests" }, false, 0],
+      ["current wait", { message: "Retry in 6 seconds." }, false, 6_000],
+    ] as const)(
+      `uses current labels and reset timing on the ${source} path (%s)`,
+      async (_kind, final, withHeader, delay) => {
+        const headers = new Headers({
+          "x-ratelimit-remaining-tokens": "0",
+          "x-ratelimit-reset-tokens": "5m",
+        });
+        if (withHeader) {
+          headers.set("retry-after", "2");
+        }
+        const error = new APIError(
+          429,
+          { message: "Retry in 2 seconds.", attempts: [{ status: 429, ...final }] },
+          undefined,
+          headers,
+        );
+        const recovery = recoverAfterTransportDrop({
+          ...(source === "prompt"
+            ? promptError(error)
+            : { assistant: buildEmbeddedRunnerAssistant(projectProviderError(error)) }),
+          noTools: true,
+          replaySafe: true,
+          providerRetryMaxDelayMs:
+            SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+        });
+        if (delay) {
+          const result = await recovery;
+          expect(result.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+          expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(delay, undefined);
+        } else {
+          if (source === "prompt") {
+            await expect(recovery).rejects.toBe(error);
+          } else {
+            expectNoContinuation(await recovery);
+          }
+          expect(sleepWithAbort).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each([
       [undefined, `Invalid value for 'mode': "daily"`, true],
       ["Your credit balance is too low", "Too many requests", true],
       ["Too many requests", "Your credit balance is too low", false],

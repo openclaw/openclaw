@@ -2,7 +2,10 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  readProviderResetAfterMs,
+} from "../../shared/assistant-error-format.js";
 import { failoverReasonFromClassification } from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
@@ -25,7 +28,7 @@ export function buildAssistantFailoverSignal(
     msg.retryAfterMs === null
       ? Infinity
       : msg.retryAfterMs === undefined
-        ? textRetryAfterMs
+        ? (textRetryAfterMs ?? readProviderResetAfterMs(msg))
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
   return {
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,

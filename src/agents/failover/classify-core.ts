@@ -260,7 +260,7 @@ export function classifyFailoverSignalCore(
   input: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
-  const { signal, rejectedInput, selectedErrorType } = resolveFailoverEvidence(input);
+  const { signal, rejectedInput, selectedErrorLabels } = resolveFailoverEvidence(input);
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }
@@ -397,7 +397,7 @@ export function classifyFailoverSignalCore(
     {
       preserveProviderSignalClassification: providerPluginReason !== null,
       details: signal.details,
-      selectedErrorType,
+      selectedErrorLabels,
     },
   );
   const classification =

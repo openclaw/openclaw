@@ -382,6 +382,13 @@ export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
 ): number | undefined {
+  return resolveProviderErrorRetryTiming(error, nowMs)?.retryAfterSeconds;
+}
+
+export function resolveProviderErrorRetryTiming(
+  error: unknown,
+  nowMs = Date.now(),
+): { retryAfterSeconds?: number; resetSeconds?: number } | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
@@ -389,7 +396,7 @@ export function resolveProviderErrorRetrySeconds(
       parseGoogleRetryDelaySeconds(error),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
-      return explicitSeconds;
+      return explicitSeconds === undefined ? undefined : { retryAfterSeconds: explicitSeconds };
     }
     const response = ownDataValue(error, "response");
     const textSources = [
@@ -400,9 +407,12 @@ export function resolveProviderErrorRetrySeconds(
       ownDataValue(response, "data"),
       ownDataValue(ownDataValue(error, "error"), "message"),
     ];
+    // A raw headline may belong to an earlier attempt. Keep the reset
+    // separate until the runner has selected the actual failure.
+    const resetSeconds = timing.resetSeconds;
     return textSources.some((source) => hasExplicitRetryText(source, nowMs))
-      ? undefined
-      : timing.resetSeconds;
+      ? { resetSeconds }
+      : { retryAfterSeconds: resetSeconds, resetSeconds };
   } catch {
     return undefined;
   }

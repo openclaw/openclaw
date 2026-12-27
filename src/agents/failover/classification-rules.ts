@@ -235,7 +235,7 @@ export function classifyFailoverClassificationFromHttpStatus(
   opts?: {
     preserveProviderSignalClassification?: boolean;
     details?: readonly string[];
-    selectedErrorType?: string;
+    selectedErrorLabels?: readonly (string | undefined)[];
   },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
@@ -267,7 +267,7 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    const ambiguous = isAmbiguousGeneric429BalanceMessage(message ?? "", opts?.selectedErrorType);
+    const ambiguous = isAmbiguousGeneric429BalanceMessage(message ?? "", opts?.selectedErrorLabels);
     if (messageReason === "billing" && !ambiguous) {
       return toReasonClassification("billing");
     }
@@ -420,10 +420,13 @@ function isBillingErrorType(value?: string): boolean {
   }
   return isBillingErrorMessage(type) || isBillingErrorMessage(type.replaceAll("_", " "));
 }
-function isAmbiguousGeneric429BalanceMessage(raw: string, selectedType?: string): boolean {
+function isAmbiguousGeneric429BalanceMessage(
+  raw: string,
+  selectedLabels?: readonly (string | undefined)[],
+): boolean {
   if (
     !/\binsufficient\s+account\s+balance\b/i.test(raw) ||
-    isBillingErrorType(selectedType) ||
+    selectedLabels?.some(isBillingErrorType) ||
     isBillingErrorType(parseApiErrorInfo(raw)?.type)
   ) {
     return false;
