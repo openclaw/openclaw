@@ -2,6 +2,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { shouldRecordDeviceTokenUse } from "./device-pairing-access.js";
 import type {
   PairedDeviceTokenIdentity,
   RevokeDeviceTokenResult,
@@ -46,8 +47,9 @@ export async function verifyDeviceToken(params: {
     input.deviceId,
     (device) => {
       const result = verifyPairedDeviceToken(device, input);
-      if (result.ok) {
-        recordDeviceTokenUse(input, baseDir);
+      const entry = result.ok && device?.tokens?.[input.role.trim()];
+      if (entry) {
+        recordDeviceTokenUse(input, entry, baseDir);
       }
       return result;
     },
@@ -144,13 +146,18 @@ const log = createSubsystemLogger("gateway/device-token");
 
 function recordDeviceTokenUse(
   input: Parameters<typeof verifyPairedDeviceToken>[1] & { deviceId: string },
+  token: DeviceAuthToken,
   baseDir?: string,
 ): void {
+  const nowMs = Date.now();
+  if (!shouldRecordDeviceTokenUse(token, nowMs)) {
+    return;
+  }
   const context = captureOpenClawStateWorkerContext(
     baseDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } } : {},
   );
   const key = `${context.admission.identity.key}:${input.deviceId.trim()}:${input.role.trim()}`;
-  const latest = { ...input, nowMs: Date.now() };
+  const latest = { ...input, nowMs };
   const pending = uses.get(key);
   if (pending) {
     pending.input = latest;

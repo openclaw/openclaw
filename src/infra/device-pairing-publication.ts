@@ -230,7 +230,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             return;
           }
           captured.complete &&= receipt.beforeRevision === captured.revision;
-          if (receipt.revision !== captured.revision) {
+          if (receipt.revision !== captured.revision || receipt.changed.length > 0) {
             captured.nodes = undefined;
           }
           install(receipt.changed);

@@ -4,6 +4,7 @@ import {
   resolveMissingRequestedScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
+import { shouldRecordDeviceTokenUse } from "./device-pairing-access.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -46,13 +47,17 @@ export function verifyDeviceTokenInWorker(params: {
       return { value };
     }
     const role = params.role.trim();
-    const entry = device.tokens![role]!;
+    if (!shouldRecordDeviceTokenUse(device.tokens![role]!, params.nowMs)) {
+      return { value };
+    }
     return {
       value,
       patch: {
-        tokens: { ...device.tokens, [role]: { ...entry, lastUsedAtMs: params.nowMs } },
-        lastSeenAtMs: params.nowMs,
-        lastSeenReason: "device-token-auth",
+        tokenUse: { role, atMs: params.nowMs },
+        ...((device.lastSeenAtMs ?? 0) <= params.nowMs && {
+          lastSeenAtMs: params.nowMs,
+          lastSeenReason: "device-token-auth",
+        }),
       },
     };
   });
