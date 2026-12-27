@@ -457,7 +457,9 @@ extension OpenClawChatViewModel {
     var isWaitingForComposerModelName: Bool {
         if self.isAwaitingModelCatalog { return true }
         guard self.isLoading else { return false }
-        guard self.hasCurrentSessionMetadata || self.refreshingConfirmedModel else { return true }
+        guard self.hasCurrentSessionMetadata else {
+            return !self.refreshingConfirmedModel || self.selectedModelChoice(for: self.currentSessionEntry()) == nil
+        }
         return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
             self.selectedModelChoice(for: self.currentSessionEntry()) == nil
     }
