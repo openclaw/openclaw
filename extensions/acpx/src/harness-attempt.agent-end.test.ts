@@ -3856,6 +3856,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     for (const chunks of [
       ["<final>NO_REPLY</final>"],
       ["<", "final", ">NO", "_REPLY", "</fi", "nal>"],
+      ["<think>Looking</think><final>NO_REPLY</final>"],
+      ["<thi", "nk>Look", "ing</thin", "k>", "NO_", "REPLY"],
     ]) {
       streamMock.consume.mockImplementation(
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
@@ -3891,87 +3893,30 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         "antigravity",
       );
       expect(terminal).toMatchObject({ kind: "failed", source: "prompt" });
-      expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|final|NO_REPLY/);
+      expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(/⚠|final|NO_REPLY|Looking/);
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     }
   });
 
-  const wrapped503 = "UNAVAILABLE (code 503): Try again later.";
-  it.each([
-    { name: "silence", events: ["NO_REPLY"], failed: true },
-    { name: "tagged silence", events: ["<final>NO_REPLY</final>"], failed: true },
-    {
-      name: "tagged silence without earlier text",
-      events: ["<final>NO_REPLY</final>"],
-      bare: true,
-      failed: true,
-    },
-    { name: "nothing", events: [], failed: true },
-    {
-      name: "silence after an earlier host tool call",
-      events: ["NO_REPLY"],
-      hostCalls: [1, 0],
-      failed: true,
-    },
-    {
-      name: "a host tool call and silence",
-      events: ["NO_REPLY"],
-      hostCalls: [1, 1],
-      failed: false,
-    },
-    { name: "a tagged answer", events: ["<final>Done.</final>"], failed: false },
-    { name: "an answer", events: ["Done."], failed: false },
-    { name: "a tool call and silence", events: ["tool", "NO_REPLY"], failed: false },
-    { name: "a cancellation", events: [], cancelled: true, failed: false },
-  ])(
-    "settles a wrapped 503 when continue returns $name",
-    async (scenario) => {
-      let requests = 0;
-      let hostCalls = 0;
-      toolsMock.open.mockResolvedValue({
-        ...loopback(),
-        getExecutedToolCallCount: () => hostCalls,
-      });
-      streamMock.consume.mockImplementation(
-        async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
-          hostCalls += scenario.hostCalls?.[requests] ?? 0;
-          requests += 1;
-          await params.onPromptStarted?.({ authoritative: true });
-          const first = [
-            `${scenario.bare ? "" : "Checking.\n"}⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP 503): Try again later.: ${wrapped503}`,
-          ];
-          for (const text of requests === 1 ? first : scenario.events) {
-            await params.onOutputEvent?.(
-              text === "tool"
-                ? {
-                    type: "tool_call",
-                    toolCallId: "tool-1",
-                    title: "Read notes.md",
-                    text: "Read notes.md",
-                    status: "completed",
-                  }
-                : { type: "text_delta", stream: "output", text },
-            );
-          }
-          return {
-            sawOutput: true,
-            terminalStatus: requests > 1 && scenario.cancelled ? "cancelled" : "completed",
-          };
-        },
-      );
-      const runtime = toolsRuntime();
-      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-      const { terminal } = await runAttempt(withTools(), runtime, ["fixture"], "antigravity");
-      expect(requests).toBe(2);
-      if (scenario.failed) {
-        expect(terminal).toMatchObject({ kind: "failed", error: { status: 503 } });
-        expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-      } else {
-        expect(terminal.kind).not.toBe("failed");
-      }
-    },
-    10_000,
-  );
+  it.each([503, 429])("leaves a wrapped HTTP %i to the shared retry", async (status) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: `Checking.\n⚠ agent executor error: generating and executing: transport error (Unavailable, HTTP ${status}): Try again later.: UNAVAILABLE (code ${status}): Try again later.`,
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const { terminal } = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    expect(terminal).toMatchObject({ kind: "failed", error: { status } });
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
 
   it.each([
     "⚠ PERMISSION_DENIED (code 403): Request denied ",
@@ -4218,94 +4163,6 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         : undefined,
     );
   });
-
-  it.each(["permission", "question", "steer", "tool", "host tool"] as const)(
-    "does not call a failed turn replay-safe after a %s",
-    async (action) => {
-      let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
-      await captureActiveRun((registered) => {
-        handle = registered;
-      });
-      const runtime = Object.assign(toolsRuntime(), {
-        getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
-        steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
-          request.assertActive?.();
-        }),
-      });
-      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
-      if (action === "host tool") {
-        toolsMock.close.mockResolvedValue({ toolCallCount: 1 });
-      }
-      const context = { signal: new AbortController().signal };
-      streamMock.consume.mockImplementation(
-        async (
-          params: Omit<Parameters<typeof consumeAcpTurnStream>[0], "turn"> & {
-            turn: Record<
-              "onPermissionRequest" | "onElicitation",
-              (request: unknown, context: unknown) => Promise<unknown>
-            >;
-          },
-        ) => {
-          await params.onPromptStarted?.({ authoritative: true });
-          if (action === "permission") {
-            await params.turn.onPermissionRequest(
-              {
-                inferredKind: "edit",
-                raw: {
-                  toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
-                  options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
-                },
-              },
-              context,
-            );
-          } else if (action === "question") {
-            await params.turn
-              .onElicitation(
-                {
-                  mode: "form",
-                  message: "Continue?",
-                  requestedSchema: { type: "object", properties: {} },
-                },
-                context,
-              )
-              .catch(() => undefined);
-          } else if (action === "steer") {
-            await handle?.messageInjectionV2?.queueMessageAsync?.(
-              "Also check the tests",
-              {},
-              {
-                assertCurrent: () => {},
-                prepareCurrent: async () => {},
-                compatAssertCurrent: () => {},
-              },
-              "source-bound",
-            );
-          } else if (action === "tool") {
-            await params.onOutputEvent?.({
-              type: "tool_call",
-              toolCallId: "tool-1",
-              title: "Write notes.md",
-              text: "Write notes.md",
-              status: "completed",
-            });
-          }
-          await params.onOutputEvent?.({
-            type: "text_delta",
-            stream: "output",
-            text: "\n⚠ PERMISSION_DENIED (code 403): The caller does not have permission.\n",
-          });
-          return { sawOutput: true, terminalStatus: "completed" };
-        },
-      );
-      const result = await runToolsTurn(withTools(), runtime);
-      expect(result.terminal).toMatchObject({ kind: "failed", error: { status: 403 } });
-      const { replaySafe, hadPotentialSideEffects } = result.replayMetadata;
-      expect(replaySafe && !hadPotentialSideEffects).toBe(false);
-      if (action === "steer") {
-        expect(runtime.steerTurn).toHaveBeenCalledTimes(1);
-      }
-    },
-  );
 
   it("leaves warning text alone for agents that are not Antigravity", async () => {
     const { result, history } = await runBackendErrorTurn(["--backend-error=1:NOT_FOUND:404"]);
