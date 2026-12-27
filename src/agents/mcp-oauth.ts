@@ -23,6 +23,13 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  applyMcpOAuthScopeLimit,
+  assertMcpOAuthScopeChallengeAllowed,
+  isWithinMcpOAuthScopeLimit,
+  resolveMcpOAuthScopeLimit,
+  withMcpOAuthRegistrationScope,
+} from "./mcp-oauth-scope-limit.js";
+import {
   hasMcpOAuthIssuer,
   isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
@@ -111,10 +118,11 @@ export async function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams,
 ): Promise<string | undefined> {
   const storeKey = params.identity.storeKey;
+  const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   const caller = params.signal;
   caller?.throwIfAborted();
   if (params.authorizationChallenge !== true) {
-    const store = await readMcpOAuthStoreReadOnly(storeKey);
+    const store = applyMcpOAuthScopeLimit(await readMcpOAuthStoreReadOnly(storeKey), scopeLimit);
     caller?.throwIfAborted();
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
@@ -133,12 +141,20 @@ export async function resolveMcpOAuthAccessToken(
     storeKey,
     async (lease, context) => {
       admitted = true;
-      const store = await readMcpOAuthStore(storeKey, context);
+      const store = applyMcpOAuthScopeLimit(await readMcpOAuthStore(storeKey, context), scopeLimit);
       await lease.assertOwned();
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
+      if (params.interactiveAuthorizationRequired === true) {
+        assertMcpOAuthScopeChallengeAllowed({
+          identity: params.identity,
+          limit: scopeLimit,
+          requested: params.scope,
+          granted: rejectedCurrentToken ? tokens?.scope : undefined,
+        });
+      }
       if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {
         const resourceMetadataUrl = params.resourceMetadataUrl?.toString();
         const scope = normalizeOptionalString(params.scope);
@@ -148,7 +164,8 @@ export async function resolveMcpOAuthAccessToken(
             {
               kind: "authorizationChallenge",
               resourceMetadataUrl,
-              scope,
+              scope: scopeLimit?.join(" ") ?? scope,
+              scopeLimit,
               ...(params.interactiveAuthorizationRequired === true
                 ? { requiresAuthorization: true }
                 : {}),
@@ -164,7 +181,13 @@ export async function resolveMcpOAuthAccessToken(
         throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          context.admission,
+          store.tokens && !isWithinMcpOAuthScopeLimit(scopeLimit, store.tokens.scope)
+            ? "scopeLimit"
+            : "additional",
+        );
       }
       if (store.refreshClaim) {
         throw mcpOAuthAuthorizationRequiredError(
@@ -211,10 +234,16 @@ export async function resolveMcpOAuthAccessToken(
               ? new URL(pendingChallenge.resourceMetadataUrl)
               : undefined),
           scope:
+            scopeLimit?.join(" ") ??
             params.scope ??
             normalizeOptionalString(pendingChallenge?.scope) ??
             normalizeOptionalString(params.config?.scope),
-          fetchFn: boundary.wrap(withMcpOAuthLeaseSignal(fetchFn, lease.signal)),
+          fetchFn: boundary.wrap(
+            withMcpOAuthRegistrationScope(
+              withMcpOAuthLeaseSignal(fetchFn, lease.signal),
+              scopeLimit,
+            ),
+          ),
         });
       } finally {
         await boundary.finish();
@@ -237,18 +266,30 @@ export async function resolveMcpOAuthAccessToken(
 
 export async function recordMcpOAuthAuthorizationRequired(params: {
   identity: McpOAuthIdentity;
+  config?: McpOAuthConfig;
+  insufficientScope?: boolean;
   rejectedAccessToken: string;
   resourceMetadataUrl?: URL;
   scope?: string;
   signal?: AbortSignal;
 }): Promise<boolean> {
   const storeKey = params.identity.storeKey;
+  const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   return await withMcpOAuthLease(
     storeKey,
     async (lease, context) => {
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
-      if (store.tokens?.access_token !== params.rejectedAccessToken) {
+      const rejectedCurrentToken = store.tokens?.access_token === params.rejectedAccessToken;
+      if (params.insufficientScope === true) {
+        assertMcpOAuthScopeChallengeAllowed({
+          identity: params.identity,
+          limit: scopeLimit,
+          requested: params.scope,
+          granted: rejectedCurrentToken ? store.tokens?.scope : undefined,
+        });
+      }
+      if (!rejectedCurrentToken) {
         return false;
       }
       const result = await mutateMcpOAuthStore(
@@ -257,7 +298,8 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
           kind: "authorizationChallenge",
           rejectedAccessToken: params.rejectedAccessToken,
           resourceMetadataUrl: params.resourceMetadataUrl?.toString(),
-          scope: normalizeOptionalString(params.scope),
+          scope: scopeLimit?.join(" ") ?? normalizeOptionalString(params.scope),
+          scopeLimit,
           requiresAuthorization: true,
         },
       );
@@ -313,24 +355,34 @@ export async function clearMcpOAuthRequesters(
   await deleteMcpOAuthPendingAuthorizationsByPrefix(prefix, context);
 }
 
-export async function countMcpOAuthPrincipals(identity: McpOAuthIdentity): Promise<number> {
-  return countMcpOAuthStorePrincipals(
-    requesterMcpOAuthStoreKeyPrefix(identity.serverName, identity.serverUrl),
-  );
+type McpOAuthStatusIdentity = McpOAuthIdentity & { oauth?: McpOAuthConfig };
+
+export async function countMcpOAuthPrincipals(identity: McpOAuthStatusIdentity): Promise<number> {
+  return countMcpOAuthStorePrincipals({
+    prefix: requesterMcpOAuthStoreKeyPrefix(identity.serverName, identity.serverUrl),
+    scopeLimit: resolveMcpOAuthScopeLimit(identity.oauth),
+  });
 }
 
 export async function readMcpOAuthCredentialsStatuses(
-  identities: readonly McpOAuthIdentity[],
+  identities: readonly McpOAuthStatusIdentity[],
 ): Promise<McpOAuthPrincipalStatus[]> {
-  return readMcpOAuthStoreStatuses(identities.map((identity) => identity.storeKey));
+  return readMcpOAuthStoreStatuses(
+    identities.map(({ storeKey, oauth }) => ({
+      storeKey,
+      scopeLimit: resolveMcpOAuthScopeLimit(oauth),
+    })),
+  );
 }
 
 export async function readMcpOAuthCredentialsStatus(
-  identity: McpOAuthIdentity,
+  identity: McpOAuthStatusIdentity,
   preparedStore?: McpOAuthStore,
 ): Promise<McpOAuthPrincipalStatus> {
   const store = preparedStore ?? (await readMcpOAuthStoreReadOnly(identity.storeKey));
-  return projectMcpOAuthCredentialsStatus(store);
+  return projectMcpOAuthCredentialsStatus(
+    applyMcpOAuthScopeLimit(store, resolveMcpOAuthScopeLimit(identity.oauth)),
+  );
 }
 
 async function runMcpOAuthAuthorizationAttempt(
@@ -350,6 +402,7 @@ async function runMcpOAuthAuthorizationAttempt(
   context: OpenClawStateWorkerContext,
 ): Promise<"authorized" | "redirect"> {
   const { auth } = await import("@modelcontextprotocol/client");
+  const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   params.login?.assertCurrent();
   const boundary = createMcpOAuthRefreshBoundary(
     { storeKey: params.identity.storeKey, lease, context },
@@ -375,9 +428,15 @@ async function runMcpOAuthAuthorizationAttempt(
       authorizationCode: normalizeOptionalString(params.authorizationCode),
       iss: params.iss,
       resourceMetadataUrl: params.resourceMetadataUrl,
-      scope: normalizeOptionalString(params.scope) ?? normalizeOptionalString(params.config?.scope),
+      scope:
+        scopeLimit?.join(" ") ??
+        normalizeOptionalString(params.scope) ??
+        normalizeOptionalString(params.config?.scope),
       fetchFn: boundary.wrap(
-        withMcpOAuthLeaseSignal(params.fetchFn, lease.signal, params.login?.assertCurrent),
+        withMcpOAuthRegistrationScope(
+          withMcpOAuthLeaseSignal(params.fetchFn, lease.signal, params.login?.assertCurrent),
+          scopeLimit,
+        ),
       ),
     });
   } finally {
@@ -399,7 +458,10 @@ export async function startMcpOAuthAuthorization(
     storeKey,
     async (lease, context) => {
       opts.login?.assertCurrent();
-      const store = await readMcpOAuthStore(storeKey, context);
+      const store = applyMcpOAuthScopeLimit(
+        await readMcpOAuthStore(storeKey, context),
+        resolveMcpOAuthScopeLimit(config.oauth),
+      );
       opts.login?.assertCurrent();
       await lease.assertOwned();
       opts.login?.assertCurrent();
@@ -526,7 +588,10 @@ async function completeMcpOAuthAuthorizationUnderLease(
   }
   const storeKey = identity.storeKey;
   login?.assertCurrent();
-  const store = await readMcpOAuthStore(storeKey, context);
+  const store = applyMcpOAuthScopeLimit(
+    await readMcpOAuthStore(storeKey, context),
+    resolveMcpOAuthScopeLimit(config.oauth),
+  );
   login?.assertCurrent();
   await lease.assertOwned();
   login?.assertCurrent();

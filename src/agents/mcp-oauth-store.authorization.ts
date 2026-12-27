@@ -147,6 +147,8 @@ export function retainMcpOAuthAuthorizationState(
 const signInReasons = {
   required: "requires OAuth authorization.",
   additional: "requires additional OAuth authorization.",
+  scopeLimit:
+    "requires a new sign-in because its saved sign-in is not confirmed to be within `oauth.scope`, which `oauth.strictScope` requires.",
   uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
 } as const;
 

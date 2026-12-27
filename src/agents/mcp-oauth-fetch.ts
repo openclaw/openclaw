@@ -85,6 +85,8 @@ export function withMcpOAuthBearer(params: {
       const rejectedAccessToken = nextAccessToken;
       await recordMcpOAuthAuthorizationRequired({
         identity: params.identity,
+        config: params.config,
+        insufficientScope: retryInsufficientScope,
         rejectedAccessToken,
         resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
         scope: retryChallenge.scope ?? challenge.scope,

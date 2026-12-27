@@ -80,7 +80,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             `${prefix}authorized`,
             `${prefix}empty`,
           ]);
-          expect(countMcpOAuthPrincipalsInDatabase(database.db, prefix)).toBe(1);
+          expect(countMcpOAuthPrincipalsInDatabase(database.db, { prefix })).toBe(1);
         }));
 
       it("finds case-insensitive literal substrings in transcript sessions and utterances", () =>

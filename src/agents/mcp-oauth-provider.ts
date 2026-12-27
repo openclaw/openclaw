@@ -15,14 +15,20 @@ import {
 } from "./mcp-oauth-callback-relay.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
+import {
+  applyMcpOAuthScopeLimit,
+  confirmMcpOAuthGrantedScope,
+  resolveMcpOAuthScopeLimit,
+} from "./mcp-oauth-scope-limit.js";
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
-import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
+import type { McpOAuthMutation, McpOAuthScopeLimit } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthConfig = {
   scope?: unknown;
+  strictScope?: unknown;
   redirectUrl?: unknown;
   clientMetadataUrl?: unknown;
 };
@@ -101,13 +107,17 @@ export async function createMcpOAuthClientProvider(params: {
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
   const clientMetadataUrl = normalizeOptionalString(config.clientMetadataUrl);
+  const scopeLimit = resolveMcpOAuthScopeLimit(config);
   let selectedMetadataClientId: string | undefined;
   let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
     params.login?.assertCurrent();
-    const store = await readMcpOAuthStore(storeKey, storeContext);
+    const store = applyMcpOAuthScopeLimit(
+      await readMcpOAuthStore(storeKey, storeContext),
+      scopeLimit,
+    );
     params.login?.assertCurrent();
     await params.lease.assertOwned();
     params.login?.assertCurrent();
@@ -151,15 +161,29 @@ export async function createMcpOAuthClientProvider(params: {
       throw mcpOAuthAuthorizationRequiredError(params.identity, storeContext.admission);
     }
   };
+  const confirmGrantedScope = async (tokens: OAuthTokens, limit: McpOAuthScopeLimit) => {
+    const store = await readStore();
+    const unstated = params.refreshBoundary?.claim
+      ? store.tokens?.scope
+      : (URL.parse(store.lastAuthorizationUrl ?? "")?.searchParams.get("scope") ?? undefined);
+    return confirmMcpOAuthGrantedScope(
+      params.identity,
+      limit,
+      normalizeOptionalString(tokens.scope) ?? unstated,
+    );
+  };
   return {
     get redirectUrl() {
       const direct = resolveOAuthRedirectUrl(config, preparedStore());
       return callbackRelayUrl ?? direct;
     },
     clientMetadataUrl,
+    ...(scopeLimit && !scopeLimit.includes("offline_access")
+      ? { skipOfflineAccessConsentPrompt: true }
+      : {}),
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());
-      const scope = normalizeOptionalString(config.scope);
+      const scope = scopeLimit?.join(" ") ?? normalizeOptionalString(config.scope);
       return {
         client_name: "OpenClaw MCP",
         client_uri: "https://openclaw.ai",
@@ -263,8 +287,11 @@ export async function createMcpOAuthClientProvider(params: {
         ? store.tokens
         : undefined;
     },
-    async saveTokens(tokens) {
-      params.refreshBoundary?.assertTokens(tokens);
+    async saveTokens(issued) {
+      params.refreshBoundary?.assertTokens(issued);
+      const tokens = scopeLimit
+        ? { ...issued, scope: await confirmGrantedScope(issued, scopeLimit) }
+        : issued;
       await updateStore(
         {
           kind: "tokens",
@@ -282,6 +309,9 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (scopeLimit) {
+        authorizationUrl.searchParams.set("scope", scopeLimit.join(" "));
+      }
       if (
         authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
         /\p{Cc}/u.test(authorizationUrl.href)

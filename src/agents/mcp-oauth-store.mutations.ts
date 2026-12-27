@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasMcpOAuthAuthorization } from "./mcp-oauth-authorization-facts.js";
+import { dropRefusedMcpOAuthChallenge } from "./mcp-oauth-scope-limit.js";
 import type { McpOAuthMutation, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export const MCP_OAUTH_DEFAULT_REDIRECT_URL = "http://127.0.0.1:8989/oauth/callback";
@@ -85,10 +86,12 @@ export function applyMcpOAuthMutation(
       delete next.refreshClaim;
       return { store: next, applied: true };
     }
-    case "ensureAuthorization":
-      return !store.authorizationId && hasMcpOAuthAuthorization(store)
-        ? { store: { ...store, authorizationId: randomUUID() }, applied: true }
+    case "ensureAuthorization": {
+      const current = dropRefusedMcpOAuthChallenge(store, mutation.scopeLimit);
+      return !current.authorizationId && hasMcpOAuthAuthorization(current)
+        ? { store: { ...current, authorizationId: randomUUID() }, applied: true }
         : { store, applied: false };
+    }
     case "clientInformation":
     case "discoveryState": {
       const next = beginMcpOAuthAuthorization(store);
@@ -118,7 +121,13 @@ export function applyMcpOAuthMutation(
       return mutation.rejectedAccessToken !== undefined &&
         store.tokens?.access_token !== mutation.rejectedAccessToken
         ? { store, applied: false }
-        : { store: applyMcpOAuthAuthorizationChallenge(store, mutation), applied: true };
+        : {
+            store: applyMcpOAuthAuthorizationChallenge(
+              dropRefusedMcpOAuthChallenge(store, mutation.scopeLimit),
+              mutation,
+            ),
+            applied: true,
+          };
     case "completeAuthorization": {
       const next = { ...store };
       delete next.codeVerifier;

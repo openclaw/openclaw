@@ -4,6 +4,8 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/client";
 
+export type McpOAuthScopeLimit = readonly string[];
+
 export type McpOAuthStore = {
   authorizationId?: string;
   credentialState?: "uninitialized" | "cleared";
@@ -34,7 +36,7 @@ export type McpOAuthMutation =
     }
   | { kind: "beginRefresh"; claim: string; refreshToken: string }
   | { kind: "restoreRefresh"; claim: string }
-  | { kind: "ensureAuthorization" }
+  | { kind: "ensureAuthorization"; scopeLimit?: McpOAuthScopeLimit }
   | {
       kind: "authorizationRedirect";
       authorizationUrl: string;
@@ -54,5 +56,6 @@ export type McpOAuthMutation =
       scope?: string;
       requiresAuthorization?: true;
       rejectedAccessToken?: string;
+      scopeLimit?: McpOAuthScopeLimit;
     }
   | { kind: "completeAuthorization" };

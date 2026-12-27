@@ -7,14 +7,18 @@ import {
   projectMcpOAuthAuthorization,
 } from "./mcp-oauth-authorization-facts.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
+import { applyMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-store.js";
 
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
+  config?: McpOAuthConfig;
   assertCurrent: () => void;
 }): Promise<McpConnectionAuthority> {
   const storeKey = params.identity.storeKey;
+  const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
   const assertSource = () => {
@@ -31,10 +35,11 @@ export async function captureMcpOAuthAuthorization(params: {
   const readCanonical = async () => {
     assertSource();
     const publish = owner.prepareRead();
-    const store = await readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
+    const saved = await readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
       assertSource();
       throw new McpConnectionAuthorityError("unavailable");
     });
+    const store = applyMcpOAuthScopeLimit(saved, scopeLimit);
     assertSource();
     publish(projectMcpOAuthAuthorization(store));
     return store;
@@ -56,7 +61,7 @@ export async function captureMcpOAuthAuthorization(params: {
         (lease) =>
           mutateMcpOAuthStore(
             { storeKey, lease, context },
-            { kind: "ensureAuthorization" },
+            { kind: "ensureAuthorization", scopeLimit },
             { assertCurrent: assertSource },
           ),
       );

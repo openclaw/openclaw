@@ -42,6 +42,7 @@ import {
   buildMcpClientProtocol,
   summarizeServerCapabilities,
 } from "./mcp-metadata.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
   mcpGetPromptResultSchema,
@@ -233,7 +234,8 @@ function createServerMcpRuntime(
       } = await loadBundleMcpRuntimeModules();
       if (
         error instanceof McpSessionInputRefusalError ||
-        error instanceof McpSdkCompatibilityError
+        error instanceof McpSdkCompatibilityError ||
+        error instanceof McpOAuthScopeLimitError
       ) {
         clearServerFailures();
         throw error;

@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
+import { McpOAuthScopeLimitError } from "../agents/mcp-oauth-scope-limit.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const mocks = vi.hoisted(() => ({
@@ -145,6 +146,12 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
     expect(result.response.getBody()).not.toMatch(/invalid_grant|wrong-code/);
     expect(result.warn).toHaveBeenCalledOnce();
   }
+});
+
+it("explains a grant refused by the configured scope limit", async () => {
+  mocks.complete.mockRejectedValue(new McpOAuthScopeLimitError("granted <docs.write>"));
+  const result = await dispatch();
+  expectPage(result, 400, "granted &lt;docs.write&gt;");
 });
 
 it("leaves other methods and paths unclaimed", async () => {

@@ -1007,6 +1007,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/mcp-oauth-redirect.test.ts",
   "src/agents/mcp-oauth-refresh.test.ts",
   "src/agents/mcp-oauth-requesters.test.ts",
+  "src/agents/mcp-oauth-strict-scope.test.ts",
   "src/cli/mcp-cli.oauth-integration.test.ts",
   "src/cli/plugins-cli.uninstall.test.ts",
   "src/cli/plugins-cli.update.test.ts",

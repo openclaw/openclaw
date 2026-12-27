@@ -140,7 +140,7 @@ export async function readPluginMcpAuthStatus(params: {
     ({ serverName: name, url }) => {
       const configured = resolveOperatorMcpOAuthConfig(name, servers[name]);
       return configured && configured.url === url
-        ? [operatorMcpOAuthIdentity(name, configured.url)]
+        ? [{ ...operatorMcpOAuthIdentity(name, configured.url), oauth: configured.oauth }]
         : [];
     },
   );
