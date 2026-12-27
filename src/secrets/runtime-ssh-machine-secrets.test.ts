@@ -8,10 +8,14 @@ import { resolveConfigForRead } from "../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import * as runtime from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-support.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import * as providerPath from "./exec-provider-path-validation.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 
 const tempDirs: string[] = [];
+const startBroker = useSpawnBrokerTestFixture(afterEach);
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -25,7 +29,7 @@ describe("SSH machine secrets", () => {
       const command = path.join(dir, "lookup");
       await fs.writeFile(
         command,
-        `#!/bin/sh\ncat >/dev/null\n: > started\necho '{"protocolVersion":1,"values":{"lab":"placeholder"}}'\n`,
+        `#!/bin/sh\ncat >/dev/null\necho "$PPID" > started\necho '{"protocolVersion":1,"values":{"lab":"placeholder"}}'\n`,
         { mode: 0o700 },
       );
       const password = { source: "exec", provider: "fixture", id: "lab" } as const;
@@ -55,9 +59,11 @@ describe("SSH machine secrets", () => {
       await prepare(source.signal);
       expect(check).toHaveBeenCalledOnce();
       expect(await fs.readdir(dir)).not.toContain("started");
-      const allowed = await prepare(new AbortController().signal);
+      const broker = supportsSpawnBrokerCommandTransport() ? await startBroker() : undefined;
+      const allowed = await runWithSpawnBroker(broker, () => prepare(new AbortController().signal));
       expect(allowed.config.gateway?.nodes?.ssh?.Lab?.password).toBe("placeholder");
-      expect(await fs.readdir(dir)).toContain("started");
+      const parent = await fs.readFile(path.join(dir, "started"), "utf8");
+      expect(Number(parent)).toBe(broker?.pid ?? process.pid);
     },
   );
 

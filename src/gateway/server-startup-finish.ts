@@ -554,6 +554,7 @@ export async function finishGatewayStartup(params: {
             activate: false,
             env: candidate.runtimeEnv.env,
             includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
+            assertCurrent: runtimeRefresh?.assertPreflightCurrent,
           });
           const previousConfig = getRuntimeConfig();
           const plan = buildGatewayReloadPlan(

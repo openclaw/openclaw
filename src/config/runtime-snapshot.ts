@@ -35,6 +35,7 @@ import {
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export type RuntimeConfigSnapshotRefreshOptions = {
+  assertPreflightCurrent?: () => void;
   includeAuthStoreRefs?: boolean;
   requireImmediateApplication?: boolean;
 };

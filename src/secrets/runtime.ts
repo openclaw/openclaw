@@ -429,6 +429,7 @@ async function prepareActiveSecretsRuntimeRefresh(
   sourceConfig: OpenClawConfig,
   includeAuthStoreRefs?: boolean,
   providerAuthConfig?: OpenClawConfig,
+  assertCurrent?: () => void,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
   const reusedSnapshot = !providerAuthConfig
@@ -444,6 +445,7 @@ async function prepareActiveSecretsRuntimeRefresh(
   }
   return {
     snapshot: await prepareSnapshot({
+      assertCurrent,
       config: sourceConfig,
       assignmentConfig: providerAuthConfig ?? sourceConfig,
       providerAuthOnly: providerAuthConfig !== undefined,
@@ -468,7 +470,12 @@ async function prepareActiveSecretsRuntimeRefresh(
 export async function preflightActiveSecretsRuntimeSnapshotRefresh(
   params: RuntimeConfigSnapshotRefreshParams,
 ): Promise<unknown> {
-  return await prepareActiveSecretsRuntimeRefresh(params.sourceConfig, params.includeAuthStoreRefs);
+  return await prepareActiveSecretsRuntimeRefresh(
+    params.sourceConfig,
+    params.includeAuthStoreRefs,
+    undefined,
+    params.assertPreflightCurrent,
+  );
 }
 
 export async function refreshActiveSecretsRuntimeSnapshotForConfig(

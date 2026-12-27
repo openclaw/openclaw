@@ -164,6 +164,8 @@ export function publishRuntimeConfigWrite(params: {
           fingerprint: hashRuntimeConfigValue(runtimeConfig),
           sourceFingerprint: hashRuntimeConfigValue(params.sourceConfig),
         };
+  const runtimeRefresh = { ...params.writeOptions?.runtimeRefresh };
+  delete runtimeRefresh.assertPreflightCurrent;
   notifyRuntimeConfigWriteListeners(
     copyRuntimeConfigWriteApplication(params.writeOptions, {
       configPath: params.configPath,
@@ -175,9 +177,7 @@ export function publishRuntimeConfigWrite(params: {
       fingerprint: metadata.fingerprint,
       sourceFingerprint: metadata.sourceFingerprint,
       afterWrite: params.afterWrite ?? params.writeOptions?.afterWrite,
-      ...(params.writeOptions?.runtimeRefresh
-        ? { runtimeRefresh: params.writeOptions.runtimeRefresh }
-        : {}),
+      ...(params.writeOptions?.runtimeRefresh ? { runtimeRefresh } : {}),
       ...(preparedCandidatesByOwner.size > 0 ? { preparedCandidatesByOwner } : {}),
     }),
   );

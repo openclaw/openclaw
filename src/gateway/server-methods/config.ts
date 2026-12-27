@@ -520,7 +520,21 @@ async function commitGatewayConfigWriteOrRespond(
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);
   try {
-    const result = await commitGatewayConfigWrite(params);
+    const { writeOptions, writer } = params;
+    const result = await commitGatewayConfigWrite({
+      ...params,
+      writeOptions: {
+        ...writeOptions,
+        runtimeRefresh: {
+          ...writeOptions.runtimeRefresh,
+          assertPreflightCurrent: writer.assertCurrent,
+        },
+        assertBeforePublish: () => {
+          writeOptions.assertBeforePublish?.();
+          writer.assertCurrent();
+        },
+      },
+    });
     if (configWriteRecovery.get(gateway) === recoveryAtStart) {
       configWriteRecovery.delete(gateway);
     }
@@ -851,10 +865,6 @@ export const configHandlers: GatewayRequestHandlers = {
         writeOptions: {
           ...writeOptions,
           allowedAgentRosterRemovals,
-          assertBeforePublish: () => {
-            writeOptions.assertBeforePublish?.();
-            authority.assertCurrent();
-          },
         },
       },
       writeConfig,

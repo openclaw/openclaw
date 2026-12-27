@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { prepareConfigWriteValues } from "../../config/io.write-prepare.js";
 import { redactConfigSnapshot, REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
@@ -345,6 +346,46 @@ it.each(["config.set", "config.apply"])(
 describe.each(["config.patch", "config.set", "config.apply"])(
   "%s SSH writer authority",
   (method) => {
+    it("keeps the writer grant through managed preflight and file publication", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi.spyOn(ssh, "runSshMachineCommand");
+      verify.mockResolvedValue({ success: true, stdout: "", stderr: "", exitCode: 0 });
+      const snapshot = createConfigWriteSnapshot({});
+      const prior = vi.fn();
+      readConfigFileSnapshotForWriteMock.mockResolvedValueOnce({
+        ...snapshot,
+        writeOptions: { assertBeforePublish: prior },
+      });
+      const { options } = prepareWrite(method, {
+        gateway: {
+          nodes: {
+            ssh: {
+              Lab: { host: "lab.example", user: "operator", port: 22, password: "placeholder" },
+            },
+          },
+        },
+      });
+      const access = new AbortController();
+      let beforePublish: ConfigWriteOptions | undefined;
+      writeConfigFileMock.mockImplementationOnce(
+        async (_config: OpenClawConfig, writeOptions: ConfigWriteOptions) => {
+          beforePublish = writeOptions;
+          access.abort(new Error("access revoked before publication"));
+          writeOptions.assertBeforePublish?.();
+        },
+      );
+      const write = expectDefined(
+        configHandlers[method],
+        method,
+      )({ ...options, signal: access.signal });
+      await expect(write).rejects.toThrow("access revoked before publication");
+      expect(verify).toHaveBeenCalledOnce();
+      expect(prior).toHaveBeenCalledOnce();
+      expect(beforePublish?.runtimeRefresh?.assertPreflightCurrent).toThrow(
+        "access revoked before publication",
+      );
+    });
+
     it.each(["aborted request", "revoked source"])("skips sign-in on %s", async (reason) => {
       const ssh = await import("../../agents/bash-tools.exec-ssh.js");
       using verify = vi
