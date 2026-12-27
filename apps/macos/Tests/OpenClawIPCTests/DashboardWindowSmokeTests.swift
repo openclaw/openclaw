@@ -647,6 +647,22 @@ struct DashboardWindowSmokeTests {
             "url": "mailto:hello@example.com",
             "target": "inline",
         ]) == nil)
+        // Neither the page-world bridge nor ordinary navigation may open approval links.
+        let approvalURL = try #require(URL(string: "onepassword://example-approval"))
+        #expect(DashboardWindowController.linkRequest(from: [
+            "type": "open-link",
+            "url": approvalURL.absoluteString,
+            "target": "external",
+        ]) == nil)
+        #expect(DashboardWindowController.linkRequest(from: [
+            "type": "open-link",
+            "url": approvalURL.absoluteString,
+            "target": "inline",
+        ]) == nil)
+        #expect(!ControlUIDocumentHost.shouldOpenExternalDashboardNavigation(
+            approvalURL,
+            navigationType: .linkActivated,
+            buttonNumber: 1))
         #expect(DashboardWindowController.linkRequest(from: [
             "type": "open-link",
             "url": "https:hostless",
