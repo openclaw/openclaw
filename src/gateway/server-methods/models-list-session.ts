@@ -130,7 +130,6 @@ export async function prepareSessionModelsList({
           return (policy ? policy.catalog({ models: rows }).models : rows)[0];
         },
         native: !valid && auth ? "blocked" : owner,
-        waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
@@ -154,7 +153,7 @@ export async function prepareChatComposerMetadata(
   const { agentId, sessionKey, requesterProfileId } = readScope;
   assertCurrent();
   void runtime.ensureGatewayPreparedModelRuntimeReady({ agentId }).catch(() => undefined);
-  const params = { agentId, sessionKey, view: "configured", preparedOnly: true } as const;
+  const params = { agentId, sessionKey, view: "configured", includeDetails: true } as const;
   const request = { agentId, requesterProfileId, readScope, includeManualSelection: true, params };
   const retained = await context.readPreparedModelsList?.(request, { retainedOnly: true });
   assertCurrent();

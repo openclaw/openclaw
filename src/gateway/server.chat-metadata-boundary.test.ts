@@ -61,7 +61,7 @@ const boundaryConfig = (missingOwner = false) =>
       providers: {
         openai: {
           baseUrl: "https://openai.example.com/v1",
-          models: [{ id: "gpt-boundary", name: "GPT Boundary" }],
+          models: [{ id: "gpt-boundary", name: "GPT Boundary", input: ["text", "image"] }],
         },
       },
     },
@@ -131,7 +131,7 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
   }
   const sessionKey = "agent:main:composer";
   const chat = await rpcReq(gateway.ws, "chat.metadata", { sessionKey, mode: "composer" });
-  const currentModel = { id: "gpt-boundary", provider: "openai" };
+  const currentModel = { id: "gpt-boundary", provider: "openai", input: ["text", "image"] };
   expect(chat.ok && chat.payload).toMatchObject({ currentModel, recording: { supported: false } });
   const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
   expect(full.payload?.models).toContainEqual(expect.objectContaining({ id: "alternate" }));

@@ -46,7 +46,6 @@ type Decision = { recording: Recording; currentModel?: Choice; pending?: boolean
 export function recordingDecision(input: {
   present: (row: Choice) => Choice | undefined;
   native?: "blocked" | { auth: "host" | "native"; modelRef?: ChatMetadataReadParams["turnModel"] };
-  waiting?: readonly string[];
   cfg: OpenClawConfig;
   agentId: string;
   scope?: ChatMetadataReadParams;
@@ -76,13 +75,17 @@ export function recordingDecision(input: {
       ? turn.probeFallback
       : turn) ??
     primary;
+  if (!initial && !operatorModelPolicy) {
+    return unavailable;
+  }
   const visibility = createModelVisibilityPolicy({
     ...normalization,
     defaultProvider: primary?.provider ?? initial?.provider ?? DEFAULT_PROVIDER,
     defaultModel: primary,
     catalog: facts?.projector.snapshot.entries ?? result.models,
   });
-  const { waiting, operatorModelPolicy: role, native } = input;
+  const { operatorModelPolicy: role, native } = input;
+  const waiting = role && result.pendingProviders;
   if (role && waiting?.length) {
     const wildcards = policy.captureOperatorModelPolicySnapshot(role)?.allowed.wildcards ?? [];
     const keys = [...(visibility.allowAny ? [] : visibility.allowedKeys), ...wildcards];

@@ -131,6 +131,8 @@ it("retains unchanged providers during discovery and immediately applies auth an
     expect(await preview()).toMatchObject(pending);
     mocks.preparedAuthStore = structuredClone(signedIn);
     expect(await preview(), "model only").toMatchObject(pending);
+    activeConfig = { ...config, models: { ...config.models, mode: "replace" } };
+    expect(await preview(), "catalog mode").toMatchObject(pending);
     activeConfig = config;
     mocks.preparedAuthStore = { version: 1, profiles: {} };
     vi.stubEnv("OPENAI_API_KEY", "fixture-fallback");

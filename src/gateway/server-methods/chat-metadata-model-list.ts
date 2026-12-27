@@ -147,8 +147,7 @@ export function retainPublishedModelsList(
     get pendingProviders() {
       const pending = pendingProviders?.filter(keep);
       const { config, agentId, authStore } = current;
-      const scope = (cfg: OpenClawConfig) => [cfg.plugins, cfg.models?.mode];
-      const shared = recording && isDeepStrictEqual(scope(config), scope(previous.config));
+      const shared = recording && isDeepStrictEqual(config.plugins, previous.config.plugins);
       if (!shared || !catalogReplacementPending(config, agentId)) {
         return pending;
       }
@@ -162,15 +161,14 @@ export function retainPublishedModelsList(
       const lookup = { config, metadataSnapshot, includeUntrustedWorkspacePlugins: false };
       const { envCandidateMap: vars } = resolveProviderEnvAuthLookupMaps(lookup);
       const supplied = Object.keys(vars).filter((id) => vars[id]?.some(present));
-      const candidates = new Set(keys.concat(profiles, supplied).map(normalizeProviderId));
+      const ids = new Set(keys.concat(profiles, supplied).map(normalizeProviderId));
       const policy = { cfg: config, agentId, catalog: [], defaultProvider: DEFAULT_PROVIDER };
       const allowed = buildAllowedModelSet({ ...policy, manifestPlugins: metadataSnapshot });
-      const providers = new Set([...allowed.allowedKeys].map((ref) => ref.split("/", 1)[0]));
+      const scope = new Set([...allowed.allowedKeys].map((ref) => ref.split("/", 1)[0]));
       const now = { ...previous, ...current };
       const changed = (id: string) =>
         !isDeepStrictEqual(providerIdentity(previous, id, false), providerIdentity(now, id, false));
-      const visible = (id: string) => allowed.allowAny || providers.has(id);
-      const rotating = [...candidates].filter((id) => visible(id) && changed(id));
+      const rotating = [...ids].filter((id) => (allowed.allowAny || scope.has(id)) && changed(id));
       return rotating.length ? [...new Set([...(pending ?? []), ...rotating])] : pending;
     },
   };
