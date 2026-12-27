@@ -243,6 +243,7 @@ export type DiscordSendProgress = (
   result: { id: string; channel_id: string },
   kind: "text" | "media" | "card",
   replyToId?: string,
+  uploadedFilename?: string,
 ) => Promise<void> | void;
 
 type DiscordTextSendParams = {
@@ -328,7 +329,7 @@ async function sendDiscordChunks(
       }
       throw error;
     }
-    await params.onResult?.(result, kind, replyToId);
+    await params.onResult?.(result, kind, replyToId, files?.[0]?.name);
     if (result.id) {
       platformMessageIds.push(result.id);
     }

@@ -155,6 +155,7 @@ async function withLocalSource(
     coreMedia?: boolean;
     finalByDefault?: boolean;
     preparedText?: string;
+    realDiscord?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(
@@ -166,7 +167,9 @@ async function withLocalSource(
       const config: OpenClawConfig = {
         agents: { entries: { main: {} }, defaults: { workspace: state.workspaceDir } },
         session: { store: storePath },
-        channels: { discord: { enabled: true } },
+        channels: {
+          discord: options.realDiscord ? { enabled: true, token: "test" } : { enabled: true },
+        },
       };
       setRuntimeConfigSnapshot(config);
       stubMessageSecrets();
@@ -226,8 +229,10 @@ async function withLocalSource(
             ? {
                 ...discordPlugin.outbound,
                 deliveryMode: "direct",
-                sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
-                sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
+                sendPayload: (ctx) =>
+                  sendPayload(options.realDiscord ? ctx : { ...ctx, deps: { sendDiscord } }),
+                sendText: (ctx) =>
+                  sendText(options.realDiscord ? ctx : { ...ctx, deps: { sendDiscord } }),
               }
             : {
                 deliveryMode: "direct",
@@ -654,6 +659,48 @@ it("shows the uploaded filename from a Discord component card, not the source na
       ]);
     },
     { prepared: true, coreMedia: true },
+  );
+});
+
+it("keeps uploaded filenames across a multipart Discord component card send", async () => {
+  await withLocalSource(
+    "automatic",
+    async ({ scope, tool, workspaceDir }) => {
+      const sourcePdf = path.join(workspaceDir, "source.pdf");
+      const secondPng = path.join(workspaceDir, "second.png");
+      await fs.writeFile(sourcePdf, "%PDF-1.7");
+      await fs.writeFile(secondPng, createNoisyPngBuffer(8, 8));
+      const uploadedNames: string[] = [];
+      let nextId = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if ((init?.method ?? "GET").toUpperCase() === "GET") {
+          return Response.json({ id: "99999", type: 0 });
+        }
+        expect(url).toContain("/channels/99999/messages");
+        expect(init?.body).toBeInstanceOf(FormData);
+        const form = init?.body as FormData;
+        for (const value of form.values()) {
+          if (value instanceof File) {
+            uploadedNames.push(value.name);
+          }
+        }
+        nextId += 1;
+        return Response.json({ id: `sent-${nextId}`, channel_id: "99999" });
+      });
+      await tool.execute("post", {
+        action: "send",
+        target: "99999",
+        components: { container: {}, blocks: [{ type: "file", file: "attachment://report.pdf" }] },
+        mediaUrls: [sourcePdf, secondPng],
+      });
+      expect(uploadedNames).toEqual(["report.pdf", "second.png"]);
+      expect(await assistantMessages(scope)).toMatchObject([
+        { content: [{ text: "**To another chat · Discord**\n\nreport.pdf, second.png" }] },
+      ]);
+    },
+    { prepared: true, realDiscord: true },
   );
 });
 

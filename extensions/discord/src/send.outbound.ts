@@ -123,7 +123,12 @@ export async function sendMessageDiscord(
         results: deliveredResults,
         threadId: deliveryThreadId,
       });
-    const reportResult: DiscordSendProgress = async (progressResult, kind, replyToId) => {
+    const reportResult: DiscordSendProgress = async (
+      progressResult,
+      kind,
+      replyToId,
+      uploadedFilename,
+    ) => {
       const deliveredResult = createDiscordSendResult({
         result: progressResult,
         fallbackChannelId: deliveryThreadId ?? channelId,
@@ -131,6 +136,10 @@ export async function sendMessageDiscord(
         threadId: deliveryThreadId,
         reply: createReusableDiscordReplyReference(replyToId),
       });
+      const part = deliveredResult.receipt?.parts[0];
+      if (part && uploadedFilename) {
+        part.uploadedFilename = uploadedFilename;
+      }
       deliveredResults.push(deliveredResult);
       await opts.onDeliveryResult?.(deliveredResult);
     };

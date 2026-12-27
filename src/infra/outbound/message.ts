@@ -464,13 +464,19 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       }
       throw send.error;
     }
-    const results = send.status === "sent" || send.status === "partial_failed" ? send.results : [];
+    const sent = send.status === "sent" || send.status === "partial_failed" ? send : undefined;
+    const results = sent?.results ?? [];
+    const lastResult = results.at(-1);
+    const result =
+      lastResult && sent && results.length > 1
+        ? { ...lastResult, receipt: sent.receipt }
+        : lastResult;
     const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes);
     const sentBeforeError = send.status !== "sent" && sendMayHaveReachedRecipient;
 
     return {
       ...baseResult,
-      result: results.at(-1),
+      result,
       deliveryStatus: send.status,
       mediaDelivered: results.reduce((count, { receipt }) => {
         const parts = receipt?.parts.filter(

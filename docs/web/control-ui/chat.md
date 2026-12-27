@@ -214,6 +214,12 @@ answer. Other models keep it in place.
 
 Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Expand a row for details. If the trail does not load, turn it off and on.
 
+### Sent-message receipts
+
+When the agent sends a confirmed message to another chat through its messaging tool, signed-in readers with access to the conversation see a separate shaded receipt in the transcript. Each receipt shows the recipient and channel heading, the sent text, and any confirmed attachment filenames, stays visible across reloads, and remains separate from the agent's reply.
+
+Public transcript links omit sent-message receipts, including their text, recipients, and filenames. See [Public session transcripts](/web/urls#public-session-transcripts).
+
 ### Subagents and handoffs
 
 While sub-agents run, the working indicator shows how many, such as **3 subagents

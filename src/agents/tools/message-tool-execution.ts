@@ -818,15 +818,28 @@ function* createMessageToolSteps(
               const refused =
                 confirmed.some((part) => part?.kind !== "unknown") &&
                 Number(sent?.mediaDelivered) < media.length;
-              const uploadName =
-                normalizeOptionalString(
-                  confirmed.find((part) => part?.uploadedFilename)?.uploadedFilename,
-                ) ?? normalizeOptionalString(actionParams.filename);
+              const mediaParts = confirmed.filter(
+                (part) =>
+                  part?.kind === "media" ||
+                  part?.kind === "voice" ||
+                  Boolean(normalizeOptionalString(part?.uploadedFilename)),
+              );
+              const fallbackUploadName =
+                media.length === 1 ? normalizeOptionalString(actionParams.filename) : undefined;
               const names = refused
                 ? []
-                : media.length === 1 && uploadName
-                  ? [basenameFromAnyPath(uploadName)]
-                  : media.map(fileName);
+                : media.map((url, index) => {
+                    const uploaded =
+                      mediaParts.length === media.length
+                        ? normalizeOptionalString(mediaParts[index]?.uploadedFilename)
+                        : media.length === 1
+                          ? mediaParts
+                              .map((part) => normalizeOptionalString(part?.uploadedFilename))
+                              .find(Boolean)
+                          : undefined;
+                    const name = uploaded ?? fallbackUploadName;
+                    return name ? basenameFromAnyPath(name) : fileName(url);
+                  });
               const text = payloads.map((p) => p.text).join("\n");
               const { channel } = result;
               const via =
