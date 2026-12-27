@@ -152,6 +152,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
     workspace: Readonly<{ cwd: string }>,
   ) => Promise<Readonly<Record<"TMPDIR" | "TMP" | "TEMP", string>>>;
   activeComputerContext?: () => string;
+  /** Channel guidance for the recorded conversation or, on fresh turns, the inbound account. */
+  messageToolHints?: () => readonly string[];
   bindToolSurface: (tools: AnyAgentTool[], options?: Readonly<{ cwd?: string }>) => AnyAgentTool[];
   /** @deprecated Await createToolSurfaceAsync for worker-backed exec policy. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   createToolSurface?: (

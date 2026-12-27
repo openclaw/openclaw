@@ -52,6 +52,7 @@ import {
 } from "../agent-tools.before-tool-call.diagnostics.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
+import { resolveChannelMessageToolHints } from "../channel-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
@@ -63,6 +64,7 @@ import {
 } from "../knowledge-conversation-scribe.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveSessionPromptRoute } from "../runtime-capabilities.js";
 import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
@@ -673,6 +675,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     activeComputerContext: () => {
       assertActive();
       return buildActiveNodeContextText(requesterProfileId);
+    },
+    messageToolHints: () => {
+      assertActive();
+      const { channel, accountId } = resolveSessionPromptRoute(attempt.sessionPromptDelivery, {
+        channel: attempt.messageChannel ?? attempt.messageProvider,
+        accountId: attempt.agentAccountId,
+      });
+      return resolveChannelMessageToolHints({ cfg: config, channel, accountId });
     },
     bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
     /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */

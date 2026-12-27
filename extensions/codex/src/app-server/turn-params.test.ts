@@ -39,6 +39,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("replaces channel hints on the same thread only while message is callable", async () => {
+  const params = paramsForTurn();
+  const messageToolHints = vi.fn(() => ["Read history", "Page search results"]);
+  params.hostCapabilities = { ...params.hostCapabilities, messageToolHints };
+  const build = (messageToolAvailable: boolean) =>
+    buildTurnStartParams(params, turnOptions({ messageToolAvailable }));
+  const first = await build(true);
+  expect(deliveryValue(first)).toContain("Read history\nPage search results");
+  expect(JSON.stringify(first).split("Read history")).toHaveLength(2);
+  messageToolHints.mockReturnValueOnce(["Use reactions"]);
+  const changed = await build(true);
+  expect(deliveryValue(changed)).toContain("Use reactions");
+  expect(deliveryValue(changed)).not.toContain("Read history");
+  messageToolHints.mockReturnValueOnce([]);
+  expect(deliveryValue(await build(true))).toContain("channel guidance: none");
+  expect(deliveryValue(await build(false))).toContain("channel guidance: none");
+  expect(messageToolHints).toHaveBeenCalledTimes(3);
+});
+
 it("keeps required-root native environments disabled on warm native turns", async () => {
   const params = paramsForTurn(undefined, { requireWorkspaceOnly: true });
   const turn = await buildTurnStartParams(params, {
