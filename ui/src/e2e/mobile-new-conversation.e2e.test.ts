@@ -215,6 +215,10 @@ suite.define(() => {
               element.toggleAttribute("data-shell-keyboard", true);
             });
           }
+          if (team) {
+            const arcFaces = identity.locator(".agent-arc__face:visible");
+            await expect.poll(() => arcFaces.count()).toBe(keyboard ? 1 : 2);
+          }
           await waitForLayoutSettled(page, ".new-session-page__composer");
           const textLeft = (element: Element) => {
             const range = document.createRange();
@@ -228,9 +232,7 @@ suite.define(() => {
           const faces = identity.locator(".agent-chat__welcome-avatar, .agent-arc__face:visible");
           for (const face of await faces.all()) {
             const faceBox = (await face.boundingBox())!;
-            if (faceBox.x < nameBox.x) {
-              expect(nameBox.x - faceBox.x - faceBox.width).toBeGreaterThanOrEqual(4);
-            }
+            expect(nameBox.x - faceBox.x - faceBox.width).toBeGreaterThanOrEqual(4);
           }
         },
       );

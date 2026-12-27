@@ -1467,14 +1467,16 @@ span.new-session-page__select {
   }
 
   :root[data-shell-keyboard] .agent-chat__welcome-identity {
-    row-gap: 0;
+    gap: 0 8px;
   }
 
-  :root:not([data-shell-keyboard])
-    .new-session-page
-    .agent-arc[data-touch]
-    + .agent-chat__welcome-identity-copy {
-    margin-inline-start: 26px;
+  @media (hover: none) {
+    :root:not([data-shell-keyboard])
+      .new-session-page
+      .agent-arc
+      + .agent-chat__welcome-identity-copy {
+      margin-inline-start: 26px;
+    }
   }
 
   :root[data-shell-keyboard]
