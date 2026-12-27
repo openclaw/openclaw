@@ -42,6 +42,7 @@ import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
+import { collectMessagingMediaUrlsFromRecord } from "../embedded-agent-tool-media.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
@@ -730,7 +731,14 @@ function* createMessageToolSteps(
           );
           const messageDelivery = deliveryFact && {
             ...deliveryFact,
-            ...(digests.size > 0 ? { [sentMediaDigestsKey]: digests } : {}),
+            ...(digests.size > 0
+              ? {
+                  [sentMediaDigestsKey]: digests,
+                  allMediaDelivered:
+                    Number(asOptionalRecord(result.payload)?.mediaDelivered) >=
+                    (collectMessagingMediaUrlsFromRecord(actionParams).length || 1),
+                }
+              : {}),
           };
           const creationReplyTransport =
             result.kind === "action" &&

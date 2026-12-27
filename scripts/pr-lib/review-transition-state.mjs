@@ -16,15 +16,26 @@ function git(...args) {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output);
 }
 
+function* eachRecord(...args) {
+  const output = git(...args);
+  let start = 0;
+  while (start < output.length) {
+    const nul = output.indexOf("\0", start);
+    const end = nul < 0 ? output.length : nul;
+    if (end > start) {
+      yield output.slice(start, end);
+    }
+    start = end + 1;
+  }
+}
+
 function records(...args) {
-  return git(...args)
-    .split("\0")
-    .filter(Boolean);
+  return [...eachRecord(...args)];
 }
 
 function tree(commit) {
   const entries = new Map();
-  for (const record of records("ls-tree", "-r", "-z", commit)) {
+  for (const record of eachRecord("ls-tree", "-r", "-z", commit)) {
     const match = /^([0-7]{6}) (?:blob|commit) ([a-f0-9]{40})\t([\s\S]+)$/.exec(record);
     if (!match) {
       throw new Error("Invalid transition tree entry");
@@ -105,7 +116,7 @@ function committedResolveUndo(from, index) {
   function entry(commit, pathname) {
     const key = `${commit}\0${pathname}`;
     if (!cache.has(key)) {
-      const [record] = records(
+      const [record] = eachRecord(
         "--literal-pathspecs",
         "ls-tree",
         "-z",
@@ -263,7 +274,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     const to = source === target ? from : tree(target);
     const index = new Map();
     let hasHiddenEntries = false;
-    for (const record of records("ls-files", "--stage", "-v", "-z")) {
+    for (const record of eachRecord("ls-files", "--stage", "-v", "-z")) {
       const match = /^. ([0-7]{6} [a-f0-9]{40}) 0\t([\s\S]+)$/.exec(record);
       if (!match) {
         throw new Error("Unmerged transition index");
@@ -291,7 +302,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     }
     const inspect = new Set([
       ...committedResolveUndo(from, index),
-      ...records(
+      ...eachRecord(
         "-c",
         "core.filemode=true",
         "-c",
@@ -304,7 +315,12 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         "-z",
       ),
     ]);
-    for (const pathname of new Set([...from.keys(), ...to.keys(), ...index.keys()])) {
+    const paths = new Set(from.keys());
+    if (to !== from) {
+      to.forEach((_, pathname) => paths.add(pathname));
+    }
+    index.forEach((_, pathname) => paths.add(pathname));
+    for (const pathname of paths) {
       const entry = index.get(pathname);
       if (entry !== from.get(pathname) && entry !== to.get(pathname)) {
         throw new Error(
@@ -315,7 +331,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         inspect.add(pathname);
       }
     }
-    for (const pathname of records("ls-files", "--others", "--exclude-standard", "-z")) {
+    for (const pathname of eachRecord("ls-files", "--others", "--exclude-standard", "-z")) {
       if (pathname === ".local" || pathname.startsWith(".local/")) {
         continue;
       }

@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { button, hostFor, linked } from "./people-page.test-support.tsx";
@@ -147,7 +149,7 @@ it("directs a native member to an approved browser instead of opening a local ki
     ),
   );
   expect(button(container, "Save recovery kit")).toBeUndefined();
-  expect(button(container, "Replace recovery kit")).toBeUndefined();
+  expect(button(container, "Get a new recovery kit")).toBeUndefined();
 });
 
 it("offers both service commands for a v2 node invitation", async () => {
@@ -245,6 +247,20 @@ it("issues a scoped link, preserving the selected existing profile", async () =>
     profileId: "profile-1",
     expiresAtMs: expect.any(Number),
   });
+});
+
+it("uses the selected language for the enrollment date on an open device list", async () => {
+  const restore = captureI18nStateForTesting();
+  try {
+    const { container } = setup(true);
+    await waitForSolid(() => expect(container.textContent).toContain("Other browser"));
+    await i18n.setLocale("de");
+    await waitForSolid(() =>
+      expect(container.textContent).toContain(new Date(30000).toLocaleString("de")),
+    );
+  } finally {
+    await restore();
+  }
 });
 
 it("limits a member to self and prevents removal of the current device or its ancestor", async () => {
@@ -370,11 +386,11 @@ it("expires an open member review at the Gateway deadline", async () => {
 
 it("clears only the reviewed member kit after owner confirmation", async () => {
   const { container, mutate } = setup();
-  await waitForSolid(() => expect(button(container, "Clear recovery kit")).toBeDefined());
-  button(container, "Clear recovery kit")!.click();
+  await waitForSolid(() => expect(button(container, "Turn off recovery kit")).toBeDefined());
+  button(container, "Turn off recovery kit")!.click();
   flush();
   expect(mutate).not.toHaveBeenCalled();
-  button(container, "Disable this recovery kit")!.click();
+  button(container, "Turn off this recovery kit")!.click();
   await waitForSolid(() =>
     expect(mutate).toHaveBeenCalledExactlyOnceWith({
       ...head,
@@ -382,4 +398,20 @@ it("clears only the reviewed member kit after owner confirmation", async () => {
       accountId: "other-account",
     }),
   );
+});
+
+it("says what getting a new kit and turning one off do, only when there is a kit", async () => {
+  const lines = ["Your old kit stops working.", "you won’t have one until you make a new one."];
+  const without = setup(true);
+  await waitForSolid(() => expect(button(without.container, "Save recovery kit")).toBeDefined());
+  for (const line of lines) {
+    expect(without.container.textContent).not.toContain(line);
+  }
+  const { container, inventory, emit } = setup(true);
+  Object.assign(inventory.members[0]!, { hasKit: true });
+  emit();
+  await waitForSolid(() => expect(button(container, "Get a new recovery kit")).toBeDefined());
+  for (const line of lines) {
+    expect(container.textContent).toContain(line);
+  }
 });

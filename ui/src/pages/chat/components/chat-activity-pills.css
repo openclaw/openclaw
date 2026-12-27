@@ -289,11 +289,7 @@
   opacity: 0.6;
   pointer-events: none;
 }
-.chat-activity-pills:is([data-document-hidden], [data-presented="false"])
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas),
-.chat-activity-pills
-  [data-out-of-view]
-  :is(.text-shimmer, .activity-pill__avatar, .activity-pill__spinner, .activity-pill__atlas) {
+.chat-activity-pills[data-presented="false"] [data-run-motion] {
   animation-play-state: paused;
   will-change: auto;
 }

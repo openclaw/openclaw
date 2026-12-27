@@ -423,8 +423,15 @@ describe("maintenance lease heartbeat", () => {
     const worker = await spawned;
     try {
       expect(worker.listenerCount("message")).toBe(1);
+      const [receive] = worker.listeners("message");
+      assert(receive);
       worker.removeAllListeners("message");
-      await Promise.race([once(worker, "message"), operation]);
+      // Drop only readiness. Startup handoffs and the final close still need delivery.
+      worker.on("message", (message: unknown) => {
+        if (message !== null) {
+          Reflect.apply(receive, worker, [message]);
+        }
+      });
       await expect(operation).resolves.toBe("maintained");
       expect(readLease(state.env)).toBeUndefined();
     } finally {

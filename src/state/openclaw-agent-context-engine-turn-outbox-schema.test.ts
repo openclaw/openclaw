@@ -1,33 +1,22 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   CONTEXT_ENGINE_TURN_OUTBOX_TABLE,
   ensureContextEngineTurnOutboxSchema,
 } from "./openclaw-agent-context-engine-turn-outbox-schema.js";
+import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  closeOpenClawAgentDatabasesForTest();
-  for (const tempDir of tempDirs.splice(0)) {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-});
+const tempDirs = useAgentDatabaseDirectories();
 
 describe("context-engine turn outbox schema", () => {
   it("opens a current database without the additive table and installs it on first use", () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-context-outbox-schema-"));
-    tempDirs.push(stateDir);
     const options = {
       agentId: "main",
-      env: { OPENCLAW_STATE_DIR: stateDir },
+      env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-context-outbox-schema-") },
     };
     const initial = openOpenClawAgentDatabase(options);
     const databasePath = initial.path;

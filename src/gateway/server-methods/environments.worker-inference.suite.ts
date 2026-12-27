@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import {
+  closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
@@ -110,6 +111,7 @@ export function registerWorkerInferenceEnvironmentTests(
       expect(store.list()).toEqual([]);
     } finally {
       await service.stop();
+      await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
     }
   });

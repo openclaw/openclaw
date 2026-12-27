@@ -15,8 +15,11 @@ export async function deleteStoredChatSnapshot(
   await deleteSessionSnapshotEntries(sessionKey, "key", reason);
 }
 
-export async function clearStoredChatSnapshots(scopePrefix?: string): Promise<void> {
-  await publishSnapshotInvalidation(scopePrefix ? { scopePrefix } : {});
+export async function clearStoredChatSnapshots(
+  scopePrefix?: string,
+  reason?: SessionSnapshotInvalidationReason,
+): Promise<void> {
+  await publishSnapshotInvalidation(scopePrefix ? { scopePrefix, reason } : {});
   if (scopePrefix) {
     await deleteSessionSnapshotEntries(scopePrefix, "prefix");
   } else {

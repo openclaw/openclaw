@@ -10,6 +10,7 @@ import {
   prepareToolCallExecution,
   prepareResolvedToolCall,
   launchParallelToolCalls,
+  settleEarlierToolCalls,
   type ToolPlanState,
   type FinalizedToolCallEntry,
   type ReadyPreparedToolCall,
@@ -267,7 +268,7 @@ async function runLoop(
         }
       }
 
-      const toolPlan: ToolPlanState = { executionStarted: false };
+      const toolPlan: ToolPlanState = { executionStarted: false, launches: [] };
       const streamedSteering = createStreamedSteeringConfig(config);
       const streamed = await streamAgentResponse(
         state.context,
@@ -748,6 +749,11 @@ async function prepareToolCallEntry(
             }
           : undefined,
       toolCall: preparation.toolCall,
+      settleEarlierCalls: settleEarlierToolCalls.bind(
+        undefined,
+        batch.toolPlan,
+        preparation.toolCall,
+      ),
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
         batch.assistantMessage.content

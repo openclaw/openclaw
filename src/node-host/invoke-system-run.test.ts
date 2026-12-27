@@ -34,6 +34,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
@@ -77,8 +78,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     fs.mkdirSync(sharedOpenClawHome, { recursive: true });
   });
 
-  afterAll(() => {
-    closeOpenClawStateDatabaseForTest();
+  afterAll(async () => {
+    await closeStateDatabaseForTest();
     if (sharedFixtureRoot) {
       fs.rmSync(sharedFixtureRoot, { recursive: true, force: true });
     }

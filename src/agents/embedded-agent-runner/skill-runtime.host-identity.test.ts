@@ -14,13 +14,19 @@ import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/sess
 import { recordSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillEntry } from "../../skills/types.js";
 import { resolveWorkspaceSkillSourcePath } from "../../skills/workspace-skill-read-path.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { readCodeModeSkill } from "../code-mode-skills.js";
 import { getTextContent } from "../test-helpers/agent-tools-fs-helpers.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 
-const temps = useAutoCleanupTempDirTracker(afterEach);
+const temps = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 afterEach(() => vi.unstubAllEnvs());
 
 const skillSources = (entries: SkillEntry[], executionEntries: SkillEntry[] = []) => ({

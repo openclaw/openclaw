@@ -93,6 +93,26 @@ describe("Claude session gaps after a reset", () => {
     },
   );
 
+  it.each([4_000, 4_001, 4_002, 4_003])(
+    "keeps escaped file references inside a %i character history",
+    async (maxHistoryChars) => {
+      const input = await prepareCliSessionHistoryInput({
+        messages: [{ role: "user", content: "@a ".repeat(4_000) }],
+        prompt: "see @current.txt",
+        maxHistoryChars,
+        escapeFileReferences: true,
+        workspaceDir: tempDirs.make("openclaw-cli-escaped-history-"),
+        config: {},
+      });
+      const [, history = "", rest = ""] =
+        input?.openClawHistoryPrompt.split(/<\/?conversation_history>\n/u) ?? [];
+      expect(history).toContain("reseed history truncated");
+      expect(history.length).toBeLessThanOrEqual(maxHistoryChars + 1);
+      expect(history).not.toMatch(/(?<!\\)@/u);
+      expect(rest).toContain("see @current.txt");
+    },
+  );
+
   it("reseeds a fresh Claude session with the scheduler notice as quoted user data", async () => {
     const { target, params, manager } = await createSession();
     const mirror = {

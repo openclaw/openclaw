@@ -412,7 +412,7 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
   const config = createConfig();
   await writeRoot(
     "main.js",
-    `globalThis.locales = [${["de", "ar"].map((locale) => `() => import(${JSON.stringify(fileURLToPath(new URL(`../i18n/locales/${locale}.ts`, import.meta.url)))})`).join(",")}];`,
+    `globalThis.locales = [${["zh-CN", "zh-TW", "pt-BR", "de", "ar", "ca"].map((locale) => `() => import(${JSON.stringify(fileURLToPath(new URL(`../i18n/locales/${locale}.ts`, import.meta.url)))})`).join(",")}];`,
   );
   await writeRoot(
     "index.html",
@@ -424,6 +424,11 @@ it("preloads only the selected locale's Chat catalogs after the entry graph is a
     ["", "/chat/main/session", "de", "en-US", "de"],
     ["/control", "/chat/main/session", "ar", "en-US", "ar"],
     ["/control", "/chat", null, "de-DE", "de"],
+    ["", "/chat", null, "zh-Hans-HK", "zh-CN"],
+    ["", "/chat", "invalid", "zh-Hant", "zh-TW"],
+    ["", "/chat", null, "pt-PT", "pt-BR"],
+    ["", "/chat", null, "ca-ES", "ca"],
+    ["", "/chat", "fr", "de-DE", null],
     ["", "/chat", "en", "de-DE", null],
     ["", "/new", "de", "de-DE", null],
     ["", "/settings/appearance", "de", "de-DE", null],

@@ -376,8 +376,8 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .session-glyph__trace-run {
   stroke: var(--accent);
   stroke-linecap: round;
-  stroke-dasharray: var(--spinner-trace-dash);
-  animation: session-run-trace 2s steps(60, end) infinite;
+  stroke-dasharray: 42 58;
+  animation: session-run-trace 2s linear infinite;
 }
 
 .session-glyph__badge {
@@ -2429,6 +2429,10 @@ openclaw-tooltip:last-child > .refresh-button,
   color: var(--danger);
 }
 
+.confirm-dialog:has(> .oc-dialog__body > .checkbox) {
+  grid-template-rows: auto minmax(4rem, 1fr) auto;
+}
+
 .confirm-dialog .oc-dialog__description {
   white-space: pre-line;
 }
@@ -3155,7 +3159,6 @@ openclaw-tooltip:last-child > .refresh-button,
   gap: 3px;
   font-size: 11px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 
 .session-row-trail,
@@ -3287,9 +3290,12 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .btn__spinner::before,
+.session-row__spinner::before,
 .session-run-spinner::before,
 .session-glyph__ring::before,
 .activity-pill__spinner::before,
+.chat-processes__spinner::before,
+.subagents-desktop__spinner::before,
 .chat-details-processes__spinner::before,
 .chat-details-subagents__spinner::before,
 .approval-page__spinner::before,
@@ -3307,6 +3313,27 @@ openclaw-tooltip:last-child > .refresh-button,
   mask: var(--spinner-art, var(--spinner-mask));
 }
 
+.chat-processes__spinner,
+.subagents-desktop__spinner {
+  position: absolute;
+  color: var(--accent);
+  border-radius: 50%;
+  background: var(--bg);
+  animation: btn-spinner-spin 1.6s linear infinite;
+}
+
+.chat-details-subagents__spinner,
+.chat-details-processes__spinner {
+  --spinner-art: var(--spinner-mask-small);
+  display: block;
+  width: 8px;
+  height: 8px;
+  color: var(--accent);
+  border-radius: 50%;
+  corner-shape: round;
+  animation: btn-spinner-spin 1.5s linear infinite;
+}
+
 .session-run-spinner {
   display: inline-block;
   width: 12px;
@@ -3322,11 +3349,9 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued .session-glyph__trace-run {
-  animation-play-state: paused;
-}
-
-.session-run-indicator--offscreen {
+:where(.session-glyph__trace--queued) .session-glyph__trace-run {
+  color: var(--muted);
+  stroke: var(--muted);
   animation: none;
 }
 
@@ -3370,6 +3395,10 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .chat-processes__spinner,
+  .subagents-desktop__spinner,
+  .chat-details-processes__spinner,
+  .chat-details-subagents__spinner,
   .session-run-spinner,
   .session-glyph__ring {
     animation: none;

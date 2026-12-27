@@ -3,7 +3,12 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { createChatRunState } from "../server-chat-state.js";
-import { broadcastChatDelta, broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
+import {
+  broadcastChatDelta,
+  broadcastChatError,
+  broadcastChatFinal,
+  broadcastChatTerminal,
+} from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
 import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 import type { GatewayRequestContext } from "./types.js";
@@ -45,6 +50,26 @@ it("delivers one private terminal only to its admitted connection", () => {
     "synthetic-private-command-code",
   );
   expect(context.agentRunSeq.has("run-1")).toBe(false);
+});
+
+it("still projects an ordinary aborted message rather than trusting its fields", () => {
+  const context = createContext(0);
+  broadcastChatTerminal({
+    terminalEntry: undefined,
+    context,
+    runId: "run-1",
+    sessionKey: "agent:main:main",
+    state: "aborted",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Private model text." }],
+      openclawDisplayContent: [{ type: "text", text: "x".repeat(9000) }],
+    },
+  });
+  const display = [{ type: "text", text: "x".repeat(8000) + "\n...(truncated)..." }];
+  const frame = context.broadcast.mock.calls[0]?.[1];
+  expect(frame).toMatchObject({ message: { content: display, openclawDisplayContent: display } });
+  expect(JSON.stringify(frame)).not.toContain("Private model text.");
 });
 
 it.each([

@@ -40,7 +40,7 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
   Parameters<typeof clearChatHistory>[0] & {
     sessions: SessionCapability;
     chatModelCatalog: ModelCatalogEntry[];
-    createChatSession?: () => Promise<boolean>;
+    createChatSession?: (newCommandText?: string) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
@@ -106,7 +106,7 @@ export function isChatCommandTargetCurrent(
   );
 }
 
-export function readChatResetTargetAccess(
+export function readChatCommandTargetAccess(
   host: ChatCommandHost,
   target: ChatCommandTarget,
 ): { allowed: true } | { allowed: false; reason: string } {
@@ -118,6 +118,10 @@ export function readChatResetTargetAccess(
     requiredScope: "operator.admin",
   });
   return access.allowed ? { allowed: true } : access;
+}
+
+export function localSlashCommandKeepsDraftInput(name: string): boolean {
+  return ["help", "usage", "think", "fast", "verbose", "agents", "export-session"].includes(name);
 }
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {

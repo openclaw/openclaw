@@ -7,6 +7,7 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "../plugin-sdk/plugin-state-test-runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import {
   finalizeRetiredPhoneControlCleanup,
   prepareRetiredPhoneControlCleanup,
@@ -86,6 +87,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
   await fs.rm(stateDir, { recursive: true, force: true });
 });

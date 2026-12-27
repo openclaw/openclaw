@@ -181,7 +181,11 @@ function poolFor(
               : contentRead
                 ? "content"
                 : "reads";
-  return (state[owner] ??= createOwnedWorkerTaskPool(
+  return (state[owner] ??= createGitPool(owner));
+}
+
+function createGitPool(owner: (typeof POOL_OWNERS)[number]): GitPool {
+  return createOwnedWorkerTaskPool<GitWorkerCommand, GitWorkerReply<GitWorkerResult>>(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
       workerClass:
@@ -194,15 +198,31 @@ function poolFor(
               : "writer",
       workerOptions:
         owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
-          ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
+          ? {
+              resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 },
+              ...(owner === "workspace" ? { workerData: "workspace" } : {}),
+            }
           : undefined,
-      idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
+      idleTimeoutMs: owner === "reads" || owner === "workspace" ? 120_000 : undefined,
+      onWorkerRetiring:
+        owner === "workspace"
+          ? (workerId, reason) => log.info("workspace worker retiring", { workerId, reason })
+          : undefined,
       sharedCompute: owner === "workspace",
     },
     owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
       ? { retainOneIdleWorker: true }
       : undefined,
-  ));
+  );
+}
+
+export function prewarmWorkspaceGitWorker(owner: string): void {
+  const state = runtime();
+  if (state.closing) {
+    return;
+  }
+  const pool = (state.workspace ??= createGitPool("workspace"));
+  setImmediate(() => pool.prewarm(owner)).unref();
 }
 
 export type GitWorkerOperationOptions = {
@@ -221,7 +241,7 @@ export type GitWorkerOperationOptions = {
   onInventoryChunk?: (bytes: Uint8Array, context: { signal: AbortSignal }) => Promise<void>;
   readWorkspaceManifest?: (
     knownTreeRoot: string | undefined,
-    context: { signal: AbortSignal },
+    context: { signal: AbortSignal; workerId: number },
   ) => Promise<Uint8Array<ArrayBuffer>>;
   onEffect?: (
     effect: GitWorktreeEffect,
@@ -597,7 +617,10 @@ async function executeOperation(
           throw new Error("Workspace manifest has no active read owner");
         }
         options.assertCurrent?.();
-        const bytes = await options.readWorkspaceManifest(effect.input.knownTreeRoot, { signal });
+        const bytes = await options.readWorkspaceManifest(effect.input.knownTreeRoot, {
+          signal,
+          workerId: effect.input.workerId,
+        });
         result = bytes;
         transferList.push(bytes.buffer);
       } else {
@@ -652,6 +675,7 @@ async function executeOperation(
       interactive,
       options.foregroundWorktreeEviction === true,
     ).run(input, {
+      affinityKey: command.type === "workspace.manifest.local" ? command.input.owner : undefined,
       inputBytes: options.inputBytes,
       transferList: options.transferList,
       signal: options.signal,

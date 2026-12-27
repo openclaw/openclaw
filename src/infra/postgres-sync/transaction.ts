@@ -10,6 +10,28 @@ import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
+const committingReads = new WeakSet<PostgresSqlConnection>();
+
+export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
+  try {
+    assertPostgresOperationCurrent();
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  committingReads.add(db);
+  try {
+    // sqlite-allow-raw: Only a successful owned PostgreSQL read snapshot commits.
+    db.exec("COMMIT");
+  } finally {
+    committingReads.delete(db);
+  }
+}
+
+export function isCommittingPostgresReadSnapshot(db: PostgresSqlConnection): boolean {
+  return committingReads.has(db);
+}
+
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
   if (scope && (!scope.active || scope.owner.refusal)) {
@@ -32,6 +54,29 @@ export function runPostgresTransactionSync<T>(
   readOnly = false,
   reserved = false,
 ): T {
+  return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
+}
+
+type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+  shouldCommit?: (result: T) => boolean;
+};
+
+export function runPostgresReadSnapshotSync<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options?: ReadSnapshotOptions<T>,
+): T {
+  return runTransaction(db, operation, options, "snapshot", false);
+}
+
+function runTransaction<T>(
+  db: PostgresSqlConnection,
+  operation: () => T,
+  options: ReadSnapshotOptions<T> | undefined,
+  mode: "write" | "isolated" | "snapshot",
+  reserved: boolean,
+): T {
+  const readOnly = mode !== "write";
   assertPostgresOperationCurrent();
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
@@ -67,12 +112,18 @@ export function runPostgresTransactionSync<T>(
         db.exec("RELEASE SAVEPOINT openclaw_tx_nested");
       } else {
         const commit = () => {
-          assertPostgresOperationCurrent();
-          if (!readOnly) {
-            prepareSqliteTransactionCommit(db);
+          if (mode === "snapshot" && options?.shouldCommit?.(result) !== false) {
+            commitPostgresReadSnapshot(db);
+            return;
           }
-          db.exec(readOnly ? "ROLLBACK" : "COMMIT");
-          writeCommitted = !readOnly;
+          assertPostgresOperationCurrent();
+          if (readOnly) {
+            db.exec("ROLLBACK");
+          } else {
+            prepareSqliteTransactionCommit(db);
+            db.exec("COMMIT");
+            writeCommitted = true;
+          }
         };
         if (options?.withCommit) {
           assertSyncTransactionResult(options.withCommit(commit));
@@ -111,30 +162,36 @@ export function runPostgresTransactionSync<T>(
   });
 }
 
-export function beginPostgresReadOnlyTransaction(db: PostgresSqlConnection): () => void {
+export function beginPostgresReadOnlyTransaction(
+  db: PostgresSqlConnection,
+): (success: boolean) => void {
   if (db.isTransaction) {
     throw new Error("A held PostgreSQL read snapshot requires an idle connection");
   }
   assertPostgresOperationCurrent();
-  let closeReadScope: (() => void) | undefined;
-  const end = () => {
+  const closeReadScope = beginPostgresReadSnapshotScope(db);
+  const end = (success: boolean) => {
     try {
-      if (db.isTransaction) {
+      if (db.isTransaction && success) {
+        commitPostgresReadSnapshot(db);
+      } else if (db.isTransaction) {
         db.exec("ROLLBACK");
       }
-    } catch {
+    } catch (error) {
       try {
         db.close();
       } catch {}
+      if (success) {
+        throw error;
+      }
     } finally {
-      closeReadScope?.();
+      closeReadScope();
     }
   };
   try {
-    closeReadScope = beginPostgresReadSnapshotScope(db);
     db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   } catch (error) {
-    end();
+    end(false);
     throw error;
   }
   return end;
