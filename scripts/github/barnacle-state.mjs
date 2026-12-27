@@ -543,8 +543,10 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
   }
   if (pr.base?.repo?.id && pr.head.repo.id !== pr.base.repo.id) {
     let approvalSince = 0;
+    let needsSourceCheck = false;
     for (const previous of matching.slice(index + 1)) {
       if (!uniqueSource && !previous.pull_requests?.length) {
+        needsSourceCheck = true;
         continue;
       }
       if (!required(previous)) {
@@ -552,7 +554,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
       }
       approvalSince = time(previous.created_at);
     }
-    return { forkRun: run, approvalSince };
+    return { forkRun: run, approvalSince, needsSourceCheck };
   }
   return {};
 }

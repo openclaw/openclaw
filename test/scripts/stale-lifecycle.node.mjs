@@ -1015,6 +1015,51 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline)).eligibleAt, "2026-09-22T00:00:00.000Z");
   });
 
+  it("keeps the new window when a force push returns to a previously reviewed SHA", async () => {
+    const h = harness(requestedChanges("2026-09-03T00:00:00Z", READY));
+    reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+    h.state.timeline.push({ event: "head_ref_force_pushed", actor: bot, created_at: RECENT });
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal((await scan(Date.parse(RECENT) + 7 * DAY)).action, "warn");
+  });
+
+  for (const status of [READY, DECISION]) {
+    it(`does not turn reminder metadata into release authority for ${status} confirmation`, async () => {
+      const h = harness(requestedChanges("2026-10-03T00:00:00Z", status));
+      reviewerAccess(h, () => ({ user: { id: 5 }, permission: "write" }));
+      const marker = h.state.comments.at(-1);
+      marker.updated_at = "2026-10-12T00:00:00Z";
+      marker.body =
+        status === READY
+          ? authorVerdict(marker.updated_at, ` handoff_since=${firstProof}`)
+              .replace("verdict:needs-changes", "verdict:pass")
+              .replace("state:needs-changes", "state:ready")
+          : marker.body
+              .replaceAll("2026-09-01T00:00:00Z", marker.updated_at)
+              .replace(" hold=", ` handoff_since=${firstProof} hold=`);
+      const scan = async (at) =>
+        (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+      h.state.comments[0] = comment(1, noticeBody(h.state.pr), "2026-10-10T00:00:00Z");
+      assert.equal((await scan(NOW)).reason, "maintainer-handoff");
+      assert.equal((await scan(Date.parse("2026-10-17T00:00:00Z"))).reason, "maintainer-handoff");
+      h.state.reviews = [];
+      h.state.pr.labels = ["stale"];
+      h.state.timeline.push(statusEvent(status, "2026-10-05T00:00:00Z", "unlabeled"));
+      h.state.comments[0] = comment(1, noticeBody(h.state.pr), "2026-10-12T00:00:00Z");
+      assert.equal(
+        (await scan(Date.parse("2026-10-19T00:00:00Z") - 1)).reason,
+        "unknown-maintainer-handoff",
+      );
+      assert.equal(
+        (await scan(Date.parse("2026-10-19T00:00:00Z"))).reason,
+        "unknown-maintainer-handoff",
+      );
+      assert.deepEqual(h.writes, []);
+    });
+  }
+
   it("keeps the first author label return before a later status and proof cleanup", async () => {
     const h = harness(handOff(snapshot(), DECISION, firstProof));
     const returned = "2026-10-02T00:00:00Z";
@@ -1677,6 +1722,14 @@ describe("Barnacle maintainer handoffs", () => {
       since: start,
       priority: "remind",
     });
+    earlier.pull_requests = [];
+    assert.equal((await scan())[0]?.since, start);
+    const lookup = h.options.github.rest.pulls.list;
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 12 }],
+    });
+    assert.deepEqual(await scan(), []);
+    h.options.github.rest.pulls.list = lookup;
     earlier.pull_requests = [{ number: 12 }];
     assert.deepEqual(await scan(), []);
     earlier.pull_requests = [{ number: 10 }];
