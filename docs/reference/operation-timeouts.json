@@ -433,7 +433,7 @@
     {"surface":"operation","key":"plugin.browser.proxy.transport-grace","unit":"ms","fallback":5000,"locations":["extensions/browser/src/browser-proxy-timeouts.ts:22"]},
     {"surface":"operation","key":"plugin.browser.relay.awaited-command","unit":"ms","fallback":"runtime-dependent","locations":["extensions/browser/src/browser/extension-relay/relay-command-timeout.ts:13"]},
     {"surface":"operation","key":"plugin.browser.relay.command","unit":"ms","fallback":15000,"locations":["extensions/browser/src/browser/extension-relay/relay-command-timeout.ts:21"]},
-    {"surface":"operation","key":"plugin.browser.relay.heartbeat","unit":"ms","fallback":60000,"locations":["extensions/browser/src/browser/extension-relay/relay-bridge.ts:317"]},
+    {"surface":"operation","key":"plugin.browser.relay.heartbeat","unit":"ms","fallback":60000,"locations":["extensions/browser/src/browser/extension-relay/relay-bridge.ts:319"]},
     {"surface":"operation","key":"plugin.browser.relay.hello","unit":"ms","fallback":10000,"locations":["extensions/browser/src/browser/extension-relay/relay-bridge.ts:171"]},
     {"surface":"operation","key":"plugin.browser.relay.owner-response","unit":"ms","fallback":15000,"locations":["extensions/browser/src/browser/extension-relay/owner-client.ts:135"]},
     {"surface":"operation","key":"plugin.browser.relay.owner-status","unit":"ms","fallback":5000,"locations":["extensions/browser/src/browser/extension-relay/owner-client.ts:309","extensions/browser/src/browser/extension-setup.ts:338"]},

@@ -251,6 +251,23 @@ it("preserves caller cancellation of a pending connection wait", async () => {
   await expect(waiting).rejects.toBe(reason);
 });
 
+it.each([1, 8_000, 20_000, 75_000])(
+  "allows a pong before expiring a %i ms heartbeat",
+  async (budget) => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.relay.heartbeat": budget }));
+    const { bridge, socket, handlers } = readyBridge();
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(socket.closed).toBe(false);
+    expect(frames(socket, "ping").length).toBeGreaterThan(0);
+    deliver(handlers, { type: "pong" });
+    await vi.advanceTimersByTimeAsync(budget - 1);
+    expect(bridge.extensionConnected).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket).toMatchObject(closedSocket(4000, "extension heartbeat timeout"));
+  },
+);
+
 it("gives a replacement extension its own heartbeat budget and ignores stale owners", async () => {
   vi.useFakeTimers();
   const bridge = createBridge();

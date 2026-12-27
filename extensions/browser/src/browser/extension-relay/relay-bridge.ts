@@ -89,7 +89,7 @@ export class ExtensionRelayBridge {
   private nextExtensionCandidateOrdinal = 1;
   private latestPromotedCandidateOrdinal = 0;
   private pingTimer: NodeJS.Timeout | null = null;
-  private missedPongs = 0;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly connectionEvents = new EventTarget();
 
   get extensionConnected(): boolean {
@@ -281,7 +281,7 @@ export class ExtensionRelayBridge {
         break;
       }
       case "pong":
-        this.missedPongs = 0;
+        this.heartbeatTimer?.refresh();
         break;
       case "hello":
         break;
@@ -313,27 +313,41 @@ export class ExtensionRelayBridge {
   private startPing(): void {
     this.stopPing();
     const owner = this.extension;
-    const missedPongLimit = Math.ceil(
-      resolveTimeoutMs("plugin.browser.relay.heartbeat", EXTENSION_PING_INTERVAL_MS * 3) /
-        EXTENSION_PING_INTERVAL_MS,
+    if (!owner) {
+      return;
+    }
+    const heartbeatMs = resolveTimeoutMs(
+      "plugin.browser.relay.heartbeat",
+      EXTENSION_PING_INTERVAL_MS * 3,
     );
-    this.pingTimer = setInterval(() => {
-      if (!owner || this.extension !== owner) {
+    this.heartbeatTimer = setInterval(() => {
+      if (this.extension !== owner) {
         return;
       }
-      if (++this.missedPongs >= missedPongLimit) {
-        owner.socket.close(4000, "extension heartbeat timeout");
-        if (this.extension === owner) {
-          this.handleExtensionGone();
-        }
-        return;
+      owner.socket.close(4000, "extension heartbeat timeout");
+      if (this.extension === owner) {
+        this.handleExtensionGone();
       }
-      this.sendToExtension({ type: "ping" });
-    }, EXTENSION_PING_INTERVAL_MS).unref();
+    }, heartbeatMs).unref();
+    const ping = () => {
+      if (this.extension === owner) {
+        this.sendToExtension({ type: "ping" });
+      }
+    };
+    this.pingTimer = setInterval(
+      ping,
+      Math.min(EXTENSION_PING_INTERVAL_MS, Math.max(1, Math.floor(heartbeatMs / 2))),
+    ).unref();
+    if (heartbeatMs === 1) {
+      ping();
+    }
   }
 
   private stopPing(): void {
-    this.missedPongs = 0;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
