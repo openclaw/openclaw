@@ -340,6 +340,12 @@ describe("skill commands", () => {
         resolveSkillCommandInvocation({
           commandBodyNormalized: `/skill /${firstName}`,
           skillCommands: [first, second],
+        })?.command,
+      ).toBe(first);
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill /missing_skill",
+          skillCommands: [first, second],
         }),
       ).toBeNull();
       expect(expand(`use $${firstId} and $${secondId}`, [first, second]).skills).toEqual([
@@ -372,17 +378,26 @@ describe("skill commands", () => {
   it("resolves an ambiguous slug shared by two specs to neither", () => {
     const first = makeCommand("s_one_aaaa", "s_one_aaaa", "First", "demo-helper");
     const second = makeCommand("s_two_bbbb", "s_two_bbbb", "Second", "demo-helper");
-    expect(
-      resolveSkillCommandInvocation({
-        commandBodyNormalized: "/skill demo-helper",
-        skillCommands: [first, second],
-      }),
-    ).toBeNull();
+    for (const input of ["demo-helper", "/demo-helper"]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: `/skill ${input}`,
+          skillCommands: [first, second],
+        }),
+      ).toBeNull();
+    }
   });
 
   it("normalizes the stored slug and the lookup input symmetrically", () => {
     const command = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "Demo_Helper");
-    for (const input of ["demo-helper", "Demo_Helper", "demo_helper"]) {
+    for (const input of [
+      "demo-helper",
+      "Demo_Helper",
+      "demo_helper",
+      "/demo-helper",
+      "/Demo_Helper",
+      "/demo_helper",
+    ]) {
       expect(
         resolveSkillCommandInvocation({
           commandBodyNormalized: `/skill ${input}`,

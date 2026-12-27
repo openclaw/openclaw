@@ -119,7 +119,7 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     The `/` menu stays short: your custom commands, then `/new`, `/stop`, `/status`, `/model`, `/skill`, `/commands` and `/help`. Every other built-in, plugin and skill command still works when you type it.
 
     - `/commands` lists everything, a page at a time. `/commands <word>` searches it.
-    - `/skill` lists your skills as buttons; tap one to run it. `/skill <name> <request>` runs one with a request. If no skill has that name, `/skill <word>` searches instead. Where [inline buttons](/channels/telegram/rich-messages-and-media#inline-buttons) are off, both lists arrive as text.
+    - `/skill` lists your skills as buttons; tap one to run it. `/skill <name> <request>` runs one with a request. If no skill has that name, `/skill <word>` searches instead. Where [inline buttons](/channels/telegram/rich-messages-and-media#inline-buttons) are off, both lists arrive as text. Copy a skill’s displayed command and add your request.
 
     If private chats still show a menu another app set, clear that menu once, then reopen the chat:
 

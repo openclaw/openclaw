@@ -137,7 +137,12 @@ export function buildSkillsMessagePaginated(
       .map((command) => {
         const label = command.skillName || command.name;
         const typed = !buttons && /\s/u.test(label) ? `${command.name} (${label})` : label;
-        return { name: command.name, label, text: `${typed} - ${command.description}` };
+        return {
+          name: command.name,
+          label,
+          description: command.description,
+          text: `${typed} - ${command.description}`,
+        };
       })
       .toSorted((left, right) => left.label.localeCompare(right.label, "en")),
     { page: options?.page, query, paginate: buttons },
@@ -147,13 +152,17 @@ export function buildSkillsMessagePaginated(
       ? `🧩 Skills (${currentPage}/${totalPages})`
       : formatSearchHeader("skills", query, matchCount),
     "",
-    ...items.map(({ text }) => {
-      const short = truncateCodePoints(text, SKILL_DESCRIPTION_LIMIT);
-      return `• ${short === text ? text : `${short.trimEnd()}…`}`;
+    ...items.map(({ name, label, description, text }) => {
+      const display = buttons ? text : `${label} - ${description}`;
+      const short = truncateCodePoints(display, SKILL_DESCRIPTION_LIMIT);
+      const invocation = buttons ? "" : `\`/skill /${name}\` `;
+      return `• ${invocation}${short === display ? display : `${short.trimEnd()}…`}`;
     }),
     "",
     items.length > 0
-      ? `${buttons ? "Tap a skill to run it, or send" : "To run one, send"} /skill <name> <request>.`
+      ? buttons
+        ? "Tap a skill to run it, or send /skill <name> <request>."
+        : "Send a command above followed by your request."
       : "Send /skill to see them all.",
     ...(items.length > 0 ? ["Don't know the name? /skill <word> searches."] : []),
   ];

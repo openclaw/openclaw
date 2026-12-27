@@ -124,9 +124,10 @@ export function resolveSkillCommandInvocation(params: {
         : undefined;
   const command =
     commandId !== undefined
-      ? params.skillCommands.find(
+      ? (params.skillCommands.find(
           (entry) => normalizeOptionalLowercaseString(entry.name) === commandId,
-        )
+        ) ??
+        (commandName === "skill" ? findSkillCommand(params.skillCommands, commandId) : undefined))
       : (params.skillCommands.find(
           (entry) => normalizeOptionalLowercaseString(entry.skillName) === literalSkillName,
         ) ?? findSkillCommand(params.skillCommands, invocation[1] ?? ""));

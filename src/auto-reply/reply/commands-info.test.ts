@@ -5,6 +5,7 @@ import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -266,23 +267,39 @@ describe("info command handlers", () => {
     expect(reply?.channelData).toBeUndefined();
   });
 
-  it("shows the name to type for skills with spaces when buttons are off", async () => {
+  it("shows commands that select spaced skills instead of their namesakes when buttons are off", async () => {
+    const skillCommands = [
+      { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
+      { name: "daily_brief_2", skillName: "daily_brief", description: "Literal namesake" },
+      { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
+    ];
     const run = async (body: string) => {
       buildSkillsListChannelData.mockReturnValueOnce(null);
       const params = buildInfoParams(body, { commands: { text: true } } as OpenClawConfig, {
         Surface: "skill-buttons",
       });
-      params.skillCommands = [
-        { name: "daily_brief", skillName: "Daily Brief", description: "Sums up the day" },
-        { name: "trip_plan", skillName: "trip-plan", description: "Plans a trip" },
-      ];
+      params.skillCommands = skillCommands;
       return (await handleSkillCommandUsage(params, true))?.reply?.text;
     };
 
     const list = await run("/skill");
-    expect(list).toContain("• daily_brief (Daily Brief) - Sums up the day");
-    expect(list).toContain("• trip-plan - Plans a trip");
-    expect(await run("/skill brief")).toContain("• daily_brief (Daily Brief)");
+    const row = list?.split("\n").find((line) => line.includes("Daily Brief"));
+    const shown = row
+      ?.match(/^• (?:`([^`]+)`|(\S+))/u)
+      ?.slice(1)
+      .find(Boolean);
+    expect(shown).toBeDefined();
+    expect(
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: shown!.startsWith("/skill ") ? shown! : `/skill ${shown}`,
+        skillCommands,
+      })?.command.skillName,
+    ).toBe("Daily Brief");
+    expect(list).toContain("• `/skill /daily_brief` Daily Brief - Sums up the day");
+    expect(list).toContain("• `/skill /daily_brief_2` daily_brief - Literal namesake");
+    expect(list).toContain("• `/skill /trip_plan` trip-plan - Plans a trip");
+    expect(await run("/skill brief")).toContain("`/skill /daily_brief` Daily Brief");
+    expect(await run("/skill skill")).toContain("No skills match");
   });
 
   it("loads skills when named /skill receives an empty precomputed command list", async () => {
