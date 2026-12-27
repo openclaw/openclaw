@@ -440,6 +440,31 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun firstSavedToolKeepsTheNextNoteBelowIt() =
+    runTest {
+      withPendingRunReplay("claude-cli") {
+        assertTrue(send("a"))
+
+        fun say(text: String) =
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${owner.sessionKey}","runId":"a","stream":"assistant","data":{"itemId":"cli-assistant:a","text":${JsonPrimitive(text)}}}""",
+          )
+        say("Starting.")
+        tool("a", "one")
+        say("Starting.\n\nHalfway.")
+        tool("a", "two")
+        val notes = checkNotNull(controller.streamingAssistant.value).visibleNotes
+        val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("one", "edit", null, null, false))
+        val first = notes.first().message
+        val saved = first.copy(id = "saved", content = first.content + call)
+        val rows = withStreamingNotes(controller.messages.value + saved, notes)
+        assertEquals(listOf("a", "Starting.", "Halfway."), rows.map { it.content.first().text })
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun toolBoundariesAreSpecificToClaudeAndKeepTheirOrderUntilHistoryArrives() =
     runTest {
       for (provider in listOf("gemini-cli", "claude-cli", "anthropic")) {

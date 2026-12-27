@@ -87,14 +87,15 @@ internal class ChatReaderAnchors(
     var held by remember(this) { mutableStateOf<ChatController.StreamingAssistant?>(null) }
     val live = stream?.takeIf { it.owner?.owner == owner && it.text.isNotBlank() }
     val last = held
+    val refresh =
+      last?.let { heldReply ->
+        refreshingReplies.firstOrNull { it.run == heldReply.owner || (it.run.owner == owner && it.readerKey == heldReply.readerKey) }
+      }
     val sealedNote =
-      if (last != null && stream != null && stream.readerKey == last.readerKey) {
-        stream.notes.entries
-          .firstOrNull { it.key !in last.notes }
-          ?.value
+      last?.let { heldReply ->
+        (stream?.visibleNotes.orEmpty() + refresh?.notes.orEmpty())
+          .firstOrNull { it.readerKey == heldReply.readerKey && it.toolCallId !in heldReply.notes }
           ?.message
-      } else {
-        null
       }
     if (last == null || (sealedNote == null && live != null && live.readerKey == last.readerKey)) {
       SideEffect { held = live }
@@ -105,7 +106,6 @@ internal class ChatReaderAnchors(
       SideEffect { held = live }
       return stream
     }
-    val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
     val run = refresh?.run ?: stream?.takeIf { it.readerKey == last.readerKey }?.owner ?: checkNotNull(last.owner)
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->

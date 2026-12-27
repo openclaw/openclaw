@@ -1034,6 +1034,9 @@ class ChatComposerLayoutTest {
   fun toolStartKeepsOneCopyAtThePausedReadingPosition() = checkFinishedReply(toolStart = true)
 
   @Test
+  fun toolStartKeepsThePausedPassageWhileAnotherRunStreams() = checkFinishedReply(toolStart = true, send = LocalSend.StreamBeforeFinish)
+
+  @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
 
   @Test
@@ -1201,6 +1204,7 @@ class ChatComposerLayoutTest {
       assertReaderHeaderControl("Jump to latest")
       try {
         if (toolStart) {
+          if (overlap) streamOtherReply()
           composeRule.runOnIdle {
             controller.handleGatewayEvent("agent", """{"runId":"$run","stream":"tool","data":{"name":"edit","toolCallId":"edit-1","phase":"start"}}""")
           }

@@ -532,6 +532,7 @@ class ChatController internal constructor(
     val toolCallId: String,
     val order: Long = 0,
     val offset: Int = 0,
+    val readerKey: String? = message.runId,
   )
 
   internal data class StreamingAssistant(
@@ -7883,7 +7884,8 @@ class ChatController internal constructor(
         runId = owner?.runId,
         phase = "commentary",
       )
-    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note, toolCallId, nextNoteOrder++, prefix.length + live.text.takeWhile { it.isWhitespace() }.length))
+    val offset = prefix.length + live.text.takeWhile { it.isWhitespace() }.length
+    val notes = live.notes + (toolCallId to StreamingNote(_messages.value.lastOrNull()?.id, note, toolCallId, nextNoteOrder++, offset, live.readerKey))
     val sealed = live.copy(text = "", notes = notes, sealedPrefix = prefix + live.text)
     cliStreams[checkNotNull(owner)] = sealed
     publishStream(if (streamingAssistantState.value?.owner == owner) sealed else streamingAssistantState.value)
@@ -10279,7 +10281,8 @@ internal fun withStreamingNotes(
   includePending: Boolean = true,
 ): List<ChatMessage> {
   if (notes.isEmpty()) return messages
-  val pending = notes.distinctBy { it.message.id }.sortedBy { it.order }.toMutableList()
+  val ordered = notes.distinctBy { it.message.id }.sortedBy { it.order }
+  val pending = ordered.toMutableList()
   val result = messages.toMutableList()
   val segments = mutableMapOf<List<ChatController.StreamingNote>, MutableList<Int>>()
   messages.forEachIndexed { index, source ->
@@ -10331,9 +10334,13 @@ internal fun withStreamingNotes(
     }
   }
   if (!includePending) return result
-  for ((afterId, note) in pending.asReversed()) {
-    val anchor = messages.indexOfLast { it.id == afterId }
-    val index = if (anchor >= 0) anchor + 1 else messages.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
+  val previous = mutableMapOf<String?, String>()
+  for (segment in ordered) {
+    val (afterId, note) = segment
+    val predecessor = previous.put(afterId, note.id) ?: afterId
+    if (segment !in pending) continue
+    val anchor = result.indexOfLast { it.id == predecessor }
+    val index = if (anchor >= 0) anchor + 1 else result.takeWhile { (it.timestampMs ?: 0L) <= checkNotNull(note.timestampMs) }.size
     result.add(index, note)
   }
   return if (deferred.isEmpty()) result else result.filterNot { it.id in deferred }
