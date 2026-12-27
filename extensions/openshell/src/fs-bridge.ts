@@ -18,7 +18,7 @@ import {
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
-import { listMirrorAdmittedDirectory } from "./mirror.js";
+import { isMirrorPublishedPath, listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,
@@ -184,40 +184,20 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           mount.value.hostRoot === requestedRoot?.value.hostRoot &&
           mount.owner === requestedRoot?.owner,
       );
-    const hasNestedPublication = this.hasNestedPublishedRoot(target.containerPath);
-    let canonicalHostPath: string;
-    let selectedMount: MirrorPolicyRoot | undefined;
-    if (hasNestedPublication) {
-      selectedMount =
-        targetMount ??
-        policyRoots.find((mount) =>
-          isOpenShellRemotePathInside(mount.remote, target.containerPath),
-        );
-      if (!selectedMount) {
-        throw new Error(
-          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
-        );
-      }
-      const relativeContainer = path.posix.relative(selectedMount.remote, target.containerPath);
-      canonicalHostPath = path.resolve(
-        selectedMount.value.canonicalHostRoot,
-        ...(relativeContainer && relativeContainer !== "." ? relativeContainer.split("/") : []),
+    if (this.hasNestedPublishedRoot(target.containerPath)) {
+      return [normalizeMirrorContainerPath(target.containerPath)];
+    }
+    const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
+    const selectedMount =
+      requestedMount && isPathInside(requestedMount.value.canonicalHostRoot, canonicalHostPath)
+        ? requestedMount
+        : policyRoots
+            .toSorted((a, b) => b.value.canonicalHostRoot.length - a.value.canonicalHostRoot.length)
+            .find((mount) => isPathInside(mount.value.canonicalHostRoot, canonicalHostPath));
+    if (!selectedMount) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
       );
-    } else {
-      canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
-      selectedMount =
-        requestedMount && isPathInside(requestedMount.value.canonicalHostRoot, canonicalHostPath)
-          ? requestedMount
-          : policyRoots
-              .toSorted(
-                (a, b) => b.value.canonicalHostRoot.length - a.value.canonicalHostRoot.length,
-              )
-              .find((mount) => isPathInside(mount.value.canonicalHostRoot, canonicalHostPath));
-      if (!selectedMount) {
-        throw new Error(
-          `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
-        );
-      }
     }
     const relativeHost = path.relative(selectedMount.value.canonicalHostRoot, canonicalHostPath);
     const first = normalizeMirrorContainerPath(
@@ -533,6 +513,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     try {
       const readTarget =
         params.expectedPolicyPath !== undefined ? this.resolveCopySourceTarget(params) : target;
+      if (
+        params.expectedPolicyPath !== undefined &&
+        !this.hasNestedPublishedRoot(readTarget.containerPath) &&
+        !(await isMirrorPublishedPath({
+          hostRoot: readTarget.mountHostRoot,
+          hostPath: readTarget.hostPath,
+        }))
+      ) {
+        throw new Error(`Sandbox copy source is not published: ${readTarget.containerPath}`);
+      }
       const root = await fsRoot(readTarget.mountHostRoot);
       return (
         await root.read(relativeToRoot(readTarget, readTarget.hostPath), {
@@ -677,6 +667,18 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const target = this.resolveCopySourceTarget(params);
     if (this.hasNestedPublishedRoot(target.containerPath)) {
       return { type: "directory", size: 0, mtimeMs: 0 };
+    }
+    let published: boolean;
+    try {
+      published = await isMirrorPublishedPath({
+        hostRoot: target.mountHostRoot,
+        hostPath: target.hostPath,
+      });
+    } catch (error) {
+      throw this.mirrorCopySourceProbeError(target.containerPath, error);
+    }
+    if (!published) {
+      return null;
     }
     let stats: Awaited<ReturnType<typeof lstatIfExists>>;
     try {

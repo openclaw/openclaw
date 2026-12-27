@@ -505,6 +505,27 @@ it("keeps host filesystem paths out of mirror listing errors", async () => {
   }
 });
 
+it("rejects unpublished mirror copy sources", async () => {
+  await seedLocal(".git/config", "secret");
+  await seedLocal("hooks/post-checkout", "secret");
+  await seedLocal("real.txt", "ok");
+  await fs.symlink("real.txt", local("link.txt"));
+  await expect(bridge.statCopySource({ filePath: "/sandbox/.git/config" })).resolves.toBeNull();
+  await expect(
+    bridge.statCopySource({ filePath: "/sandbox/hooks/post-checkout" }),
+  ).resolves.toBeNull();
+  await expect(bridge.statCopySource({ filePath: "/sandbox/link.txt" })).resolves.toBeNull();
+  await expect(bridge.statCopySource({ filePath: "/sandbox/real.txt" })).resolves.toMatchObject({
+    type: "file",
+  });
+  await expect(
+    bridge.readFile({
+      filePath: "/sandbox/.git/config",
+      expectedPolicyPath: "/sandbox/.git/config",
+    }),
+  ).rejects.toThrow("boundary checks failed");
+});
+
 it("sanitizes mirror directory probe errors", async () => {
   await seedLocal("probe-denied/child.txt", "secret");
   const lstatSpy = vi.spyOn(fs, "lstat").mockRejectedValue(
@@ -572,6 +593,9 @@ it("classifies and traverses synthetic directories above a host symlink ancestor
   await fs.symlink("real", local("nested"));
   await fs.mkdir(agentDir(), { recursive: true });
   await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent-tree");
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: "/sandbox/nested" }),
+  ).resolves.toEqual(["/sandbox/nested"]);
   await expect(
     bridge.copySourceAdmission.readDirectory({
       filePath: "/sandbox/nested",

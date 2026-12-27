@@ -58,6 +58,49 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
     : undefined;
 }
 
+export async function isMirrorPublishedPath(params: {
+  hostRoot: string;
+  hostPath: string;
+}): Promise<boolean> {
+  const relative = path.relative(params.hostRoot, params.hostPath);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return false;
+  }
+  const rootStats = await lstatIfExists(params.hostRoot, "ENOENT");
+  if (!rootStats || !rootStats.isDirectory() || rootStats.isSymbolicLink()) {
+    return false;
+  }
+  if (await isOwnedMirrorStage(params.hostRoot)) {
+    return false;
+  }
+  const segments = relative.split(path.sep).filter(Boolean);
+  let currentPath = params.hostRoot;
+  for (const [index, segment] of segments.entries()) {
+    const parentRelative = segments.slice(0, index).join("/");
+    const excludeDirs =
+      index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
+    const isExcluded = createExcludeMatcher(params.hostRoot, parentRelative, excludeDirs);
+    if (await isExcluded(segment)) {
+      return false;
+    }
+    currentPath = path.join(currentPath, segment);
+    const stats = await lstatIfExists(currentPath, "ENOENT");
+    if (!stats || stats.isSymbolicLink()) {
+      return false;
+    }
+    if (index === segments.length - 1) {
+      if (stats.isDirectory()) {
+        return !(await isOwnedMirrorStage(currentPath));
+      }
+      return stats.isFile();
+    }
+    if (!stats.isDirectory() || (await isOwnedMirrorStage(currentPath))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export type MirrorAdmittedDirectoryEntry = {
   name: string;
   isDirectory: boolean;
