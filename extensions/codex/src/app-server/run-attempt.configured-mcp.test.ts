@@ -708,6 +708,9 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
+  const recoveryAdvice =
+    /Restore access to the affected MCP server.*does not require stream authorization.*toolsAllowMode.*"exact".*visible non-MCP tools/;
+
   it("keeps visible tools available before and after an inherited MCP discovery failure", async () => {
     const params = createMcpAuthorityParams(true);
     admitLocalOperatorCronAuthority(params);
@@ -721,9 +724,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
       const before = await visible();
       expect(before.provenance.source).toBe("final-executable-surface");
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      await expect(resolve()).rejects.toThrow(
-        "provide an explicit finite toolsAllow list containing only currently visible tools",
-      );
+      await expect(resolve()).rejects.toThrow(recoveryAdvice);
       await expect(visible()).resolves.toEqual(before);
       expect(mcpMocks.staticCalls).toHaveLength(1);
       expect(mcpMocks.dispose).toHaveBeenCalledOnce();
@@ -772,9 +773,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     operation.abort(new Error("cron tool call was cancelled"));
     failureGate.resolve();
 
-    await expect(firstResolution).rejects.toThrow(
-      "provide an explicit finite toolsAllow list containing only currently visible tools",
-    );
+    await expect(firstResolution).rejects.toThrow(recoveryAdvice);
     const secondResolution = resolver({ signal: new AbortController().signal });
     expect(secondResolution).toBe(firstResolution);
     await expect(secondResolution).rejects.toThrow("configured MCP materialization timed out");

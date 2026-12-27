@@ -63,6 +63,9 @@ import { releaseCodexProbeClient } from "./shared-client.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
+const AUTOMATION_MCP_RECOVERY =
+  'No automation changes were saved. Restore access to the affected MCP server and retry. If the job can run without MCP and the change does not require stream authorization, set toolsAllowMode to "exact" and list only visible non-MCP tools in toolsAllow.';
+
 export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const {
     connection,
@@ -714,16 +717,14 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             } catch (error) {
               const detail = error instanceof Error ? error.message : String(error);
               throw new Error(
-                `Configured MCP discovery failed while resolving inherited automation authority: ${detail}. Retry after the server is available, or provide an explicit finite toolsAllow list containing only currently visible tools; no automation changes were saved.`,
+                `Configured MCP discovery failed while resolving inherited automation authority: ${detail}. ${AUTOMATION_MCP_RECOVERY}`,
                 { cause: error },
               );
             }
           }
           options?.signal?.throwIfAborted();
           if (materialized?.diagnosticNotice) {
-            throw new Error(
-              `${materialized.diagnosticNotice} Retry when the affected tools are available, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
-            );
+            throw new Error(`${materialized.diagnosticNotice} ${AUTOMATION_MCP_RECOVERY}`);
           }
           const configuredTools = materialized
             ? projectCodexExecutableDynamicTools({
