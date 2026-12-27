@@ -443,8 +443,7 @@ export function createQwenThinkingWrapper(
               thinking_budget !== undefined ||
               !selection.acceptsEdit?.(reasoning_effort)))
         ) {
-          // The replacement patch already set the explicit switch. Running
-          // it twice lets a switch setter overwrite the validated clear.
+          // The replacement patch already validated the explicit switch.
           if (
             selection.clearsEffort?.(reasoning_effort) &&
             selection.prepareCopiedClear?.(payload, options)
@@ -602,14 +601,8 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               delete payload.reasoningEffort;
               delete payload.reasoning;
-              if (retainedClear) {
-                // Match the SDK wrapper. Existing serializers own the validated
-                // tier, while an ordinary copy retains null only on admitted tiers.
-                const validated = Object.getOwnPropertyDescriptor(payload, "reasoning_effort");
-                if (validated) {
-                  payload.reasoning_effort = null;
-                }
-                retainedClear.finish(validated);
+              if (retainedClear && Object.hasOwn(payload, "reasoning_effort")) {
+                payload.reasoning_effort = null;
               }
             }
             return value;

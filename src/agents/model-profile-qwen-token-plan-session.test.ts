@@ -201,49 +201,43 @@ it.each(["host", "plain", "opted in"] as const)(
       expect(sent).toMatchObject({
         enable_thinking: true,
         temperature: 0.2,
-        reasoning_effort: clearFirst && style !== "opted in" ? "high" : null,
+        reasoning_effort: clearFirst ? "high" : null,
       });
     }
   },
 );
 
-it.each(["data", "getter"])(
-  "keeps the receiver of a copied switch with a %s effort",
-  async (style) => {
-    const model = makeProviderModelFixture<"openai-completions">({
-      id: "deepseek-v4-pro",
-      provider: "deepseek",
-      api: "openai-completions",
-      baseUrl: "https://example.invalid/v1",
-      reasoning: true,
-    });
-    const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
-    const { send } = captureCompletion(model, "high");
-    class Replacement {
-      #thinking: unknown;
-      constructor(body: object) {
-        Object.assign(this, body);
-        Object.defineProperty(this, "thinking", {
-          enumerable: true,
-          get(this: Replacement) {
-            return this.#thinking;
-          },
-          set(this: Replacement, value: unknown) {
-            this.#thinking = value;
-          },
-        });
-        if (style === "getter") {
-          Object.defineProperty(this, "reasoning_effort", { get: () => null, enumerable: true });
-        }
-      }
+it("keeps the receiver of a copied switch with private state", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "deepseek-v4-pro",
+    provider: "deepseek",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+    reasoning: true,
+  });
+  const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
+  const { send } = captureCompletion(model, "high");
+  class Replacement {
+    #thinking: unknown;
+    constructor(body: object) {
+      Object.assign(this, body);
+      Object.defineProperty(this, "thinking", {
+        enumerable: true,
+        get(this: Replacement) {
+          return this.#thinking;
+        },
+        set(this: Replacement, value: unknown) {
+          this.#thinking = value;
+        },
+      });
     }
-    const sent = await send(stream, (body) => {
-      assert(body && typeof body === "object");
-      return new Replacement(body);
-    });
-    expect(sent).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: null });
-  },
-);
+  }
+  const sent = await send(stream, (body) => {
+    assert(body && typeof body === "object");
+    return new Replacement(body);
+  });
+  expect(sent).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
+});
 
 it("keeps inherited switch accessors on the instance that owns them", async () => {
   const model = makeProviderModelFixture<"openai-completions">({
@@ -283,7 +277,7 @@ it("keeps inherited switch accessors on the instance that owns them", async () =
     return Object.assign(copy, body, { thinking: { type: "disabled" } });
   });
   expect(copy.thinking).toEqual({ type: "enabled" });
-  expect(sent).toHaveProperty("reasoning_effort", null);
+  expect(sent).toHaveProperty("reasoning_effort", "high");
   expect(sent).not.toHaveProperty("thinking");
 });
 
@@ -670,7 +664,7 @@ it.each([
     expect(writes).toBe(1);
     expect(reads).toBe(providerId === "zai" ? 2 : 1);
     expect(sent).toMatchObject({ thinking: { type: "disabled" } });
-    if (clear) {
+    if (providerId === "xiaomi") {
       expect(sent).toHaveProperty("reasoning_effort", null);
     } else {
       expect(sent).not.toHaveProperty("reasoning_effort");
@@ -679,132 +673,93 @@ it.each([
 );
 
 it.each([false, true])(
-  "settles effort before derived fields with supportsTools %s",
+  "uses the validated tier for switch-installed accessors with supportsTools %s",
   async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      const copy: Record<string, unknown> = {
-        ...input,
-        set thinking(value: unknown) {
-          Object.assign(this, { mode: value, reasoning_effort: "max" });
-        },
-        get temperature() {
-          return copy.reasoning_effort === null ? 0.3 : 0.9;
-        },
-      };
-      return copy;
-    });
-    expect(sent).toMatchObject({
-      mode: { type: "enabled" },
-      reasoning_effort: null,
-      temperature: 0.3,
-    });
-  },
-);
-
-it.each(["getter", "locked"])(
-  "leaves a %s template installed by a switch intact",
-  async (style) => {
     const model = makeProviderModelFixture<"openai-completions">({
-      provider: "deepseek",
       id: "deepseek-v4-pro",
+      provider: "deepseek",
       api: "openai-completions",
       baseUrl: "https://example.invalid/v1",
       reasoning: true,
+      compat: { supportsTools },
     });
-    const template = { language: "en" };
-    const stream = configuredTransport(model, "high", {
-      extra_body: { chat_template_kwargs: template, enable_thinking: true, reasoning_effort: null },
-    });
-    const sent = await captureCompletion(model, "high").send(stream, (input) => {
-      assert(input && typeof input === "object");
-      return {
-        ...input,
-        chat_template_kwargs: { ...template },
-        set enable_thinking(enabled: boolean) {
-          const value = { ...template, enabled };
-          Object.defineProperty(this, "chat_template_kwargs", {
-            configurable: true,
-            enumerable: true,
-            ...(style === "getter" ? { get: () => value } : { value, writable: false }),
-          });
-        },
-      };
-    });
-    expect(sent).toMatchObject({
-      reasoning_effort: null,
-      chat_template_kwargs: { language: "en", enabled: true },
-    });
-  },
-);
-
-it.each([false, true])(
-  "serializes hidden effort on the actual receiver with supportsTools %s",
-  async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      return Object.defineProperty(
-        {
+    // The switch runs after the configured clear. A setter installed there
+    // must receive just the provider tier, even if serialization reads a closure.
+    const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
+    const { send } = captureCompletion(model, "high");
+    for (const serializer of [false, true]) {
+      const writes: unknown[] = [];
+      let reads = 0;
+      const sent = await send(stream, async (input) => {
+        assert(input && typeof input === "object");
+        let effort: unknown = null;
+        return {
           ...input,
-          get toJSON() {
-            return function (this: Record<string, unknown>) {
-              return { ...this, serialized: true, reasoning_effort: this.reasoning_effort };
-            };
+          set thinking(_mode: unknown) {
+            effort = "max";
+            Object.defineProperty(this, "reasoning_effort", {
+              configurable: serializer,
+              enumerable: true,
+              get: () => effort,
+              set(value: unknown) {
+                assert(typeof value === "string", "expected a provider tier");
+                writes.push(value);
+                effort = value;
+              },
+            });
+            if (serializer) {
+              Object.defineProperty(this, "toJSON", {
+                enumerable: true,
+                get() {
+                  reads++;
+                  const snapshot = effort;
+                  return () => ({ reasoning_effort: snapshot });
+                },
+              });
+            }
           },
-        },
-        "reasoning_effort",
-        { value: null, enumerable: false, writable: true, configurable: true },
-      );
-    });
-    expect(sent).toMatchObject({ serialized: true });
-    if (supportsTools) {
+        };
+      });
+      expect(writes).toEqual(["high"]);
       expect(sent).toHaveProperty("reasoning_effort", "high");
-    } else {
-      expect(sent).not.toHaveProperty("reasoning_effort");
+      expect(reads).toBe(serializer ? 1 : 0);
     }
   },
 );
 
-it.each(["inherited", "own", "snapshot"])(
-  "resolves the %s serializer getter only at encoding",
-  async (style) => {
-    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
-    let reads = 0;
+it.each([false, true])(
+  "encodes dependent fields from the same effort when the toJSON getter returns undefined (tools %s)",
+  async (supportsTools) => {
+    const { send } = captureConfiguredClear(
+      "deepseek",
+      "deepseek-v4-pro",
+      "high",
+      {},
+      { supportsTools },
+    );
+    let effort: unknown = null;
+    const observations: unknown[] = [];
     const sent = await send((input) => {
       assert(input && typeof input === "object");
-      const copy = { ...input };
-      const owner = style === "inherited" ? {} : copy;
-      if (owner !== copy) {
-        Object.setPrototypeOf(copy, owner);
-      }
-      Object.defineProperty(owner, "toJSON", {
-        get() {
-          reads++;
-          const fields = { ...copy };
-          return style === "snapshot" ? () => fields : undefined;
+      return {
+        ...input,
+        get reasoning_effort() {
+          return effort;
         },
-      });
-      return copy;
+        set reasoning_effort(next: unknown) {
+          effort = next;
+        },
+        get toJSON() {
+          observations.push(effort);
+          return undefined;
+        },
+        get temperature() {
+          return effort === null ? 0.3 : 0.9;
+        },
+      };
     });
-    expect(reads).toBe(1);
-    expect(sent).toMatchObject({
-      thinking: { type: "enabled" },
-      reasoning_effort: style === "snapshot" ? "high" : null,
-    });
+    expect(observations).toEqual(supportsTools ? ["high", "high"] : ["high"]);
+    expect(sent).toMatchObject({ reasoning_effort: "high", temperature: 0.9 });
   },
 );
 
@@ -863,83 +818,6 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "updates the backing value read by a serializer with supportsTools %s",
-  async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    let effort: unknown = null;
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      return {
-        ...input,
-        set thinking(_value: unknown) {
-          effort = "max";
-        },
-        get reasoning_effort() {
-          return effort;
-        },
-        set reasoning_effort(value: unknown) {
-          effort = value;
-        },
-        get toJSON() {
-          const validated = effort;
-          return function (this: Record<string, unknown>) {
-            this.reasoning_effort = validated;
-            return { ...this, reasoning_effort: effort };
-          };
-        },
-      };
-    });
-    expect(sent).toHaveProperty("reasoning_effort", "high");
-    expect(effort).toBe("high");
-  },
-);
-
-it.each([false, true])(
-  "keeps a tier-only setter in sync with a serializer installed during a switch (%s)",
-  async (late) => {
-    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
-    const writes: unknown[] = [];
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      let effort: string | null = null;
-      const serializer = {
-        get() {
-          const snapshot = effort;
-          return () => ({ reasoning_effort: snapshot });
-        },
-        configurable: true,
-      };
-      const copy = {
-        ...input,
-        get reasoning_effort() {
-          return effort;
-        },
-        set reasoning_effort(value: unknown) {
-          assert(typeof value === "string");
-          writes.push(value);
-          effort = value;
-        },
-        set thinking(_value: unknown) {
-          effort = "max";
-          if (late) {
-            Object.defineProperty(this, "toJSON", serializer);
-          }
-        },
-      };
-      return late ? copy : Object.defineProperty(copy, "toJSON", serializer);
-    });
-    expect(writes).toEqual(["high"]);
-    expect(sent).toHaveProperty("reasoning_effort", "high");
-  },
-);
-
 it.each(["method", "accessor", "lazy"])(
   "uses the validated instance for a custom %s serializer",
   async (style) => {
@@ -990,267 +868,60 @@ it.each(["method", "accessor", "lazy"])(
   },
 );
 
-it("handles ordinary JSON with a non-callable toJSON key as data", async () => {
-  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
-  const sent = await send((input) => {
-    assert(input && typeof input === "object");
-    return { ...input, toJSON: null };
-  });
-  expect(sent).toMatchObject({ toJSON: null, reasoning_effort: null });
-});
-
-it.each([
-  ["high", "unchanged"],
-  ["off", "unchanged"],
-  ["high", "linked"],
-  ["off", "linked"],
-  ["high", "lazy"],
-  ["off", "lazy"],
-  ["high", "ignored clear"],
-] as const)("keeps the receiver and %s decision for a late %s serializer", async (level, style) => {
-  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", level, {});
-  class Replacement {
-    #note = "preserved";
-    #effort: unknown = null;
-    constructor(input: object) {
-      Object.assign(this, input);
-      Object.defineProperty(this, "reasoning_effort", {
-        configurable: true,
-        enumerable: true,
-        get: () => this.#effort,
-        set: (value) => {
-          if (style !== "ignored clear" || value !== null) {
-            this.#effort = value;
-          }
-        },
-      });
-    }
-    set thinking(value: unknown) {
-      if (style !== "unchanged") {
-        this.#effort = "max";
-      }
-      Object.assign(this, { mode: value });
-      if (style === "lazy" || style === "ignored clear") {
-        Object.defineProperty(this, "toJSON", {
-          configurable: true,
-          get: () => {
-            const serialized = Object.assign({ note: this.#note }, this);
-            return () => serialized;
-          },
-        });
-      } else {
-        Object.assign(this, {
-          toJSON(this: Replacement) {
-            return Object.assign({ note: this.#note }, this);
-          },
-        });
-      }
-    }
-  }
-  const sent = await send((input) => {
-    assert(input && typeof input === "object");
-    const copy = { ...input };
-    Reflect.deleteProperty(copy, "thinking");
-    return new Replacement(copy);
-  });
-  expect(sent).toMatchObject({
-    note: "preserved",
-    mode: { type: level === "off" ? "disabled" : "enabled" },
-  });
-  if (level === "off") {
-    expect(sent).not.toHaveProperty("reasoning_effort");
-  } else {
-    expect(sent).toHaveProperty("reasoning_effort", null);
-  }
-});
-
-it.each([true, false])(
-  "serializes the final request when supportsTools is %s",
-  async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    const tools = {
-      tools: [{ type: "function", function: { name: "lookup" } }],
-      tool_choice: "auto",
-    };
+it.each(["record", "spread", "clone", "noncallable", "serializer", "proxy", "prototype"] as const)(
+  "distinguishes an ordinary copy from a custom hook (%s)",
+  async (style) => {
+    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
     const sent = await send((input) => {
       assert(input && typeof input === "object");
-      let selected: unknown = null;
-      return {
-        ...input,
-        ...tools,
-        get reasoning_effort() {
-          return selected;
-        },
-        set reasoning_effort(value: unknown) {
-          selected = value;
-        },
-        set thinking(value: unknown) {
-          Object.assign(this, {
-            mode: value,
-            toJSON(this: Record<string, unknown>) {
-              return { ...this, serialized: true };
+      const copy = { ...input };
+      switch (style) {
+        case "record":
+          return Object.assign(Object.create(null), input);
+        case "clone":
+          return structuredClone(input);
+        case "noncallable":
+          return { ...copy, toJSON: null };
+        case "serializer":
+          return {
+            ...copy,
+            toJSON(this: object) {
+              return { ...this, note: "custom" };
             },
-          });
-        },
-      };
+          };
+        case "proxy":
+          return new Proxy(copy, {});
+        case "prototype":
+          return Object.assign(Object.create({ toJSON: null }), input);
+        default:
+          return copy;
+      }
     });
+    const custom = style === "serializer" || style === "proxy" || style === "prototype";
     expect(sent).toMatchObject({
-      serialized: true,
-      reasoning_effort: null,
-      mode: { type: "enabled" },
+      thinking: { type: "enabled" },
+      reasoning_effort: custom ? "high" : null,
     });
-    if (supportsTools) {
-      expect(sent).toMatchObject(tools);
-    } else {
-      expect(sent).not.toHaveProperty("tools");
-      expect(sent).not.toHaveProperty("tool_choice");
+    if (style === "noncallable") {
+      expect(sent).toHaveProperty("toJSON", null);
+    }
+    if (style === "serializer") {
+      expect(sent).toHaveProperty("note", "custom");
     }
   },
 );
 
-it.each([
-  [false, "max"],
-  [true, "max"],
-  [true, undefined],
-] as const)(
-  "isolates a switch-installed setter with serialization %s and initial effort %s",
-  async (serialize, initial) => {
-    const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro", "high", {});
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      return {
-        ...input,
-        set thinking(mode: unknown) {
-          let effort: string | undefined = initial;
-          Object.defineProperty(this, "reasoning_effort", {
-            enumerable: true,
-            configurable: true,
-            get() {
-              assert(effort !== undefined, "effort read before assignment");
-              return effort;
-            },
-            set(value: unknown) {
-              assert(typeof value === "string");
-              effort = value;
-            },
-          });
-          Object.assign(this, { mode });
-          if (serialize) {
-            Object.assign(this, {
-              toJSON(this: object) {
-                return { ...this };
-              },
-            });
-          }
-        },
-      };
-    });
-    expect(sent).toMatchObject({ mode: { type: "enabled" }, reasoning_effort: null });
-  },
-);
-
-it.each([false, true])(
-  "initializes locked effort before reading dependent fields with supportsTools %s",
-  async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    const sent = await send((input) => {
-      assert(input && typeof input === "object");
-      return {
-        ...input,
-        set thinking(_mode: unknown) {
-          // Both configured and provider switches can run on this instance.
-          if (Object.getOwnPropertyDescriptor(this, "reasoning_effort")?.configurable === false) {
-            return;
-          }
-          let effort: unknown;
-          Object.defineProperty(this, "reasoning_effort", {
-            configurable: false,
-            enumerable: true,
-            get() {
-              assert(effort !== undefined, "effort read before assignment");
-              return effort;
-            },
-            set(value: unknown) {
-              effort = value;
-            },
-          });
-        },
-        get temperature() {
-          return Reflect.get(this, "reasoning_effort") === null ? 0.3 : 0.9;
-        },
-      };
-    });
-    expect(sent).toMatchObject({ reasoning_effort: null, temperature: 0.3 });
-  },
-);
-
-it.each([false, true])(
-  "preserves effort visibility set by the switch with supportsTools %s",
-  async (supportsTools) => {
-    const { send } = captureConfiguredClear(
-      "deepseek",
-      "deepseek-v4-pro",
-      "high",
-      {},
-      { supportsTools },
-    );
-    for (const enumerable of [false, true]) {
-      const sent = await send((input) => {
-        assert(input && typeof input === "object");
-        const copy = {
-          ...input,
-          set thinking(_mode: unknown) {
-            Object.defineProperty(this, "reasoning_effort", { enumerable });
-          },
-          get temperature() {
-            return Reflect.get(this, "reasoning_effort") === null ? 0.3 : 0.9;
-          },
-        };
-        return Object.defineProperty(copy, "reasoning_effort", { enumerable: !enumerable });
-      });
-      expect(sent).toHaveProperty("temperature", 0.3);
-      if (enumerable) {
-        expect(sent).toHaveProperty("reasoning_effort", null);
-      } else {
-        expect(sent).not.toHaveProperty("reasoning_effort");
-      }
-    }
-  },
-);
-
-it.each([
-  ["high", false, false],
-  ["high", false, true],
-  ["high", true, false],
-  ["high", true, true],
-  ["off", false, false],
-  ["off", false, true],
-  ["off", true, false],
-  ["off", true, true],
-] as const)(
-  "stops when locked effort conflicts with %s (serializer %s, tools %s)",
-  async (level, serializer, supportsTools) => {
+it.each(["readonly", "setter"])(
+  "propagates a %s replacement error before sending the request",
+  async (style) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id: "deepseek-v4-pro",
       provider: "deepseek",
       api: "openai-completions",
       reasoning: true,
-      compat: { supportsTools },
       baseUrl: "https://example.invalid/v1",
     });
-    const stream = configuredTransport(model, level, { extra_body: { reasoning_effort: null } });
+    const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
     const requests: Request[] = [];
     const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
       stream(
@@ -1258,43 +929,31 @@ it.each([
         { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
         {
           apiKey: "fixture",
-          reasoning: level,
+          reasoning: "high",
           onPayload(input) {
             assert(input && typeof input === "object");
-            let effort: string | null = null;
-            const copy = {
+            if (style === "readonly") {
+              return Object.defineProperty({ ...input }, "reasoning_effort", { writable: false });
+            }
+            return {
               ...input,
-              set thinking(_mode: unknown) {
-                effort = "max";
-                if (serializer) {
-                  Object.assign(this, {
-                    toJSON(this: object) {
-                      return { ...this };
-                    },
-                  });
+              set reasoning_effort(value: unknown) {
+                if (value !== null) {
+                  throw new Error("hook refused the tier");
                 }
-              },
-              get temperature() {
-                return effort === "max" ? 0.9 : 0.3;
               },
             };
-            return Object.defineProperty(copy, "reasoning_effort", {
-              enumerable: true,
-              configurable: false,
-              get: () => effort,
-              set(value: unknown) {
-                if (typeof value === "string") {
-                  effort = value;
-                }
-              },
-            });
           },
         },
       ),
     );
     const result = await response.result();
     expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain("Return a plain object");
+    if (style === "readonly") {
+      expect(result.errorMessage).toMatch(/read[ -]?only/i);
+    } else {
+      expect(result.errorMessage).toContain("hook refused the tier");
+    }
     expect(requests).toHaveLength(0);
   },
 );
@@ -1330,16 +989,6 @@ it("reads a staged MiMo switch only once when no effort is configured", async ()
   expect(sent).toMatchObject({ thinking: { type: "enabled" } });
 });
 
-it("keeps a copied clear with inherited non-callable toJSON data", async () => {
-  const { send } = captureConfiguredClear("deepseek", "deepseek-v4-pro");
-  const sent = await send((input) => {
-    assert(input && typeof input === "object");
-    return Object.assign(Object.create({ toJSON: null }), input);
-  });
-  expect(sent).toHaveProperty("reasoning_effort", null);
-  expect(sent).not.toHaveProperty("toJSON");
-});
-
 it.each(["chat_template_kwargs", "thinking", "reasoning"])(
   "assigns configured %s before reading a replacement accessor",
   async (key) => {
@@ -1368,7 +1017,7 @@ it.each(["chat_template_kwargs", "thinking", "reasoning"])(
       };
     });
     expect(assigned).toBeDefined();
-    expect(sent).toMatchObject({ reasoning_effort: null, thinking: { type: "enabled" } });
+    expect(sent).toMatchObject({ reasoning_effort: "high", thinking: { type: "enabled" } });
     if (key === "chat_template_kwargs") {
       expect(sent).toHaveProperty("chat_template_kwargs.note", "configured");
     }
@@ -1427,7 +1076,7 @@ it("serializes fields updated, added or removed by a copied switch setter", asyn
     };
   });
   expect(sent).toMatchObject({
-    reasoning_effort: null,
+    reasoning_effort: "high",
     thinking: { type: "enabled" },
     temperature: 0.7,
     seed: 42,
@@ -1454,7 +1103,7 @@ it("leaves unrelated getters unread until a copied request is serialized", async
   expect(sent).toMatchObject({
     note: "1",
     chat_template_kwargs: { version: 1 },
-    reasoning_effort: null,
+    reasoning_effort: "high",
   });
   expect(reads).toBe(1);
   expect(templateReads).toBe(1);
@@ -1872,39 +1521,42 @@ it.each([
   ["xiaomi", "mimo-v2.5"],
   ["zai", "glm-5.2"],
   ["qwen", "qwen4-max"],
-] as const)("keeps validation writes out of a copied %s setter", async (providerId, id) => {
-  const model = makeProviderModelFixture<"openai-completions">({
-    id,
-    provider: providerId,
-    api: "openai-completions",
-    baseUrl: "https://example.invalid/v1",
-    reasoning: true,
-  });
-  const stream = configuredTransport(model, "high", { extra_body: clearEffort });
-  const { send } = captureCompletion(model, "high");
-  const writes: unknown[] = [];
-  let value: unknown = null;
-  let reads = 0;
-  const sent = await send(stream, (body) => {
-    assert(body && typeof body === "object");
-    return {
-      ...body,
-      get reasoning_effort() {
-        return value;
-      },
-      set reasoning_effort(next: unknown) {
-        writes.push(next);
-        value = next;
-      },
-      get note() {
-        return ++reads;
-      },
-    };
-  });
-  expect(sent).toMatchObject({ reasoning_effort: null, note: 1 });
-  expect(writes).toEqual([]);
-  expect(reads).toBe(1);
-});
+] as const)(
+  "passes configuration and the validated tier to a copied %s setter in order",
+  async (providerId, id) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const stream = configuredTransport(model, "high", { extra_body: clearEffort });
+    const { send } = captureCompletion(model, "high");
+    const writes: unknown[] = [];
+    let value: unknown = null;
+    let reads = 0;
+    const sent = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      return {
+        ...body,
+        get reasoning_effort() {
+          return value;
+        },
+        set reasoning_effort(next: unknown) {
+          writes.push(next);
+          value = next;
+        },
+        get note() {
+          return ++reads;
+        },
+      };
+    });
+    expect(sent).toMatchObject({ reasoning_effort: "high", note: 1 });
+    expect(writes).toEqual([null, "high"]);
+    expect(reads).toBe(1);
+  },
+);
 
 it.each([
   ["xiaomi", "mimo-v2.5", "reasoning", "enabled"],
@@ -1958,82 +1610,51 @@ it.each([
   expect(await send(stream)).toMatchObject({ [key]: control });
 });
 
-it.each([
-  ["qwen", "qwen4-max", "high", highOnly, clearEffort],
-  ["qwen", "qwen4-max", "high", { thinkingFormat: "qwen", ...highAsOff }, clearEffort],
-  [
-    "qwen-token-plan",
-    "qwen3.8-max",
-    "high",
-    { thinkingFormat: "qwen-chat-template", ...highAsOff },
-    clearEffort,
-  ],
-  ["qwen", "qwen4-max", "high", highOnly, { ...clearEffort, enable_thinking: true }],
-  ["qwen", "qwen4-max", "high", highOnly, { enable_thinking: true, ...clearEffort }],
-  ["qwen-token-plan", "qwen3.8-max", "high", {}, clearEffort],
-  ["qwen-token-plan", "qwen3.8-max", "high", highOnly, clearEffort],
-  ["xiaomi", "mimo-v2.5", "off", highOnly, clearEffort],
-  ["xiaomi", "mimo-v2.5", "high", highOnly, { thinking: { type: "enabled" }, ...clearEffort }],
-  ["deepseek", "deepseek-v4-pro", "high", highOnly, clearEffort],
-  ["zai", "glm-5.2", "off", highOnly, clearEffort],
-  ["zai", "glm-5.2", "high", highOnly, { enable_thinking: true, ...clearEffort }],
-  ["zai", "glm-5.3", "off", highOnly, { ...clearEffort, enable_thinking: true }],
-  ["zai", "glm-5.2", "high", noEfforts, { enable_thinking: true, ...clearEffort }],
-  ["zai", "glm-5.3", "high", noEfforts, { ...clearEffort, enable_thinking: false }],
-] as const)(
-  "matches an ordinary copy when the %s switch setter changes the effort (case %#)",
-  async (providerId, id, level, compat, body) => {
+it.each([true, false])(
+  "preserves the Qwen hook write order when the configured clear comes first (%s)",
+  async (clearFirst) => {
     const model = makeProviderModelFixture<"openai-completions">({
-      id,
-      provider: providerId,
+      id: "qwen4-max",
+      provider: "qwen",
       api: "openai-completions",
       baseUrl: "https://example.invalid/v1",
       reasoning: true,
-      compat,
     });
-    const stream = configuredTransport(model, level, { extra_body: body });
-    const { send } = captureCompletion(model, level);
+    const extra_body = clearFirst
+      ? { ...clearEffort, enable_thinking: true }
+      : { enable_thinking: true, ...clearEffort };
+    const stream = configuredTransport(model, "high", { extra_body });
+    const { send } = captureCompletion(model, "high");
+    for (const value of ["off", "max"]) {
+      const sent = await send(stream, (input) => {
+        assert(input && typeof input === "object");
+        let enabled: unknown = true;
+        return {
+          ...input,
+          get enable_thinking() {
+            return enabled;
+          },
+          set enable_thinking(next: unknown) {
+            enabled = next;
+            Object.assign(this, { reasoning_effort: value });
+          },
+        };
+      });
+      if (clearFirst && value === "off") {
+        expect(sent).toHaveProperty("enable_thinking", false);
+        expect(sent).not.toHaveProperty("reasoning_effort");
+      } else {
+        expect(sent).toMatchObject({
+          enable_thinking: true,
+          reasoning_effort: clearFirst ? "xhigh" : "high",
+        });
+      }
+    }
     const ordinary = await send(stream, (input) => {
       assert(input && typeof input === "object");
       return { ...input };
     });
-    const key =
-      "thinkingFormat" in compat && compat.thinkingFormat === "qwen-chat-template"
-        ? "chat_template_kwargs"
-        : providerId.startsWith("qwen") || "enable_thinking" in body
-          ? "enable_thinking"
-          : "thinking";
-    for (const linked of [true, false]) {
-      let scalar: unknown = null;
-      let switches = 0;
-      const sent = await send(stream, (input) => {
-        assert(input && typeof input === "object");
-        const copy: Record<string, unknown> = { ...input };
-        let active = structuredClone(copy[key]);
-        Object.defineProperty(copy, key, {
-          configurable: true,
-          enumerable: true,
-          get: () => active,
-          set(this: Record<string, unknown>, value: unknown) {
-            active = value;
-            switches++;
-            scalar = "max";
-            if (!linked) {
-              this.reasoning_effort = scalar;
-            }
-          },
-        });
-        if (linked) {
-          Object.defineProperty(copy, "reasoning_effort", {
-            enumerable: true,
-            get: () => scalar,
-          });
-        }
-        return copy;
-      });
-      expect(switches).toBeGreaterThan(0);
-      expect(sent).toEqual(ordinary);
-    }
+    expect(ordinary).toMatchObject({ ...clearEffort, enable_thinking: true });
   },
 );
 

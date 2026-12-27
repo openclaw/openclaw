@@ -1,10 +1,8 @@
+import { isProxy } from "node:util/types";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
-  copyWithClearedEffort,
-  type CopiedClear,
-  payloadSerializer,
   reasoningResponseOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
@@ -69,6 +67,14 @@ function retainsConfiguredKeys(configured: object, copy: object) {
   );
 }
 
+function hasCustomSerialization(value: object): boolean {
+  if (!("toJSON" in value)) {
+    return false;
+  }
+  const field = Object.getOwnPropertyDescriptor(value, "toJSON");
+  return !field || !("value" in field) || typeof field.value === "function";
+}
+
 // Keys alone do not prove a complete edit. A nested replacement can
 // drop settings or introduce getters that run only at serialization.
 // Validate a whole data field before accepting it, without merging trees.
@@ -96,7 +102,8 @@ function completeCopiedValue(saved: unknown, value: unknown): boolean {
     }
     if (
       seen.has(copy) ||
-      payloadSerializer(copy) ||
+      isProxy(copy) ||
+      hasCustomSerialization(copy) ||
       (original &&
         (Array.isArray(original) !== Array.isArray(copy) || !retainsConfiguredKeys(original, copy)))
     ) {
@@ -134,18 +141,25 @@ function copiedValues(source: Record<string, unknown>, saved: object): Record<st
   return Object.fromEntries(entries);
 }
 
-function retainedClear(copy: Record<string, unknown>, scalar: PropertyDescriptor) {
-  // A read/write accessor can require the configured assignment first.
-  // A failed read cannot establish a clear. Leave the regular merge in
-  // charge, including any failures from the actual write or serialization.
-  try {
-    return copy.reasoning_effort === null;
-  } catch (error) {
-    if (!scalar.get || !scalar.set) {
-      throw error;
-    }
+// Only data copies can retain a configured clear. Running a switch on an
+// accessor can install a serializer or update private state. Let the normal
+// provider patch handle those objects on their original receiver.
+function retainsCopiedClear(copy: Record<string, unknown>): boolean {
+  if (isProxy(copy)) {
     return false;
   }
+  const prototype = Object.getPrototypeOf(copy);
+  if ((prototype !== null && prototype !== Object.prototype) || hasCustomSerialization(copy)) {
+    return false;
+  }
+  const effort = Object.getOwnPropertyDescriptor(copy, "reasoning_effort");
+  if (!effort?.enumerable || !effort.writable || !effort.configurable || effort.value !== null) {
+    return false;
+  }
+  return Reflect.ownKeys(copy).every((key) => {
+    const field = Object.getOwnPropertyDescriptor(copy, key);
+    return field && "value" in field;
+  });
 }
 
 function captureCopiedEdits(
@@ -165,8 +179,6 @@ function captureCopiedEdits(
   const returnedThinking = thinking && copiedRecord(merged, "thinking");
   const returnedReasoning = configuredReasoning && copiedRecord(merged, "reasoning");
 
-  // Applying a later switch can replace an earlier option with a getter
-  // or lock it. Only a writable data field can still receive detached edits.
   const writableRecord = (key: string) => {
     const field = Object.getOwnPropertyDescriptor(merged, key);
     return field?.writable ? asOptionalRecord(field.value) : undefined;
@@ -245,7 +257,7 @@ function createCopiedClearPolicy(
     object,
     { body: Record<string, unknown>; template: typeof template }
   >();
-  const copies = new WeakMap<object, CopiedClear>();
+  const copies = new WeakMap<object, (() => void) | null>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   const state = { copies, thinking, enabled: false };
   return {
@@ -288,30 +300,18 @@ function createCopiedClearPolicy(
           if (!replacement || replacement === input) {
             return result;
           }
-          // The configured key order also applies to utility completions.
-          // Only a provider that validates copied clears can override it.
-          const serializer = state.enabled ? payloadSerializer(replacement) : undefined;
-          const scalar =
-            state.enabled &&
-            (!serializer || serializer.get) &&
-            Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
-          const retained = original && scalar && retainedClear(replacement, scalar);
-          // A switch setter can replace even a writable data property.
-          // Isolate the clear before applying any configured or provider switch.
-          const clear = retained ? copyWithClearedEffort(replacement, serializer) : undefined;
-          const copy = clear?.payload ?? replacement;
           if (local) {
-            controls.set(copy, local);
+            controls.set(replacement, local);
           }
-          if (clear && original) {
-            copies.set(copy, {
-              finish: clear.finish,
-              prepare: captureCopiedEdits(original, copy, body, template, thinking),
-            });
+          if (state.enabled && original && retainsCopiedClear(replacement)) {
+            copies.set(
+              replacement,
+              captureCopiedEdits(original, replacement, body, template, thinking),
+            );
           } else {
-            copies.delete(copy);
+            copies.delete(replacement);
           }
-          return copy;
+          return replacement;
         },
         undefined,
         true,
