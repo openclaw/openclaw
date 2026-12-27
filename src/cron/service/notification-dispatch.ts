@@ -6,12 +6,12 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { noteCronJobsStoreCommit } from "../store.js";
 import { loadCronJobsStoreWithConfigJobsReadOnlyByKey } from "../store/read-only.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
+import type { CronFailureNotificationDelivery } from "../types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
   resolveCronNotificationQueueOwner,
   type CronNotificationIntent,
-  type CronNotificationRouting,
 } from "./notification-intents.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
@@ -39,17 +39,58 @@ export async function dispatchCronNotification(
           state.deps.defaultAgentId,
         );
   }
-  if (notification.kind === "auto-disabled") {
-    const cycle = failureAlertCycle(state, notification.job);
-    await enqueueCronNotification(state, notification, routing, {
-      onDeliverySettled:
-        notification.noticeMode === "owner-post"
-          ? (outcome) => recordFailureAlertOutcome(state, cycle, outcome)
-          : undefined,
+  const cycle = failureAlertCycle(state, notification.job);
+  const ownerPost = notification.noticeMode === "owner-post";
+  const post = (rejection?: CronFailureNotificationDelivery) =>
+    enqueueCronNotification(state, notification, routing, {
+      ...(rejection ? { failedTransport: true } : {}),
+      onDeliverySettled: ownerPost
+        ? (result) =>
+            recordFailureAlertOutcome(state, cycle, {
+              ...result,
+              error: [rejection?.error, result.error].filter(Boolean).join("\n") || undefined,
+            })
+        : undefined,
     });
-  } else {
-    await transportFailureAlert(state, notification, routing);
+  if (notification.kind === "auto-disabled" || !state.deps.sendCronFailureAlert) {
+    if (notification.kind === "auto-disabled" || !notification.skipSessionFallback) {
+      await post();
+    }
+    return;
   }
+  void state.deps
+    .sendCronFailureAlert({
+      job: notification.job,
+      routing,
+      payload: notification.payload,
+      ...(ownerPost ? { displayOnly: true as const } : {}),
+      runAtMs: notification.runAtMs,
+      channel: notification.route.channel,
+      target: notification.route.target,
+      directPolicy: notification.route.directPolicy,
+      to: notification.route.to,
+      mode: notification.route.mode,
+      accountId: notification.route.accountId,
+      threadId: notification.route.threadId,
+      ...(notification.route.alternateRoute ? { inheritSessionThread: false as const } : {}),
+      onDeliverySettled: async (outcome) => {
+        const fallback = !notification.skipSessionFallback && outcome.status === "not-delivered";
+        const recordResult = await recordFailureAlertOutcome(
+          state,
+          cycle,
+          ownerPost && fallback ? { status: "unknown", error: outcome.error } : outcome,
+        );
+        if (fallback && recordResult !== "stale") {
+          await post(outcome);
+        }
+      },
+    })
+    .catch((err: unknown) => {
+      state.deps.log.warn(
+        { jobId: notification.job.id, err: String(err) },
+        "cron: failure alert delivery failed",
+      );
+    });
 }
 
 async function requestFailureRepair(
@@ -194,51 +235,4 @@ async function recordFailureAlertOutcome(
     );
     return ownsCycle === false ? "stale" : "persistence-failed";
   }
-}
-
-async function transportFailureAlert(
-  state: CronServiceState,
-  params: Extract<CronNotificationIntent, { kind: "failure-alert" }>,
-  routing: CronNotificationRouting,
-): Promise<void> {
-  const cycle = failureAlertCycle(state, params.job);
-  if (!state.deps.sendCronFailureAlert) {
-    if (params.skipSessionFallback) {
-      return;
-    }
-    await enqueueCronNotification(state, params, routing);
-    return;
-  }
-  void state.deps
-    .sendCronFailureAlert({
-      job: params.job,
-      routing,
-      payload: params.payload,
-      ...(params.noticeMode === "owner-post" ? { displayOnly: true as const } : {}),
-      runAtMs: params.runAtMs,
-      channel: params.route.channel,
-      target: params.route.target,
-      directPolicy: params.route.directPolicy,
-      to: params.route.to,
-      mode: params.route.mode,
-      accountId: params.route.accountId,
-      threadId: params.route.threadId,
-      ...(params.route.alternateRoute ? { inheritSessionThread: false as const } : {}),
-      onDeliverySettled: async (outcome) => {
-        const recordResult = await recordFailureAlertOutcome(state, cycle, outcome);
-        if (
-          !params.skipSessionFallback &&
-          recordResult !== "stale" &&
-          outcome.status === "not-delivered"
-        ) {
-          await enqueueCronNotification(state, params, routing, { failedTransport: true });
-        }
-      },
-    })
-    .catch((err: unknown) => {
-      state.deps.log.warn(
-        { jobId: params.job.id, err: String(err) },
-        "cron: failure alert delivery failed",
-      );
-    });
 }

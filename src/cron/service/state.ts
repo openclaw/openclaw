@@ -58,6 +58,7 @@ export type { CronAddOptions } from "./job-options.types.js";
 
 type CronEventContext = {
   runNotStarted?: boolean;
+  renewalOutcomeNotice?: true;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;

@@ -96,7 +96,21 @@ async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2
     plugins: { enabled: false },
   } as OpenClawConfig;
   setRuntimeConfigSnapshot(config);
-  const { context } = createCronFixture(undefined, config, deps);
+  const { context } = createCronFixture(undefined, config, {
+    ...deps,
+    onEvent(evt, details) {
+      if (evt.action === "finished") {
+        deps?.onEvent?.(evt, details);
+        dispatchGatewayCronFinishedNotifications({
+          evt,
+          job: evt.job,
+          ...details,
+          resolveCronAgent: () => ({ agentId: "main", cfg: config }),
+          logger: { warn: vi.fn() },
+        });
+      }
+    },
+  });
   const job = await context.cron.add({
     name: "Health check",
     enabled: true,
@@ -299,15 +313,7 @@ it.each([
       : new MissingCronCreatorChannelError("scheduled").message;
     const logger = { warn: vi.fn() };
     const resolveCronAgent = () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! });
-    const finished = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>((evt, details) => {
-      dispatchGatewayCronFinishedNotifications({
-        evt,
-        job: evt.job,
-        ...details,
-        resolveCronAgent,
-        logger,
-      });
-    });
+    const finished = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>();
     using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockResolvedValue({
       response: new Response(null, { status: 400 }),
       finalUrl: webhookUrl,
@@ -318,7 +324,11 @@ it.each([
       if (params.mode === "webhook" || route === "last") {
         return sendGatewayCronFailureAlert({ ...params, deps: {}, resolveCronAgent, logger });
       }
-      await params.onDeliverySettled({ delivered: false, status: "not-delivered" });
+      await params.onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+        error: "channel unavailable",
+      });
     });
     const blocked = async () =>
       ({
@@ -333,11 +343,7 @@ it.each([
       runSessionEvent: blocked,
       enqueueSessionEvent: enqueue,
       sendCronFailureAlert: route === "unavailable" ? undefined : send,
-      onEvent: (evt, details) => {
-        if (evt.action === "finished") {
-          finished(evt, details);
-        }
-      },
+      onEvent: finished,
     });
     const belowThreshold = route === "below threshold" || route === "below threshold with Gateway";
     const failureAlert = {
@@ -448,9 +454,6 @@ it.each([
       });
       if (route === "webhook" || route === "channel") {
         expect(enqueue.mock.calls[0]?.[1]?.deliver).toBe(false);
-        expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
-          "not-delivered",
-        );
       }
       if (route === "channel") {
         expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "whatsapp", to: "owner" });
@@ -462,6 +465,17 @@ it.each([
       }
       const result = await enqueue.mock.results[0]?.value;
       await waitForGatewayRootWorkIdle({});
+      await vi.waitFor(() => {
+        const state = context.cron.getJob(job.id)?.state;
+        expect(state?.lastFailureNotificationDeliveryStatus).toBe(
+          failedPost ? "unknown" : "delivered",
+        );
+        if (route === "webhook" || route === "channel") {
+          expect(state?.lastFailureNotificationDeliveryError).toContain(
+            route === "webhook" ? "HTTP 400" : "channel unavailable",
+          );
+        }
+      });
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
@@ -563,6 +577,7 @@ it.each(["rejected", "uncertain", "not dispatched", "partial", "retained"] as co
     }
     const run = async () => {
       expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+      await waitForGatewayRootWorkIdle({});
     };
     const status = () => context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
     await run();
@@ -575,7 +590,9 @@ it.each(["rejected", "uncertain", "not dispatched", "partial", "retained"] as co
         deliveryUnknown: true,
       });
       expect(status()).toBe("unknown");
+      const before = await readProjectedMessages(SESSION);
       await run();
+      expect(await readProjectedMessages(SESSION)).toEqual(before);
       expect(send).not.toHaveBeenCalled();
       expect(enqueue).toHaveBeenCalledOnce();
       expect(post).toHaveBeenCalledOnce();
@@ -591,6 +608,84 @@ it.each(["rejected", "uncertain", "not dispatched", "partial", "retained"] as co
     expect(post).toHaveBeenCalledTimes(2);
     expect(enqueue).toHaveBeenCalledTimes(2);
     expect(await readProjectedMessages(SESSION)).toMatchObject([{ role: "assistant" }]);
+  },
+);
+
+it.each(["delivered", "unknown", "not-delivered"] as const)(
+  "settles a rejected recurring webhook from the %s owner post before deciding to retry",
+  async (outcome) => {
+    const detail = {
+      kind: "missing-creator-channel",
+      requiresGatewayAuthorization: false,
+    } as const;
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const url = "https://example.invalid/renewal";
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => ({
+      response: new Response(null, { status: 400 }),
+      finalUrl: url,
+      release: async () => {},
+    }));
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        executionStarted: false,
+        error: new MissingCronCreatorChannelError("scheduled").message,
+        errorClassification: detail,
+        failureNotificationDetail: detail,
+      }),
+      enqueueSessionEvent: enqueue,
+      sendCronFailureAlert: (params) =>
+        sendGatewayCronFailureAlert({
+          ...params,
+          deps: {},
+          logger: { warn: vi.fn() },
+          resolveCronAgent: () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! }),
+        }),
+    });
+    await context.cron.update(job.id, { failureAlert: { after: 1, mode: "webhook", to: url } });
+    const gate = Promise.withResolvers<void>();
+    enqueue.mockImplementation(async (text, opts) => {
+      await gate.promise;
+      const pending = resolver.enqueueSessionEvent(text, opts);
+      if (!pending) {
+        throw new Error("Expected an owner post receipt");
+      }
+      return pending;
+    });
+    using post = vi.spyOn(sessionNotice, "postSessionNotice");
+    if (outcome === "unknown") {
+      post.mockResolvedValueOnce({ status: "failed", stage: "transcript", error: "lost response" });
+    }
+    if (outcome === "not-delivered") {
+      post.mockResolvedValueOnce({ status: "skipped", reason: "session-changed" });
+    }
+    const state = () => context.cron.getJob(job.id)!.state;
+    const run = async () => {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    };
+    try {
+      await run();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      expect(state().lastFailureNotificationDeliveryStatus).toBe("unknown");
+      expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+    } finally {
+      gate.resolve();
+      await enqueue.mock.results[0]?.value;
+      await waitForGatewayRootWorkIdle({});
+    }
+    await vi.waitFor(() => expect(state().lastFailureNotificationDeliveryStatus).toBe(outcome));
+    expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+    const id = state().lastFailureNotificationId;
+    await run();
+    await waitForGatewayRootWorkIdle({});
+    const retry = outcome === "not-delivered";
+    expect(webhook).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledOnce();
+    expect(state().lastFailureNotificationId === id).toBe(!retry);
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(
+      outcome === "delivered" ? ["assistant"] : [],
+    );
   },
 );
 

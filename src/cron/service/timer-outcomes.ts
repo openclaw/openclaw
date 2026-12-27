@@ -320,6 +320,7 @@ export function applyJobResult(
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
+        eventPlan: opts.eventPlan,
         job,
         alertConfig,
         result,

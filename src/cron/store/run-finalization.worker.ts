@@ -34,6 +34,7 @@ import { cronRunResultHistory } from "./run-result.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import { mutateCronRuntimeRowsInDatabase } from "./runtime-rows.kernel.js";
 import type {
+  CronRunEventPlan,
   CronRuntimeMutationContracts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
@@ -294,7 +295,7 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
-            const eventPlan = { outcomeIndex, job };
+            const eventPlan: CronRunEventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
             const expiredSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
@@ -345,6 +346,8 @@ export function finalizeCronRunsInWorker(
                 }
                 outcome.upsertedJobs.push(job);
               }
+            } else {
+              delete eventPlan.renewalOutcomeNotice;
             }
             const skippedOutsideActiveHours =
               !completed.request &&

@@ -38,6 +38,7 @@ import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
+import type { CronRunEventPlan } from "../store/runtime-worker.types.js";
 import type {
   CronAuthRecovery,
   CronCompletionStatus,
@@ -979,6 +980,7 @@ function maybeEmitFailureAlert(
     hadPotentialSideEffects?: boolean;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
+    eventPlan?: CronRunEventPlan;
   },
 ): void {
   const localProviderUnavailable =
@@ -995,8 +997,19 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const alertConfig = params.alertConfig;
-  if (!alertConfig) {
+  const missingCreatorChannel =
+    params.failureNotificationDetail?.kind === "missing-creator-channel";
+  if (
+    !alertConfig ||
+    (!terminal && params.consecutiveCount < alertConfig.after) ||
+    (params.job.delivery?.bestEffort === true && !params.job.failureAlert)
+  ) {
+    if (missingCreatorChannel && params.eventPlan) {
+      params.eventPlan.renewalOutcomeNotice = true;
+      return;
+    }
     if (
+      !alertConfig &&
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
@@ -1045,12 +1058,6 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
-    return;
-  }
-  if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
-    return;
-  }
   let transportOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     params.status === "error" &&
@@ -1059,8 +1066,6 @@ function maybeEmitFailureAlert(
     canRequestOwnerRepair(params.job, alertConfig, terminal);
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
-  const missingCreatorChannel =
-    params.failureNotificationDetail?.kind === "missing-creator-channel";
   const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&
@@ -1182,6 +1187,7 @@ export function finalizeCronFailureNotifications(
     previousAlertNotDelivered?: boolean;
     replay?: boolean;
     deferredNotifications: DeferredCronNotifications;
+    eventPlan?: CronRunEventPlan;
   },
 ): void {
   if (params.result.status === "ok" && params.completionStatus === "succeeded") {
@@ -1210,6 +1216,7 @@ export function finalizeCronFailureNotifications(
     !params.pendingTransientRetry
   ) {
     maybeEmitFailureAlert(state, {
+      eventPlan: params.eventPlan,
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,

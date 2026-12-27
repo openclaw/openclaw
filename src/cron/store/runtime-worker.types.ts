@@ -159,6 +159,7 @@ export type CronRunEventPlan = {
   outcomeIndex: number;
   job: CronJob;
   nextOccurrenceAtMs?: number;
+  renewalOutcomeNotice?: true;
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
