@@ -24,6 +24,7 @@ export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "migrations", "utilityModelSeparation"],
   ["meta", "migrations", "skillWorkshopPlugin"],
   ["meta", "migrations", "skillLibraryToolSplit"],
+  ["meta", "migrations", "explicitMemoryProvider"],
 ] as const;
 
 export function hasWebhookMigrationProgress(
@@ -74,12 +75,23 @@ export function stampConfigWriteMetadata(
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
+  const previousMeta = asNullableRecord(asNullableRecord(previousConfig)?.meta);
+  const created: OpenClawConfig =
+    previousConfig === null || (previousConfig !== undefined && !previousMeta?.lastTouchedVersion)
+      ? {
+          ...cfg,
+          meta: {
+            ...cfg.meta,
+            migrations: { ...cfg.meta?.migrations, explicitMemoryProvider: true },
+          },
+        }
+      : cfg;
   const migrationStamped =
     previousConfig === undefined
-      ? cfg
+      ? created
       : materializeSkillLibraryToolSplit(
           stampSkillWorkshopPluginMigration(
-            materializeModelPolicyAllowlist(cfg, previousConfig).config,
+            materializeModelPolicyAllowlist(created, previousConfig).config,
             previousConfig,
           ),
           previousConfig,

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { VERSION } from "../version.js";
-import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
 import { stampConfigWriteMetadata } from "./io.meta.js";
 import { computeModelPolicyAllowlist } from "./model-policy-allowlist-migration.js";
 import type { AgentModelEntryConfig, AgentModelPolicyConfig } from "./types.agent-defaults.js";
@@ -71,15 +70,18 @@ describe("config write metadata stamping", () => {
     );
   });
 
-  it("keeps an earlier version until a memory search provider is configured", () => {
-    const previous: OpenClawConfig = {
-      meta: { lastTouchedVersion: "2026.12.21" },
-      agents: { defaults: { model: "openai/gpt-6-astra" } },
-    };
-    const write = (cfg: OpenClawConfig) =>
-      resolveConfigWriteTouchedVersion(cfg, previous, "2026.12.22");
-    expect(write({ ...previous, gateway: { port: 18_880 } })).toBe("2026.12.21");
-    expect(write({ ...previous, memory: { search: { provider: "none" } } })).toBe("2026.12.22");
+  it.each([
+    ["a new config", null, true],
+    ["a config OpenClaw never wrote", {}, true],
+    [
+      "a config an earlier release wrote",
+      { meta: { lastTouchedVersion: "2026.12.21" } },
+      undefined,
+    ],
+  ] as const)("marks memory search as explicit for %s", (_name, previous, marker) => {
+    expect(
+      stampConfigWriteMetadata({}, undefined, previous).meta?.migrations?.explicitMemoryProvider,
+    ).toBe(marker);
   });
 
   it("keeps an unversioned existing config unstamped until a primary is configured", () => {

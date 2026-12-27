@@ -86,15 +86,26 @@ describe("memory search config", () => {
     resolveMemorySearchConfig(searchConfig(...args), args[2] ?? "main");
 
   it.each([
-    ["a config from this release", "2026.12.22", "none"],
-    ["an earlier config", "2026.12.21", "openai"],
-    ["an unstamped config", undefined, "openai"],
-  ] as const)("resolves an unset provider for %s", (_name, lastTouchedVersion, provider) => {
+    [
+      "a config created by this release",
+      { migrations: { explicitMemoryProvider: true } },
+      undefined,
+      "none",
+    ],
+    ["an earlier config", { lastTouchedVersion: "2026.12.21" }, undefined, "openai"],
+    [
+      "an earlier config with a blank provider",
+      { lastTouchedVersion: "2026.12.21" },
+      "  ",
+      "openai",
+    ],
+    ["a config OpenClaw never wrote", undefined, undefined, "none"],
+  ] as const)("resolves an unset provider for %s", (_name, meta, provider, expected) => {
     const cfg = asConfig({
-      ...(lastTouchedVersion && { meta: { lastTouchedVersion } }),
-      memory: { search: {} },
+      ...(meta && { meta }),
+      memory: { search: provider === undefined ? {} : { provider } },
     });
-    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe(provider);
+    expect(resolveMemorySearchConfig(cfg, "main")?.provider).toBe(expected);
   });
 
   it("returns null when disabled", () => {

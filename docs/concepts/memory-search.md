@@ -13,7 +13,7 @@ The number of results is set with `maxResults` (an integer of at least 1). `max_
 
 ## Quick start
 
-Without a provider, memory search uses keywords only and sends nothing to an embedding provider. Configs last written by 2026.12.21 or earlier keep using OpenAI embeddings until you choose a provider. To use embeddings, set one:
+Without a provider, memory search uses keywords only and sends nothing to an embedding provider. Configs written by earlier releases keep using OpenAI embeddings until you choose a provider. After you set one on a keyword-only index, memory search keeps answering by keyword while it builds the embeddings in the background. To use embeddings, set one:
 
 ```json5
 {
@@ -42,11 +42,11 @@ To move off Ollama, [llmman](/providers/llmman#advanced-configuration) serves th
 
 ### When the provider is missing or fails
 
-| `memory.search.provider`                                | What happens                                                                                                                       |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Unset in an earlier config, `"auto"`, or `"local"`      | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
-| `"none"`, or unset in a config from 2026.12.22 or later | Keyword search only. Status shows `fts-only`.                                                                                      |
-| Any other named provider                                | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
+| `memory.search.provider`                           | What happens                                                                                                                       |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Unset in an earlier config, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
+| `"none"`, or unset in a new config                 | Keyword search only. Status shows `fts-only`.                                                                                      |
+| Any other named provider                           | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
 
 With `provider` unset in an earlier config, or `"auto"`, embeddings go to the OpenAI provider's endpoint, which can be a custom `models.providers.openai.baseUrl`. If that endpoint answers its first embedding request with 404, 405, or 501, OpenClaw logs one warning and uses keyword search from then on. `openclaw memory status` shows the reason on its `Embeddings` line. To check the endpoint again, run `openclaw memory status --index`, or change the endpoint or model. Setting `memory.search.fallback` uses the fallback provider instead.
 

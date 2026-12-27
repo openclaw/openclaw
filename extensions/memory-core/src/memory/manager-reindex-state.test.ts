@@ -569,13 +569,17 @@ describe("memory reindex state", () => {
   });
 
   it("rebuilds without pausing search when a provider is set for a keyword-only index", () => {
-    expect(identity({ meta: createMeta({ model: "fts-only" }) })).toEqual({
+    expect(identity({ providerChosen: true, meta: createMeta({ model: "fts-only" }) })).toEqual({
       status: "mismatched",
       reason: "embedding provider configured",
       code: "embedding_weights",
       owner: "openclaw",
       versionOrder: "older",
       lexicalCompatible: true,
+    });
+    expect(identity({ meta: createMeta({ model: "fts-only" }) })).toMatchObject({
+      owner: "configuration",
+      code: "model",
     });
   });
 

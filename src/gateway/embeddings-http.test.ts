@@ -337,9 +337,9 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     },
   );
 
-  it("embeds with OpenAI when a config from this release sets no memory search provider", async () => {
+  it("embeds with OpenAI when a new config sets no memory search provider", async () => {
     await writeEmbeddingConfig({
-      meta: { lastTouchedVersion: "2026.12.22" },
+      meta: { migrations: { explicitMemoryProvider: true } },
       memory: { search: {} },
     });
     const res = await post(

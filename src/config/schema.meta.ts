@@ -2,6 +2,8 @@ export const META_FIELD_HELP: Record<string, string> = {
   meta: "Backward-readable compatibility metadata retained so older binaries can refuse unsafe config downgrades.",
   "meta.lastTouchedVersion": "OpenClaw version that most recently wrote this config.",
   "meta.migrations": "Bounded compatibility markers for completed config migrations.",
+  "meta.migrations.explicitMemoryProvider":
+    "Records that this config was created after memory search stopped using OpenAI embeddings without a configured provider.",
   "meta.migrations.modelPolicyAllowlist":
     "Records that legacy model-map restrictions were preserved or evaluated.",
   "meta.migrations.skillLibraryToolSplit":
@@ -16,6 +18,7 @@ export const META_FIELD_LABELS: Record<string, string> = {
   meta: "Compatibility Metadata",
   "meta.lastTouchedVersion": "Config Last Touched Version",
   "meta.migrations": "Config Migration Markers",
+  "meta.migrations.explicitMemoryProvider": "Explicit Memory Provider",
   "meta.migrations.modelPolicyAllowlist": "Model Policy Allowlist Migration",
   "meta.migrations.skillLibraryToolSplit": "Skill Library Tool Split Migration",
   "meta.migrations.skillWorkshopPlugin": "Skill Workshop Plugin Migration",

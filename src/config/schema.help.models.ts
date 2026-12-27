@@ -250,7 +250,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "memory.search.experimental.sessionMemory":
     "Indexes chat history into memory search. Keep this advanced override when root and per-agent recall inheritance differ.",
   "memory.search.provider":
-    'Selects the embedding backend used to build/query memory vectors. Unset means keyword-only search with nothing sent to an embedding provider (configs last written by 2026.12.21 or earlier keep OpenAI until a provider is chosen); set "openai", "openai-compatible", "gemini", "voyage", "mistral", "bedrock", "deepinfra", "github-copilot", "lmstudio", "ollama", or "local" to add search by meaning.',
+    'Selects the embedding backend used to build/query memory vectors. Unset means keyword-only search with nothing sent to an embedding provider (configs written by earlier releases keep OpenAI until a provider is chosen); set "openai", "openai-compatible", "gemini", "voyage", "mistral", "bedrock", "deepinfra", "github-copilot", "lmstudio", "ollama", or "local" to add search by meaning.',
   "memory.search.model":
     "Embedding model override used by the selected memory provider when a non-default model is required. Set this only when you need explicit recall quality/cost tuning beyond provider defaults.",
   "memory.search.inputFormat":

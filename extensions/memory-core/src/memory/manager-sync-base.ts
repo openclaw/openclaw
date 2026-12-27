@@ -603,6 +603,7 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
+      providerChosen: this.settings.providerInferred === false,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,

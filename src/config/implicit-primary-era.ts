@@ -1,11 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
-import {
-  isImplicitMemoryEmbeddingEraVersion,
-  LAST_IMPLICIT_MEMORY_EMBEDDING_RELEASE,
-  listImplicitMemoryEmbeddingAgents,
-} from "./implicit-memory-embedding-era.js";
 import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { compareOpenClawVersions } from "./version.js";
@@ -38,9 +33,7 @@ export function resolveConfigWriteTouchedVersion(
   previousRaw: unknown,
   version: string,
 ): string | undefined {
-  const pendingPrimary = hasAgentWithoutPrimary(cfg);
-  const pendingMemory = listImplicitMemoryEmbeddingAgents(cfg).length > 0;
-  if (!isRecord(previousRaw) || !(pendingPrimary || pendingMemory)) {
+  if (!isRecord(previousRaw) || !hasAgentWithoutPrimary(cfg)) {
     return version;
   }
   const meta = isRecord(previousRaw.meta) ? previousRaw.meta : undefined;
@@ -49,15 +42,9 @@ export function resolveConfigWriteTouchedVersion(
   if (cfg.meta?.lastTouchedVersion === version && previous !== version) {
     return version;
   }
-  const holds = (lastRelease: string, era: boolean) =>
-    era && (compareOpenClawVersions(version, lastRelease) ?? 1) > 0;
-  return (pendingPrimary &&
-    holds(
-      LAST_IMPLICIT_PRIMARY_RELEASE,
-      isImplicitPrimaryEraConfig({ meta: { lastTouchedVersion: previous } }),
-    )) ||
-    (pendingMemory &&
-      holds(LAST_IMPLICIT_MEMORY_EMBEDDING_RELEASE, isImplicitMemoryEmbeddingEraVersion(previous)))
-    ? previous
-    : version;
+  const newerRelease = (compareOpenClawVersions(version, LAST_IMPLICIT_PRIMARY_RELEASE) ?? 1) > 0;
+  if (!newerRelease || !isImplicitPrimaryEraConfig({ meta: { lastTouchedVersion: previous } })) {
+    return version;
+  }
+  return previous;
 }

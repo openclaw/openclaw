@@ -398,10 +398,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         searchSyncEnabled;
       const repairInBackground =
         this.purpose === "default" &&
-        this.sources.has("memory") &&
-        (isScopeOnlyMismatch(indexIdentity) ||
+        ((this.sources.has("memory") && isScopeOnlyMismatch(indexIdentity)) ||
           (indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
+            indexIdentity.code === "embedding_weights" &&
             indexIdentity.lexicalCompatible === true &&
             indexState.meta?.model === "fts-only"));
       if (repairInBackground) {

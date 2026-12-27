@@ -208,6 +208,7 @@ type MemoryIndexIdentityParams = {
   providerRebuildFrom?: MemoryEmbeddingProviderRuntime["indexRebuildFrom"];
   documentPrefix?: string;
   providerKeyKnown?: boolean;
+  providerChosen?: boolean;
   configuredSources: MemorySource[];
   configuredScopeHash: string;
   chunkTokens: number;
@@ -256,6 +257,7 @@ function resolveConfigurationIndexIdentityState(
     }
     if (
       params.provider &&
+      params.providerChosen === true &&
       meta.model === "fts-only" &&
       resolveContentScopeIdentityState(params, meta).status === "valid"
     ) {

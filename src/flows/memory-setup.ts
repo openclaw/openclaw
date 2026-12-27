@@ -1,4 +1,5 @@
 import type { SecretInputMode } from "../commands/onboard-types.js";
+import { usesImplicitMemoryEmbeddings } from "../config/implicit-memory-embedding-era.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { withTimeout } from "../infra/fs-safe.js";
@@ -51,7 +52,10 @@ export async function runMemorySetupFlow(
       import("../plugins/embedding-provider-config.js"),
       import("../agents/memory-search.js"),
     ]);
-    previousProvider = resolveMemorySearchProviderId(config.memory?.search?.provider);
+    previousProvider =
+      config.memory?.search?.provider === undefined && usesImplicitMemoryEmbeddings(config)
+        ? "openai"
+        : resolveMemorySearchProviderId(config.memory?.search?.provider);
     const ids = new Set<string>(["openai-compatible"]);
     if (config.plugins?.enabled !== false) {
       const snapshot = loadManifestContractSnapshot({ config });

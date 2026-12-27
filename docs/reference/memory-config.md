@@ -72,8 +72,6 @@ chunking, or tokenizer can make the existing index incompatible.
 - **Scope-only change:** the next memory search starts a background rebuild
   and returns indexed notes that are still in scope. This can re-embed content
   and incur provider costs.
-- **Provider set on a keyword-only index:** the next memory search starts a
-  background rebuild with the provider and keeps answering by keyword meanwhile.
 - **Any other change:** vector search pauses with a warning until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
@@ -84,8 +82,7 @@ Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
 
 | `provider`                                                  | Behavior                                                                                                                                  |
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `"none"`, or unset in a config from 2026.12.22 or later     | Keyword (FTS) ranking only; nothing is sent to an embedding provider                                                                      |
-| `"auto"`, `"local"`, or unset in an earlier config          | Recall can use keyword (FTS) ranking                                                                                                      |
+| Unset, `"auto"`, `"none"`, or `"local"`                     | Recall can use keyword (FTS) ranking                                                                                                      |
 | Any other explicit provider, including Ollama and LM Studio | `memory_search` returns an unavailable result. Fix the provider or credentials, switch provider, or set `"none"` for keyword-only recall. |
 
 If a `fallback` provider takes over but cannot read the index, OpenClaw keeps trying the primary and resumes when it responds.
