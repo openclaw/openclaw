@@ -16,6 +16,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
+  val hasSavedResult: Boolean = false,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
 }
@@ -598,9 +599,12 @@ private fun classifyTranscriptMessage(
 private class TranscriptTool(
   var activity: ChatToolActivity,
   var runId: String?,
-  var pending: Boolean,
+  var hasSavedResult: Boolean,
   var lastFailureMessageIndex: Int,
-)
+) {
+  val pending: Boolean
+    get() = !hasSavedResult && activity.activity?.takeIf { it.phase == "end" }?.status !in setOf("completed", "failed", "blocked", "skipped")
+}
 
 private class TranscriptMessageTools {
   val displayedTools = mutableListOf<TranscriptTool>()
@@ -654,7 +658,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
         }
         owner.activity = mergeToolActivity(owner.activity, tool)
         // A received result settles the call even when its display text is empty.
-        owner.pending = false
+        owner.hasSavedResult = true
         if (tool.activityPrepared) {
           owner.lastFailureMessageIndex = if (owner.activity.requiresReply) messageIndex else -1
         } else if (!owner.activity.activityPrepared && tool.isError) {
@@ -668,9 +672,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
           result && tool.name == "tool" && tool.detail.isNullOrBlank() &&
             tool.result.isNullOrBlank() && !tool.isError && tool.arguments.isNullOrEmpty()
         if (!emptyOrphan) {
-          val preparedStatus = tool.activity?.takeIf { it.phase == "end" }?.status
-          val settled = result || tool.result != null || preparedStatus in setOf("completed", "failed", "blocked", "skipped")
-          val projection = TranscriptTool(tool, message.runId, !settled, if (tool.requiresReply) messageIndex else -1)
+          val projection = TranscriptTool(tool, message.runId, result || tool.result != null, if (tool.requiresReply) messageIndex else -1)
           projected[messageIndex].displayedTools.add(projection)
           projected[messageIndex].relatedTools.add(projection)
           if (!result) tool.toolCallId?.let { calls.getOrPut(it) { mutableMapOf() }[message.runId] = projection }
@@ -705,9 +707,12 @@ private fun coalesceToolActivity(
     val previous = merged[key]
     merged[key] =
       if (previous == null) {
-        ChatTimelineTool(part.presentationKey(source, index), part.activity)
+        ChatTimelineTool(part.presentationKey(source, index), part.activity, part.hasSavedResult)
       } else {
-        previous.copy(activity = mergeToolActivity(previous.activity, part.activity))
+        previous.copy(
+          activity = mergeToolActivity(previous.activity, part.activity),
+          hasSavedResult = previous.hasSavedResult || part.hasSavedResult,
+        )
       }
   }
   return merged.values.toList()

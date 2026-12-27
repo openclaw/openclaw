@@ -9,20 +9,26 @@ internal data class ChatToolPresentation(
   val hadParallelRuns: Boolean,
 )
 
-internal class LiveToolActivityBridge {
-  private var scope: String? = null
+internal class LiveToolActivityBridge(
+  private var scope: String = "root",
+) {
   private val calls = linkedMapOf<Pair<String, String?>, ChatPendingToolCall>()
   var hadParallelRuns = false
     private set
+
+  fun remember(call: ChatPendingToolCall) {
+    calls[call.presentationKey()] = call
+  }
 
   fun update(
     toolScope: String,
     live: List<ChatPendingToolCall>,
     activeRunCount: Int = 0,
+    promptRunId: String? = null,
   ): List<ChatPendingToolCall> {
     if (scope != toolScope) {
-      calls.clear()
-      hadParallelRuns = false
+      calls.values.removeAll { promptRunId == null || it.runId != promptRunId }
+      if (calls.isEmpty()) hadParallelRuns = false
       scope = toolScope
     }
     if (activeRunCount > 1) hadParallelRuns = true
@@ -36,7 +42,7 @@ internal class LiveToolActivityBridge {
           },
       )
     }
-    live.sortedBy { it.startedAtMs }.forEach { calls[it.presentationKey()] = it }
+    live.sortedBy { it.startedAtMs }.forEach(::remember)
     return calls.values.toList()
   }
 }

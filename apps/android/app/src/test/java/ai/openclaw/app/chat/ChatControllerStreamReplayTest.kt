@@ -1317,6 +1317,98 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun attachedResultWaitsForHistoryAfterLifecycleEnd() = assertResultDuringHydration(idle = false)
+
+  @Test
+  fun attachedResultWaitsForHistoryAfterIdleRoster() = assertResultDuringHydration(idle = true)
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun assertResultDuringHydration(idle: Boolean) =
+    runTest {
+      for (id in listOf("original", "replacement")) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        gateway.respond("chat.history") { history.await() }
+        val controller = newController(gateway)
+        controller.load("main")
+        runCurrent()
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","sessionId":"original","activeRunIds":["remote"],"hasActiveRun":true}}""")
+        assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+        controller.handleGatewayEvent("session.tool", remoteResult)
+        if (idle) {
+          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","sessionId":"original","hasActiveRun":false,"activeRunIds":[]}}""")
+        } else {
+          controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+        }
+        assertNull(controller.selectedActiveRunPresentation.value.tools)
+        history.complete(historyResponse(id, emptyList(), hasActiveRun = false, activeRunIds = emptyList()))
+        runCurrent()
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        assertTrue(controller.toolActivities.value.isEmpty())
+        val visible = controller.selectedActiveRunPresentation.value
+        assertEquals(0, visible.count)
+        if (id == "original") {
+          assertEquals(
+            "refused",
+            visible.tools
+              ?.calls
+              ?.single()
+              ?.result,
+          )
+        } else {
+          assertNull(visible.tools)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun resetDuringFirstReadReplacesTheOldSessionBeforeAdmittingItsTool() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val initial = CompletableDeferred<String>()
+      gateway.respond("chat.history") { initial.await() }
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      val session = """{"key":"main","agentId":"main","sessionId":"new","activeRunIds":["remote"],"hasActiveRun":true}"""
+      gateway.respondWith("chat.history", """{"sessionId":"new","messages":[],"sessionInfo":$session}""")
+      gateway.respondWith("sessions.list", """{"sessions":[$session]}""")
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":$session}""")
+      controller.handleGatewayEvent("session.tool", remoteResult)
+      initial.complete(historyResponse("old", emptyList()))
+      runCurrent()
+      assertEquals("new", controller.sessionId.value)
+      assertEquals(2, gateway.callCount("chat.history"))
+      assertRemoteResult(controller)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun aLatePromptCanOnlyKeepItsOwnFinishedTool() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = loadController(gateway)
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.handleGatewayEvent("session.tool", remoteResult)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      for (run in listOf("remote", "other")) {
+        gateway.respondWith("chat.history", historyResponse("session-1", listOf(ReplayHistoryMessage("user", "Show the report", 10, idempotencyKey = run))))
+        controller.refresh()
+        runCurrent()
+        assertEquals(
+          run,
+          controller.messages.value
+            .single()
+            .runId,
+        )
+        val shown = controller.selectedActiveRunPresentation.value.tools
+        if (run == "remote") assertEquals("refused", shown?.calls?.single()?.result) else assertNull(shown)
+      }
+    }
+
+  @Test
   fun resetRetainsOnlyTheReplacementSessionsSingleToolResult() = assertToolResultDuringReset("agent")
 
   @Test

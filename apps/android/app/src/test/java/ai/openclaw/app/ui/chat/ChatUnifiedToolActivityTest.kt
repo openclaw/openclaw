@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -507,6 +508,34 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
     assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
     assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
+  }
+
+  @Test fun terminalHistoryKeepsLiveOutputUntilAnEmptyResultArrives() {
+    val status = ChatAgentActivity("tool:exec", "tool", "end", "Run command", toolCallId = "exec", status = "completed")
+    val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))
+    val history = listOf(user, ChatMessage("call", "assistant", listOf(call), 1, runId = "run", activity = listOf(status)))
+
+    fun projected(
+      messages: List<ChatMessage>,
+      live: ChatPendingToolCall,
+    ) = timeline(messages, listOf(live)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+
+    val settled = projected(history, second).liveTools.values.single()
+    assertTrue(settled.isComplete)
+    val live = second.copy(result = "live output", isComplete = true)
+    assertEquals(
+      "live output",
+      projected(history, live)
+        .tools
+        .single()
+        .activity.result,
+    )
+    assertNull(
+      projected(history + result("exec", output = null), live)
+        .tools
+        .single()
+        .activity.result,
+    )
   }
 
   @Test fun liveToolResultProjectsCommandAndErrorUntilDurableHistoryReplacesIt() {
