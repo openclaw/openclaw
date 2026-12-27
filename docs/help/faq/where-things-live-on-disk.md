@@ -34,7 +34,7 @@ read_when:
 
     Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. To see each agent's configured folder, run `openclaw --profile default agents list` on the Gateway host. For a named profile, replace `default` with its name. Match any `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings used by the Gateway.
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. On the Gateway host, match any custom `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings. Check that `openclaw --profile default config file` prints the Gateway's config path, then run `openclaw --profile default agents list` to see each agent's configured folder. For a named profile, replace `default` in both commands with its name.
 
   </Accordion>
 

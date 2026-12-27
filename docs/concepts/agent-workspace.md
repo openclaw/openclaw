@@ -29,7 +29,21 @@ belong to the workspace's repository. Sandboxed agents do not get this access.
 - With a non-default `OPENCLAW_STATE_DIR`, the default is `<state-dir>/workspace`.
 - With several agents, an agent without its own `workspace` uses `<agents.defaults.workspace>/<agentId>`, or `<state-dir>/workspace-<agentId>` if `agents.defaults.workspace` is not set.
 
-Override in `~/.openclaw/openclaw.json`:
+On the Gateway host, use the same profile and environment as the Gateway. Match
+any custom `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings. Replace `work`
+with the profile name in both commands below. Use `--profile default` for the
+default profile.
+
+```bash
+openclaw --profile work config file
+openclaw --profile work agents list
+```
+
+Confirm that the first command prints the Gateway's config path before relying
+on the workspace paths in the listing or editing the file. If the path differs,
+check the profile and environment first.
+
+To change the shared default, edit that config file.
 
 ```json5
 {
@@ -41,7 +55,11 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`, even for a single agent. Onboarding can set this path for `main`. Check the configured paths with `openclaw --profile default agents list`. For a named Gateway profile, replace `default` with its name. If `config set` requests a Gateway restart, restart it to apply the change.
+An agent's own `agents.entries.<agentId>.workspace` takes precedence over
+`agents.defaults.workspace`, even for a single agent. Onboarding can set this
+path for `main`. To move that agent, update `agents.entries.main.workspace`.
+The listing shows the configured path. If `config set` requests a Gateway
+restart, restart it to apply the change.
 
 When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
@@ -232,22 +250,35 @@ On each machine, use the Gateway's profile and match its `OPENCLAW_STATE_DIR` an
 with the profile name. Use `--profile default` for the default profile.
 
 <Steps>
-  <Step title="Move sessions (optional)">
-    To keep your chats, follow the [backup and restore procedure](/install/backups)
-    before editing the destination config. It covers transcript files and
-    [PostgreSQL stores](/gateway/postgresql#backup-and-restore). Copying the local
-    SQLite file alone can leave chat history behind.
+  <Step title="Restore sessions and pause before startup (optional)">
+    To keep your chats, use the [backup and restore procedure](/install/backups).
+    For [PostgreSQL stores](/gateway/postgresql#backup-and-restore), include
+    the server data as well as the local files.
+
+    **Pause the restore** once the state, config, credentials, and workspaces
+    are in place on the new machine. Keep the destination Gateway stopped
+    while you update and verify the workspace below. If you moved the sign-ins,
+    [keep the old Gateway stopped](/install/migrating) too.
+
   </Step>
   <Step title="Locate the workspace">
     Use the workspace folder you restored, or clone your workspace repo to the desired path.
   </Step>
   <Step title="Update config">
-    On the new machine, run `openclaw --profile work config file`. Confirm that it
-    prints the Gateway's config path before setting `agents.entries.<agentId>.workspace`
-    to the workspace folder in that file.
+    On the new machine, run `openclaw --profile work config file`. Confirm that
+    it prints the destination Gateway's config path. In that file, set
+    `agents.entries.<agentId>.workspace` to the folder on the new machine.
   </Step>
   <Step title="Verify the workspace">
-    Before you start the Gateway, check the configured path with `openclaw --profile work agents list`. You do not need to run onboarding again.
+    Run `openclaw --profile work agents list` in the same shell. Check that
+    the intended agent lists the new folder. If it still lists the old path,
+    correct the config and check again before starting the Gateway.
+  </Step>
+  <Step title="Finish the move">
+    Once the path is correct, resume the restore procedure where you paused
+    and follow its remaining steps, including Gateway startup. If you moved
+    only the workspace, start the destination Gateway now. You do not need
+    to run onboarding again.
   </Step>
 </Steps>
 
