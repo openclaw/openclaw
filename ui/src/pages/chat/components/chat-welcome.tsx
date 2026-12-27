@@ -45,7 +45,10 @@ export type ChatWelcomeProps = {
   Pick<AgentsListResult["agents"][number], "description" | "recommendedPrompts">;
 
 export function ChatWelcome(
-  props: ChatWelcomeProps & { preparedRecents?: readonly WelcomeRecentSession[] },
+  props: ChatWelcomeProps & {
+    preparedRecents?: readonly WelcomeRecentSession[];
+    recentsPending?: boolean;
+  },
 ) {
   const welcomeRef = createBackgroundLayoutRef("welcome");
   return (
@@ -118,28 +121,30 @@ export function ChatWelcome(
               <Show
                 when={props.preparedRecents?.length}
                 fallback={
-                  <div class="agent-chat__suggestions">
-                    <For
-                      each={
-                        props.recommendedPrompts?.length
-                          ? props.recommendedPrompts
-                          : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
-                      }
-                    >
-                      {(prompt) => (
-                        <button
-                          type="button"
-                          class="agent-chat__suggestion"
-                          onClick={() => {
-                            props.onDraftChange(prompt);
-                            props.onSend();
-                          }}
-                        >
-                          {prompt}
-                        </button>
-                      )}
-                    </For>
-                  </div>
+                  <Show when={!props.recentsPending}>
+                    <div class="agent-chat__suggestions">
+                      <For
+                        each={
+                          props.recommendedPrompts?.length
+                            ? props.recommendedPrompts
+                            : resolveWelcomeSuggestionKeys(props.operatorAuth).map((key) => t(key))
+                        }
+                      >
+                        {(prompt) => (
+                          <button
+                            type="button"
+                            class="agent-chat__suggestion"
+                            onClick={() => {
+                              props.onDraftChange(prompt);
+                              props.onSend();
+                            }}
+                          >
+                            {prompt}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 }
               >
                 <div class="agent-chat__recents">

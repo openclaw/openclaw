@@ -140,6 +140,8 @@ The sidebar's session filter menu shows an **Owners** section when ownership is 
 
 **Hide from Involving me** in the session menu hides a session only from your own list, across browsers. A new explicit mention brings it back, and so does **Show in Involving me** under **All owners**.
 
+**Recent sessions** on the New session page also lists only the sessions under **Involving me** when several people use the Gateway. A connection without a personal profile, such as a shared token, lists every session it can read.
+
 **Group by Person** creates a section for each current owner. The **Owners** sort mode orders them by name.
 
 ## Reading the avatars
