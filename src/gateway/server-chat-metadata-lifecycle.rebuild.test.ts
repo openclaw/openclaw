@@ -72,10 +72,11 @@ async function attach(getConfig: () => OpenClawConfig) {
 }
 
 it("drops removed agents but keeps a pinned workspace when the default moves", async () => {
-  const pinned = { workspace: state.path("pinned") };
+  const main = { agentDir: state.agentDir("main") };
+  const pinned = { workspace: state.path("pinned"), agentDir: state.agentDir("pinned") };
   let active: OpenClawConfig = {
     ...config,
-    agents: { ...config.agents, entries: { main: {}, second: {}, pinned } },
+    agents: { ...config.agents, entries: { main, second: {}, pinned } },
   };
   mocks.configuredAgentIds = ["main", "second", "pinned"];
   await publishOwner(active);
@@ -93,7 +94,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
   const rebuild = publishOwner(active);
   try {
-    active = { ...active, agents: { ...active.agents, entries: { main: {}, pinned } } };
+    active = { ...active, agents: { ...active.agents, entries: { main, pinned } } };
     expect.soft(await read("second", true)).toBeUndefined();
     active = {
       ...active,
@@ -105,6 +106,10 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
     expect.soft(await read("main", true)).toBeUndefined();
     expect.soft((await read("pinned", true))?.models).toContainEqual(selected);
     pinned.workspace += "/.";
+    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    pinned.agentDir += "/.";
+    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    main.agentDir += "/.";
     expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
   } finally {
     discovery.resolve({ entries: [model], routeVariants: [] });

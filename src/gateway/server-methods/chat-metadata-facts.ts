@@ -60,6 +60,11 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
 
 export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
 
+function directoryIdentity(raw: string | undefined) {
+  const directory = raw?.trim();
+  return directory ? normalizeWorkspaceIdentityPath(`${directory}/.`) : undefined;
+}
+
 export function modelListAuthScope(config: OpenClawConfig, agentId: string, inherited: boolean) {
   const agent = readAgentConfigEntry(config, agentId);
   const inheritedId = inherited ? resolveLegacyInheritedAuthAgentId(config) : undefined;
@@ -69,13 +74,13 @@ export function modelListAuthScope(config: OpenClawConfig, agentId: string, inhe
     agent?.workspace?.trim() || (fallback && (useDefault ? fallback : `${fallback}/${agentId}`));
   return JSON.stringify([
     Boolean(agent),
-    agent?.agentDir?.trim(),
-    workspace ? normalizeWorkspaceIdentityPath(`${workspace}/.`) : useDefault,
+    directoryIdentity(agent?.agentDir),
+    directoryIdentity(workspace) ?? useDefault,
     inheritedId,
-    inheritedId && readAgentConfigEntry(config, inheritedId)?.agentDir?.trim(),
+    inheritedId && directoryIdentity(readAgentConfigEntry(config, inheritedId)?.agentDir),
     ...stateDirectoryEnvironmentKeys.map((key) => process.env[key]),
-    process.env.OPENCLAW_AGENT_DIR,
-    process.env.OPENCLAW_OAUTH_DIR,
+    directoryIdentity(process.env.OPENCLAW_AGENT_DIR),
+    directoryIdentity(process.env.OPENCLAW_OAUTH_DIR),
     process.env.OPENCLAW_SUPERVISOR_MODE,
   ]);
 }
