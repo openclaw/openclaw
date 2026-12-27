@@ -47,13 +47,14 @@ export function isActivityMessageGroup(group: MessageGroup, bubbleMode = false):
   ) {
     return false;
   }
-  const cards = group.messages.flatMap((item) => extractToolCardsCached(item.message));
   return (
     Boolean(group.compaction) ||
     bubbleMode ||
     group.messages.length > 1 ||
-    cards.length > 0 ||
-    group.messages.some(({ message }) => hasVisiblePreparedActivity(message))
+    group.messages.some(
+      ({ message }) =>
+        extractToolCardsCached(message).length > 0 || hasVisiblePreparedActivity(message),
+    )
   );
 }
 
@@ -77,13 +78,14 @@ export function coalesceStreamRuns(
     const [first] = run;
     if (first) {
       const { runId, boundaryId } = first;
+      const stream = run.find((part) => part.kind === "stream");
       result.push({
         kind: "stream-run",
         key: `stream-run:${first.key}`,
         parts: run,
-        replyToSender: run.find((part) => part.kind === "stream")?.replyToSender,
-        replyToMessage: run.find((part) => part.kind === "stream")?.replyToMessage,
-        replyPreviousMessageId: run.find((part) => part.kind === "stream")?.replyPreviousMessageId,
+        replyToSender: stream?.replyToSender,
+        replyToMessage: stream?.replyToMessage,
+        replyPreviousMessageId: stream?.replyPreviousMessageId,
         ...(runId ? { runId } : {}),
         ...(boundaryId ? { boundaryId } : {}),
       });
@@ -272,13 +274,8 @@ export function resolveTurnRunDurations(
     if (item.kind === "group" && hasForwardedSource(item)) {
       continue;
     }
-    const messages =
-      item.kind === "group"
-        ? item.messages.map(({ message }) => message)
-        : item.kind === "message"
-          ? [item.message]
-          : [];
-    for (const message of messages) {
+    const messages = item.kind === "group" ? item.messages : item.kind === "message" ? [item] : [];
+    for (const { message } of messages) {
       const promptRunId = userTurnRunId(message);
       const timestamp = asRecord(message)?.timestamp;
       if (promptRunId) {
