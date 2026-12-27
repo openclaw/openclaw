@@ -248,11 +248,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail("--no-tls cannot be combined with --tls-fingerprint");
     return;
   }
-  if (cloudflareAccess && tls !== true) {
-    fail("Cloudflare Access credentials require --tls for the node Gateway connection");
-    return;
-  }
-
   const service = resolveNodeService();
   let existingServiceCommand;
   try {
@@ -263,6 +258,51 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingLauncher = classifyNodeRunLauncher(existingManagedCommand?.programArguments);
+  const plannedUrl = gatewayTarget ? undefined : dialedGatewayUrl({ host, port, contextPath });
+  const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
+  const installedForTarget =
+    plannedUrl && installedEndpoint?.url?.origin === plannedUrl.origin
+      ? installedEndpoint
+      : undefined;
+  const savedForTarget =
+    plannedUrl && config?.gateway && config.gateway.kind !== "openclaw-id"
+      ? dialedGatewayUrl(config.gateway)?.origin === plannedUrl.origin
+        ? config.gateway
+        : undefined
+      : undefined;
+  const recordedTransport =
+    tls !== undefined
+      ? undefined
+      : installedForTarget?.tls !== undefined
+        ? installedForTarget
+        : savedForTarget
+          ? {
+              tls: savedForTarget.tls ?? Boolean(savedForTarget.tlsFingerprint),
+              tlsFingerprint: savedForTarget.tlsFingerprint,
+            }
+          : undefined;
+  let serviceTls = tls ?? recordedTransport?.tls;
+  if (serviceTls === undefined && !gatewayTarget) {
+    try {
+      serviceTls = defaultNodeHostGatewayTls(
+        await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })(),
+      );
+    } catch (error) {
+      fail(
+        `Could not read gateway.tls.enabled to choose the node's TLS mode: ${formatErrorMessage(error)}. Fix the config, or pass --tls or --no-tls.`,
+      );
+      return;
+    }
+  }
+  const serviceTlsFingerprint =
+    tlsFingerprint ??
+    (serviceTls
+      ? (recordedTransport?.tlsFingerprint ?? savedForTarget?.tlsFingerprint)
+      : undefined);
+  if (cloudflareAccess && serviceTls !== true) {
+    fail("Cloudflare Access credentials require --tls for the node Gateway connection");
+    return;
+  }
   const unsaved: { path?: string; refusal?: string } =
     process.env.OPENCLAW_WRAPPER === undefined &&
     existingManagedCommand?.environment?.OPENCLAW_WRAPPER === undefined &&
@@ -416,47 +456,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       installDurableCli: true,
       warn,
     });
-  const plannedUrl = gatewayTarget ? undefined : dialedGatewayUrl({ host, port, contextPath });
-  const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
-  const installedForTarget =
-    plannedUrl && installedEndpoint?.url?.origin === plannedUrl.origin
-      ? installedEndpoint
-      : undefined;
-  const savedForTarget =
-    plannedUrl && config?.gateway && config.gateway.kind !== "openclaw-id"
-      ? dialedGatewayUrl(config.gateway)?.origin === plannedUrl.origin
-        ? config.gateway
-        : undefined
-      : undefined;
-  const explicitTransport = opts.tls !== undefined || opts.tlsFingerprint !== undefined;
-  const recordedTransport = explicitTransport
-    ? undefined
-    : installedForTarget?.tls !== undefined
-      ? installedForTarget
-      : savedForTarget
-        ? {
-            tls: savedForTarget.tls ?? Boolean(savedForTarget.tlsFingerprint),
-            tlsFingerprint: savedForTarget.tlsFingerprint,
-          }
-        : undefined;
-  let serviceTls = explicitTransport ? tls : recordedTransport?.tls;
-  if (serviceTls === undefined && !gatewayTarget) {
-    try {
-      serviceTls = defaultNodeHostGatewayTls(
-        await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })(),
-      );
-    } catch (error) {
-      fail(
-        `Could not read gateway.tls.enabled to choose the node's TLS mode: ${formatErrorMessage(error)}. Fix the config, or pass --tls or --no-tls.`,
-      );
-      return;
-    }
-  }
-  const serviceTlsFingerprint = explicitTransport
-    ? tlsFingerprint
-    : serviceTls
-      ? recordedTransport?.tlsFingerprint
-      : undefined;
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
     resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",

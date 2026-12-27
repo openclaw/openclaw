@@ -628,40 +628,55 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    { saved: true, installed: ["--no-tls"] },
-    { saved: false, installed: ["--tls", "--tls-fingerprint", TLS_FINGERPRINT] },
-  ])(
-    "keeps the installed TLS choice over a later foreground run's saved mode (saved=$saved)",
-    async ({ saved, installed }) => {
-      mocks.gatewayTlsEnabled = !saved;
-      mocks.loadNodeHostConfig.mockResolvedValue({
-        gateway: { host: "gateway.internal", port: 18789, tls: saved },
-      });
-      mocks.service.isLoaded.mockResolvedValue(true);
-      mocks.service.readCommand.mockResolvedValue({
-        programArguments: [
-          NODE_RUNTIME_PATH,
-          "/opt/openclaw/dist/index.js",
-          "node",
-          "run",
-          "--host",
-          "gateway.internal",
-          "--port",
-          "18789",
-          ...installed,
-        ],
-      });
-      await runNodeDaemonInstall({ force: true });
-      const command = installedCommand();
-      expect(command.slice(command.indexOf("run") + 1)).toEqual([
+    {
+      name: "the pin a newer enrollment saved over the installed pin",
+      installed: ["--tls", "--tls-fingerprint", "cd".repeat(32)],
+    },
+    { name: "the saved pin for an installed --tls service without one", installed: ["--tls"] },
+  ])("writes $name", async ({ installed }) => {
+    mocks.loadNodeHostConfig.mockResolvedValue({
+      gateway: {
+        host: "gateway.internal",
+        port: 18789,
+        tls: true,
+        tlsFingerprint: TLS_FINGERPRINT,
+      },
+    });
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      programArguments: [
+        NODE_RUNTIME_PATH,
+        "/opt/openclaw/dist/index.js",
+        "node",
+        "run",
         "--host",
         "gateway.internal",
         "--port",
         "18789",
         ...installed,
-      ]);
-    },
-  );
+      ],
+    });
+    await runNodeDaemonInstall({ force: true });
+    const command = installedCommand();
+    expect(command.slice(command.indexOf("run") + 1)).toEqual([
+      "--host",
+      "gateway.internal",
+      "--port",
+      "18789",
+      "--tls",
+      "--tls-fingerprint",
+      TLS_FINGERPRINT,
+    ]);
+  });
+
+  it("accepts Cloudflare Access when the local TLS default selects TLS", async () => {
+    mocks.gatewayTlsEnabled = true;
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    vi.stubEnv("CF_ACCESS_CLIENT_ID", "fixture-client");
+    vi.stubEnv("CF_ACCESS_CLIENT_SECRET", "fixture-secret");
+    await runNodeDaemonInstall({ host: "gateway.internal", port: "443", force: true });
+    expect(installedCommand()).toContain("--tls");
+  });
 
   it("keeps the certificate pin when only the host's letter case changes", async () => {
     mocks.loadNodeHostConfig.mockResolvedValue({
