@@ -30,10 +30,11 @@ enum TalkModeRuntimeRoute: Equatable {
     case localElevenLabs
     case gatewayTalkSpeak
     case realtimeWebRTC
+    case realtimeGatewayWebRTC
     case realtimeRelay
 
     var usesRealtime: Bool {
-        self == .realtimeRelay || self == .realtimeWebRTC
+        self == .realtimeRelay || self == .realtimeWebRTC || self == .realtimeGatewayWebRTC
     }
 
     var usesGatewayTalkSpeak: Bool {
@@ -105,7 +106,10 @@ enum TalkModeGatewayConfigParser {
 
         return TalkModeGatewayConfigState(
             snapshot: snapshot,
-            route: self.runtimeRoute(snapshot: snapshot, defaultProvider: defaultProvider),
+            route: self.runtimeRoute(
+                snapshot: snapshot,
+                defaultProvider: defaultProvider,
+                gatewayControl: realtimeClientHints?["control"]?.stringValue == "gateway-control-v1"),
             defaultVoiceId: defaultVoiceId,
             configuredModelId: model,
             defaultModelId: defaultModelId,
@@ -116,7 +120,8 @@ enum TalkModeGatewayConfigParser {
 
     private static func runtimeRoute(
         snapshot: TalkConfigSnapshot,
-        defaultProvider: String) -> TalkModeRuntimeRoute
+        defaultProvider: String,
+        gatewayControl: Bool) -> TalkModeRuntimeRoute
     {
         let nativeRoute: TalkModeRuntimeRoute = snapshot.activeProvider
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == defaultProvider
@@ -138,6 +143,7 @@ enum TalkModeGatewayConfigParser {
         case "managed-room":
             return nativeRoute
         case "webrtc", nil:
+            if gatewayControl { return .realtimeGatewayWebRTC }
             return realtime.provider?.lowercased() == "openai" ? .realtimeWebRTC : .realtimeRelay
         default:
             return .realtimeRelay

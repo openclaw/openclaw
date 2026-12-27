@@ -62,6 +62,22 @@ it.each([1, 1_000])("bounds %i-line profiles without leaking paths", async (line
   expect(instructions?.length).toBeLessThanOrEqual(12_000);
 });
 
+it("shares the available UTF-8 bytes between all voice profile sections", async () => {
+  await writeFiles({
+    "IDENTITY.md": `Stimme: ${"🎙️".repeat(4_000)}`,
+    "USER.md": `Ort: ${"東京".repeat(4_000)}`,
+    "SOUL.md": `Stil: ${"Grüße!".repeat(4_000)}`,
+  });
+  const result = await voice({ maxUtf8Bytes: 2_500 });
+  expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(2_500);
+  expect(result).toContain(framing);
+  expect(result).toContain("### IDENTITY.md\nStimme: 🎙️");
+  expect(result).toContain("### USER.md\nOrt: 東京");
+  expect(result).toContain("### SOUL.md\nStil: Grüße!");
+  expect(result).not.toContain("\uFFFD");
+  expect(await voice({ maxUtf8Bytes: 0 })).toBe("");
+});
+
 it("includes safe extra files in requested order and skips missing or escaping paths", async () => {
   const parentDir = workspaceDir;
   workspaceDir = path.join(parentDir, "workspace");

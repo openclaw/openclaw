@@ -29,6 +29,7 @@ type ProviderProjectRealtimeVoicePublicConfigContext = {
 
 export type RealtimeVoicePublicClientHints = {
   modelSource?: "gateway";
+  control?: "gateway-control-v1";
   gatewayRelaySupported?: boolean;
 };
 

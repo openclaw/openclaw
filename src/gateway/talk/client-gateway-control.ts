@@ -93,7 +93,13 @@ export function createTalkClientGatewayControlOwner(
         "talk.event",
         { voiceSessionId: params.voiceSessionId, talkEvent },
         new Set([params.connId]),
-        { dropIfSlow: talkEvent.final !== true },
+        {
+          // A missed readiness transition would leave the peer microphone in its previous state.
+          dropIfSlow:
+            !talkEvent.final &&
+            talkEvent.type !== "session.ready" &&
+            talkEvent.type !== "health.changed",
+        },
       ),
     captureBridgeEvents: false,
   });
@@ -492,6 +498,15 @@ export function createTalkClientGatewayControlOwner(
         if (!signal.aborted) {
           ready = true;
           harness.emit({ type: "session.ready", payload: talkPayload() });
+        }
+      },
+      onUnavailable: () => {
+        if (ready && !signal.aborted) {
+          ready = false;
+          harness.emit({
+            type: "health.changed",
+            payload: { ...talkPayload(), controlStatus: "unavailable" },
+          });
         }
       },
       onError: (error) => {

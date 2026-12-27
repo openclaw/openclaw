@@ -20,6 +20,7 @@ import type {
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
 
 export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCapabilities & {
+  maxInstructionsUtf8Bytes?: number;
   voices?: readonly string[];
   voiceSelectionPolicy?: "allowlist-default";
   voicesByModel?: Record<string, readonly string[]>;
