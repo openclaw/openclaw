@@ -691,7 +691,8 @@ export class TranscriptReadingPosition {
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const reachesStart = shift < 0 && offset + shift <= 0;
+    const atRequestedStart = shift > 0 && offset <= 0 && this.host.offsetState.inputTargetsStart;
+    const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
     if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
         !this.host.virtualizer.isScrolling &&
@@ -708,7 +709,7 @@ export class TranscriptReadingPosition {
     this.columnShift = 0;
     this.syncColumn();
     this.syncVirtual(true);
-    if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
+    if (!atRequestedStart) {
       this.scrollTo(offset + shift);
     }
   }

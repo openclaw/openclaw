@@ -298,6 +298,7 @@ it.each([
   expect(column.style.marginTop).toBe("-40px");
   viewport.scrollTop = 0;
   position.onScroll();
+  expect(column.style.marginTop).toBe(input === "Home" ? "" : "-40px");
   state.touching = state.nativeInputActive = false;
   position.settle();
   expect(viewport.scrollTop).toBe(settled);
