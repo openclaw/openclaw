@@ -470,6 +470,28 @@ it("rechecks unavailable automatic Talk after its original deadline", async () =
   expect(state()).toEqual([1, 6]);
 });
 
+it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", async (speech) => {
+  const { props, request, emit, focus } = scopedVoice();
+  const v = await mountPicker(props);
+  const waveform = () => v.all(".chat-send-btn--talk-idle").length;
+  await expectEventually(waveform, 1);
+  request.mockImplementation(catalogClient(false, true, speech).request);
+  await v.open();
+  await expectEventually(waveform, Number(speech));
+  if (speech) {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
+    onTestFinished(() => clock.mockRestore());
+  }
+  await focus();
+  await v.expectOpen(true);
+  expect(request).toHaveBeenCalledTimes(4);
+  request.mockRejectedValueOnce(new Error("Offline"));
+  emit("config.changed", {});
+  await expectEventually(() => request.mock.calls.length, 6);
+  await focus();
+  await expectEventually(() => request.mock.calls.length, 8);
+});
+
 it("lets the microphone menu replace invalidated speech discovery", async () => {
   const { props, request, emit, focus } = scopedVoice();
   const speech = createDeferred<never>();
