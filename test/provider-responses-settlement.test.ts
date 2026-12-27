@@ -42,6 +42,18 @@ const shared = [
 const erase = { from: "draft", to: "" };
 const recreate = { from: "placeholder", to: "draft" };
 const textCases = [
+  ...["$&", "$1", "$<seed>"].flatMap((token) =>
+    [true, false].map((leading) => ({
+      outcome: "prefix copy " + (leading ? "before " : "after ") + token,
+      raw: "xdraft",
+      id: "m",
+      bound: 20,
+      live: true,
+      visible: leading ? "xxdraft" : "xdraftx",
+      transforms: [{ from: /(?<seed>draft)/, to: leading ? "$`" + token : token + "$`" }],
+      measure: true,
+    })),
+  ),
   ...[
     { kind: "whole", from: /draft/, to: "$&$'" },
     { kind: "numbered", from: /(draft)/, to: "$1$'" },

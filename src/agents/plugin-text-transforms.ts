@@ -105,7 +105,7 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
-      if (span[0] < start) {
+      if (span[0] < start && prefixEnd === retained) {
         prefixEnd = retained + Math.min(start, span[1]) - span[0];
       }
       if (span[1] > end) {
