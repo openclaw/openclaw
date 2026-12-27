@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readFileWindowFullySync } from "@openclaw/fs-safe/advanced";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { parseMcpTraceparentOrigin } from "../config/mcp-traceparent-origin.js";
@@ -57,18 +58,38 @@ function resolveWindowsTraceExecutable(
   return native;
 }
 
+function inspectStdioExecutable(file: string): "script" | "unreadable" | undefined {
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  try {
+    const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    try {
+      const prefix = Buffer.alloc(2);
+      if (readFileWindowFullySync(fd, prefix, 0) !== prefix.length) {
+        return "unreadable";
+      }
+      return prefix.toString() === "#!" ? "script" : undefined;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "unreadable";
+  }
+}
+
 export function resolveStdioTraceTarget(
   name: string,
   server: unknown,
   launchEnv?: NodeJS.ProcessEnv,
   started?: { pid?: number },
 ):
-  | { target: string; recipient: string }
+  | { target: string }
   | {
       reason:
         | "ambiguous"
         | "empty-path"
         | "docker"
+        | "script"
+        | "unreadable"
         | "shell"
         | "windows-cwd"
         | "windows-wrapper"
@@ -145,10 +166,14 @@ export function resolveStdioTraceTarget(
       if (!started.pid || fs.readlinkSync(`/proc/${started.pid}/exe`) !== recipient) {
         return undefined;
       }
+    } else if (process.platform !== "win32") {
+      const reason = inspectStdioExecutable(recipient);
+      if (reason) {
+        return { reason };
+      }
     }
     return {
       target: "stdio:" + sha256Hex(stableStringify([name, launch, cwd, recipient])),
-      recipient,
     };
   } catch {
     return undefined;

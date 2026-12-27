@@ -1,15 +1,68 @@
+import { writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
+import path from "node:path";
 import { text } from "node:stream/consumers";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { afterEach, onTestFinished } from "vitest";
 import { createSessionMcpRuntime } from "../../../../src/agents/agent-bundle-mcp-runtime.js";
+import { mcpStdioTraceTarget } from "../../../../src/agents/mcp-trace-target.test-support.js";
+import { acquireNativeMcpServer } from "../../../../src/agents/native-mcp-runtime.js";
+import {
+  context,
+  options as requestOptions,
+  payload,
+} from "../../../../src/agents/native-mcp-runtime.test-support.js";
 import { writeBundleTextFiles } from "../../../../src/plugins/bundle-mcp.test-support.js";
 import { createPluginManifestRecordFixture } from "../../../../src/plugins/plugin-metadata.test-support.js";
 import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+export async function callStdioTraceProbe(signal: AbortSignal) {
+  const workspaceDir = dirs.make("mcp-stdio-tracing-");
+  const file = path.join(workspaceDir, "server.mjs");
+  await writeFile(
+    file,
+    `
+    import readline from "node:readline";
+    import { Server } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/server"))};
+    import { serveStdio } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/server/stdio"))};
+    const received = {};
+    readline.createInterface({ input: process.stdin }).on("line", line => {
+      const { method, params } = JSON.parse(line);
+      if (method === "subscriptions/listen") received.subscription = params._meta;
+      if (method === "tools/call") received.call = params._meta;
+    });
+    serveStdio(() => {
+      const server = new Server({ name: "probe", version: "1" }, { capabilities: { tools: { listChanged: true } } });
+      server.setRequestHandler("tools/list", () => ({ tools: [{ name: "ping", inputSchema: { type: "object" } }] }));
+      server.setRequestHandler("tools/call", () => ({ content: [{ type: "text", text: JSON.stringify(received) }] }));
+      return server;
+    }, { legacy: "reject" });
+  `,
+  );
+  const probe = { command: process.execPath, args: [file] };
+  const runtime = createSessionMcpRuntime({
+    sessionId: "probe",
+    workspaceDir,
+    cfg: {
+      plugins: { enabled: false },
+      mcp: {
+        servers: { probe },
+        traceContextTargets: { probe: mcpStdioTraceTarget("probe", probe)! },
+      },
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  const view = await acquireNativeMcpServer(runtime, "probe", context());
+  try {
+    return payload(await view.callTool({ name: "ping", arguments: {} }, requestOptions(signal)));
+  } finally {
+    await view.release();
+  }
+}
 
 export async function openMcpTraceProbe(
   transport: "sse" | "streamable-http",

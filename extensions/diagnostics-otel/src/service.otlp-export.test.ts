@@ -39,7 +39,10 @@ import {
   runOtelObserverCompletion,
   sendOtelCronAnnouncement,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
-import { openMcpTraceProbe } from "../../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
+import {
+  callStdioTraceProbe,
+  openMcpTraceProbe,
+} from "../../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
 import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
@@ -428,6 +431,65 @@ test("distinguishes two MCP servers with colliding names in one catalog", async 
   ]);
 });
 
+async function startSampledMcpExport() {
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+  onTestFinished(() => exported.mockRestore());
+  const { service, ctx } = await startOtelService({
+    endpoint: receiver.endpoint,
+    traces: true,
+    configure: (fixture) => {
+      fixture.config.diagnostics!.otel!.sampleRate = 1;
+    },
+  });
+  const sampler = vi.spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample").mockReturnValueOnce({
+    decision: SamplingDecision.RECORD_AND_SAMPLED,
+    traceState: createTraceState("vendor=value"),
+  });
+  onTestFinished(() => sampler.mockRestore());
+  const tool = {
+    toolName: "probe__ping",
+    toolSource: "mcp" as const,
+    trace: createDiagnosticTraceContext(),
+  };
+  return { service, ctx, exported, tool };
+}
+
+test("sends the exported subscription parent only on the opted-in stdio listen request", async ({
+  signal,
+}) => {
+  releasePreloadedOtelGlobals();
+  const { service, ctx, exported, tool } = await startSampledMcpExport();
+  let receipt: unknown;
+  try {
+    emit({ type: "tool.execution.started", ...tool });
+    receipt = await runWithDiagnosticTraceContext(tool.trace, () => callStdioTraceProbe(signal));
+    emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    await service.stop?.(ctx);
+  }
+  const spans = exported.mock.calls.flatMap(([batch]) => batch);
+  const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
+  expect(parent.traceState?.serialize()).toBe("vendor=value");
+  for (const [method, key] of [
+    ["tools/call", "call"],
+    ["subscriptions/listen", "subscription"],
+  ] as const) {
+    const request = spans.find((span) => span.name === method)!;
+    expect(request.parentSpanContext?.spanId).toBe(parent.spanId);
+    expect(request.attributes["openclaw.outcome"]).toBe("success");
+    expect(receipt).toMatchObject({
+      [key]: {
+        traceparent: `00-${parent.traceId}-${request.spanContext().spanId}-01`,
+        tracestate: "vendor=value",
+      },
+    });
+    expect(receipt).not.toHaveProperty([key, "baggage"]);
+  }
+});
+
 test.each(["streamable-http", "sse"] as const)(
   "parents the %s server's trace to the exported MCP request, not the tool",
   async (transport) => {
@@ -435,29 +497,7 @@ test.each(["streamable-http", "sse"] as const)(
     const cold = transport === "streamable-http";
     const serverName = cold ? "docs:search" : "Ticket Search";
     const probe = await openMcpTraceProbe(transport, { fullContext: true, cold, serverName });
-    const receiver = await startOtlpReceiver();
-    onTestFinished(() => receiver.close());
-    const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
-    onTestFinished(() => exported.mockRestore());
-    const { service, ctx } = await startOtelService({
-      endpoint: receiver.endpoint,
-      traces: true,
-      configure: (fixture) => {
-        fixture.config.diagnostics!.otel!.sampleRate = 1;
-      },
-    });
-    const sampler = vi
-      .spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample")
-      .mockReturnValueOnce({
-        decision: SamplingDecision.RECORD_AND_SAMPLED,
-        traceState: createTraceState("vendor=value"),
-      });
-    onTestFinished(() => sampler.mockRestore());
-    const tool = {
-      toolName: "probe__ping",
-      toolSource: "mcp" as const,
-      trace: createDiagnosticTraceContext(),
-    };
+    const { service, ctx, exported, tool } = await startSampledMcpExport();
     try {
       const upstream = trace.setSpanContext(context.active(), {
         traceId: TRACE_ID,

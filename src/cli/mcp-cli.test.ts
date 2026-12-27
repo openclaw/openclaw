@@ -1088,30 +1088,35 @@ it("does not call an unclassified shell launch a Docker container", async () => 
   expect(JSON.stringify(failure)).not.toMatch(/docker|doctor/i);
 });
 
-it.runIf(process.platform === "linux")(
-  "directs Linux script launches to an explicit interpreter without running them",
-  async () => {
-    const cwd = path.dirname(configPath);
-    const name = "trace-script";
-    const script = path.join(cwd, name);
-    await fs.writeFile(script, '#!/bin/sh\n: > "$0.started"\n', { mode: 0o755 });
-    await writeMcpServers({
-      absolute: { command: script, cwd },
-      relative: { command: "./" + name, cwd },
-      bare: { command: name, env: { PATH: cwd } },
-      explicit: { command: "/bin/sh", args: [script], cwd },
-    });
-    for (const server of ["absolute", "relative", "bare"]) {
-      mockLog.mockClear();
-      const failure = await readJsonFailure("show", server, "--trace-target");
-      expect(failure).toMatchObject({
-        error: { message: expect.stringMatching(/interpreter.*command.*script.*args/i) },
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)(
+  "directs %s script launches to an explicit interpreter without running them",
+  async (platform) =>
+    withMockedPlatform(platform, async () => {
+      const cwd = path.dirname(configPath);
+      const name = "trace-script";
+      const script = path.join(cwd, name);
+      await fs.writeFile(script, '#!/bin/sh\n: > "$0.started"\n', { mode: 0o755 });
+      await writeMcpServers({
+        absolute: { command: script, cwd },
+        relative: { command: "./" + name, cwd },
+        bare: { command: name, env: { PATH: cwd } },
+        explicit: { command: "/bin/sh", args: [script], cwd },
       });
-      expect(JSON.stringify(failure)).not.toContain(script);
-    }
-    expect(await readJson("show", "explicit", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
-    await expect(fs.stat(script + ".started")).rejects.toMatchObject({ code: "ENOENT" });
-  },
+      for (const server of ["absolute", "relative", "bare"]) {
+        mockLog.mockClear();
+        const failure = await readJsonFailure("show", server, "--trace-target");
+        expect(failure).toMatchObject({
+          error: { message: expect.stringMatching(/interpreter.*command.*script.*args/i) },
+        });
+        expect(JSON.stringify(failure)).not.toContain(script);
+      }
+      await expect(mcp("show", "absolute", "--trace-target")).rejects.toMatchObject({ code: 1 });
+      expect(mockError).toHaveBeenCalledWith(
+        expect.stringMatching(/interpreter.*command.*script.*args/i),
+      );
+      expect(await readJson("show", "explicit", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
+      await expect(fs.stat(script + ".started")).rejects.toMatchObject({ code: "ENOENT" });
+    }),
 );
 
 it("asks for a name when showing a trace target", async () => {

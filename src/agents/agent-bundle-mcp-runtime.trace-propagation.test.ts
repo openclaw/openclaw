@@ -7,8 +7,6 @@ import {
   SdkErrorCode,
   type Transport,
 } from "@modelcontextprotocol/client";
-import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { openMcpTraceProbe as openProbe } from "../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -18,7 +16,7 @@ import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-conte
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { Client as TracingClient, traceMcpHandshake } from "./mcp-tool-call.js";
-import { mcpStdioTraceTarget } from "./mcp-trace-target.test-support.js";
+import { previousStdioGrant, mcpStdioTraceTarget } from "./mcp-trace-target.test-support.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -162,12 +160,13 @@ it
     env: { PATH: firstBin + path.delimiter + secondBin },
     args: directScript ? [] : launch === "explicit interpreter" ? [script] : ["-e", source],
   };
-  const grant = alias
-    ? "stdio:" +
-      sha256Hex(
-        stableStringify(["probe", probe, fs.realpathSync(firstBin), fs.realpathSync(docker)]),
-      )
-    : mcpStdioTraceTarget("probe", probe);
+  const grant =
+    alias || directScript || fallback
+      ? previousStdioGrant(
+          probe,
+          alias ? docker : directScript ? script : path.join(firstBin, name),
+        )
+      : mcpStdioTraceTarget("probe", probe);
   if (!grant) {
     throw new Error("Expected a launch fingerprint");
   }

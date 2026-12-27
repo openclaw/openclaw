@@ -8,7 +8,7 @@ import { logWarn } from "../logger.js";
 import { resolveWindowsSpawnProgramCandidate } from "../plugin-sdk/windows-spawn.js";
 import { withMockedPlatform, withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { resolveMcpTraceTarget } from "./mcp-trace-target.js";
-import { mcpStdioTraceTarget } from "./mcp-trace-target.test-support.js";
+import { previousStdioGrant, mcpStdioTraceTarget } from "./mcp-trace-target.test-support.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 vi.mock("../logger.js", () => ({ logWarn: vi.fn() }));
@@ -388,6 +388,34 @@ describe("resolveMcpTransportConfig", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "withholds old macOS script grants when PATH selects another interpreter",
+    () => {
+      const cwd = dirs.make("mcp-script-");
+      const script = path.join(cwd, "probe");
+      fs.writeFileSync(script, "#!/usr/bin/env node\n", { mode: 0o755 });
+      const paths = ["first", "second"].map((name) => {
+        const bin = path.join(cwd, name);
+        fs.mkdirSync(bin);
+        fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        return [bin, cwd].join(path.delimiter);
+      });
+      withMockedPlatform("darwin", () => {
+        for (const command of ["probe", "./probe", script]) {
+          const probe = { command, cwd, args: [], env: {} };
+          const old = previousStdioGrant(probe, script);
+          const mcp = { servers: { probe }, traceContextTargets: { probe: old } };
+          for (const PATH of paths) {
+            expect
+              .soft(resolveMcpTraceTarget(mcp, "probe", probe, { PATH }, { pid: process.pid }))
+              .toBeUndefined();
+            expect.soft(mcpStdioTraceTarget("probe", probe, { PATH })).toBeUndefined();
+          }
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "does not transfer stdio consent after a PATH or cwd symlink change",
     () => {
       const dir = dirs.make("mcp-recipient-");
@@ -396,7 +424,7 @@ describe("resolveMcpTransportConfig", () => {
       const cwd = path.join(dir, "current");
       for (const bin of [first, second]) {
         fs.mkdirSync(bin);
-        fs.writeFileSync(path.join(bin, "probe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        fs.copyFileSync("/bin/sh", path.join(bin, "probe"));
       }
       fs.symlinkSync(first, cwd);
       const probe = { command: "probe", cwd };
