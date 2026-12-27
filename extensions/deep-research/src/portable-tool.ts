@@ -3,7 +3,12 @@ import { Type } from "typebox";
 import type { ResearchRequest } from "./contract.js";
 import type { ResearchExecution } from "./execution.js";
 import type { ResearchMemo } from "./jobs.js";
-import { runPortableResearch, SearchRefused, type ResearchIO } from "./portable.js";
+import {
+  runPortableResearch,
+  SearchRefused,
+  TemporarySearchFailure,
+  type ResearchIO,
+} from "./portable.js";
 import { parseValue } from "./validation.js";
 
 const fetchSchema = Type.Object(
@@ -52,11 +57,16 @@ export async function executePortableResearch(
     signal?.throwIfAborted();
     context.assertInvocationCurrent();
   };
-  const invoke = async (name: string, args: Record<string, unknown>, workSignal: AbortSignal) => {
+  const invoke = async (
+    name: string,
+    args: Record<string, unknown>,
+    workSignal: AbortSignal,
+    retry = false,
+  ) => {
     assertCurrent();
     const response = parseValue(
       toolEnvelopeSchema,
-      await memo(`${name}:${JSON.stringify(args)}`, async () => {
+      await memo(`${name}:${JSON.stringify(args)}${retry ? ":retry" : ""}`, async () => {
         const receipt = parseValue(
           toolEnvelopeSchema,
           await api.runtime.gateway.request(
@@ -142,11 +152,21 @@ export async function executePortableResearch(
           },
         };
       },
-      search: async (query, workSignal) => {
-        const result = parseValue(
-          searchSchema,
-          (await invoke("web_search", { query, count: 5 }, workSignal)).details,
-        );
+      search: async (query, workSignal, retry) => {
+        const { details } = await invoke("web_search", { query, count: 5 }, workSignal, retry);
+        if (
+          details &&
+          typeof details === "object" &&
+          "kind" in details &&
+          details.kind === "error" &&
+          "error" in details &&
+          details.error === "provider_error" &&
+          "retryable" in details &&
+          details.retryable === true
+        ) {
+          throw new TemporarySearchFailure();
+        }
+        const result = parseValue(searchSchema, details);
         const hits = "results" in result ? result.results : (result.citations ?? []);
         return hits.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url }));
       },

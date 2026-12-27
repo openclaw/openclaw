@@ -51,6 +51,7 @@ export const WebSearchOutputSchema = Type.Union([
       kind: Type.Literal("error"),
       provider: Type.String(),
       error: Type.Literal("provider_error"),
+      retryable: Type.Optional(Type.Boolean()),
       message: Type.String(),
       docs: Type.Optional(Type.String()),
     },
@@ -226,6 +227,9 @@ export function normalizeWebSearchOutput(params: {
       kind: "error",
       provider,
       error: "provider_error",
+      ...(result.error === "provider_error" && result.retryable === true
+        ? { retryable: true }
+        : {}),
       message: isMissingCredentialCode(result.error)
         ? `${formatWebSearchNotConfiguredMessage(provider)}\nProvider setup details:\n${detail}`
         : detail,

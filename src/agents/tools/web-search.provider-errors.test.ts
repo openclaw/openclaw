@@ -70,6 +70,7 @@ it("web_search preserves provider HTTP 403 guidance without exposing the respons
   );
   const serialized = await expectFailure("HTTP 403");
   expect(serialized).toContain("credentials");
+  expect(serialized).not.toContain("retryable");
   expect(serialized).not.toContain("private upstream diagnostic");
 });
 
@@ -83,7 +84,9 @@ it.each([
     const cause = Object.assign(new Error(BODY), { name: "TimeoutError", timeoutMs });
     mocks.endpoint.mockRejectedValueOnce(cause);
 
-    expect(await expectFailure(message)).not.toContain("configuration");
+    const serialized = await expectFailure(message);
+    expect(serialized).not.toContain("configuration");
+    expect(serialized).toContain("retryable");
   },
 );
 
