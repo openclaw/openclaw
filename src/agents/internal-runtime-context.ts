@@ -1,3 +1,4 @@
+import type { AgentMessage } from "@openclaw/agent-core";
 import type { RuntimeContextDataRange } from "@openclaw/llm-core/types";
 import { isRuntimeContextCarrier } from "../../packages/agent-core/src/harness/messages.js";
 import {
@@ -404,6 +405,28 @@ export function historyLengthBeforeUser(messages: readonly unknown[], key: strin
     ? messages.findLastIndex((message) => isUserMessage(message) && message.idempotencyKey === key)
     : -1;
   return index < 0 ? messages.length : index;
+}
+
+export function resolveAssembledRetryTurn(
+  messages: readonly AgentMessage[],
+  key: string | undefined,
+  settled: AgentMessage | undefined,
+) {
+  const start = historyLengthBeforeUser(messages, key);
+  const tail = messages.at(-1);
+  const includesSettledResult =
+    settled?.role === "toolResult" &&
+    tail?.role === "toolResult" &&
+    tail.toolCallId === settled.toolCallId &&
+    tail.toolName === settled.toolName;
+  if (key && includesSettledResult && start === messages.length) {
+    const index = messages.findLastIndex(isUserMessage);
+    const user = messages[index];
+    if (isUserMessage(user) && !user.idempotencyKey) {
+      return { start: index, includesSettledResult };
+    }
+  }
+  return { start, includesSettledResult: includesSettledResult && start < messages.length };
 }
 
 export function resolvePendingRuntimeContextReplay<T>(params: {

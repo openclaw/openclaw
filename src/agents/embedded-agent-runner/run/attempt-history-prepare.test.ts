@@ -1222,6 +1222,42 @@ async function checkRetryHistory(requested: boolean) {
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
 
+it.each([true, false])(
+  "uses the compacted tool turn when results exceed the retry budget (key retained: %s)",
+  async (keyed) => {
+    mocks.rewriteCallIds.on = true;
+    const { input, agent, messages, assertActive } = retryFixture();
+    const task = {
+      role: "user" as const,
+      content: "Compare the logs",
+      idempotencyKey: "turn",
+      timestamp: 1,
+    };
+    const summary = createAssistantOutput(model);
+    summary.content = [{ type: "text", text: "The first log had no errors." }];
+    const latest = completedRead("call_2", "One failure");
+    const first = completedRead("first", "log ".repeat(3_000));
+    const steer = { role: "user" as const, content: "Include warnings too.", timestamp: 3 };
+    const followUp = keyed ? [] : [steer];
+    messages.splice(0, messages.length, task, ...first, ...followUp, ...latest);
+    const imported = keyed ? task : { ...steer, content: "Include warnings too. [file]" };
+    const compacted = [imported, summary, ...latest];
+    const estimatedTokens = estimateVariableRequestTokens(compacted, "");
+    input.activeContextEngine = createContextEngine({
+      info: { id: "summary", name: "Summary", ownsCompaction: true },
+      assemble: async ({ tokenBudget }) => ({
+        messages: tokenBudget && tokenBudget >= estimatedTokens ? compacted : [summary],
+        estimatedTokens,
+      }),
+    });
+    input.attempt.contextTokenBudget =
+      input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
+      2_000;
+    await prepareEmbeddedAttemptHistory(input, assertActive);
+    expect(agent.state.messages).toEqual([task, ...followUp, summary, ...latest]);
+  },
+);
+
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const earlier = {

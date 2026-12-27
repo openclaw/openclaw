@@ -20,7 +20,7 @@ import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
-import { historyLengthBeforeUser } from "../internal-runtime-context.js";
+import { historyLengthBeforeUser, resolveAssembledRetryTurn } from "../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
@@ -292,7 +292,8 @@ export function installContextEngineLoopHook(params: {
     const retryStart = retryKey
       ? historyLengthBeforeUser(providerMessages, retryKey)
       : providerMessages.length;
-    const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
+    const restoredCount = Math.min(initialCount ?? 0, providerMessages.length);
+    const restored = retryKey && retryStart < restoredCount;
     const firstRestoredView = restored && lastSeenLength === null;
     const hasNewMessages = transcriptMessages.length > prePromptMessageCount;
     if (!hasNewMessages && !(projectsActiveTurn && firstRestoredView)) {
@@ -409,7 +410,12 @@ export function installContextEngineLoopHook(params: {
         : pendingMessages;
       let history = projecting ? assembled.messages.slice(0, -active.length) : assembled.messages;
       if (restored) {
-        history = history.slice(0, historyLengthBeforeUser(history, retryKey));
+        const { start } = resolveAssembledRetryTurn(
+          history,
+          retryKey,
+          providerMessages[restoredCount - 1],
+        );
+        history = history.slice(0, start);
         history = boundContextEngineAssembly(
           { ...assembled, messages: params.repairAssembledMessages?.(history) ?? history },
           resolveContextEngineTranscriptByteLimit(contextEngine),
