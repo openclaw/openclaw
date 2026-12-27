@@ -6,9 +6,39 @@ import {
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
   resetDiagnosticTracePropagationForTest,
+  runWithMcpSubscriptionTrace,
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it.each(["acknowledged", "failed"])(
+  "clears the subscription parent after setup is %s",
+  async (outcome) => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+    });
+    const after = Promise.withResolvers<void>();
+    const listen = () => captureMcpTrace(true, "subscriptions/listen");
+    let late: Promise<ReturnType<typeof listen>> | undefined;
+    const opening = runWithMcpSubscriptionTrace(trace, async () => {
+      late = after.promise.then(listen);
+      expect(listen()?.traceparent).toBe("00-11111111111111111111111111111111-2222222222222222-01");
+      expect(captureMcpTrace(true, "tools/call")).toBeUndefined();
+      expect(captureMcpTrace(false, "subscriptions/listen")).toBeUndefined();
+      if (outcome === "failed") {
+        throw new Error("setup failed");
+      }
+    });
+    if (outcome === "failed") {
+      await expect(opening).rejects.toThrow("setup failed");
+    } else {
+      await opening;
+    }
+    after.resolve();
+    await expect(late).resolves.toBeUndefined();
+  },
+);
 
 it("requires an active exporter before formatting a sampled trace parent", () => {
   const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: "01" };

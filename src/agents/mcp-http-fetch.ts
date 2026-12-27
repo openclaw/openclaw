@@ -69,7 +69,7 @@ function withMcpTrace(
   if (headers.has("traceparent")) {
     return init;
   }
-  const trace = captureMcpTrace(includeState);
+  const trace = captureMcpTrace(includeState, headers.get("mcp-method"));
   if (!trace) {
     return init;
   }

@@ -65,7 +65,7 @@ The name must match a current `mcp.servers` entry. A server record alone, bundle
 
 When the server and its stdio fingerprint are in the same file, changing or removing the launch also clears its fingerprint. With separate `$include` files, OpenClaw updates only the file you edit. A stored fingerprint cannot authorize a different launch. To prevent the original launch from sharing traces if you restore it later, remove its fingerprint from the file that owns it.
 
-Automatic forwarding for connection handshakes and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
+Automatic forwarding for connection handshakes, subscription setup and detached task polling also requires the full-context opt-in. Both transports keep an existing `traceparent` and only add automatic context for sampled, recording spans.
 
 The [CLI backend loopback bridge](/gateway/cli-backends#bundle-mcp-overlays) makes the active turn's trace available to plugin tool handlers. A plugin can use the diagnostic SDK to continue that trace on downstream requests. The bridge uses the Gateway's turn context, not trace headers supplied by the caller. Connections reused by another turn do not carry over the previous trace. Automatic forwarding from the bridge to another MCP server requires `mcp.traceContextTargets`. A `traceparentOrigins` entry alone does not opt in loopback calls.
 

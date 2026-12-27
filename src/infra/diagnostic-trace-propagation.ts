@@ -213,23 +213,31 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
   return exported && freezeDiagnosticTraceContext(exported);
 }
 
-const restoredMcpTrace = new AsyncContext<DiagnosticTraceContext | true>(
-  Symbol.for("openclaw.restoredMcpTrace"),
-);
+type McpTraceScope = { owner?: DiagnosticTraceContext; subscription?: DiagnosticTraceContext };
+const restoredMcpTrace = new AsyncContext<McpTraceScope>(Symbol.for("openclaw.restoredMcpTrace"));
+
+export async function runWithMcpSubscriptionTrace<T>(
+  trace: DiagnosticTraceContext,
+  listen: () => Promise<T>,
+): Promise<T> {
+  const scope: McpTraceScope = { subscription: trace };
+  try {
+    return await restoredMcpTrace.run(scope, listen);
+  } finally {
+    scope.subscription = undefined;
+  }
+}
 
 export function runWithRestoredMcpTrace<T>(
   trace: DiagnosticTraceContext | undefined,
   run: () => T,
 ): T {
-  return restoredMcpTrace.run(trace ?? true, () => runWithDiagnosticTraceContext(trace, run));
+  return restoredMcpTrace.run({ owner: trace }, () => runWithDiagnosticTraceContext(trace, run));
 }
 
 export function getMcpTraceOwner(parent: DiagnosticTraceContext): DiagnosticTraceContext {
-  const restored = restoredMcpTrace.getStore();
-  return restored &&
-    restored !== true &&
-    restored.traceId === parent.traceId &&
-    restored.spanId === parent.spanId
+  const restored = restoredMcpTrace.getStore()?.owner;
+  return restored && restored.traceId === parent.traceId && restored.spanId === parent.spanId
     ? restored
     : parent;
 }
@@ -310,12 +318,14 @@ function resolveSampledExport(trace: DiagnosticTraceContext | undefined, purpose
   return exported;
 }
 
-export function captureMcpTrace(includeState: boolean) {
-  if (!includeState && restoredMcpTrace.getStore()) {
+export function captureMcpTrace(includeState: boolean, method?: string | null) {
+  const scope = restoredMcpTrace.getStore();
+  if (!includeState && scope) {
     return undefined;
   }
+  const subscription = method === "subscriptions/listen" ? scope?.subscription : undefined;
   const exported = resolveSampledExport(
-    getActiveDiagnosticTraceContext(),
+    subscription ?? getActiveDiagnosticTraceContext(),
     includeState ? "mcp" : undefined,
   );
   if (!exported) {

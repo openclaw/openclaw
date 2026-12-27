@@ -571,12 +571,9 @@ test.each(["streamable-http", "sse"] as const)(
         "openclaw.outcome": "success",
       });
       expect(probe.methods).toEqual(requests);
-      expect(probe.seen).toEqual([parents[0], undefined, ...parents.slice(2)]);
-      expect(probe.states).toEqual([states[0], undefined, ...states.slice(2)]);
-    } else {
-      expect(probe.seen).toEqual(parents);
-      expect(probe.states).toEqual(states);
     }
+    expect(probe.seen).toEqual(parents);
+    expect(probe.states).toEqual(states);
   },
 );
 

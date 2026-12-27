@@ -180,12 +180,10 @@ export function resolveStdioTraceTarget(
   }
 }
 
-export function resolveMcpTraceTarget(
+export function resolveConfiguredMcpTraceTarget(
   mcp: McpConfig | undefined,
   name: string,
   effectiveServer: unknown,
-  launchEnv?: NodeJS.ProcessEnv,
-  started?: { pid?: number },
 ): { target: string; full: boolean } | undefined {
   const servers = mcp?.servers;
   if (!servers || !Object.hasOwn(servers, name)) {
@@ -194,13 +192,7 @@ export function resolveMcpTraceTarget(
   const full = mcp.traceContextTargets;
   const target = full && Object.hasOwn(full, name) ? full[name] : undefined;
   if (typeof target === "string" && target.startsWith("stdio:")) {
-    if (!sameMcpStdioLaunch(servers[name], effectiveServer)) {
-      return undefined;
-    }
-    const resolved = resolveStdioTraceTarget(name, effectiveServer, launchEnv, started);
-    return resolved && "target" in resolved && resolved.target === target
-      ? { target: "stdio", full: true }
-      : undefined;
+    return sameMcpStdioLaunch(servers[name], effectiveServer) ? { target, full: true } : undefined;
   }
   const origins = mcp.traceparentOrigins;
   const allowed = parseMcpTraceparentOrigin(
@@ -212,5 +204,22 @@ export function resolveMcpTraceTarget(
   const declared = resolveMcpTransportConfig(name, servers[name], { logWarnings: false });
   return declared?.kind === "http" && new URL(declared.url).origin === allowed
     ? { target: allowed, full: target !== undefined }
+    : undefined;
+}
+
+export function resolveMcpTraceTarget(
+  mcp: McpConfig | undefined,
+  name: string,
+  effectiveServer: unknown,
+  launchEnv?: NodeJS.ProcessEnv,
+  started?: { pid?: number },
+): { target: string; full: boolean } | undefined {
+  const consent = resolveConfiguredMcpTraceTarget(mcp, name, effectiveServer);
+  if (!consent?.target.startsWith("stdio:")) {
+    return consent;
+  }
+  const resolved = resolveStdioTraceTarget(name, effectiveServer, launchEnv, started);
+  return resolved && "target" in resolved && resolved.target === consent.target
+    ? { target: "stdio", full: true }
     : undefined;
 }

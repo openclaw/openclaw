@@ -21,6 +21,7 @@ import {
   deferMcpToolSuccess,
   getMcpTraceOwner,
   type McpToolTraceOptions,
+  runWithMcpSubscriptionTrace,
   runWithRestoredMcpTrace,
   startDiagnosticMcpRequest,
 } from "../infra/diagnostic-trace-propagation.js";
@@ -29,7 +30,6 @@ import { isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
 import { isMcpRequestTimeoutError, McpSessionInputRefusalError } from "./mcp-error.js";
 import { mcpToolCallOutcomeSchema } from "./mcp-sdk-compatibility.js";
 import { runInDetachedMcpStartupContext } from "./mcp-startup-backoff.js";
-import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 
 type MethodArgs<M extends RequestMethod> = [
   request: { method: M; params?: Record<string, unknown> },
@@ -207,10 +207,9 @@ export class Client extends SdkClient {
       return super.listen(...args);
     }
     try {
-      const transport = this.transport;
-      const subscription = await (transport instanceof OpenClawStdioClientTransport
-        ? transport.withSubscriptionTrace(span.trace, () => super.listen(...args))
-        : super.listen(...args));
+      const subscription = await runWithMcpSubscriptionTrace(span.trace, () =>
+        super.listen(...args),
+      );
       span.end();
       return subscription;
     } catch (error) {

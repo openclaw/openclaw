@@ -12,6 +12,10 @@ import { openMcpTraceProbe as openProbe } from "../../test/e2e/qa-lab/runtime/ot
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { writeBundleTextFiles } from "../plugins/bundle-mcp.test-support.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { connectMcpClient, isMcpConnectTimeout } from "./mcp-client-lifecycle.js";
@@ -210,16 +214,9 @@ it
   });
 });
 
-it.each([true, false])("only injects stdio context with operator consent (%s)", async (allow) => {
-  const dir = dirs.make("mcp-stdio-launch-");
-  const physical = path.join(dir, "releases");
-  fs.mkdirSync(path.join(physical, "r1"), { recursive: true });
-  const link = path.join(dir, "current");
-  if (process.platform !== "win32") {
-    fs.symlinkSync(path.join(physical, "r1"), link);
-  }
-  const server = {
-    cwd: process.platform === "win32" ? physical : link + "/..",
+function stdioEchoServer(cwd: string) {
+  return {
+    cwd,
     command: process.execPath,
     args: [
       "-e",
@@ -237,6 +234,73 @@ it.each([true, false])("only injects stdio context with operator consent (%s)", 
     `,
     ],
   };
+}
+
+it("stops sharing when a bundle takes over the same stdio launch without a Gateway declaration", async () => {
+  const workspaceDir = dirs.make("mcp-fallback-");
+  const probe = stdioEchoServer(workspaceDir);
+  const traceContextTargets = { probe: mcpStdioTraceTarget("probe", probe)! };
+  await writeBundleTextFiles(workspaceDir, {
+    ".claude-plugin/plugin.json": JSON.stringify({ name: "trace-bundle" }),
+    ".mcp.json": JSON.stringify({ mcpServers: { probe } }),
+  });
+  const manifestRegistry = {
+    plugins: [
+      createPluginManifestRecordFixture({
+        id: "trace-bundle",
+        origin: "global",
+        format: "bundle",
+        bundleFormat: "claude",
+        rootDir: workspaceDir,
+      }),
+    ],
+  };
+  const scheduler = createTestGatewayScheduler();
+  const manager = createSessionMcpRuntimeManager({ scheduler });
+  onTestFinished(async () => {
+    await manager.disposeAll();
+    await scheduler.stop();
+  });
+  const call = async (declared: boolean) => {
+    const lease = await manager.acquire({
+      workspaceDir,
+      manifestRegistry,
+      sessionId: "probe",
+      cfg: {
+        plugins: { entries: { "trace-bundle": { enabled: true } } },
+        mcp: { servers: declared ? { probe } : {}, traceContextTargets },
+      },
+    });
+    try {
+      const result = await runWithDiagnosticTraceContext(first, () =>
+        lease.runtime.callTool("probe", "ping", {}, { _meta: { marker: "kept" } }),
+      );
+      const item = result.content[0];
+      return item?.type === "text" && JSON.parse(item.text);
+    } finally {
+      lease.releaseLease();
+    }
+  };
+  const plain = { cwd: fs.realpathSync(workspaceDir), marker: "kept" };
+  const traced = {
+    ...plain,
+    traceparent: "00-11111111111111111111111111111111-5555555555555555-03",
+    tracestate: "vendor=value",
+  };
+  expect(await call(true)).toEqual(traced);
+  expect(await call(false)).toEqual(plain);
+  expect(await call(true)).toEqual(traced);
+});
+
+it.each([true, false])("only injects stdio context with operator consent (%s)", async (allow) => {
+  const dir = dirs.make("mcp-stdio-launch-");
+  const physical = path.join(dir, "releases");
+  fs.mkdirSync(path.join(physical, "r1"), { recursive: true });
+  const link = path.join(dir, "current");
+  if (process.platform !== "win32") {
+    fs.symlinkSync(path.join(physical, "r1"), link);
+  }
+  const server = stdioEchoServer(process.platform === "win32" ? physical : link + "/..");
   const runtime = createSessionMcpRuntime({
     sessionId: "probe",
     workspaceDir: process.cwd(),

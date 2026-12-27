@@ -8,8 +8,7 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
-import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { captureMcpTrace, runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
@@ -43,17 +42,11 @@ type OpenClawStdioServerParameters = {
   allowsTraceContext?: (env: NodeJS.ProcessEnv, started: Pick<OwnedStdioProcess, "pid">) => boolean;
 };
 
-function withMcpTrace(
-  message: JSONRPCMessage,
-  subscriptionTrace?: DiagnosticTraceContext,
-): JSONRPCMessage {
+function withMcpTrace(message: JSONRPCMessage): JSONRPCMessage {
   if (!isJSONRPCRequest(message) || message.params?._meta?.traceparent !== undefined) {
     return message;
   }
-  const trace =
-    message.method === "subscriptions/listen" && subscriptionTrace
-      ? runWithRestoredMcpTrace(subscriptionTrace, () => captureMcpTrace(true))
-      : captureMcpTrace(true);
+  const trace = captureMcpTrace(true, message.method);
   if (!trace) {
     return message;
   }
@@ -73,7 +66,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
   private readonly stderrStream = new PassThrough();
   private process?: OwnedStdioProcess;
   private propagateTraceContext = false;
-  private subscriptionTrace?: DiagnosticTraceContext;
   private starting?: Promise<void>;
   private closing?: Promise<void>;
   private forceRequested = false;
@@ -322,25 +314,13 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     return this.close();
   }
 
-  withSubscriptionTrace<T>(trace: DiagnosticTraceContext, listen: () => T): T {
-    const previous = this.subscriptionTrace;
-    this.subscriptionTrace = trace;
-    try {
-      return listen();
-    } finally {
-      this.subscriptionTrace = previous;
-    }
-  }
-
   send(message: JSONRPCMessage): Promise<void> {
     return new Promise((resolve, reject) => {
       const stdin = this.closing ? undefined : this.process?.stdin;
       if (!stdin) {
         throw new Error("Not connected");
       }
-      const json = serializeMessage(
-        this.propagateTraceContext ? withMcpTrace(message, this.subscriptionTrace) : message,
-      );
+      const json = serializeMessage(this.propagateTraceContext ? withMcpTrace(message) : message);
       stdin.write(json, (err) => {
         if (err) {
           reject(err);
