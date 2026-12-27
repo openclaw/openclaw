@@ -3,8 +3,8 @@ import { createMemo, createSignal, lazyModule, merge } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
-import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import "./components/chat-details.tsx";
+import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
 import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
@@ -109,10 +109,10 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const isPresented = () =>
       this.presentation.documentVisible && (conversation()?.read() ?? this.conversationPresented);
     const icons = createMemo(() => source()?.createChatToolIcons(readSource, isPresented));
-    const open = async (name: string) => {
+    const load = async (...args: Parameters<NonNullable<PluginToolIcons["open"]>>) => {
       const scope = this.captureConnectionScope();
       const { session } = readSource();
-      if (!scope || !session) {
+      if (!scope || !session || !isPresented()) {
         return;
       }
       const reader = gatewayPresentationScope(scope.context.gateway);
@@ -125,20 +125,18 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           this.isConnectionScopeCurrent(scope) &&
           gatewayPresentationScope(scope.context.gateway) === reader &&
           target?.sessionKey === session.sessionKey &&
-          target.agentId === session.agentId
+          target.agentId === session.agentId &&
+          isPresented()
         ) {
-          icons()?.get(name);
+          for (const name of module.artworkNames(...args)) {
+            icons()?.get(name, "open");
+          }
         }
       }
     };
     this.toolIcons = {
-      get: (name, mode) => {
-        const current = icons();
-        if (!current && !mode && isPresented()) {
-          void open(name).catch(() => {});
-        }
-        return current?.get(name, mode ?? "open");
-      },
+      get: (name) => icons()?.get(name, "cached"),
+      open: (...args) => void load(...args).catch(() => {}),
     };
   }
   desktopFocus: {

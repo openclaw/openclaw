@@ -15,7 +15,7 @@ import {
 import { descendantCards } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import { SubagentName } from "./chat-subagent-badge.tsx";
-import { ChatToolIcon, openToolRows } from "./chat-tool-card-chrome.tsx";
+import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolOutcomeSummary } from "./chat-tool-outcome-summary.solid.tsx";
@@ -49,8 +49,8 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
         expanded: expanded(),
         hideSummary: props.hideSummary,
         onToggleExpanded: () => {
-          if (!expanded()) {
-            openToolRows(props.group.children, props);
+          if (!expanded() && props.group.children.length) {
+            props.options.pluginToolIcons?.open?.(props, true);
           }
           props.options.onToggleToolExpanded?.(context().disclosureId, expanded());
         },
@@ -251,7 +251,7 @@ export function LifecycleOperations(props: {
           onClick={() => {
             if (!expanded()) {
               for (const op of props.operations) {
-                openToolRows(props.operations.length === 1 ? op.group.children : [op.group], op);
+                op.options.pluginToolIcons?.open?.(op, props.operations.length === 1);
               }
             }
             first().options.onToggleToolExpanded?.(disclosureId(), expanded());

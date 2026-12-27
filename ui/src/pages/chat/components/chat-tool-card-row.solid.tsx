@@ -26,6 +26,7 @@ import {
   readSubagentCancellation,
   type SpawnedSubagent,
 } from "../chat-spawned-subagent.ts";
+import { showsAvatar } from "./chat-activity-operations.ts";
 import { HighlightedCommand, shellCommandPreview } from "./chat-command-highlight.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
@@ -34,12 +35,7 @@ import type { GroupedMessagePresentation } from "./chat-message-bubble-presentat
 import { ExpandedToolCardContent } from "./chat-message-deferred.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { SubagentName } from "./chat-subagent-badge.tsx";
-import {
-  ChatToolIcon,
-  ToolIcon,
-  openToolRows,
-  syncToolDisclosureOverflow,
-} from "./chat-tool-card-chrome.tsx";
+import { ChatToolIcon, ToolIcon, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { toolCardRowIcon } from "./chat-tool-card-row-icon.ts";
 import type { ToolCardProps } from "./chat-tool-card-types.ts";
 import { catalogToolOperation, resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
@@ -353,8 +349,7 @@ export function ToolCardRow(props: ToolCardProps) {
     (subagent()?.session?.listed && props.options.subagents?.onOpenSubagent) ||
     props.options.subagents?.onOpenSession;
   const canOpenSubagent = () => Boolean(launch()?.childKey && onOpenSubagent());
-  const hasSubagentAvatar = () =>
-    launch()?.kind === "subagent" && Boolean(launch()?.label && launch()?.childKey);
+  const hasSubagentAvatar = () => showsAvatar(launch());
   const handleOpenSubagent = () => {
     const childKey = launch()?.childKey;
     if (childKey) {
@@ -364,8 +359,8 @@ export function ToolCardRow(props: ToolCardProps) {
   const linkedRow = () => (workspaceFilePath() ? "file" : canOpenSubagent() ? "subagent" : null);
   const Row = dynamic(() => (linkedRow() ? "div" : "button"));
   const toggle = () => {
-    if (!props.options.expanded) {
-      props.options.pluginToolIcons?.get(display().name);
+    if (!props.options.expanded && !hasSubagentAvatar()) {
+      props.options.pluginToolIcons?.open?.(display().name);
     }
     props.options.onToggleExpanded(card().id);
   };
@@ -532,14 +527,7 @@ function ToolMessageSummary(props: {
       onFocus={syncOverflow}
       onClick={() => {
         if (!props.state.toolMessageExpanded) {
-          for (const tool of props.state.toolCards) {
-            const operation = props.options.toolCardOverrides?.get(tool);
-            if (operation) {
-              openToolRows([operation.group], operation);
-            } else if (operation !== null) {
-              props.options.pluginToolIcons?.get(unwrapToolCallForDisplay(tool).name);
-            }
-          }
+          props.options.pluginToolIcons?.open?.(props.state);
         }
         props.options.onToggleToolMessageExpanded?.(
           props.state.toolMessageDisclosureId,

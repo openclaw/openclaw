@@ -121,6 +121,7 @@ function setup(isPresented?: () => boolean) {
     icon: (name: string, mode?: "cached" | "open") => untrack(() => icons.get(name, mode)),
     update,
     dispose,
+    snapshot,
     context,
     request,
     fetch,
@@ -150,10 +151,9 @@ describe("chat tool icon ownership", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
-  it.each(["hidden", "disconnected"])("cancels unfinished images when %s", async (reason) => {
+  it.each([false, true])("cancels hidden image loads (reconnect: %s)", async (reconnect) => {
     const [visible, show] = createSignal(true);
-    const { icon, request, context, update, fetch, revoke } = setup(visible);
-    const { snapshot } = context.gateway;
+    const { icon, request, snapshot, update, fetch, revoke } = setup(visible);
     snapshot.hello!.server = { bootId: "stable-boot" };
     snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
     update();
@@ -162,7 +162,6 @@ describe("chat tool icon ownership", () => {
     icon("read");
     icon("meeting_status");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
-    const reconnect = reason === "disconnected";
     snapshot.phase = reconnect ? "reconnecting" : "connected";
     show(false);
     update();
@@ -182,15 +181,13 @@ describe("chat tool icon ownership", () => {
     expect(icon("read", "cached")).toBeUndefined();
     expect(icon("meeting_status", "cached")).toBeUndefined();
     await vi.dynamicImportSettled();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledTimes(reconnect ? 1 : 2);
+    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([2, reconnect ? 1 : 2]);
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
     expect(request).toHaveBeenCalledTimes(reconnect ? 4 : 2);
   });
 
   it.each(["socket", "reader", "generation"])("retires icons and reads on %s", async (change) => {
-    const { icon, request, context, update, revoke, setInventory, fetch } = setup();
-    const { snapshot } = context.gateway;
+    const { icon, request, snapshot, update, revoke, setInventory, fetch } = setup();
     snapshot.hello!.auth!.recoveryScope = "reader-one";
     update();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
@@ -216,8 +213,7 @@ describe("chat tool icon ownership", () => {
     expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
     expect(icon("new_tool", "cached")).toBeUndefined();
     await vi.dynamicImportSettled();
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(fetch).toHaveBeenCalledOnce();
+    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([3, 1]);
     expect(icon("meeting_status")).toBeUndefined();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
     expect(icon("meeting_list")).toBeDefined();
@@ -457,6 +453,9 @@ describe("chat tool icon ownership", () => {
     expect(icon("meeting_list")).toBeUndefined();
     expect(icon("other")).toBeUndefined();
     expect(fetch).toHaveBeenCalledOnce();
+    fetch.mockResolvedValue("blob:recovered");
+    icon("meeting_status", "open");
+    await vi.waitFor(() => expect(icon("meeting_status", "cached")?.url).toBe("blob:recovered"));
   });
 
   it.each(["session", "agent"])(

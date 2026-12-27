@@ -49,7 +49,7 @@ import type {
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { ChatStatusNote } from "./chat-status-note.tsx";
-import { openToolRows, syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
@@ -59,7 +59,6 @@ function prepareActivityGroup(
   source: {
     data: ActivityGroupData;
     cardGroups: ActivityOperationGroup[];
-    entries: ReturnType<typeof segmentActivityGroup>[number]["entries"];
     currentRunActivity: ReadonlySet<ReturnType<typeof readPreparedActivity>[number]>;
     activeGroup: boolean;
     visibleActivity: ReadonlySet<ProjectedActivity>;
@@ -287,18 +286,6 @@ function prepareActivityGroup(
     },
     groupSummaryLabel,
     visibleActivity,
-    openArtwork() {
-      for (const { key, operation, activity, message } of source.entries) {
-        const first = message?.operations[0]?.card;
-        if (operation) {
-          openToolRows([operation.group], operation);
-        } else if (message && opts.isToolMessageExpanded?.(`toolmsg:${key}`, first)) {
-          openToolRows(message.operations, { options: opts, contexts: toolContexts });
-        } else if (activity?.name && !activity.compaction && activity.kind !== "status") {
-          opts.pluginToolIcons?.get(activity.name);
-        }
-      }
-    },
     reviewOutcome,
     approvalReviews,
     activityDisclosureId,
@@ -319,6 +306,7 @@ type ActivityEntries = (
 
 function ActivityGroupBody(props: {
   state: ActivityState;
+  segment: ReturnType<typeof segmentActivityGroup>[number];
   groups: readonly MessageGroupData[];
   options: NativeMessageGroupOptions;
   renderEntries: () => JSX.Element;
@@ -372,7 +360,7 @@ function ActivityGroupBody(props: {
           onFocus={syncOverflow}
           onClick={() => {
             if (!state().activityExpanded) {
-              state().openArtwork();
+              props.options.pluginToolIcons?.open?.(props.segment);
             }
             props.options.onToggleToolMessageExpanded?.(
               state().activityDisclosureId,
@@ -456,7 +444,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       const prepared = prepareActivityGroup(operationCopy.label, context.options, {
         data: context.state,
         cardGroups: operations,
-        entries,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),
         activeGroup: isTail && activeGroup,
         visibleActivity: selected,
@@ -558,6 +545,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
                       groups={segment().context.groups}
                       options={segment().context.options}
                       state={state()}
+                      segment={segment()}
                       renderEntries={entries}
                       headlinePresentation={isTail() ? headlinePresentation : undefined}
                       inline={segment().inline}
