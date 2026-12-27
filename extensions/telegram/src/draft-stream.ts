@@ -151,7 +151,6 @@ export function createTelegramDraftStream(params: {
   let lastRequestedPreview: TelegramDraftPreview | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
-  let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -365,12 +364,6 @@ export function createTelegramDraftStream(params: {
     if (isEdit) {
       lastDeliveredText = "";
     }
-    const updateAtSend = requestedUpdates;
-    const settleAuthorization = () => {
-      if (requestedUpdates === updateAtSend) {
-        pendingPlatformSendAuthorization = undefined;
-      }
-    };
     try {
       const sent = await sendMessageTransportPreview(
         page,
@@ -380,7 +373,6 @@ export function createTelegramDraftStream(params: {
       );
       if (sent && targetAtSend === previewTarget) {
         lastSentPreviewKey = renderedPreviewKey;
-        settleAuthorization();
         consecutivePreviewFailures = 0;
       }
       return sent;
@@ -622,16 +614,19 @@ export function createTelegramDraftStream(params: {
       pendingPlatformSendDispatch = onPlatformSendDispatch;
     }
     pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
-    requestedUpdates += 1;
     updateDraft(update);
   };
 
   const finishMessage = async () => {
+    // Dispatch is one-shot. Authorization covers the whole update, including
+    // a final edit after a clipped preview and any pages still to be sent.
+    if (streamState.stopped || !finalPagePlan) {
+      pendingPlatformSendDispatch = undefined;
+      pendingPlatformSendAuthorization = undefined;
+    }
     await removeStopButton();
     observeCurrentProviderMessage();
     await Promise.all(pendingProviderObservations);
-    pendingPlatformSendDispatch = undefined;
-    pendingPlatformSendAuthorization = undefined;
   };
 
   const stop = async (options?: { keepVisible?: boolean }) => {
@@ -720,7 +715,6 @@ export function createTelegramDraftStream(params: {
       lastRequestedPreview = undefined;
       pendingPlatformSendDispatch = undefined;
       pendingPlatformSendAuthorization = undefined;
-      requestedUpdates += 1;
     }
     loop.resetThrottleWindow();
   };

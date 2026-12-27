@@ -899,6 +899,34 @@ describe("createTelegramDraftStream", () => {
     expectNthPreviewSend(api, 3, "ABCDEFGHIJ");
   });
 
+  it("retains the update check when stop leaves the next page for a later attempt", async () => {
+    const api = createMockDraftApi();
+    const stream = createDraftStream(api, { maxChars: 10 });
+    const dispatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const assertCurrent = vi.fn<() => void>();
+    stream.update("1234567890ABCDEFGHIJ", {
+      onPlatformSendDispatch: dispatch,
+      assertPlatformSendAuthorized: assertCurrent,
+    });
+    await stream.flush();
+    api.sendMessage.mockRejectedValue(floodError("retry after 1"));
+    await stream.stop();
+    expect(stream.remainingFinalContent()?.text).toBe("ABCDEFGHIJ");
+    expect(api.sendMessage.mock.calls.map((call) => call[1])).toEqual([
+      "1234567890",
+      "ABCDEFGHIJ",
+      "ABCDEFGHIJ",
+    ]);
+    assertCurrent.mockClear().mockImplementation(() => {
+      throw new Error("Retired preview");
+    });
+    await stream.stop();
+
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(api.sendMessage).toHaveBeenCalledTimes(3);
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it("resumes final pagination at the first rejected page", async () => {
     await withFakeTimers(async () => {
       const accepted: string[] = [];
@@ -1282,6 +1310,33 @@ describe("rich draft plain fallback limits", () => {
       expect(liveTelegramStopButtons.has("pending:123:17")).toBe(false);
     },
   );
+
+  it("rechecks the update before expanding a clipped preview during stop", async () => {
+    const pending = createDeferred<MockSentMessage>();
+    const api = createMockDraftApi(() => pending.promise);
+    api.raw.sendRichMessage.mockRejectedValueOnce(new Error(RICH_REJECTION));
+    const stream = createDraftStream(api, { richMessages: true });
+    const answer = "a".repeat(5000);
+    let authorized = true;
+    stream.update(answer, {
+      assertPlatformSendAuthorized: () => {
+        if (!authorized) {
+          throw new Error("Retired preview");
+        }
+      },
+    });
+    await vi.waitFor(() => expect(api.sendMessage).toHaveBeenCalledOnce());
+    const stopping = stream.stop();
+    authorized = false;
+    pending.resolve({ message_id: 17 });
+    await stopping;
+
+    expectPreviewSend(api, answer.slice(0, 4000));
+    expect(api.raw.editMessageText).not.toHaveBeenCalled();
+    expect(api.editMessageText).not.toHaveBeenCalled();
+    expect(stream.lastDeliveredText()).not.toBe(answer);
+    expect(stream.currentMessageSnapshot()?.text).toBe(answer.slice(0, 4000));
+  });
 
   it.each(["discard", "keep", "rotate", "revoke"])(
     "does not issue a plain edit after a rich edit loses its target (%s)",
