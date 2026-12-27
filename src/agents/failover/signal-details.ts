@@ -1,5 +1,5 @@
 import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
-import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
@@ -38,23 +38,26 @@ function isFailureEnvelope(value: unknown): boolean {
   if (!record) {
     return false;
   }
-  // An echoed object can have a status field of its own. A flat failure
-  // also names an error type and supplies the diagnostic.
+  // Caller data may contain a status. Keep typed diagnostics regardless
+  // of where the SDK or a proxy recorded its HTTP status.
   return (
     Boolean(record.error) ||
     (record.attempts != null && typeof record.attempts !== "number") ||
     (typeof record.type === "string" &&
       /(?:^|_)error$/iu.test(record.type) &&
-      typeof record.message === "string" &&
-      (typeof record.status === "number" || typeof record.status === "string") &&
-      /^[45]\d\d$/u.test(String(record.status)))
+      typeof record.message === "string")
   );
 }
 
-function cleanDiagnostic(json: string, depth: number): string {
-  const envelope = safeParseJsonRecord(json);
-  if (!envelope) {
+function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
+  const envelope = safeParseJson(json);
+  if (envelope === undefined) {
     return json;
+  }
+  // Preserve the upstream record but still inspect its diagnostic. A proxy
+  // can report a real status and quote a rejected value in the same attempt.
+  if (echoed && !(Array.isArray(envelope) ? envelope : [envelope]).some(isFailureEnvelope)) {
+    return "(omitted)";
   }
   let changed = false;
   try {
@@ -63,8 +66,9 @@ function cleanDiagnostic(json: string, depth: number): string {
         const parent = asOptionalRecord(this);
         const label = parent?.error ?? parent?.message;
         if (
-          typeof label === "string" &&
-          /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim())
+          parent?.type === "invalid_request_error" ||
+          (typeof label === "string" &&
+            /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim()))
         ) {
           changed = true;
           return "(omitted)";
@@ -90,7 +94,7 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   if (
     depth > 4 ||
     !raw.includes('"') ||
-    !/\b(?:invalid|unsupported|incorrect|validation)\b/iu.test(raw)
+    !/\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(raw)
   ) {
     return raw;
   }
@@ -104,18 +108,7 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
     }
     const prefix = raw.slice(offset, startIndex);
     const echoed = isRejectedValue(prefix, raw.slice(endIndex + 1));
-    let value = json;
-    if (echoed) {
-      const data = safeParseJson(json);
-      // An array may itself be a list of upstream failures. Treat it as
-      // evidence if any entry looks like an error or proxy envelope.
-      if (data !== undefined && !(Array.isArray(data) ? data : [data]).some(isFailureEnvelope)) {
-        value = "(omitted)";
-      }
-    } else {
-      value = cleanDiagnostic(json, depth);
-    }
-    text += cleanProse(prefix) + value;
+    text += cleanProse(prefix) + cleanDiagnostic(json, echoed, depth);
     offset = endIndex + 1;
   }
   return text + cleanProse(raw.slice(offset));

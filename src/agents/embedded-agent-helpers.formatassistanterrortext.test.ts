@@ -611,6 +611,34 @@ describe("formatAssistantErrorText", () => {
   );
 
   it.each([
+    JSON.stringify({
+      type: "invalid_request_error",
+      message: "Input should be an integer",
+      received: "too many requests",
+    }),
+    ...[false, true].map((array) => {
+      const attempt = { status: 422, details: { message: 'Invalid value: "too many requests"' } };
+      const proxy = { attempts: [attempt] };
+      return "Invalid value: " + JSON.stringify(array ? [proxy] : proxy);
+    }),
+  ])("removes the received value from a nested rejection in %s", (message) => {
+    const make = (errorMessage: string) =>
+      makeAssistantMessageFixture({ stopReason: "error", errorMessage });
+    const assistant = make(message);
+    expect(isRateLimitAssistantError(assistant)).toBe(false);
+    expect(
+      shouldRetryFailoverSignal({
+        signal: buildAssistantFailoverSignal(assistant),
+        classification: null,
+      }),
+    ).toBe(false);
+    expect(isRateLimitAssistantError(make(message + " HTTP 429 Too many requests."))).toBe(true);
+  });
+
+  it.each([
+    'Invalid value: [{"statusCode":429,"type":"rate_limit_error","message":"Too many requests"}]',
+    'Invalid value: {"response":{"status":429},"type":"rate_limit_error","message":"Too many requests"}',
+    'Invalid value: [{"response":{"statusCode":429},"type":"rate_limit_error","message":"Too many requests"}]',
     'Invalid request: {"status":503,"message":"too many requests"}',
     'Invalid value: {"error":{"message":"too many requests"}}. Supported values are: low.',
     'Invalid choice {"attempts":[{"status":429,"details":"too many requests"}]}. Supported values are: low.',
