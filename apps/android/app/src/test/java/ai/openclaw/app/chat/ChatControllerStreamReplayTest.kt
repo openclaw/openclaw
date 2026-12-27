@@ -1485,24 +1485,23 @@ class ChatControllerStreamReplayTest {
   private fun assertDispatchedExit(
     resultFirst: Boolean,
     prepared: Boolean = false,
-  ) =
-    runTest {
-      val controller = loadSubscribedController()
-      controller.handleGatewayEvent("sessions.changed", remoteActive)
-      for (name in listOf("dispatch_action", "tool_call")) {
-        val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}"""
-        val end = """{"kind":"tool","itemId":"tool:$name","toolCallId":"$name","phase":"end","name":"exec","title":"Exec","status":"completed"}"""
-        if (!resultFirst) controller.attachedFrame("tool", start)
-        if (prepared && name == "tool_call") controller.attachedFrame("item", end)
-        controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
-        if (prepared && name == "dispatch_action") controller.attachedFrame("item", end)
-        if (resultFirst) controller.attachedFrame("tool", start)
-        val tool = controller.attachedRows().single { it.toolCallId == name }
-        assertEquals("check report", completedCommandText(tool))
-        assertEquals("Missing report", tool.result)
-        assertEquals("Failed", completedToolResultPresentation(tool).outcome)
-      }
+  ) = runTest {
+    val controller = loadSubscribedController()
+    controller.handleGatewayEvent("sessions.changed", remoteActive)
+    for (name in listOf("dispatch_action", "tool_call")) {
+      val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}"""
+      val end = """{"kind":"tool","itemId":"tool:$name","toolCallId":"$name","phase":"end","name":"exec","title":"Exec","status":"completed"}"""
+      if (!resultFirst) controller.attachedFrame("tool", start)
+      if (prepared && name == "tool_call") controller.attachedFrame("item", end)
+      controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
+      if (prepared && name == "dispatch_action") controller.attachedFrame("item", end)
+      if (resultFirst) controller.attachedFrame("tool", start)
+      val tool = controller.attachedRows().single { it.toolCallId == name }
+      assertEquals("check report", completedCommandText(tool))
+      assertEquals("Missing report", tool.result)
+      assertEquals("Failed", completedToolResultPresentation(tool).outcome)
     }
+  }
 
   @Test
   fun attachedPollStaysQuietWithoutLosingDiagnosticsOrFailures() =
