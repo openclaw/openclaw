@@ -11,6 +11,7 @@ import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import { log } from "../logger.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
+import { buildAttemptReplayMetadata } from "./attempt-terminal-evidence.js";
 import {
   hasRunContinuationEvidence,
   resolveRunLivenessState,
@@ -33,6 +34,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
   setTerminalLifecycleMeta: NonNullable<EmbeddedRunAttemptResult["setTerminalLifecycleMeta"]>;
   startedAtMs: number;
+  earlierSideEffects?: boolean;
 }): EmbeddedAgentRunResult | undefined {
   const timeoutFinal = isEmbeddedRunTimeoutFinal(input.attempt);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
@@ -66,10 +68,14 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   }
   const replayInvalid =
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
+  const mayHaveChangedState =
+    input.attempt.replayMetadata.hadPotentialSideEffects &&
+    (input.earlierSideEffects ||
+      (input.attempt.currentAttemptReplayMetadata ?? buildAttemptReplayMetadata(input.attempt))
+        .hadPotentialSideEffects);
   const defaultTimeoutText = timedOutDuringToolExecution
     ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
-    : (timedOutDuringCompaction && replayInvalid) ||
-        (!idleTimedOut && input.attempt.replayMetadata.hadPotentialSideEffects)
+    : (timedOutDuringCompaction && replayInvalid) || (!idleTimedOut && mayHaveChangedState)
       ? "This request timed out. Check what already happened before trying again."
       : timedOutDuringCompaction
         ? "Context compaction timed out before a response was generated. Please try again."

@@ -674,6 +674,7 @@ export async function runPreparedEmbeddedLoop(
           resolveReplayInvalid: resolveReplayInvalidForAttempt,
           setTerminalLifecycleMeta,
           startedAtMs: started,
+          earlierSideEffects: normalization.replayState.hadPotentialSideEffects,
         });
         if (terminalTimeoutResult) {
           return providerReview.finish(terminalTimeoutResult);

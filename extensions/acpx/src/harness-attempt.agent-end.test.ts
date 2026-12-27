@@ -5925,6 +5925,19 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
   });
 
+  it("reports a host write that ACP never showed as a tool call", async () => {
+    replyStream("Done.");
+    toolsMock.close.mockResolvedValue({ ...noEffects, hadPotentialSideEffects: true });
+
+    const result = await runToolsTurn();
+
+    expect(result.toolMetas).toEqual([]);
+    expect(result.currentAttemptReplayMetadata).toEqual({
+      hadPotentialSideEffects: true,
+      replaySafe: false,
+    });
+  });
+
   it.each([
     { branch: "misses", entries: [] },
     {
@@ -6144,6 +6157,7 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
 
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
     expect(result.assistantTexts).toEqual(["Done."]);
+    expect(result.toolMetas).toEqual([expect.not.objectContaining({ replaySafe: true })]);
   });
 
   const hostRan = (...executedToolCalls: Array<{ name: string; args: object }>) => ({
@@ -6182,6 +6196,7 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     const result = await runToolsTurn();
 
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+    expect(result.toolMetas).toEqual([expect.objectContaining({ replaySafe: true })]);
   });
 
   it.each([
@@ -6226,6 +6241,7 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
 
     expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
     expect(result.assistantTexts).toEqual(["Done."]);
+    expect(result.toolMetas.filter((entry) => entry.replaySafe === true)).toEqual([]);
   });
 
   it.each([

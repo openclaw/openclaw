@@ -411,27 +411,37 @@ it("releases the context handoff record when the revision pass fails", async () 
   }
 }, 60_000);
 
-it("warns about a completed edit when the run limit passes during the verdict", async () => {
-  await withFinalizeRun(
-    "Saved the note.",
-    async (finalize) => {
-      const verdict = createDeferredCore<undefined>();
-      finalize.revise.mockReset().mockImplementation(() => verdict.promise);
-      try {
-        const result = await finalize.run({ timeoutMs: 10_000 });
+it.each([
+  {
+    tool: "--report-edit",
+    text: "This request timed out. Check what already happened before trying again.",
+  },
+  {
+    tool: "--report-read",
+    text:
+      "Request timed out before a response was generated: the run reached its 10s limit. Please try again, " +
+      "or raise the limit with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.",
+  },
+])(
+  "matches the run limit notice to the reported tool ($tool)",
+  async ({ tool, text }) => {
+    await withFinalizeRun(
+      "Saved the note.",
+      async (finalize) => {
+        const verdict = createDeferredCore<undefined>();
+        finalize.revise.mockReset().mockImplementation(() => verdict.promise);
+        try {
+          const result = await finalize.run({ timeoutMs: 10_000 });
 
-        expect(finalize.revise).toHaveBeenCalledOnce();
-        expect(result.meta.replayInvalid).toBe(true);
-        expect(result.payloads).toEqual([
-          {
-            text: "This request timed out. Check what already happened before trying again.",
-            isError: true,
-          },
-        ]);
-      } finally {
-        verdict.resolve(undefined);
-      }
-    },
-    ["--report-edit"],
-  );
-}, 60_000);
+          expect(finalize.revise).toHaveBeenCalledOnce();
+          expect(result.meta.replayInvalid).toBe(true);
+          expect(result.payloads).toEqual([{ text, isError: true }]);
+        } finally {
+          verdict.resolve(undefined);
+        }
+      },
+      [tool],
+    );
+  },
+  60_000,
+);

@@ -44,9 +44,10 @@ async function resolveTerminal(
     commentary?: string;
     usageAccumulator?: UsageAccumulator;
     oneShotCliRun?: boolean;
+    earlierSideEffects?: boolean;
   } = {},
 ) {
-  const { commentary, usageAccumulator } = options;
+  const { commentary, usageAccumulator, earlierSideEffects } = options;
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -85,6 +86,7 @@ async function resolveTerminal(
   const timeout = resolveEmbeddedRunTerminalTimeout({
     ...input,
     terminalPrepared: input.prepared,
+    earlierSideEffects,
   });
   const resolved = timeout
     ? { action: "complete" as const, result: timeout }
@@ -348,18 +350,46 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])(
-  "matches prompt timeout guidance to potential side effects: %s",
-  async (hadPotentialSideEffects) => {
-    const { result } = await resolveTerminal({
-      terminal: { ...timeoutTerminal, phase: "prompt" },
-      replayMetadata: { hadPotentialSideEffects, replaySafe: false },
-    });
+const writeTool = { toolName: "write", toolCallId: "write-1", isError: false, replaySafe: false };
+
+it.each<{
+  work: string;
+  flag: boolean;
+  check: boolean;
+  attempt?: Partial<EmbeddedRunAttemptResult>;
+  earlierSideEffects?: boolean;
+}>([
+  { work: "nothing to repeat", flag: false, check: false },
+  { work: "reads only", flag: true, check: false },
+  { work: "no tools", flag: true, check: false, attempt: { toolMetas: [] } },
+  { work: "a write", flag: true, check: true, attempt: { toolMetas: [writeTool] } },
+  { work: "a new job", flag: true, check: true, attempt: { successfulCronAdds: 1 } },
+  { work: "reads after a retry", flag: true, check: true, earlierSideEffects: true },
+  {
+    work: "a write with no tool entry",
+    flag: true,
+    check: true,
+    attempt: {
+      toolMetas: [],
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    },
+  },
+])(
+  "matches prompt timeout guidance to possible changes: $work",
+  async ({ flag, check, attempt, earlierSideEffects }) => {
+    const { result } = await resolveTerminal(
+      {
+        terminal: { ...timeoutTerminal, phase: "prompt" },
+        replayMetadata: { hadPotentialSideEffects: flag, replaySafe: false },
+        ...attempt,
+      },
+      { earlierSideEffects },
+    );
     const text = result.payloads?.find((payload) => payload.isError)?.text;
     expect(text).toContain(
-      hadPotentialSideEffects
+      check
         ? "Check what already happened before trying again."
-        : "Please try again, or raise the limit",
+        : "reached its 1s limit. Please try again, or raise the limit",
     );
     expect(result.meta).toMatchObject({ replayInvalid: true, error: { message: text } });
   },

@@ -717,6 +717,27 @@ export async function runAcpHarnessAttempt(params: {
     );
   }
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let openclawToolCall: (toolCallId: string) => unknown = () => undefined;
+  const ranBeyondReads = () => {
+    const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
+    return (
+      toolFacts?.hadPotentialSideEffects === true ||
+      [...toolKinds].some(([id, kind]) => {
+        if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
+          return false;
+        }
+        const call =
+          ((kind ?? "other") === "other" || kind === "execute") && typeof id === "string"
+            ? openclawToolCall(id)
+            : undefined;
+        const run = call ? hostRuns.findIndex((ran) => isDeepStrictEqual(ran, call)) : -1;
+        if (run >= 0) {
+          hostRuns.splice(run, 1);
+        }
+        return run < 0;
+      })
+    );
+  };
   let compacting = false;
   let steerTurn: { handle: AcpRuntimeTurnInput["handle"]; requestId: string } | undefined;
   let steerGate: "pending" | "ready" | "closed" = "pending";
@@ -1771,6 +1792,7 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
+    openclawToolCall = (toolCallId) => toolCalls.openclawToolCall(toolCallId);
     const promptStop = new AbortController();
     const delivered = loopback?.finalSourceReplySignal;
     const stopPrompt = () => promptStop.abort();
@@ -2300,21 +2322,6 @@ export async function runAcpHarnessAttempt(params: {
         signal,
       );
       assertActive();
-      const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
-      const ranOutsideHost = [...toolKinds].some(([id, kind]) => {
-        if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
-          return false;
-        }
-        const call =
-          ((kind ?? "other") === "other" || kind === "execute") && typeof id === "string"
-            ? toolCalls.openclawToolCall(id)
-            : undefined;
-        const run = call ? hostRuns.findIndex((ran) => isDeepStrictEqual(ran, call)) : -1;
-        if (run >= 0) {
-          hostRuns.splice(run, 1);
-        }
-        return run < 0;
-      });
       if (finalizeOutcome.action !== "revise") {
         finalPresentation = finalizeOutcome.finalPresentation;
       } else if (
@@ -2322,8 +2329,7 @@ export async function runAcpHarnessAttempt(params: {
         !toolFacts?.didSendViaMessagingTool &&
         !toolFacts?.acceptedSessionSpawns.length &&
         !toolFacts?.successfulCronAdds &&
-        !toolFacts?.hadPotentialSideEffects &&
-        !ranOutsideHost &&
+        !ranBeyondReads() &&
         !userQuestionDelivered &&
         !userApprovalDelivered
       ) {
@@ -2390,10 +2396,15 @@ export async function runAcpHarnessAttempt(params: {
 
   const {
     toolCallCount = 0,
-    hadPotentialSideEffects: _,
+    hadPotentialSideEffects: hostMayHaveWritten,
     executedToolCalls: _calls,
     ...deliveredFacts
   } = toolFacts ?? {};
+  if (!ranBeyondReads()) {
+    for (const tool of toolUpdates.values()) {
+      tool.replaySafe = true;
+    }
+  }
   const toolMetas = [...toolUpdates.values()];
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
@@ -2440,6 +2451,9 @@ export async function runAcpHarnessAttempt(params: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
       replaySafe: replaySafe || (backendFailed && toolUpdates.size === 0),
     },
+    ...(hostMayHaveWritten
+      ? { currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false } }
+      : {}),
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

@@ -44,7 +44,11 @@ let backendFailures = Number(backendError?.[0] ?? 0);
 const backendErrorOncePerSession = process.argv
   .slice(3)
   .includes("--backend-error-once-per-session");
-const reportEdit = process.argv.slice(3).includes("--report-edit");
+const reportedTool = process.argv.slice(3).includes("--report-edit")
+  ? { toolCallId: "edit-1", title: "Edit note.txt", kind: "edit" }
+  : process.argv.slice(3).includes("--report-read")
+    ? { toolCallId: "read-1", title: "Read note.txt", kind: "read" }
+    : undefined;
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -256,16 +260,10 @@ agent()
       }
       return { stopReason: "end_turn" };
     }
-    if (reportEdit) {
+    if (reportedTool) {
       await client.notify(methods.client.session.update, {
         sessionId,
-        update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "edit-1",
-          title: "Edit note.txt",
-          kind: "edit",
-          status: "completed",
-        },
+        update: { sessionUpdate: "tool_call", ...reportedTool, status: "completed" },
       });
     }
     await client.notify(methods.client.session.update, {
