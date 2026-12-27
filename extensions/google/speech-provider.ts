@@ -333,6 +333,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
     text: req.text,
     apiKey,
     baseUrl: config.baseUrl ?? normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl),
+    providerHeaders: req.cfg?.models?.providers?.google?.headers,
     request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.google?.request),
     model: normalizeGoogleTtsModel(overrides.model ?? config.model),
     voiceName: normalizeGoogleTtsVoiceName(overrides.voiceName ?? config.voiceName),
@@ -362,6 +363,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
         resolveGoogleGenerativeAiHttpRequestConfig({
           apiKey: params.apiKey,
           baseUrl: params.baseUrl,
+          providerHeaders: params.providerHeaders,
           request: params.request,
           capability: "audio",
           transport: "http",

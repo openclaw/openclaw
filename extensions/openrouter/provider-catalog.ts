@@ -217,6 +217,7 @@ export async function buildOpenrouterLiveProvider(params: {
   apiKey?: string;
   discoveryApiKey?: string;
   baseUrl?: string;
+  providerHeaders?: ModelProviderConfig["headers"];
   request?: ModelProviderConfig["request"];
   signal?: AbortSignal;
 }): Promise<ModelProviderConfig> {
@@ -229,6 +230,7 @@ export async function buildOpenrouterLiveProvider(params: {
       capability: "llm",
       baseUrl,
       defaultBaseUrl: OPENROUTER_BASE_URL,
+      providerHeaders: params.providerHeaders,
       defaultHeaders: {
         Accept: "application/json",
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),

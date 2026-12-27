@@ -207,6 +207,7 @@ export default definePluginEntry({
             baseUrl: resolvedBaseUrl,
             defaultBaseUrl: resolvedBaseUrl,
             allowPrivateNetwork: false,
+            providerHeaders: providerConfig?.headers,
             defaultHeaders: auth.headers,
             request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
             provider: PROVIDER_ID,

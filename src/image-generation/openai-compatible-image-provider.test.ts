@@ -24,7 +24,10 @@ const { http, auth, availability } = vi.hoisted(() => ({
       return {
         baseUrl: params.baseUrl ?? params.defaultBaseUrl,
         allowPrivateNetwork: Boolean(params.allowPrivateNetwork ?? request?.allowPrivateNetwork),
-        headers: new Headers(params.defaultHeaders as HeadersInit | undefined),
+        headers: mergeProviderHeaders(
+          params.defaultHeaders as HeadersInit | undefined,
+          params.providerHeaders,
+        ),
         dispatcherPolicy: request ? { request } : undefined,
       };
     }),
@@ -52,6 +55,18 @@ vi.mock("openclaw/plugin-sdk/provider-http", async () => {
   );
   return { ...actual, ...http };
 });
+
+function mergeProviderHeaders(defaultHeaders: HeadersInit | undefined, providerHeaders: unknown) {
+  const headers = new Headers(defaultHeaders);
+  if (providerHeaders && typeof providerHeaders === "object") {
+    for (const [name, value] of Object.entries(providerHeaders)) {
+      if (typeof value === "string") {
+        headers.set(name, value);
+      }
+    }
+  }
+  return headers;
+}
 
 function mockResponse(data: unknown, mode: "json" | "multipart" = "json") {
   const response = {
@@ -190,6 +205,20 @@ it("posts JSON generation requests and parses OpenAI-compatible image data", asy
     ],
   });
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("sends models.providers headers on image generation requests", async () => {
+  mockResponse([{ b64_json: Buffer.from("png").toString("base64") }]);
+  await generate(createProvider(), {
+    cfg: configuredProviders({
+      sample: providerConfig({ headers: { "x-tenant": "acme" } }),
+    }),
+  });
+
+  expect(http.resolveProviderHttpRequestConfig).toHaveBeenCalledWith(
+    expect.objectContaining({ providerHeaders: { "x-tenant": "acme" } }),
+  );
+  expect(new Headers(http.postJsonRequest.mock.calls[0]![0].headers).get("x-tenant")).toBe("acme");
 });
 
 it("rejects image JSON beyond the generated image download ceiling", async () => {

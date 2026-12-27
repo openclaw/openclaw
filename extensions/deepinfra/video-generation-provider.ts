@@ -140,6 +140,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
           defaultBaseUrl: DEEPINFRA_BASE_URL,
           provider: "deepinfra",
           capability: "video",
+          providerHeaders: req.cfg?.models?.providers?.deepinfra?.headers,
           request: sanitizeConfiguredModelProviderRequest(
             req.cfg?.models?.providers?.deepinfra?.request,
           ),

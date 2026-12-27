@@ -199,6 +199,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           missingApiKeyMessage: "xAI API key missing",
           baseUrl: req.cfg?.models?.providers?.xai?.baseUrl,
           defaultBaseUrl: DEFAULT_XAI_VIDEO_BASE_URL,
+          providerHeaders: req.cfg?.models?.providers?.xai?.headers,
           request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.xai?.request),
           provider: "xai",
           capability: "video",

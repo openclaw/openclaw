@@ -129,6 +129,7 @@ export function buildDashscopeVideoGenerationProvider(
           provider: options.providerId,
           capability: "video",
           transport: "http",
+          providerHeaders: providerConfig?.headers,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
       const aigcBaseUrl = resolveAigcBaseUrl(baseUrl);

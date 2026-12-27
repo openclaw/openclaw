@@ -155,6 +155,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
           defaultBaseUrl: resolveZaiBaseUrl(),
           provider: "zai",
           capability: "video",
+          providerHeaders: providerConfig?.headers,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
       const deadline = createProviderOperationDeadline({

@@ -409,6 +409,7 @@ export default defineSingleProviderPluginEntry({
                 apiKey,
                 discoveryApiKey: auth.discoveryApiKey,
                 baseUrl: providerConfig?.baseUrl,
+                providerHeaders: providerConfig?.headers,
                 request: providerConfig?.request,
               }),
             }),
@@ -527,6 +528,7 @@ export default defineSingleProviderPluginEntry({
           capability: "other",
           baseUrl: resolveOpenRouterApiBaseUrl(providerConfig?.baseUrl),
           defaultBaseUrl: OPENROUTER_BASE_URL,
+          providerHeaders: providerConfig?.headers,
           defaultHeaders: {
             Accept: "application/json",
             Authorization: `Bearer ${ctx.token}`,

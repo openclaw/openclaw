@@ -162,6 +162,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
         request: configuredRequest,
+        providerHeaders: providerConfig?.headers,
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,
         },

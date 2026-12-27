@@ -31,12 +31,23 @@ vi.mock("./provider-registry.js", async () => {
 
 const { postJsonRequestMock, resolveProviderHttpRequestConfigMock } = vi.hoisted(() => ({
   postJsonRequestMock: vi.fn(),
-  resolveProviderHttpRequestConfigMock: vi.fn((params: Record<string, unknown>) => ({
-    baseUrl: params.baseUrl ?? params.defaultBaseUrl ?? "https://example.test/v1",
-    allowPrivateNetwork: false,
-    headers: new Headers(params.defaultHeaders as HeadersInit | undefined),
-    dispatcherPolicy: undefined,
-  })),
+  resolveProviderHttpRequestConfigMock: vi.fn((params: Record<string, unknown>) => {
+    const headers = new Headers(params.defaultHeaders as HeadersInit | undefined);
+    const providerHeaders = params.providerHeaders;
+    if (providerHeaders && typeof providerHeaders === "object") {
+      for (const [name, value] of Object.entries(providerHeaders)) {
+        if (typeof value === "string") {
+          headers.set(name, value);
+        }
+      }
+    }
+    return {
+      baseUrl: params.baseUrl ?? params.defaultBaseUrl ?? "https://example.test/v1",
+      allowPrivateNetwork: false,
+      headers,
+      dispatcherPolicy: undefined,
+    };
+  }),
 }));
 
 // mock-isolation: Capture speech HTTP requests while retaining real response decoding, with no network access.
@@ -84,6 +95,31 @@ function mockAudioResponse(bytes = [4, 5, 6]) {
 }
 
 describe("createOpenAiCompatibleSpeechProvider", () => {
+  it("sends models.providers headers on speech requests", async () => {
+    const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
+    mockAudioResponse();
+    await provider.synthesize({
+      ...defaultRequest,
+      cfg: {
+        models: {
+          providers: {
+            demo: {
+              baseUrl: "https://example.test/v1",
+              apiKey: "cfg-key",
+              headers: { "x-tenant": "acme" },
+              models: [],
+            },
+          },
+        },
+      },
+      providerConfig: { apiKey: "test-key" },
+    });
+    expect(resolveProviderHttpRequestConfigMock).toHaveBeenCalledWith(
+      expect.objectContaining({ providerHeaders: { "x-tenant": "acme" } }),
+    );
+    expect(new Headers(postJsonRequestMock.mock.calls[0]![0].headers).get("x-tenant")).toBe("acme");
+  });
+
   afterEach(() => {
     postJsonRequestMock.mockReset();
     resolveProviderHttpRequestConfigMock.mockClear();

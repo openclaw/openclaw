@@ -32,6 +32,7 @@ export function resolveGoogleGenerativeAiHttpRequestConfig(params: {
   apiKey: string;
   baseUrl?: string;
   headers?: Parameters<typeof resolveProviderHttpRequestConfig>[0]["headers"];
+  providerHeaders?: Parameters<typeof resolveProviderHttpRequestConfig>[0]["providerHeaders"];
   request?: ProviderRequestTransportOverrides & {
     allowPrivateNetwork?: boolean;
   };
@@ -44,6 +45,7 @@ export function resolveGoogleGenerativeAiHttpRequestConfig(params: {
     defaultBaseUrl: DEFAULT_GOOGLE_API_BASE_URL,
     allowPrivateNetwork: params.request?.allowPrivateNetwork,
     headers: params.headers,
+    providerHeaders: params.providerHeaders,
     request: params.request,
     defaultHeaders: {
       ...parseGeminiAuth(params.apiKey).headers,

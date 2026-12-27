@@ -165,6 +165,7 @@ export default defineSingleProviderPluginEntry({
             missingApiKeyMessage: "Together API key missing",
             baseUrl: videoBaseUrl,
             defaultBaseUrl: TOGETHER_VIDEO_BASE_URL,
+            providerHeaders: req.cfg?.models?.providers?.together?.headers,
             request: sanitizeConfiguredModelProviderRequest(
               req.cfg?.models?.providers?.together?.request,
             ),
