@@ -126,7 +126,10 @@ export async function prepareUpdate(params: {
   const timeoutMs = params.timeoutMs ?? prepareTimeoutMs();
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
-  const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
+  const toolProbeMs = resolveTimeoutMs("update.tool-probe", 10_000);
+  const probeBudget = () => Math.min(toolProbeMs, remainingMs());
+  const probeGit = (check: typeof describeUnsupportedGit) =>
+    check(runCommandWithTimeout, { timeoutMs: probeBudget() });
   const { channel, sha } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
@@ -294,10 +297,7 @@ export async function prepareUpdate(params: {
           await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
-      const missingGit = await describeUnavailableMacosSystemGit(
-        runCommandWithTimeout,
-        probeOptions(),
-      );
+      const missingGit = await probeGit(describeUnavailableMacosSystemGit);
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
@@ -317,7 +317,7 @@ export async function prepareUpdate(params: {
       }
       const nodeNpm = runsOnBun(node) ? undefined : resolveNodeNpm(node, env);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
-        const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
+        const refusal = await checkNodeNpm(nodeNpm, env, probeBudget());
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
@@ -367,7 +367,7 @@ export async function prepareUpdate(params: {
       await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
-        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
+        const unsupported = await probeGit(describeUnsupportedGit);
         if (unsupported) {
           return await fail("git-version-unsupported", unsupported);
         }

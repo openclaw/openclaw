@@ -272,7 +272,7 @@ export async function updateSystemServicePackage(
       baseEnv: {},
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
       cwd: "/",
-      timeoutMs: remaining(10_000),
+      timeoutMs: remaining(resolveTimeoutMs("update.service-runtime-probe", 10_000)),
       killProcessTree: true,
     },
   ).catch(failed("Service runtime check"));
@@ -348,8 +348,8 @@ export async function updateSystemServicePackage(
   }
   const alreadyCurrent = installed.reason === "already-current";
   const serviceIsCurrent = async () => {
-    const systemctl = (args: string[], env = process.env) =>
-      execSystemctl(["--system", ...args], env, remaining());
+    const systemctl = (args: string[], commandEnv = process.env) =>
+      execSystemctl(["--system", ...args], commandEnv, remaining());
     if ((await systemctl(["is-active", "--quiet", unitName])).code !== 0) {
       return false;
     }

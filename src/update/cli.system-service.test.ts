@@ -430,14 +430,32 @@ it.each(["inactive", "restart-failed"])(
   },
 );
 
-it("honors --no-restart without claiming the package is serving", async () => {
-  await updateCommand({ yes: true, restart: false });
-  expect(native.install).toHaveBeenCalledOnce();
-  expect(native.restart).not.toHaveBeenCalled();
-  expect(defaultRuntime.log).toHaveBeenCalledWith(
-    expect.stringContaining("Restart with: systemctl restart openclaw-gateway.service"),
-  );
-});
+it.each([
+  { configured: undefined, timeout: undefined, expected: 10_000 },
+  { configured: 0, timeout: undefined, expected: 10_000 },
+  { configured: 800, timeout: undefined, expected: 800 },
+  { configured: 24_000, timeout: undefined, expected: 24_000 },
+  { configured: 24_000, timeout: "6", expected: 5_750 },
+])(
+  "honors the service runtime probe budget (setting=$configured, expected=$expected ms) and --no-restart",
+  async ({ configured, timeout, expected }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.service-runtime-probe": configured }));
+    const start = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(
+      () => start + (native.target.mock.calls.length ? 250 : 0),
+    );
+    await updateCommand({ yes: true, restart: false, timeout });
+    expect(native.probe).toHaveBeenCalledWith(
+      ["/usr/sbin/runuser", "-u", "openclaw", "--", serviceNode, "--version"],
+      expect.objectContaining({ timeoutMs: expected, killProcessTree: true }),
+    );
+    expect(native.install).toHaveBeenCalledOnce();
+    expect(native.restart).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).toHaveBeenCalledWith(
+      expect.stringContaining("Restart with: systemctl restart openclaw-gateway.service"),
+    );
+  },
+);
 
 it("keeps the installed package when the service runtime cannot run the target", async () => {
   native.engine = ">=26.0.0";
