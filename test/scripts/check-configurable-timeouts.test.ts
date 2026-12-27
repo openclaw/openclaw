@@ -19,6 +19,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   git("init");
   const old = "request({ timeoutMs: 20 });\n";
   write("src/client.ts", old);
+  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; Object.keys(defaults);");
   git("add", ".");
   git("commit", "-m", "base");
   write("src/client.ts", old + "request({ timeoutMs: 20 });");
@@ -57,9 +58,82 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
     "src/configurable.ts",
-    "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+    [
+      "const defaults = { timeoutMs: 1000 };",
+      "Object.keys(defaults);",
+      "console.table(Object.entries(defaults));",
+      "const entries = Object.entries(defaults); console.table(entries);",
+      "console.log(Object.values(defaults));",
+      "new Map(Object.entries(defaults));",
+      'Reflect.has(defaults, "timeoutMs");',
+      'Object.prototype.hasOwnProperty.call(defaults, "timeoutMs");',
+      "request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+    ].join("\n"),
   );
-  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  const advice: string[] = [];
+  expect(findNewFixedTimeouts(root, ["--base", "HEAD"], (message) => advice.push(message))).toEqual(
+    [],
+  );
+  expect(advice).toEqual(["src/configurable.ts:1 fixed timeoutMs: 1000"]);
+  write(
+    "src/browser.ts",
+    [
+      "page.goto(url, { timeout: 9000 });",
+      'page.getByRole("button").click({ timeout: 5000 });',
+      'const button = page.getByRole("button");',
+      "button.click({ timeout: 5000 });",
+      "button.innerText({ timeout: 6000 });",
+    ].join("\n"),
+  );
+  write(
+    "src/sdk.ts",
+    'execa("git", ["status"], { timeout: 5000 }); new OpenAI({ timeout: 30_000 });',
+  );
+  write("src/entries.ts", "request(Object.fromEntries(Object.entries({ timeoutMs: 2400 })));");
+  write(
+    "src/filtered.ts",
+    "const entries = Object.entries({ timeoutMs: 2600, headers }).filter(([, value]) => value !== undefined); request(Object.fromEntries(entries));",
+  );
+  write(
+    "src/roundtrip.ts",
+    "const entries = Object.entries({ timeoutMs: 2500 }); request(Object.fromEntries(entries));",
+  );
+  write(
+    "src/removed.ts",
+    [
+      'const without = Object.fromEntries(Object.entries({ timeoutMs: 2700, headers }).filter(([key]) => key !== "timeoutMs"));',
+      "request(without);",
+      "request({ timeoutMs: 2800, ...without });",
+    ].join("\n"),
+  );
+  write(
+    "src/kept.ts",
+    [
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 2900, headers }).filter(([key]) => key !== "headers")));',
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 3100, headers }).filter(([key]) => key === "timeoutMs")));',
+      'request(Object.fromEntries(Object.entries({ timeoutMs: 3200, headers }).filter(([key]) => key === "headers")));',
+    ].join("\n"),
+  );
+  write("src/array.ts", "request({ timeoutMs: 3300, ...Object.values({ timeoutMs: 3400 }) });");
+  write(
+    "src/partial.ts",
+    [
+      "request({ timeoutMs: 3500, ...Object.fromEntries(Object.entries({ timeoutMs: cfg.timeoutMs }).filter(([,value]) => value !== undefined)) });",
+      "request(Object.fromEntries(Object.entries({ timeoutMs: 3600, headers }).filter(([,value]) => value !== undefined && value !== null)));",
+    ].join("\n"),
+  );
+  write(
+    "src/tuples.ts",
+    [
+      'request(Object.fromEntries([...Object.entries({ timeoutMs: 3700 }), ["headers", headers]]));',
+      'request(Object.fromEntries([...Object.entries({ timeoutMs: 3800 }), ["timeoutMs", configured]]));',
+      'request(Object.fromEntries([["timeoutMs", 3900]]));',
+    ].join("\n"),
+  );
+  write("src/axios.ts", "axios.create({ timeout: 5000 });");
+  write("src/serialized.ts", "axios.get(url, JSON.parse(JSON.stringify({ timeout: 5000 })));");
+  write("src/consumed.ts", "const opts = { timeoutMs: 1800 }; inspect(opts); api.request(opts);");
+  write("src/constructor.ts", "new GatewayClient({ timeoutMs: 1900 });");
   write(
     "src/overridden.ts",
     "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
@@ -68,6 +142,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/shared-override.ts",
     "const configured = { timeoutMs: cfg.timeoutMs }; request(flag ? configured : { timeoutMs: 1000, ...configured });",
   );
+  write("src/reused.ts", "const defaults = { timeoutMs: 2100 }; axios.get(url, defaults);");
   write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
   write("src/conditional.ts", "request(interactive ? { timeoutMs: 1400 } : { timeoutMs: 1500 });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
@@ -96,21 +171,43 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const timeoutSeconds = 30; request({ timeoutSeconds });\nraceWithTimeout(work, 200, fail);\nwithTimeout(job, 5000); socket.setTimeout(8000);",
   );
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    "src/reused.ts:1 fixed timeoutMs: 2100",
     "apps/android/Client.kt:1 fixed withTimeout(2_000L",
     "apps/ios/Client.swift:1 fixed timeoutInterval = 42",
     "apps/linux/worker.py:1 fixed timeout=3",
     "crates/client/src/request.rs:1 fixed timeout(Duration::from_secs(8",
     "scripts/download.sh:1 fixed --max-time 60",
+    "src/array.ts:1 fixed timeoutMs: 3300",
+    "src/axios.ts:1 fixed timeout: 5000",
+    "src/browser.ts:1 fixed timeout: 9000",
+    "src/browser.ts:2 fixed timeout: 5000",
+    "src/browser.ts:4 fixed timeout: 5000",
+    "src/browser.ts:5 fixed timeout: 6000",
     "src/conditional.ts:1 fixed timeoutMs: 1400",
     "src/conditional.ts:1 fixed timeoutMs: 1500",
+    "src/constructor.ts:1 fixed timeoutMs: 1900",
+    "src/consumed.ts:1 fixed timeoutMs: 1800",
+    "src/entries.ts:1 fixed timeoutMs: 2400",
     "src/extra.ts:1 fixed timeoutSeconds: 30",
     "src/extra.ts:2 fixed raceWithTimeout: 200",
     "src/extra.ts:3 fixed withTimeout: 5000",
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
+    "src/filtered.ts:1 fixed timeoutMs: 2600",
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
     "src/frozen.ts:3 fixed timeoutMs: 1600",
     "src/frozen.ts:5 fixed timeoutMs: 1700",
+    "src/kept.ts:1 fixed timeoutMs: 2900",
+    "src/kept.ts:2 fixed timeoutMs: 3100",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
+    "src/partial.ts:1 fixed timeoutMs: 3500",
+    "src/partial.ts:2 fixed timeoutMs: 3600",
+    "src/removed.ts:3 fixed timeoutMs: 2800",
+    "src/roundtrip.ts:1 fixed timeoutMs: 2500",
+    "src/sdk.ts:1 fixed timeout: 5000",
+    "src/sdk.ts:1 fixed timeout: 30000",
+    "src/serialized.ts:1 fixed timeout: 5000",
     "src/spread.ts:1 fixed timeoutMs: 5000",
+    "src/tuples.ts:1 fixed timeoutMs: 3700",
+    "src/tuples.ts:3 fixed timeoutMs: 3900",
   ]);
 });
