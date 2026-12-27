@@ -150,6 +150,20 @@ final class GatewayChatDictation {
             onFailure: { [weak self] _ in self?.fail(.interrupted) })
     }
 
+    private func startListening(_ startAudio: () throws -> Void) throws {
+        do {
+            try startAudio()
+        } catch {
+            self.fail(.interrupted)
+        }
+        try self.check()
+        self.capture.observeInputLoss { [weak self] in
+            guard let self, self.phase == .listening else { return }
+            self.fail(.interrupted)
+        }
+        self.phase = .listening
+    }
+
     func run(gateway: GatewayNodeSession, key: String) async throws -> String {
         guard let route = await gateway.currentRoute() else { throw Failure.unavailable }
         try self.check()
@@ -202,12 +216,14 @@ final class GatewayChatDictation {
         guard created.supported else { throw Failure.unavailable }
         self.relay = ChatDictationRelay(id: created.transcriptionSessionId ?? created.sessionId)
         let events = Task {
+            var pendingReadyID = created.transcriptionSessionId
             for await frame in stream {
                 guard !Task.isCancelled else { return }
                 guard frame.event == "talk.event", let payload = frame.payload,
                       let event = try? GatewayPayloadDecoding.decode(payload, as: ChatDictationRelay.Event.self)
                 else { continue }
-                if event.type == "ready", event.transcriptionSessionId == self.relay?.id {
+                if event.type == "ready", event.transcriptionSessionId == pendingReadyID {
+                    pendingReadyID = nil
                     self.readiness.continuation.yield(())
                     self.readiness.continuation.finish()
                     continue
@@ -218,6 +234,9 @@ final class GatewayChatDictation {
                         self.results.continuation.finish()
                         return
                     }
+                } catch Failure.unavailable where event.type == "error" && pendingReadyID != nil {
+                    self.fail(.refused)
+                    return
                 } catch {
                     self.fail(error as? Failure ?? .unavailable)
                     return
@@ -235,13 +254,7 @@ final class GatewayChatDictation {
             guard received != nil, await transport.isCurrent() else { throw Failure.unavailable }
             try self.check()
         }
-        try startAudio()
-        try self.check()
-        self.capture.observeInputLoss { [weak self] in
-            guard let self, self.phase == .listening else { return }
-            self.fail(.interrupted)
-        }
-        self.phase = .listening
+        try self.startListening(startAudio)
         let limit = Task {
             try await Task.sleep(for: .seconds(Self.recordingLimitSeconds))
             self.finish()

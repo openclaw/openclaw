@@ -22,25 +22,50 @@ struct GatewayChatDictationTests {
         events.yield(self.event(["type": "close", "reason": "completed"]))
     }
 
-    @Test func `ignored foreign ready and failed handshake`() async {
+    @Test(arguments: [
+        ("other", "private-provider rejected credentials", ChatDictationRelay.Failure.refused),
+        ("other", "private-provider timed out", .timeout),
+        ("voice", "connection lost", .unavailable),
+    ])
+    func `only provider rejection before matching ready offers Apple Speech`(
+        readySession: String, message: String, expected: ChatDictationRelay.Failure) async
+    {
+        await self.expectStartupFailure(expected, readySession: readySession, providerError: message) {
+            #expect(readySession == "voice")
+        }
+    }
+
+    @Test func `audio activation failure after ready reports microphone interruption`() async {
+        await self.expectStartupFailure(.interrupted) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: AVAudioSession.ErrorCode.cannotStartRecording.rawValue)
+        }
+    }
+
+    private func expectStartupFailure(
+        _ expected: ChatDictationRelay.Failure,
+        readySession: String = "voice",
+        providerError: String? = nil,
+        startAudio: () throws -> Void) async
+    {
         let events = AsyncStream<EventFrame>.makeStream()
         defer { events.continuation.finish() }
         let transport = RealtimeTalkRelayTransport(
             subscribeServerEvents: { _ in events.stream },
             request: { method, params, _ in
                 if method == "talk.session.create" {
-                    events.continuation.yield(Self.event(["type": "ready", "transcriptionSessionId": "other"]))
-                    events.continuation.yield(Self.event(["type": "error", "message": "provider unavailable"]))
+                    events.continuation.yield(Self.event(["type": "ready", "transcriptionSessionId": readySession]))
+                    if let providerError {
+                        events.continuation.yield(Self.event(["type": "error", "message": providerError]))
+                    }
                     return Self.created
                 }
+                #expect(method == "talk.session.close")
                 #expect(params?["discard"] != nil)
                 return Data()
             })
         let capture = GatewayChatDictation()
-        await #expect(throws: ChatDictationRelay.Failure.unavailable) {
-            try await capture.run(transport: transport, key: "test") {
-                Issue.record("Started microphone before the selected provider became ready")
-            }
+        await #expect(throws: expected) {
+            try await capture.run(transport: transport, key: "test", startAudio: startAudio)
         }
         #expect(!capture.blocksPlayback)
     }
