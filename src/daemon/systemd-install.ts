@@ -384,6 +384,12 @@ async function writeSystemdUnit(
             .filter(([, source]) => isEnvironmentFileOnlySource(source))
             .map(([key]) => key),
         );
+        if (
+          isNodeSystemdEnvironment(environment ?? env) &&
+          stateDirDotEnvVars.has("OPENCLAW_PROXY_URL")
+        ) {
+          fileManagedKeys.delete("OPENCLAW_PROXY_URL");
+        }
         for (const key of fileManagedKeys) {
           inlineManagedKeys.delete(key);
         }

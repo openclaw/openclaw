@@ -1366,20 +1366,27 @@ describe("stageSystemdService", () => {
   });
 
   it("stages node values and reloads metadata without activating the unit", async () => {
-    const { env, unitPath, envFilePath, nodeEnvFilePath } = await fixture("gateway");
+    const { env, stateDir, unitPath, envFilePath, nodeEnvFilePath } = await fixture("gateway");
+    const proxy = "http://proxy.local";
+    await writeUnit(path.join(stateDir, ".env"), `OPENCLAW_PROXY_URL=${proxy}\n`, 0o600);
     const legacyGatewayEnvFile = "OPENCLAW_GATEWAY_TOKEN=stale-token\n";
     await fs.writeFile(envFilePath, legacyGatewayEnvFile, { encoding: "utf8", mode: 0o600 });
     await writeUnit(nodeEnvFilePath, "OPENCLAW_GATEWAY_TOKEN=stale-node-token\n", 0o600);
     queueUserCommands(["status"], ["daemon-reload"]);
     await stageSystemdService(
       serviceArgs(env, "node", {
-        environment: { OPENCLAW_GATEWAY_PORT: "18789", OPENCLAW_SERVICE_KIND: "node" },
-        environmentValueSources: { OPENCLAW_GATEWAY_TOKEN: "file" },
+        environment: {
+          OPENCLAW_GATEWAY_PORT: "18789",
+          OPENCLAW_SERVICE_KIND: "node",
+          OPENCLAW_PROXY_URL: proxy,
+        },
+        environmentValueSources: { OPENCLAW_GATEWAY_TOKEN: "file", OPENCLAW_PROXY_URL: "file" },
       }),
     );
     expectActions("status", "daemon-reload");
     const unit = await fs.readFile(unitPath, "utf8");
     expect(unit).not.toContain("EnvironmentFile=");
+    expect(unit).not.toContain("OPENCLAW_PROXY_URL");
     await expectFiles({ [nodeEnvFilePath]: "", [envFilePath]: legacyGatewayEnvFile });
   });
 
