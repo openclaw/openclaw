@@ -595,15 +595,17 @@ async function handleTranscriptUpdateBroadcast(
       if (projected?.deferredAssistantError) {
         return;
       }
-      const historyReset =
+      let historyReset =
         message === undefined ||
         projected?.requiresHistoryReset ||
-        (Boolean(projected?.payload) &&
-          (requiresChannelMentionDisplayRead(message) ||
-            requiresLinkedChannelSenderDisplayRead(message)));
+        (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
       if (!historyReset && projected?.payload) {
         params.broadcastToConnIds("session.message", projected.payload, connIds, broadcastOptions);
-        return;
+        if (!requiresLinkedChannelSenderDisplayRead(message)) {
+          return;
+        }
+        // Keep the sanitized observation for subscribers; only history resolves the display link.
+        historyReset = true;
       }
       if (
         !historyReset &&

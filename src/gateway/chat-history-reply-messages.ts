@@ -9,6 +9,10 @@ import {
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
 import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
+import {
+  projectLinkedChannelSenderDisplay,
+  requiresLinkedChannelSenderDisplayRead,
+} from "./chat-display-projection.linked-senders.js";
 import type { SessionTranscriptPageReader } from "./session-transcript-read.types.js";
 
 /** Batch label projection includes quoted originals without recursively following their replies. */
@@ -56,9 +60,10 @@ export function readChatHistoryReplyMessageId(message: unknown): string | undefi
   );
 }
 
-/** Page-local reads share the admitted transcript owner and never start client RPCs. */
-export async function attachChatHistoryReplyMessages(
-  messages: unknown[],
+/** Only visible rows select originals. Pending inputs are joined separately, never via transcript IDs. */
+export async function prepareChatHistoryReplyMessages(
+  messages: readonly unknown[],
+  pageSenders: readonly unknown[],
   params: ChatHistoryPageParams,
   options: Pick<
     ChatDisplayProjectionOptions,
@@ -71,43 +76,37 @@ export async function attachChatHistoryReplyMessages(
     deferProfileDisplay?: boolean;
     prepareLinkedChannelDisplay?: LinkedChannelSenderDisplayPreparation;
   },
-): Promise<unknown[]> {
+) {
   const replies = new Map<string, ChatMessageGetResult>();
-  const result: unknown[] = [];
+  const quoteSenders = new Map<string, unknown>();
   for (const message of messages) {
-    const record = asOptionalRecord(message);
-    const metadata = asOptionalRecord(record?.["__openclaw"]);
     const messageId = readChatHistoryReplyMessageId(message);
-    if (!record || !messageId || !params.sessionId) {
-      result.push(message);
+    if (
+      !messageId ||
+      !params.sessionId ||
+      replies.has(messageId) ||
+      messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)
+    ) {
       continue;
     }
-    let reply = replies.get(messageId);
-    if (!reply && messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
-      // Pending custody is joined separately; its namespace cannot select transcript rows.
-      reply = { ok: false, unavailableReason: "not_found" };
-    }
-    if (!reply) {
-      const original = await options.readers.readSessionMessageByIdAsync(
-        {
-          agentId: params.sessionAgentId,
-          sessionId: params.sessionId,
-          sessionKey: params.canonicalKey,
-          storePath: params.storePath,
-          sessionEntry: params.entry,
-        },
-        messageId,
-        {
-          allowResetArchiveFallback: true,
-          historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
-        },
-      );
-      const projected = original.message
+    const original = await options.readers.readSessionMessageByIdAsync(
+      {
+        agentId: params.sessionAgentId,
+        sessionId: params.sessionId,
+        sessionKey: params.canonicalKey,
+        storePath: params.storePath,
+        sessionEntry: params.entry,
+      },
+      messageId,
+      {
+        allowResetArchiveFallback: true,
+        historyVisibility: { sessionStartedAt: params.entry?.sessionStartedAt },
+      },
+    );
+    const projected =
+      original.message && !original.oversized && !original.historyHidden
         ? projectChatDisplayMessage(original.message, {
             maxChars: 500,
-            resolveLinkedChannelSenderDisplay: await options.prepareLinkedChannelDisplay?.([
-              original.message,
-            ]),
             includePluginSteering: params.includePluginSteering,
             subagentCoordination: options.readers.subagentCoordination,
             resolveCronJobName: options.resolveCronJobName,
@@ -116,22 +115,74 @@ export async function attachChatHistoryReplyMessages(
               : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
           })
         : undefined;
-      // Quoted previews do not display model identity; keep role-specific model policy
-      // at the response owner without introducing a nested disclosure site.
-      const preview = projected ? { ...projected } : undefined;
-      if (preview) {
-        delete preview.provider;
-        delete preview.model;
-      }
-      reply =
-        original.oversized || (preview && jsonUtf8Bytes(preview) > 8 * 1024)
-          ? { ok: false, unavailableReason: "oversized" }
-          : preview
-            ? { ok: true, message: preview }
-            : { ok: false, unavailableReason: original.found ? "not_visible" : "not_found" };
-      replies.set(messageId, reply);
+    // Quoted previews never disclose model identity.
+    const preview = projected ? { ...projected } : undefined;
+    if (preview) {
+      delete preview.provider;
+      delete preview.model;
     }
-    result.push({ ...record, __openclaw: { ...metadata, replyToMessage: reply } });
+    const reply: ChatMessageGetResult =
+      original.oversized || (preview && jsonUtf8Bytes(preview) > 8 * 1024)
+        ? { ok: false, unavailableReason: "oversized" }
+        : preview
+          ? { ok: true, message: preview }
+          : { ok: false, unavailableReason: original.found ? "not_visible" : "not_found" };
+    replies.set(messageId, reply);
+    if (
+      reply.ok &&
+      options.prepareLinkedChannelDisplay &&
+      requiresLinkedChannelSenderDisplayRead(original.message)
+    ) {
+      // Keep only the validated sender facts beside the bounded preview, not the raw body or attachments.
+      const metadata = asOptionalRecord(asOptionalRecord(original.message)?.["__openclaw"]);
+      const origin = asOptionalRecord(metadata?.requesterOrigin);
+      quoteSenders.set(messageId, {
+        role: "user",
+        __openclaw: {
+          senderIdentity: metadata?.senderIdentity,
+          requesterOrigin: {
+            sessionKey: origin?.sessionKey,
+            operatorProfileId: origin?.operatorProfileId,
+          },
+        },
+      });
+    }
   }
-  return result;
+  const resolveLinkedChannelSenderDisplay = await options.prepareLinkedChannelDisplay?.(
+    quoteSenders.size ? [...pageSenders, ...quoteSenders.values()] : pageSenders,
+  );
+  for (const [messageId, sender] of quoteSenders) {
+    const display = resolveLinkedChannelSenderDisplay?.(sender);
+    if (!display) {
+      continue;
+    }
+    const message = projectLinkedChannelSenderDisplay(
+      replies.get(messageId)?.message,
+      () => display,
+    );
+    replies.set(
+      messageId,
+      jsonUtf8Bytes(message) > 8 * 1024
+        ? { ok: false, unavailableReason: "oversized" }
+        : { ok: true, message },
+    );
+  }
+  return {
+    resolveLinkedChannelSenderDisplay,
+    attach: (message: unknown) => {
+      const record = asOptionalRecord(message);
+      const messageId = readChatHistoryReplyMessageId(message);
+      if (!record || !messageId) {
+        return message;
+      }
+      const replyToMessage = replies.get(messageId) ?? {
+        ok: false,
+        unavailableReason: "not_found",
+      };
+      return {
+        ...record,
+        __openclaw: { ...asOptionalRecord(record["__openclaw"]), replyToMessage },
+      };
+    },
+  };
 }

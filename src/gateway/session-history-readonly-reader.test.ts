@@ -129,10 +129,11 @@ it("batches exact linked senders on a cold history page without reading login gr
     const alex = person("alex");
     const sam = person("sam");
     const { transcript } = target;
-    const row = (accountId: string, operatorProfileId: string) => ({
+    const row = (accountId: string, operatorProfileId: string, replyToId?: string) => ({
       role: "user",
       content: accountId,
       __openclaw: {
+        replyToId,
         senderIdentity: {
           type: "observation",
           senderKind: "human",
@@ -145,11 +146,15 @@ it("batches exact linked senders on a cold history page without reading login gr
     });
     await replaceTranscriptEvents(transcript, [
       { type: "session", version: 3, id: transcript.sessionId },
-      messageEvent("one", row("alex", alex)),
-      messageEvent("two", row("sam", sam), "one"),
-      messageEvent("reassigned", row("sam", alex), "two"),
-      messageEvent("unlinked", row("other", alex), "reassigned"),
-      messageEvent("again", row("alex", alex), "unlinked"),
+      messageEvent("a", row("alex", alex)),
+      messageEvent("b", row("alex", alex, "a"), "a"),
+      messageEvent("c", row("sam", alex), "b"),
+      messageEvent("d", row("other", alex), "c"),
+      messageEvent("one", row("alex", alex, "a"), "d"),
+      messageEvent("two", row("sam", sam, "b"), "one"),
+      messageEvent("reassigned", row("sam", alex, "c"), "two"),
+      messageEvent("unlinked", row("other", alex, "d"), "reassigned"),
+      messageEvent("again", row("alex", alex, "a"), "unlinked"),
     ]);
     await waitForSessionTranscriptProjection(transcript);
     const reads = observeHistorySql(database.db, (sql) => sql.includes('from "user_profile'));
@@ -157,7 +162,10 @@ it("batches exact linked senders on a cold history page without reading login gr
     try {
       const result = await owner.run(target.database, () =>
         readSessionHistoryRequest(
-          { kind: "rpc", params: historyParams({ ...transcript, storePath: database.path }) },
+          {
+            kind: "rpc",
+            params: { ...historyParams({ ...transcript, storePath: database.path }), max: 5 },
+          },
           { ...target, stateDatabase: { ...state, environment } },
         ),
       );
@@ -171,6 +179,16 @@ it("batches exact linked senders on a cold history page without reading login gr
       expect(messages[2]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
       expect(messages[3]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
       expect(messages[4]).toHaveProperty("__openclaw.senderDisplayProfileId", alex);
+      for (const [i, id] of ["a", "b", "c", "d", "a"].entries()) {
+        const quote = "__openclaw.replyToMessage.message.__openclaw";
+        expect(messages[i]).toHaveProperty(quote + ".id", id);
+        expect(messages[i]).not.toHaveProperty(quote + ".replyToMessage");
+        if (id === "a" || id === "b") {
+          expect(messages[i]).toHaveProperty(quote + ".senderDisplayProfileId", alex);
+        } else {
+          expect(messages[i]).not.toHaveProperty(quote + ".senderDisplayProfileId");
+        }
+      }
       expect(reads.queries).toHaveLength(2);
       expect(reads.queries.join(" ")).not.toMatch(/user_profile_emails|canonical_login/);
     } finally {

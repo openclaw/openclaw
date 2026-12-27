@@ -792,6 +792,44 @@ describe("session.message websocket events", () => {
     });
   });
 
+  test("delivers one sanitized channel message to full-body subscribers and refreshes UI history", async () => {
+    const sessionKey = "agent:main:linked";
+    const storePath = await createSessionStore({ linked: { sessionId: "sess-linked" } });
+    using web = await openTestSocket({ origin: `http://127.0.0.1:${harness.port}` });
+    using plugin = await openTestSocket();
+    await connectSessionClient(web, storePath, "linked-web", "web");
+    await subscribeMessages(web, sessionKey);
+    await connectOk(plugin, {
+      scopes: ["operator.read"],
+      caps: [GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL],
+      includeSessionMessageBodies: true,
+    });
+    expect((await rpcReq(plugin, "sessions.subscribe")).ok).toBe(true);
+    using bodies = collectEventPayloads(plugin, "session.message", { sessionKey });
+    const changed = waitForSessionsChangedMessagePhase(web, sessionKey);
+    const senderIdentity = {
+      type: "observation",
+      pluginId: "telegram",
+      accountId: "default",
+      id: "42",
+      senderKind: "human",
+    };
+    const requesterOrigin = { sessionKey, operatorProfileId: "alex" };
+    emitSessionTranscriptUpdate({
+      sessionFile: path.join(path.dirname(storePath), "sess-linked.jsonl"),
+      sessionKey,
+      messageId: "linked-turn",
+      messageSeq: 1,
+      message: { role: "user", content: "Hello", __openclaw: { senderIdentity, requesterOrigin } },
+    });
+    expect((await changed).payload).not.toHaveProperty("messageId");
+    await rpcReq(plugin, "sessions.subscribe");
+    const message = { content: "Hello", __openclaw: { senderIdentity } };
+    expect(bodies.messages).toMatchObject([{ messageId: "linked-turn", messageSeq: 1, message }]);
+    const wire = JSON.stringify(bodies.messages);
+    expect(wire).not.toMatch(/requesterOrigin|senderDisplay|senderProfileAvatarUrl|alex/);
+  });
+
   test("does not broadcast hidden runtime-context custom messages as live chat messages", async () => {
     const storePath = await createSessionStore({
       "hidden-runtime": { sessionId: "sess-hidden-runtime" },

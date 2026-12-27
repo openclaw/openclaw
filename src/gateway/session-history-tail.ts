@@ -331,6 +331,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   readOnly?: boolean;
   deferProfileDisplay?: boolean;
   prepareLinkedChannelDisplay?: LinkedChannelSenderDisplayPreparation;
+  preparePageDisplay?: (
+    senders: readonly unknown[],
+    visible: readonly unknown[],
+  ) => Promise<ChatDisplayProjectionOptions["resolveLinkedChannelSenderDisplay"]>;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   resolveCronJobName?: ChatDisplayProjectionOptions["resolveCronJobName"];
 }): Promise<IncrementalChatHistoryTail> {
@@ -570,18 +574,25 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   if (projectionDirty) {
     result = await projectWindow();
   }
-  if (params.prepareLinkedChannelDisplay) {
+  if (params.preparePageDisplay || params.prepareLinkedChannelDisplay) {
     const candidates = result.filteredRawMessages.filter(requiresLinkedChannelSenderDisplayRead);
-    if (candidates.length) {
-      const keys = new Set(result.projected.map(readChatHistoryPaginationKey));
-      const selected = candidates.filter((row) => {
-        const key = readChatHistoryPaginationKey(row);
-        return key !== undefined && keys.has(key);
-      });
-      if (selected.length) {
-        resolveLinkedChannelSenderDisplay = await params.prepareLinkedChannelDisplay(selected);
-        result = project();
-      }
+    const keys = candidates.length
+      ? new Set(result.projected.map(readChatHistoryPaginationKey))
+      : undefined;
+    const selected = candidates.filter((row) => {
+      const key = readChatHistoryPaginationKey(row);
+      return key !== undefined && keys?.has(key);
+    });
+    if (params.preparePageDisplay) {
+      resolveLinkedChannelSenderDisplay = await params.preparePageDisplay(
+        selected,
+        result.projected,
+      );
+    } else if (selected.length) {
+      resolveLinkedChannelSenderDisplay = await params.prepareLinkedChannelDisplay?.(selected);
+    }
+    if (selected.length && resolveLinkedChannelSenderDisplay) {
+      result = project();
     }
   }
   params.readers.subagentCoordination?.assertCurrent?.();

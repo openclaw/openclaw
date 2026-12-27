@@ -1,6 +1,7 @@
-# Issue #197730: 719 net test lines, 319 above the default allowance.
+# Issue #197730: 1084 net test lines, 684 above the default allowance.
 # Native admission/persistence and pending-message parity; real Gateway + built UI
 # link/unlink/reassignment (including warm history cursors); independent renderer
 # own-side/source and raw-identity/reprojection contracts. Existing harnesses reused.
-# Cold worker page: exact attribution and bounded display-only SQL for distinct senders.
-319
+# Cold pages and off-page quotes share bounded display SQL. Websocket tests cover
+# sanitized full-body delivery alongside UI refresh, independently of CLI and HTTP.
+684

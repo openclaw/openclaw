@@ -15,7 +15,8 @@ import {
   isProjectedHistoryTurnBoundaryMessage,
 } from "./chat-display-projection.history.js";
 import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
-import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
+import { requiresLinkedChannelSenderDisplayRead } from "./chat-display-projection.linked-senders.js";
+import { prepareChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
@@ -90,8 +91,15 @@ export async function readChatHistoryPageKernel(
     sessionKey: canonicalKey,
     storePath,
   };
-  const attachReplyMessages = (messages: unknown[]) =>
-    attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
+  let replies: Awaited<ReturnType<typeof prepareChatHistoryReplyMessages>> | undefined;
+  const preparePageDisplay = async (senders: readonly unknown[], visible: readonly unknown[]) => {
+    replies = await prepareChatHistoryReplyMessages(visible, senders, params, options);
+    return replies.resolveLinkedChannelSenderDisplay;
+  };
+  const attachReplyMessages = (messages: unknown[]) => {
+    const augmented = augmentChatHistoryWithCanvasBlocks(messages);
+    return replies ? augmented.map(replies.attach) : augmented;
+  };
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
   if (messageId) {
     const direction = pageCursor?.direction;
@@ -154,9 +162,10 @@ export async function readChatHistoryPageKernel(
       ),
       overreadContextMessage,
     );
-    const resolveLinkedChannelSenderDisplay =
-      await options.prepareLinkedChannelDisplay?.(localMessages);
-    const project = (messages: unknown[]) =>
+    const project = (
+      messages: unknown[],
+      resolveLinkedChannelSenderDisplay?: ChatDisplayProjectionOptions["resolveLinkedChannelSenderDisplay"],
+    ) =>
       projectChatDisplayMessagesWithState(messages, {
         resolveLinkedChannelSenderDisplay,
         includePluginSteering: params.includePluginSteering,
@@ -171,6 +180,7 @@ export async function readChatHistoryPageKernel(
         turnBoundaryPending: isProjectedHistoryTurnBoundaryMessage(overreadContextMessage),
       });
     const projection = project(localMessages);
+    let windowMessages = localMessages;
     let projected = projection.messages;
     const newestPageSeq = readSequence(localMessages.at(-1));
     if (
@@ -196,7 +206,20 @@ export async function readChatHistoryPageKernel(
         sessionStartedAt: entry?.sessionStartedAt,
       });
       if (recoveryContext.length > 0) {
-        projected = project([...localMessages, ...recoveryContext]).messages.filter(
+        windowMessages = [...localMessages, ...recoveryContext];
+        projected = project(windowMessages).messages.filter(
+          (message) => (readSequence(message) ?? Infinity) <= newestPageSeq,
+        );
+      }
+    }
+    const resolveLinkedChannelSenderDisplay = await preparePageDisplay(localMessages, projected);
+    if (
+      resolveLinkedChannelSenderDisplay &&
+      localMessages.some(requiresLinkedChannelSenderDisplayRead)
+    ) {
+      projected = project(windowMessages, resolveLinkedChannelSenderDisplay).messages;
+      if (windowMessages !== localMessages && newestPageSeq !== undefined) {
+        projected = projected.filter(
           (message) => (readSequence(message) ?? Infinity) <= newestPageSeq,
         );
       }
@@ -207,7 +230,7 @@ export async function readChatHistoryPageKernel(
     );
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
-      messages: await attachReplyMessages(projected),
+      messages: attachReplyMessages(projected),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
         ? {
@@ -237,6 +260,7 @@ export async function readChatHistoryPageKernel(
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),
     offset,
     ...options,
+    preparePageDisplay,
   });
   const { readPage } = incrementalTail;
   const currentOffset = incrementalTail.windowReset ? 0 : offset;
@@ -257,7 +281,7 @@ export async function readChatHistoryPageKernel(
     !incrementalTail.projection.assistantErrorPending
       ? { deltaCursor: readPage.deltaCursor }
       : {}),
-    messages: await attachReplyMessages(incrementalTail.projected),
+    messages: attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length
       ? { activity: incrementalTail.projection.activity }
       : {}),
