@@ -238,6 +238,7 @@ vi.mock("./capability-cli/local-account-secrets.js", () => ({
   prepareLocalCapabilityAccountSecrets: vi.fn(async () => {}),
 }));
 
+// mock-isolation: CLI cases supply per-test agent config overrides without operator agent state.
 vi.mock("../agents/agent-scope.js", () => ({
   resolveDefaultAgentId: () => "main",
   resolveAgentDir: mocks.resolveAgentDir,
@@ -285,6 +286,7 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   })),
 }));
 
+// mock-isolation: CLI tests resolve provider-only embedding routes with fixture memory config.
 vi.mock("../agents/memory-search.js", () => ({
   resolveMemorySearchConfig: mocks.resolveMemorySearchConfig,
   resolveMemorySearchProviderId: (provider?: string) => {
@@ -344,6 +346,7 @@ vi.mock("../media/media-services.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: CLI tests capture adapter metadata without loading the plugin capability registry.
 vi.mock("../plugins/memory-embedding-provider-runtime.js", () => ({
   getMemoryEmbeddingProvider: mocks.getMemoryEmbeddingProvider,
   listRegisteredMemoryEmbeddingProviderAdapters: mocks.listMemoryEmbeddingProviders,
