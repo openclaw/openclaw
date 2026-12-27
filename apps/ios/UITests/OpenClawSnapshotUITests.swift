@@ -1093,6 +1093,10 @@ extension OpenClawSnapshotUITests {
         ].waitForExistence(timeout: 3))
         // The status strip says it once, with its own Sign in; no banner over the transcript.
         XCTAssertTrue(app.buttons["Sign in again"].exists)
+        let strip = app.descendants(matching: .any).matching(identifier: "chat-status-strip").firstMatch
+        let composer = app.otherElements["chat-composer-surface"].firstMatch
+        XCTAssertEqual(strip.frame.minX, composer.frame.minX, accuracy: 1)
+        XCTAssertEqual(strip.frame.maxX, composer.frame.maxX, accuracy: 1)
         XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
         // No row under the composer: the model chip is the recovery.
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)

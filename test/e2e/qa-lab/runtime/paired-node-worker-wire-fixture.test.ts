@@ -62,8 +62,20 @@ vi.mock("../../../../src/node-host/node-worker-bundle-installer.js", () => ({
 vi.mock("../../../../src/node-host/node-worker-workspace.js", () => ({
   NodeWorkerWorkspaceRuntime: vi.fn(),
 }));
-vi.mock("../../../../src/node-host/node-worker-supervisor.js", () => ({
-  createNodeWorkerSupervisor: () => ({ initialize: async () => {}, close: async () => {} }),
+const nodeCleanup = vi.hoisted(() => ({
+  closeSupervisor: vi.fn(async () => {}),
+  closeState: vi.fn(async (_dir: string) => {}),
+}));
+vi.mock("../../../../src/node-host/node-worker-supervisor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/node-host/node-worker-supervisor.js")>()),
+  createNodeWorkerSupervisor: () => ({
+    initialize: async () => {},
+    close: nodeCleanup.closeSupervisor,
+  }),
+}));
+vi.mock("../../../../src/test-utils/database-cleanup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/test-utils/database-cleanup.js")>()),
+  closeStateDatabaseInDirForTest: nodeCleanup.closeState,
 }));
 
 const review = vi.hoisted(() => ({
@@ -133,10 +145,9 @@ function settlementFixture() {
   };
 }
 
-it.each([
-  { commands: ["system.run"], prepared: ["credentials", "config"] },
-  { commands: [], prepared: [] },
-])("prepares state before the first connection for $commands", async ({ commands, prepared }) => {
+async function createFixtureHost(commands: string[] = []) {
+  nodeCleanup.closeState.mockReset();
+  nodeCleanup.closeSupervisor.mockReset();
   review.steps.length = 0;
   const operator = new GatewayClient({});
   transport.clients.at(-1)!.request.mockResolvedValue({
@@ -153,6 +164,8 @@ it.each([
   });
   const clientsBefore = transport.clients.length;
   review.clientCount = () => transport.clients.length - clientsBefore;
+  const root = tempDirs.make("openclaw-paired-node-state-");
+  const closePlugin = vi.fn(async () => {});
   const host = await createPairedNodeWorkerHost({
     gateway: {
       wsUrl: "ws://fixture.invalid",
@@ -160,7 +173,7 @@ it.each([
       runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
     },
     operator,
-    root: tempDirs.make("openclaw-paired-node-state-"),
+    root,
     pluginRuntime: {
       manifest: { caps: [], commands },
       workerHostingEnabled: false,
@@ -177,59 +190,76 @@ it.each([
         localAgentSessionConfig: () => undefined,
         resumeAfterUpdate: () => {},
         updateGatewayConnection: () => {},
-        close: async () => {},
+        close: closePlugin,
       }),
     },
   });
+  return { host, root, client: transport.clients.at(-1)!, closePlugin };
+}
+
+it.each([
+  { commands: ["system.run"], prepared: ["credentials", "config"] },
+  { commands: [], prepared: [] },
+])("prepares state before the first connection for $commands", async ({ commands, prepared }) => {
+  const { host } = await createFixtureHost(commands);
   onTestFinished(async () => await host.stop());
   expect(review.steps).toEqual(prepared.map((step) => ({ step, clients: 0 })));
   expect(review.clientCount()).toBeGreaterThan(0);
 });
 
+it.each(["transport", "database", "both"] as const)(
+  "retires node state after owner shutdown and reports %s errors",
+  async (failure) => {
+    const { host, root, client, closePlugin } = await createFixtureHost();
+    const transportError = new Error("transport stop failed");
+    const databaseError = new Error("database close failed");
+    if (failure !== "database") {
+      vi.spyOn(client, "stopAndWait").mockImplementationOnce(async () => {
+        client.stop();
+        throw transportError;
+      });
+    }
+    if (failure !== "transport") {
+      nodeCleanup.closeState.mockRejectedValueOnce(databaseError);
+    }
+
+    const error: unknown = await host.stop().catch((cause: unknown) => cause);
+    expect(nodeCleanup.closeState).toHaveBeenCalledExactlyOnceWith(path.join(root, "node-state"));
+    expect(nodeCleanup.closeSupervisor).toHaveBeenCalledBefore(nodeCleanup.closeState);
+    expect(closePlugin).toHaveBeenCalledBefore(nodeCleanup.closeState);
+    if (failure === "both") {
+      if (!(error instanceof AggregateError)) {
+        throw new Error("expected both shutdown errors", { cause: error });
+      }
+      expect(error.errors).toHaveLength(2);
+      expect(error.errors[0]).toBe(transportError);
+      expect(error.errors[1]).toBe(databaseError);
+    } else {
+      expect(error).toBe(failure === "transport" ? transportError : databaseError);
+    }
+  },
+);
+
+it.each(["supervisor", "plugin"] as const)(
+  "keeps node state until the %s can stop",
+  async (owner) => {
+    const { host, closePlugin } = await createFixtureHost();
+    const failure = new Error("owner close failed");
+    const failed = owner === "plugin" ? closePlugin : nodeCleanup.closeSupervisor;
+    failed.mockRejectedValueOnce(failure);
+
+    await expect(host.stop()).rejects.toBe(failure);
+    expect(nodeCleanup.closeSupervisor).toHaveBeenCalledOnce();
+    expect(closePlugin).toHaveBeenCalledOnce();
+    expect(nodeCleanup.closeState).not.toHaveBeenCalled();
+
+    await host.stop();
+    expect(nodeCleanup.closeState).toHaveBeenCalledOnce();
+  },
+);
+
 it("gates inventory on current hello, propagates failures, and retires removed nodes", async () => {
-  const operator = new GatewayClient({});
-  transport.clients.at(-1)!.request.mockResolvedValue({
-    nodes: [
-      {
-        nodeId: "paired-fixture-node",
-        approvalState: "approved",
-        connected: true,
-        paired: true,
-        sessionHost: true,
-      },
-    ],
-  });
-  const root = tempDirs.make("openclaw-paired-node-readiness-");
-  const host = await createPairedNodeWorkerHost({
-    gateway: {
-      wsUrl: "ws://fixture.invalid",
-      token: "fixture-token",
-      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
-    },
-    operator,
-    root,
-    // Fake timers would stall the default review runtime; this test covers inventory only.
-    pluginRuntime: {
-      manifest: { caps: [], commands: [] },
-      workerHostingEnabled: false,
-      preparedWorkspacesEnabled: false,
-      nativeInferenceEnabled: false,
-      initialInventory: { skills: null, pluginTools: [] },
-      start: () => ({
-        invoke: async () => {},
-        handleInput: () => {},
-        cancel: () => {},
-        setLocalMcpAllowed: () => {},
-        cancelAll: async () => {},
-        tryPauseForUpdate: async () => true,
-        localAgentSessionConfig: () => undefined,
-        resumeAfterUpdate: () => {},
-        updateGatewayConnection: () => {},
-        close: async () => {},
-      }),
-    },
-  });
-  const client = transport.clients.at(-1)!;
+  const { host, root, client } = await createFixtureHost();
   onTestFinished(() => host.stop());
   expect(client.options.env?.OPENCLAW_STATE_DIR).toBe(path.join(root, "node-state"));
   expect(client.request).toHaveBeenCalledOnce();
@@ -345,6 +375,10 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
     throw new Error("fixture cleanup failed");
   });
   const afterInvoke = vi.fn(async () => {});
+  nodeCleanup.closeSupervisor.mockClear();
+  nodeCleanup.closeState.mockClear();
+  const root = tempDirs.make("openclaw-paired-node-dispatch-");
+  const stateDir = path.join(root, "dispatch-state");
   const host = await createPairedNodeWorkerHost({
     gateway: {
       wsUrl: "ws://fixture.invalid",
@@ -352,7 +386,8 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
       runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
     },
     operator,
-    root: tempDirs.make("openclaw-paired-node-dispatch-"),
+    root,
+    workerEnv: { OPENCLAW_STATE_DIR: stateDir },
     pluginRuntime: {
       manifest: { caps: ["fixture"], commands: [command] },
       workerHostingEnabled: false,
@@ -429,6 +464,7 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   expect(first.invoke).not.toHaveBeenCalled();
   expect(afterInvoke).toHaveBeenCalledTimes(1);
 
+  expect(nodeCleanup.closeState).not.toHaveBeenCalled();
   const replacementClient = transport.clients.at(-1)!;
   replacementClient.request.mockClear();
   const delivered = vi.fn();
@@ -448,6 +484,8 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const shutdown = host.stop();
   finishShutdownInvoke.resolve();
   await shutdown;
+  expect(nodeCleanup.closeState).toHaveBeenCalledExactlyOnceWith(stateDir);
+  expect(nodeCleanup.closeSupervisor).toHaveBeenCalledBefore(nodeCleanup.closeState);
   expect(replacementClient.connected).toBe(false);
   expect(delivered).not.toHaveBeenCalled();
   expect(replacement.invoke).toHaveBeenCalledTimes(1);

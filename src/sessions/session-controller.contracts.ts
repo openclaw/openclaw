@@ -105,6 +105,7 @@ type ReplyMessageInjectionOwner = {
     options?: ReplyBackendQueueMessageOptions;
     personalToolParticipant?: ReplyTurnParticipantInput;
     inboundAudio?: boolean;
+    fromChatWindow?: true;
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
@@ -300,8 +301,18 @@ export type SessionControllerOperation = ReplyOperation & {
 };
 
 export type LiveSessionControllerOperation = SessionControllerOperation & {
-  readonly [sessionControllerOperationState]: { readonly sourceReplyProgress: ProgressPost[] };
+  readonly [sessionControllerOperationState]: {
+    readonly sourceReplyProgress: ProgressPost[];
+    defersImplicitReset(sessionId: string): boolean;
+  };
 };
+
+export function operationDefersImplicitReset(
+  operation: Partial<LiveSessionControllerOperation>,
+  sessionId: string,
+): boolean {
+  return operation[sessionControllerOperationState]?.defersImplicitReset(sessionId) ?? false;
+}
 
 export function readSourceReplyProgress(operation?: Partial<LiveSessionControllerOperation>) {
   return operation?.[sessionControllerOperationState]?.sourceReplyProgress;
@@ -486,6 +497,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
   rpcAccepted?: boolean;
@@ -522,12 +534,17 @@ export type SessionControllerInput = {
     readonly resolved: boolean;
     settled: Promise<boolean>;
     settle(consumed: boolean): void;
+    /** Later inputs may go: this one is in the runtime's own input queue, or settled. */
+    submitted: Promise<void>;
+    submit(): void;
   };
   injectionAttempted?: true;
+  injectionWithdrawn?: true;
   injection?: {
     predecessor: Promise<boolean>;
     settled: Promise<boolean>;
     settle(accepted: boolean): void;
+    readonly withdrawal: AbortController;
     admitted?: boolean;
     accepted?: boolean;
   };
@@ -610,6 +627,7 @@ export type SessionControllerMailbox = {
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
+  stalled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   abortController: AbortController;
   readonly items: FollowupRun[];
@@ -649,6 +667,7 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
+  submitted(): void;
   accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   finish(consumed: boolean): void;
 };

@@ -33,12 +33,14 @@ import {
   type QueuedSessionDelivery,
 } from "../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
+import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -71,6 +73,29 @@ async function deadLetterSessionDelivery(
 function resolveQueuedAgentRunId(entry: QueuedAgentTurnSessionDelivery) {
   const base = entry.idempotencyKey ?? entry.messageId;
   return entry.agentRunAttempt ? `${base}:attempt:${entry.agentRunAttempt}` : base;
+}
+
+function buildLargeVideoLinkBlocks(
+  mediaUrl: string,
+  attachment: { type?: string; name?: string } | undefined,
+  error: unknown,
+): Array<Record<string, unknown>> {
+  if (
+    attachment?.type !== "video" ||
+    !(error instanceof ManagedMediaTooLargeError) ||
+    (error.kind !== undefined && error.kind !== "video") ||
+    !canShareVideoUrl(mediaUrl)
+  ) {
+    throw error;
+  }
+  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
+  return [
+    {
+      type: "text",
+      text: `[Open video](<${destination}>)`,
+      publicAttachmentName: attachment.name ?? "Video",
+    },
+  ];
 }
 
 async function persistQueuedGeneratedMedia(params: {
@@ -113,14 +138,15 @@ async function persistQueuedGeneratedMedia(params: {
           getMediaDir(),
           ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
         ],
-      });
+      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
       if (
         !blocks.some(
           (block) =>
             block.type === "image" ||
             block.type === "audio" ||
             block.type === "video" ||
-            block.type === "attachment",
+            block.type === "attachment" ||
+            block.type === "text",
         )
       ) {
         throw new Error("queued internal generated media could not be prepared");
@@ -155,6 +181,7 @@ async function persistQueuedGeneratedMedia(params: {
     onMessageCommitted: (receipt, acceptCompletion) => {
       acceptCompletion(async () => {
         if (
+          content.some((block) => block.type !== "text") &&
           !(await attachManagedOutgoingMediaToMessage({
             messageId: receipt.messageId,
             blocks: readAssistantDisplayContent(receipt.message),

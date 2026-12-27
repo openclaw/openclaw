@@ -4,7 +4,7 @@ import { TuiStreamAssembler } from "./tui-stream-assembler.js";
 import { getPendingSubmitAcceptedRunId, hasPendingSubmit } from "./tui-submit-state.js";
 import type { ChatEvent, TuiHistoryLoadResult, TuiStateAccess } from "./tui-types.js";
 
-const MAX_TRACKED_RUNS = 200;
+export const MAX_TRACKED_RUNS = 200;
 const RETAINED_TRACKED_RUNS = 150;
 const HISTORY_RELOAD_QUEUED = 1;
 const HISTORY_RELOAD_OWNED = 1 << 1;

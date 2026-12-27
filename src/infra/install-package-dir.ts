@@ -5,17 +5,18 @@ import path from "node:path";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import type { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
+import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
 import { withInstallActivity, type InstallActivityObserver } from "./install-progress.js";
 import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
+  describeInstallStagingOverlap,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
   INSTALL_ROLLBACK_DIR_PREFIX,
   INSTALL_STAGE_DIR_PREFIX,
@@ -26,7 +27,7 @@ import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { movePackageRoot } from "./package-update-filesystem.js";
-import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
+import { isPathStrictlyInside } from "./path-guards.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { copyWindowsJunction } from "./windows-junction-copy.js";
 
@@ -109,14 +110,7 @@ function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceDir === undefined) {
-    return undefined;
-  }
-  const sourceDir = resolvePathViaExistingAncestorSync(params.sourceDir);
-  if (isPathInside(sourceDir, resolvePathViaExistingAncestorSync(params.stageParentDir))) {
-    return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
-  }
-  return undefined;
+  return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
 }
 
 export type PackageDirInstallTransaction = {
@@ -543,13 +537,14 @@ export async function installPackageDir<
           "dependencies",
           async () => {
             try {
-              return await runCommandWithTimeout(
+              return await runInstallCommand(
                 resolveNpmCommand(
                   createSafeNpmInstallArgs({
                     ignoreWorkspaces: true,
                   }),
                 ),
                 {
+                  mayPrompt: true,
                   timeoutMs: resolveInstallWorkTimeoutMs(
                     params.workTimeoutMs,
                     Math.max(params.timeoutMs, 300_000),

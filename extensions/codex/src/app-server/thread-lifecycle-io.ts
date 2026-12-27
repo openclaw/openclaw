@@ -34,7 +34,9 @@ import type { CodexThreadResumeParams } from "./protocol.js";
 import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
+  isCodexThreadArchivedError,
   isCodexThreadClosingError,
+  isCodexThreadMissingError,
   isCodexThreadReadMissingError,
 } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -45,6 +47,7 @@ import {
   readActiveCodexTurnIdsFromResume,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadArchivedError,
   CodexThreadBindingConflictError,
   CodexThreadClientReplacementError,
   CodexThreadStartRequestError,
@@ -81,7 +84,7 @@ import { hasCodexAppServerSiblingRouteWork } from "./turn-router.js";
 export type CodexResumeThreadContext = CodexThreadRequestContext & {
   binding: CodexAppServerThreadBinding;
   requireRestrictedThreadConfigFingerprint?: boolean;
-  stageBindingReplacement: (operation: string) => void;
+  stageBindingReplacement: (operation: string, reason?: "tools" | "runtime") => void;
   prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
   buildLoadedPluginThreadConfig?: (
     binding: CodexAppServerThreadBinding,
@@ -185,7 +188,7 @@ export async function resumeExistingCodexThread(
       context.buildResumeParams(promptBinding, authProfileId, resumeConfig),
     );
     if (!isRestrictedThreadConfigCompatible(params, context, resumeParams, authProfileId)) {
-      stageBindingReplacement("rotating changed restricted thread configuration");
+      stageBindingReplacement("rotating changed restricted thread configuration", "tools");
       return undefined;
     }
     const requestModelProvider =
@@ -465,8 +468,17 @@ export async function resumeExistingCodexThread(
       }
       acceptedConfiguration.assertConfigured();
     }
+    if (isCodexThreadArchivedError(error, resumeBinding.threadId)) {
+      throw new CodexThreadArchivedError(resumeBinding.threadId, error);
+    }
     if (
-      (!acceptedConfiguration && resumeBinding.historyCoveredThrough !== undefined) ||
+      (!acceptedConfiguration &&
+        resumeBinding.historyCoveredThrough !== undefined &&
+        !isCodexThreadMissingError(
+          error,
+          resumeBinding.threadId,
+          params.client.getServerVersion(),
+        )) ||
       resumeBinding.pendingResumeConfiguration ||
       resumeBinding.preserveNativeModel ||
       resumeBinding.connectionScope === "supervision" ||
@@ -478,7 +490,10 @@ export async function resumeExistingCodexThread(
       error,
       rpcMethod: error instanceof CodexAppServerRpcError ? error.method : undefined,
     });
-    stageBindingReplacement("rotating a stale thread binding");
+    stageBindingReplacement(
+      "rotating a stale thread binding",
+      ordinaryAppConfigChanged ? "tools" : "runtime",
+    );
   } finally {
     disposeConfiguration?.();
   }

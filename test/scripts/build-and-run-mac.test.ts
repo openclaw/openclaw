@@ -205,6 +205,7 @@ const nativeScripts = [
 
 const portableScripts = [
   ".github/actions/setup-android-toolchain/install-packages.sh",
+  ".github/actions/setup-android-toolchain/setup-java.sh",
   "scripts/android-release-upload.sh",
   "scripts/android-screenshots.sh",
   "scripts/changelog-to-html.sh",

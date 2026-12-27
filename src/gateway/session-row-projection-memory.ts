@@ -9,6 +9,7 @@ import { resolveSessionParentSessionKey } from "../channels/plugins/session-conv
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import {
   captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
   runWithSessionActorStorage,
   type SessionActorStorageBinding,
 } from "../config/sessions/session-actor-storage-binding.js";
@@ -316,7 +317,7 @@ export function readIncognitoSessionRow(params: {
   if (!current?.entry || !memory) {
     return undefined;
   }
-  const assertSessionCurrent = memory.owner?.captureSessionReadGuard(key);
+  const assertSessionCurrent = memory.owner?.captureSessionReadGuard(key, current.entry);
   return createIncognitoSessionRow({
     ...params,
     storePath: memory.path,
@@ -324,6 +325,9 @@ export function readIncognitoSessionRow(params: {
     membership: new Set(current.members.map((member) => member.identityId)),
     source: {
       identity: current.version.epoch,
+      // Parent changes do not reset the session. Resolve them on the retained
+      // owner at publication instead of replaying the entry from capture.
+      readEntry: () => readCapturedSessionActorEntry(memory, key),
       assertCurrent() {
         assertSessionCurrent?.();
         memory.authority.assertCurrent();

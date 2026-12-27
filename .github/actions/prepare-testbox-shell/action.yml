@@ -97,7 +97,11 @@ runs:
         # SSH commands do not inherit GITHUB_ENV or need a login shell.
         sudo ln -sf "$ANDROID_GRADLE_JAVA_HOME/bin/java" /usr/local/bin/java
         mkdir -p "$HOME/.gradle"
-        printf 'org.gradle.java.home=%s\n' "$ANDROID_GRADLE_JAVA_HOME" >> "$HOME/.gradle/gradle.properties"
+        {
+          printf 'org.gradle.java.home=%s\n' "$ANDROID_GRADLE_JAVA_HOME"
+          printf 'org.gradle.java.installations.paths=%s,%s\n' "$JAVA_HOME" "$ANDROID_GRADLE_JAVA_HOME"
+          printf 'org.gradle.java.installations.auto-detect=false\norg.gradle.java.installations.auto-download=false\n'
+        } >> "$HOME/.gradle/gradle.properties"
 
     - name: Setup Go environment
       if: inputs.go-version != ''

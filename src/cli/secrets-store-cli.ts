@@ -38,7 +38,7 @@ class SecretStoreCliFailure extends Error {
 }
 
 function teamScope(scope: string | undefined): { kind: "team" } {
-  if (!scope || scope === "team") {
+  if (scope === undefined || scope === "team") {
     return { kind: "team" };
   }
   if (scope === "me") {

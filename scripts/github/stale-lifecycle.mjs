@@ -11,6 +11,7 @@ import {
   securityProtection,
   reader,
   snapshotOf,
+  snapshotAfterComment,
   humanActivityAt,
 } from "./barnacle-state.mjs";
 
@@ -314,9 +315,9 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
   }
   const after = io.usage();
   io.reserve({
-    app: after.app - before.app + 12,
-    checks: after.checks - before.checks + 2,
-    graphql: after.graphql - before.graphql + 2,
+    app: 2 * (after.app - before.app) + 12,
+    checks: 2 * (after.checks - before.checks) + 2,
+    graphql: 2 * (after.graphql - before.graphql) + 2,
   });
   const progress = {
     number: decision.number,
@@ -351,7 +352,8 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
       if (!validComment(stored, body)) {
         throw new Error("Warning readback mismatch");
       }
-      const afterWarning = await snapshotOf(
+      const afterWarning = await snapshotAfterComment(
+        stored,
         github,
         checksGithub,
         io,
@@ -397,7 +399,14 @@ async function mutate(github, checksGithub, mutationGithub, expectedAppId, io, d
         throw new Error("Close comment readback mismatch");
       }
       const final = evaluateItem(
-        await snapshotOf(github, checksGithub, io, decision.number, decision.kind),
+        await snapshotAfterComment(
+          stored,
+          github,
+          checksGithub,
+          io,
+          decision.number,
+          decision.kind,
+        ),
         now(),
         commentId,
       );

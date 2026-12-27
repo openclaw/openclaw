@@ -112,7 +112,8 @@ extension OpenClawChatViewModel {
     /// Keep visible model metadata on the same exact-then-alias read path.
     public func currentSessionEntry() -> OpenClawChatSessionEntry? {
         if let draft = self.newChatDraft, draft.key == self.sessionKey { return draft.entry }
-        let roster = self.indexedSessionRoster()
+        _ = self.openSessionRowRevision
+        let roster = self.indexedSessionRoster(observesRows: false)
         let index = roster.index.exact[self.sessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
         return index.map { roster.rows[$0] }
     }
@@ -193,7 +194,7 @@ extension OpenClawChatViewModel {
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(
             entry.hasActiveRun == true && self.activeSessionRunIDs.isEmpty && self.pendingRuns.isEmpty &&
-                Self.hasUnansweredLatestUser(in: self.messages))
+                Self.hasUnansweredLatestUser(in: self.conversationMessages))
     }
 
     func ownsLiveTelemetryRun(_ runID: String) -> Bool {

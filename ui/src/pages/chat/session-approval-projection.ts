@@ -165,15 +165,24 @@ export function currentInlineSessionApproval(
   agentId: string,
   globalQueue: readonly ExecApprovalRequest[] | undefined,
   matchesConversation: (request: ExecApprovalRequest["request"]) => boolean,
-): ExecApprovalRequest | null {
+) {
   const pendingReplay = chatHistoryRequests(state).pendingApprovalReplay;
   const isPending = (id: string) => pendingReplay?.events.get(id)?.phase !== "terminal";
-  const session = state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id));
-  if (session) {
-    if (session.kind !== "exec") {
-      return session;
-    }
-    const live = globalQueue?.find(
+  const pending = state.chatSessionApprovalQueue?.filter((approval) => isPending(approval.id));
+  const fallback = currentSessionApprovalReplay(state, agentId)?.complete
+    ? undefined
+    : globalQueue?.find(
+        (approval) => isPending(approval.id) && matchesConversation(approval.request),
+      );
+  const hasOwnApproval =
+    pending?.some(
+      ({ sourceSessionKey: source }) =>
+        !source || approvalStreamMatchesSession(source, state.sessionKey, agentId),
+    ) || Boolean(fallback);
+  const session = pending?.[0];
+  let inlineApproval = session ?? fallback ?? null;
+  if (session?.kind === "exec") {
+    const envKeys = globalQueue?.find(
       (entry) =>
         entry.kind === "exec" &&
         entry.id === session.id &&
@@ -185,23 +194,12 @@ export function currentInlineSessionApproval(
               entry.request.agentId ?? undefined,
             )
           : matchesConversation(entry.request)),
-    )?.request;
-    if (!live?.envKeys?.length && !live?.acceptsNote) {
-      return session;
+    )?.request.envKeys;
+    if (envKeys?.length) {
+      inlineApproval = { ...session, request: { ...session.request, envKeys } };
     }
-    return {
-      ...session,
-      request: { ...session.request, envKeys: live.envKeys, acceptsNote: live.acceptsNote },
-    };
   }
-  if (currentSessionApprovalReplay(state, agentId)?.complete) {
-    return null;
-  }
-  return (
-    globalQueue?.find(
-      (approval) => isPending(approval.id) && matchesConversation(approval.request),
-    ) ?? null
-  );
+  return { inlineApproval, hasOwnApproval };
 }
 
 export function recordSessionApprovalReplay(

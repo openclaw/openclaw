@@ -40,10 +40,10 @@ export type VoidHookRunOptions = {
   unrefTimeout?: boolean;
 };
 
-export type VoidHookContextProjection<Context, K extends PluginHookName> = (
+export type VoidHookContextProjection<Context, K extends PluginHookName, Event = unknown> = (
   hook: PluginHookRegistration<K>,
   context: Context,
-) => { context: Context; dispose: () => void };
+) => { context: Context; event?: Event; dispose: () => void };
 
 export type BeforeAgentFinalizeRetry = NonNullable<PluginHookBeforeAgentFinalizeResult["retry"]>;
 

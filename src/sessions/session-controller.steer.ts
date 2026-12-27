@@ -1,5 +1,6 @@
 import type { ChatSteerResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
+import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   completeFollowupRunLifecycle,
@@ -22,6 +23,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   beginSessionControllerSourceInjection,
+  resolveSessionControllerInjectionSignal,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
 } from "./session-controller.mailbox-source.js";
@@ -127,6 +129,9 @@ async function beginSessionControllerInputSteer(
   try {
     const assertInputCurrent = () => {
       params.input.abortSignal.throwIfAborted();
+      if (params.input.injection?.withdrawal.signal.aborted) {
+        throw new MessageInjectionWithdrawnError("Steering was withdrawn", "source_cancelled");
+      }
       params.input.sourceAdapter?.authority?.assertCurrent?.();
       params.options.abortSignal?.throwIfAborted();
     };
@@ -152,6 +157,10 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
+      onInputSubmitted: () => {
+        injection.submitted();
+        params.options.onInputSubmitted?.();
+      },
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
@@ -159,9 +168,10 @@ async function beginSessionControllerInputSteer(
       get userTurnTranscriptRecorder() {
         return params.options.userTurnTranscriptRecorder;
       },
-      abortSignal: params.options.abortSignal
-        ? AbortSignal.any([params.input.abortSignal, params.options.abortSignal])
-        : params.input.abortSignal,
+      abortSignal: resolveSessionControllerInjectionSignal(
+        params.input,
+        params.options.abortSignal,
+      ),
       toolAuthorityPreparation: {
         ...prepared,
         authorityKind:
@@ -246,6 +256,7 @@ function queuedSteerRejectionReason(
     case "source_reply_delivery_mode_mismatch":
     case "reply_expectation_mismatch":
     case "task_suggestion_delivery_mode_mismatch":
+    case "typed_input_mismatch":
       return "incompatible";
     default:
       return "unavailable";
@@ -318,6 +329,8 @@ export async function sendSessionControllerSteer(
     if (!input.mailbox.owner.active) {
       input.mailbox.wake();
     }
+    input.steerOutcome = undefined;
+    notifySessionControllerInputSteering(input);
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
@@ -389,7 +402,11 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
-  if (input.steer?.requestedAtSequence !== undefined && input.phase === "waiting" && !input.claim) {
+  if (
+    input.steer?.requestedAtSequence !== undefined &&
+    (input.phase === "waiting" || input.phase === "injecting") &&
+    !input.claim
+  ) {
     return { status: "blocked", tools: [] };
   }
   const selected = resolvePendingSteerControl(input);

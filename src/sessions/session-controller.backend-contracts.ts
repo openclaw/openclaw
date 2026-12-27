@@ -58,8 +58,10 @@ export type ReplyBackendQueueMessageOptions = {
   waitForTranscriptCommit?: boolean;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
+  /** The runtime queued the input in order but has not read it yet. */
+  onInputSubmitted?: () => void;
   onQueueAccepted?: (accepted: boolean) => void;
-  onQueueSettled?: () => void;
+  onQueueSettled?: (error?: unknown, closeReason?: unknown) => void;
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
@@ -79,6 +81,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     authorityKind?: "run" | "source-bound";
   };
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
   personalToolParticipant?: ReplyTurnParticipantInput;

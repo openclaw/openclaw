@@ -239,6 +239,29 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(writeFile).toHaveBeenCalledTimes(1);
   });
 
+  it("does not let a deeper path allow override a Codex fs sandbox glob deny", async () => {
+    const readFile = vi.fn(async () => Buffer.from("secret"));
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({ readFile, writeFile });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("project_roots"), access: "write" },
+        { path: globPath("/workspace/**/*.pem"), access: "deny" },
+        { path: { type: "path", path: "file:///workspace/src" }, access: "write" },
+      ],
+    });
+    await expect(fileRpc(socket, "readFile", "src/key.pem", { sandbox: policy })).rejects.toThrow(
+      "Codex fs sandbox denied read access",
+    );
+    await expect(write(socket, uri("src/nested/prod.pem"), "overwrite", policy)).rejects.toThrow(
+      "Codex fs sandbox denied write access",
+    );
+    await write(socket, uri("src/notes.txt"), "ok", policy);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    socket.close();
+  });
+
   it("denies a bridge-resolved read path before content or metadata leaves", async () => {
     const readFile = vi.fn(async () => Buffer.from("blocked"));
     const stat = vi.fn(async () => ({ type: "file" as const, size: 7, mtimeMs: 1 }));

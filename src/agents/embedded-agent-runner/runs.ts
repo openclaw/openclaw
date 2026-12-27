@@ -58,6 +58,7 @@ import {
   detachNativeAttempt,
   embeddedRunCleanupAttachment,
   getControllerEmbeddedAttachment,
+  getCurrentControllerEmbeddedRun,
   getEmbeddedRunAttachment,
   isCurrentEmbeddedRunAttachment,
   waitForEmbeddedRunOwnerSettlement,
@@ -429,11 +430,10 @@ function projectActiveEmbeddedRunOwner(
   }
   const stop = (): "aborted" | "finalizing" | "unchanged" => {
     if (
-      (registration.operation
-        ? getControllerEmbeddedAttachment(registration.operation) !== registration
-        : getActiveNativeAttempt(registration.sessionId) !== handle) ||
-      getEmbeddedRunAttachment(handle) !== registration ||
-      ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId)?.handle !== handle
+      registration.operation
+        ? getCurrentControllerEmbeddedRun(runId) !== registration
+        : getActiveNativeAttempt(registration.sessionId) !== handle ||
+          ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) !== registration
     ) {
       return "unchanged";
     }
@@ -493,17 +493,14 @@ export function resolveActiveEmbeddedRunOwnerByRunId(
   runId: string,
 ): ActiveEmbeddedRunOwner | undefined {
   const normalizedRunId = runId.trim();
-  const handle = normalizedRunId
-    ? ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(normalizedRunId)?.handle
-    : undefined;
-  if (!handle) {
+  const registration = ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(normalizedRunId);
+  if (!registration) {
     return undefined;
   }
-  const registration = getEmbeddedRunAttachment(handle);
-  const current = registration?.operation
-    ? getControllerEmbeddedAttachment(registration.operation) === registration
-    : registration && getActiveNativeAttempt(registration.sessionId) === handle;
-  return registration && current ? projectActiveEmbeddedRunOwner(registration, handle) : undefined;
+  const current = registration.operation
+    ? getCurrentControllerEmbeddedRun(normalizedRunId) === registration
+    : getActiveNativeAttempt(registration.sessionId) === registration.handle;
+  return current ? projectActiveEmbeddedRunOwner(registration, registration.handle) : undefined;
 }
 
 export type EmbeddedRunDrainTarget = NonNullable<ReturnType<typeof captureEmbeddedRunDrainTarget>>;

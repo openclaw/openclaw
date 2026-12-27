@@ -656,24 +656,10 @@ function deferredUserWindowUpdate(
   ) {
     return undefined;
   }
-  const dueAtMs = computeOneShotNextRunAtMs(job, resolveJobLastRunStatus(job));
-  const deferred =
-    job.state.admissionDeferred ??
-    (!isJobEnabled(job) && dueAtMs !== undefined && dueAtMs <= now
-      ? { reason: OUTSIDE_CRON_ACTIVE_HOURS, sinceMs: now, attempts: 0, retryAtMs: now }
-      : undefined);
+  const deferred = job.state.admissionDeferred;
   if (!deferred) {
     return undefined;
   }
-  const activeHoursEligibleAtMs =
-    options.previousActiveHoursUserTimezone === undefined
-      ? deferred.activeHoursEligibleAtMs
-      : (firstCronActiveTimeInRange(
-          job.activeHours,
-          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? dueAtMs ?? now,
-          now,
-          options.previousActiveHoursUserTimezone ?? undefined,
-        ) ?? now);
   const opening =
     deferred.reason === OUTSIDE_CRON_ACTIVE_HOURS && deferred.retryAtMs > now
       ? firstCronActiveTimeInRange(
@@ -687,10 +673,7 @@ function deferredUserWindowUpdate(
     opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
       ? opening
       : deferred.retryAtMs;
-  return retryAtMs !== deferred.retryAtMs ||
-    activeHoursEligibleAtMs !== deferred.activeHoursEligibleAtMs
-    ? { ...deferred, retryAtMs, activeHoursEligibleAtMs }
-    : undefined;
+  return retryAtMs !== deferred.retryAtMs ? { ...deferred, retryAtMs } : undefined;
 }
 
 export function needsCronTimerMaintenance(

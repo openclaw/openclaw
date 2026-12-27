@@ -85,6 +85,8 @@ final class IOSChatViewModelOwner {
     }
 
     private var wasConnected = false
+    @ObservationIgnored private var needsInitialLoad = false
+    @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
@@ -94,7 +96,7 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
-    func sync(appModel: NodeAppModel) {
+    func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
@@ -105,6 +107,9 @@ final class IOSChatViewModelOwner {
         let authorityChanged = self.controlUIInputs != nil && controlUIInputs != nil &&
             self.controlUIInputs != controlUIInputs
         let reconnected = connected && !self.wasConnected
+        if !connected, self.wasConnected {
+            self.recoveriesBeforeReconnect = self.viewModel?.transportRecoveryCount ?? 0
+        }
         self.wasConnected = connected
         if authorityChanged { self.viewModel?.retireQuestionAuthority() }
         if let viewModel, !viewModel.isQuestionAuthorityRetired, !authorityChanged,
@@ -122,7 +127,18 @@ final class IOSChatViewModelOwner {
                 self.refreshPresentationName(appModel: appModel)
             }
             if let controlUIInputs { self.controlUIInputs = controlUIInputs }
-            if reconnected { viewModel.refresh() }
+            if self.needsInitialLoad {
+                guard appModel.isSceneActive else { return }
+                self.needsInitialLoad = false
+                viewModel.load()
+            } else if reconnected {
+                let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
+                if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
+                    if !recovering || !viewModel.hasAppliedLiveHistory { viewModel.refresh() }
+                } else if !recovering {
+                    viewModel.recoverAfterReconnect()
+                }
+            }
             return
         }
         let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
@@ -186,7 +202,13 @@ final class IOSChatViewModelOwner {
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
-        viewModel.load()
+        self.recoveriesBeforeReconnect = 0
+        self.needsInitialLoad = transcript != nil
+        if let transcript {
+            viewModel.showRestoredTranscript(transcript)
+        } else {
+            viewModel.load()
+        }
     }
 
     /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the

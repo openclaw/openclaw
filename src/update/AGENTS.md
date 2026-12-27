@@ -124,8 +124,8 @@ not required reading.
   installed-index writer; a record changed by another operation is still refused.
   A reload refused with `retryActivation` (a drain timeout before commit) is
   queued by the Gateway until running work ends; the step completes with that
-  pending note, records no new debt and settles none. An uncertain result
-  becomes the plugin warning.
+  pending note, records no new debt and settles none. Beside a load warning, the
+  note only goes to the log. An uncertain result becomes the plugin warning.
   Owners: `src/update/gateway-trial.ts`,
   `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
 - **Updates always work.** Treat operator state as input, record recoverable

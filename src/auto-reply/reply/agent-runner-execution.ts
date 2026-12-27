@@ -11,6 +11,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
@@ -20,7 +21,9 @@ import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { suspendSession } from "../../agents/session-suspension.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -194,6 +197,7 @@ async function executeAgentTurnInternalLoop(
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
+      resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -419,6 +423,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    fallbackCycleState.cliSlotSuspension = undefined;
     try {
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
@@ -486,6 +491,9 @@ async function executeAgentTurnInternalLoop(
       });
       if (action.kind !== "retry") {
         cycle = action;
+        if (action.kind === "final" && fallbackCycleState.cliSlotSuspension) {
+          void suspendSession(fallbackCycleState.cliSlotSuspension);
+        }
       } else {
         if (action.liveModelSwitchError) {
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {
@@ -581,17 +589,23 @@ async function executeAgentTurnInternalLoop(
     showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
-      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const metadata = getReplyPayloadMetadata(payload);
+      if (metadata?.providerNoticeSentence) {
+        continue;
+      }
+      const failure = metadata?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
         payload.text = withDetail(copy, failure?.rawError, failure?.reason);
       }
     }
   }
-  const hasNonErrorContent = runResult.payloads?.some(
-    (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
+  const hasPreservedContent = runResult.payloads?.some((payload) =>
+    payload.isError
+      ? getReplyPayloadMetadata(payload)?.providerNoticeSentence
+      : !payload.isReasoning && hasOutboundReplyContent(payload, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasPreservedContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
@@ -733,10 +747,17 @@ async function executeAgentTurnOutcome(
                 execution.deferredLifecycle.signal?.throwIfAborted();
                 execution.preparedRunAdmission.assertSourceCurrent();
               },
+              signal: execution.deferredLifecycle.signal,
             });
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
+            if (workspace.notice && !carriesRecreatedNotice(executionParams.followupRun)) {
+              executionParams.followupRun.currentInboundContext = appendCurrentInboundContext(
+                executionParams.followupRun.currentInboundContext,
+                [{ kind: "runtime-instruction", text: workspace.notice }],
+              );
+            }
           }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(

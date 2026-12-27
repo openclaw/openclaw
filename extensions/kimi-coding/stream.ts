@@ -9,6 +9,7 @@ import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-ent
 import {
   normalizeOpenAICompatibleReasoningReplay,
   mapAssistantMessageStream,
+  resolveOpenAICompatibleBodyOverrides,
   streamWithPayloadPatch,
   transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -209,14 +210,7 @@ function rewriteKimiTaggedToolCallsInMessage(message: AssistantMessage): void {
 
 export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const configured = normalizeKimiThinkingConfig(ctx.extraParams?.thinking);
-  const extraBody = asOptionalObjectRecord(
-    ctx.extraParams?.extra_body ?? ctx.extraParams?.extraBody,
-  );
-  const templateKwargs = asOptionalObjectRecord(
-    extraBody?.chat_template_kwargs ??
-      ctx.extraParams?.chat_template_kwargs ??
-      ctx.extraParams?.chatTemplateKwargs,
-  );
+  const { template: templateKwargs } = resolveOpenAICompatibleBodyOverrides(ctx.extraParams);
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
     const api = ctx.sourceApi ?? model.api;

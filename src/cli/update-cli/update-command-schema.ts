@@ -88,6 +88,20 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
+function previewPackageRestart(service?: PreManagedServiceStop): string {
+  if (service?.serviceUpdateVerdict?.kind === "absent") {
+    return "Run Doctor checks; skip the local Gateway restart (no service or listener)";
+  }
+  if (
+    service?.serviceUpdateVerdict?.kind === "owned" &&
+    service.running &&
+    service.serviceMutationAllowed !== false
+  ) {
+    return "Restart gateway service and run doctor checks";
+  }
+  return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
+}
+
 export async function previewUpdateCommand(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
@@ -181,6 +195,7 @@ export async function previewUpdateCommand(params: {
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
     const releaseConversion =
+      !params.malformedConfig &&
       !owned &&
       (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
@@ -222,6 +237,8 @@ export async function previewUpdateCommand(params: {
           "Make the openclaw command and Gateway forward to the managed release launcher",
         );
       }
+    } else if (params.malformedConfig && target.updateInstallKind === "package") {
+      actions.push("Determine the package update plan after repairing the configuration");
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
@@ -256,7 +273,7 @@ export async function previewUpdateCommand(params: {
       ? "Restart the running Gateway only if plugins change"
       : target.previewFrontend || firstRelease || gitRelease
         ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
-        : "Restart gateway service and run doctor checks";
+        : previewPackageRestart(preflight.service);
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );

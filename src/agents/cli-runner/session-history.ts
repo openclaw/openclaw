@@ -17,10 +17,7 @@ import {
   sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
-import {
-  matchCliTranscriptRun,
-  resolveInheritedCliForkReplay,
-} from "../../config/sessions/cli-session-binding.js";
+import { resolveInheritedCliForkReplay } from "../../config/sessions/cli-session-binding.js";
 import {
   waitForSessionTranscriptProjection,
   type SessionTranscriptRuntimeTarget,
@@ -30,6 +27,7 @@ import { withSessionTranscriptHydrationCaller } from "../../config/sessions/sess
 import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
+import { matchTranscriptRun } from "../../config/sessions/transcript-message-identity.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
@@ -167,11 +165,16 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
+export function escapeCliFileReferences(text: string): string {
+  return text.replace(/(?<!\\)@(?=\\.|[^ \t\n\r,;!?()[\]{}.]|\.(?!$|[ \t\n\r]))/gu, "\\@");
+}
+
 export async function prepareCliSessionHistoryInput(
   params: CliForkImageInput & {
     messages: CliSessionReseedMessage[];
     prompt: string;
     maxHistoryChars?: number;
+    escapeFileReferences?: boolean;
     abortSignal?: AbortSignal;
   },
 ) {
@@ -182,16 +185,20 @@ export async function prepareCliSessionHistoryInput(
     return undefined;
   }
 
+  const render = (entry: CliSessionReseedMessage, fallback?: string) => {
+    const line = renderHistoryMessage(entry, fallback);
+    return line && params.escapeFileReferences ? escapeCliFileReferences(line) : line;
+  };
   const firstEntry = params.messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
-  const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
+  const summaryRendered = firstIsCompaction ? render(firstEntry) : undefined;
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
   let tailRaw = "";
   const noticeSpans: Array<[start: number, end: number]> = [];
   for (const entry of tailMessages) {
     const media = entry.role === "user" ? entry.images : undefined;
-    const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
+    const line = render(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
     if (line) {
       tailRaw += tailRaw ? "\n\n" : "";
       if (isSchedulerNoticeContextMessage(entry)) {
@@ -210,6 +217,7 @@ export async function prepareCliSessionHistoryInput(
     const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
     const keep = split ? tailRaw.length - split[1] : budget;
     kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
+    kept = params.escapeFileReferences ? kept.replace(/^@/u, "") : kept;
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
@@ -558,8 +566,10 @@ function renderCliPreservedContext(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
   shareBudget: (index: number) => boolean,
+  deferBudget?: (index: number) => boolean,
 ) {
   const expandable: { content: string }[] = [];
+  const deferred = new Map<{ content: string }, string>();
   const quoted = messages.map((message, index) => {
     const { content } = message;
     if (!shareBudget(index)) {
@@ -572,21 +582,37 @@ function renderCliPreservedContext(
       ...message,
       content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
     };
-    expandable.push(caption);
+    if (deferBudget?.(index)) {
+      deferred.set(caption, sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`));
+    } else {
+      expandable.push(caption);
+    }
     return caption;
   });
   const reserved = quoted.reduce(
-    (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
+    (sum, caption) =>
+      sum +
+      Math.min((deferred.get(caption) ?? caption.content).length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
   );
   let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
-  for (const caption of expandable) {
-    caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
+  for (const caption of [...expandable, ...deferred.keys()]) {
+    const baseline = deferred.get(caption);
+    const reservedChars = Math.min(
+      baseline?.length ?? MAX_CONTEXT_JSON_STRING_CHARS,
+      MAX_CONTEXT_JSON_STRING_CHARS,
+    );
+    const expanded = truncateWithMarker(caption.content, reservedChars + extra, {
       marker: "…[truncated]",
       reserve: 14,
       trimEnd: true,
     });
-    extra -= Math.max(0, caption.content.length - MAX_CONTEXT_JSON_STRING_CHARS);
+    if (baseline !== undefined && expanded.length <= baseline.length) {
+      caption.content = baseline;
+      continue;
+    }
+    caption.content = expanded;
+    extra -= Math.max(0, caption.content.length - reservedChars);
   }
   return [label, "```json", JSON.stringify(quoted), "```"].join("\n");
 }
@@ -630,7 +656,7 @@ function renderCliPreservedTurns(
     const row = modelRow(entry);
     if (
       row === "omit" ||
-      (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
+      (cursor && matchTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
@@ -669,11 +695,14 @@ function renderCliPreservedTurns(
   const isCurrentRequesterInput = (entry: SessionMessageEntry) =>
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
-      matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+      matchTranscriptRun(entry.message, requester?.runId) === "steer");
+  const isRequesterTextInput = (entry: SessionMessageEntry) =>
+    isCurrentRequesterInput(entry) ||
+    (entry.message.role === "user" && inherited?.userEntryIds.has(entry.id) === true);
   const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (isCurrentRequesterInput(entry) ||
-      (slot === undefined && inherited?.userEntryIds.has(entry.id) === true) ||
+      (slot === undefined && isRequesterTextInput(entry)) ||
       sentImages?.some(
         (source) =>
           source.entryId === entry.id &&
@@ -699,6 +728,7 @@ function renderCliPreservedTurns(
           eligible,
           isRequesterInput,
           modelRow,
+          params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
         );
   const candidates =
     freshOpening && !selected.length && params.forkRequesterUserEntryId
@@ -767,7 +797,7 @@ function renderCliPreservedTurns(
             checkpointSessionId: inherited?.checkpointSessionId ?? binding.sessionId,
             checkpointId: binding.resumeCheckpointId,
             userEntryIds: new Set(
-              included.flatMap(({ entry }) => (isRequesterInput(entry) ? [entry.id] : [])),
+              included.flatMap(({ entry }) => (isRequesterTextInput(entry) ? [entry.id] : [])),
             ),
           }
         : undefined,
@@ -775,8 +805,8 @@ function renderCliPreservedTurns(
       ? renderCliPreservedContext(
           label,
           messages,
-          (index) =>
-            freshOpening || (replayFork && isCurrentRequesterInput(included[index]!.entry)),
+          (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
+          (index) => !freshOpening && !isCurrentRequesterInput(included[index]!.entry),
         )
       : undefined,
   };

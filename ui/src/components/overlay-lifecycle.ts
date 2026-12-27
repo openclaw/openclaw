@@ -28,7 +28,8 @@ const popoverOverlayAdapter: OverlayNativeAdapter = {
   show: (surface, source) => {
     showOverlayAnchor(surface);
     try {
-      surface.showPopover(source ? { source } : undefined);
+      // iOS Safari hangs when a <summary> is the source and a field is focused mid-slide.
+      surface.showPopover(source && !source.matches("summary") ? { source } : undefined);
     } finally {
       if (!surface.matches(":popover-open")) {
         hideOverlayAnchor(surface);

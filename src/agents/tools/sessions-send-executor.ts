@@ -56,7 +56,10 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
+import {
+  prepareSessionsSendCommunication,
+  THREAD_TARGET_REFUSAL,
+} from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";
 import {
@@ -94,11 +97,13 @@ export async function executeSessionsSend(
     mode,
     timeoutSeconds,
     onAdmissionComplete,
+    onSteerPending,
   }: {
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
     onAdmissionComplete: () => void;
+    onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
 ) {
@@ -385,11 +390,7 @@ export async function executeSessionsSend(
     cfg.tools?.sessions?.allowThreadTargets !== true &&
     resolveSessionThreadInfo(resolvedKey).threadId
   ) {
-    return sendFailure(
-      "error",
-      "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      unresolvedDisplayKey,
-    );
+    return sendFailure("error", THREAD_TARGET_REFUSAL, unresolvedDisplayKey, runId);
   }
   const authorizationTargetKey =
     isLiteralUnscopedMainTarget &&
@@ -662,6 +663,7 @@ export async function executeSessionsSend(
             sessionStoreTarget: targetSession,
             preparedTargetSessionId: targetSessionEntry?.sessionId,
             assertSendCurrent: communication.assertCurrent,
+            onSteerPending: (pending) => onSteerPending(pending ? displayKey : undefined),
             displayKey,
           });
         }
@@ -713,6 +715,7 @@ export async function executeSessionsSend(
           ...targetScope,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
+          onSteerPending: (pending) => onSteerPending(pending ? receiptKey : undefined),
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({

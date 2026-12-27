@@ -42,6 +42,13 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     if (invalidValue || wouldDropComment) {
       throw new OcPathEditError("unresolved");
     }
+    const props = value.srcToken?.type === "block-scalar" ? value.srcToken.props : undefined;
+    const header = props?.[0];
+    const comment = props?.find((token) => token.type === "comment");
+    const headerComment =
+      header?.type === "block-scalar-header" && comment && "source" in comment
+        ? source.slice(header.offset + header.source.length, comment.offset + comment.source.length)
+        : "";
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
     let leading = prefix.endsWith(":") ? " " : "";
@@ -67,7 +74,7 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
       ast,
       offset + prefix.length,
       offset + end,
-      leading + formatFrontmatterValue(newValue) + separator,
+      leading + formatFrontmatterValue(newValue) + headerComment + separator,
       (shifted) => ({
         ...shifted,
         frontmatter: shifted.frontmatter.map((entry, index) =>

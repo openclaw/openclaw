@@ -47,10 +47,13 @@ import {
   deriveMemoryFlushRequestId,
   publicationRequestId,
   rememberRequest,
+  toolRequestId,
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import {
+  ConversationInventory,
+  type ConversationPlan,
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
@@ -113,6 +116,8 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const attempts = new Map<string, Map<string, number>>();
+  const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -356,6 +361,63 @@ export function createKnowledgeService(
       plan_conversations: (input, context) => {
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
+        }
+        const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
+        const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
+        if (batch !== undefined) {
+          if (!Check(ConversationInventory, batch)) {
+            throw new Error("Invalid conversation inventory.");
+          }
+          return use(context, "read", async (runtime, access) => {
+            const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            const order = adaptive ? (attempts.get(scope) ?? new Map<string, number>()) : undefined;
+            let queue = queues.get(batch.sources);
+            if (queue?.scope !== scope) {
+              if (batch.offset) {
+                throw new Error("The conversation plan changed. Start a new run before refilling.");
+              }
+              const plan = await runtime.client.call("planConversations", access, batch);
+              if (order) {
+                const pending = new Set(plan.pending);
+                for (const key of order.keys()) {
+                  if (!pending.has(key)) {
+                    order.delete(key);
+                  }
+                }
+                plan.pending = plan.pending.toSorted(
+                  (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+                );
+                if (pending.size) {
+                  attempts.set(scope, order);
+                } else {
+                  attempts.delete(scope);
+                }
+              }
+              queue = { scope, plan };
+              queues.set(batch.sources, queue);
+            }
+            const { plan } = queue;
+            const offset = batch.offset ?? 0;
+            const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            if (order) {
+              const offeredAt = Date.now();
+              for (const key of pending) {
+                order.set(key, offeredAt);
+              }
+            }
+            return {
+              pending: [...(batch.outstanding ?? []), ...pending],
+              covered: [],
+              coveredCount: plan.covered.length,
+              remaining: plan.pending.length - offset - pending.length,
+              unavailable: batch.unavailable ?? 0,
+              previousCursors: [
+                ...(batch.previousCursors ?? []),
+                ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
+              ],
+            };
+          });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
         const sources =
@@ -708,7 +770,11 @@ export function createKnowledgeService(
           ? Promise.reject(chatOnly())
           : use(context, "write", (runtime, access) =>
               runtime.client.call("correct", access, {
-                value: correctionRequest(value),
+                value: correctionRequest({
+                  ...value,
+                  requestId:
+                    value.requestId ?? toolRequestId("correct", context.tool, context.toolCallId),
+                }),
                 authoredExcerpt:
                   value.replacement?.userExcerpt && !context.tool.memoryFlush
                     ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)

@@ -365,7 +365,7 @@ export function createGatewaySubagentRuntime(
                           cacheReadTokens: usage.cacheRead,
                           cacheWriteTokens: usage.cacheWrite,
                           totalTokens: usage.total,
-                          costUsd: usage.cost?.total,
+                          costUsd: usage.costStatus === "partial" ? undefined : usage.cost?.total,
                         },
                       }
                     : {}),

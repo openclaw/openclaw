@@ -34,8 +34,7 @@ approve its own action.
 
 ## Where it applies
 
-Approvals are checked on the machine that runs the command: the Gateway host, or the node host (the macOS app or a
-headless node).
+The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
 
 ### Trust model
 
@@ -282,13 +281,12 @@ A stricter approvals document on the host still wins, except in a full-permissio
 
 ## Allowlist (per agent)
 
-Each agent has its own allowlist. A pattern is one of these:
+Allowlist patterns:
 
-- A path, with globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- A bare command name: `rg` matches only when the command is started through `PATH`, not as `./rg` or `/tmp/rg`.
+- Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
+- Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
 
-For `host=node`, bare names do not match, because the Gateway does not know the node's `PATH`. Use the full path, such as
-`/opt/homebrew/bin/git push`, or choose **Always allow here**.
+For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
 
 Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
 [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
@@ -312,11 +310,15 @@ Use `^` and `$` for an exact match.
 }
 ```
 
-This allows only `python3 safe.py`. Replace any path-only entry for `python3`, which still allows all arguments.
+Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** requires the same arguments and working directory. Edit entries in the UI.
-Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
-`openclaw doctor --fix` removes them.
+**Always allow here** binds arguments and working directory. Reapprove inactive pre-2026.8.1 entries;
+`openclaw update` or `openclaw doctor --fix` removes them.
+
+**POSIX directories containing backslashes:** Older approvals may still match the slash spelling.
+Pause affected jobs. In Devices, remove the old generated entry for the enforcing host and agent, then save.
+With prompts off, retries can fail. Use a session permitting `ask: "on-miss"` and `allowAlways: true`.
+Rerun in the original directory, select **Always allow here**, and verify before resuming.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -453,9 +455,10 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-Script approvals require one identifiable local file, including for `python3 script.py`, `pnpm exec`, `pnpm node`,
-`npm exec`, and `npx`. If inline code, package scripts, or multiple files prevent that check, OpenClaw denies
-the run. Use a sandbox, a separate host, or an explicit allowlist or full policy.
+Script approvals require one verifiable local file, including for `python3 script.py`, `pnpm exec`,
+`pnpm node`, `npm exec`, and `npx`. For multiple files, use an explicit allowlist or sandbox.
+The Gateway can approve supported inline code by command text. After changing `PATH`, use absolute
+executable paths.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:
 
@@ -466,8 +469,7 @@ In `mode=auto`, some commands always go to a human instead of the reviewer:
 
 Interactive shells (`-i`, `--interactive`, `-ic`) are rejected.
 
-During approval, nodes check the main executable and one script for changes.
-Wrappers can hide other programs. If they hide the script, nodes can refuse before prompting.
+Nodes check the executable and script for changes. If a wrapper hides the script, a node can refuse before prompting.
 
 ## MCP tool grants
 
@@ -545,7 +547,7 @@ A **Full** setting on the host does not allow what the Gateway config denies.
 ## Approval flow
 
 1. The Gateway sends `exec.approval.requested` to connected operators.
-2. You choose **Allow once**, **Deny**, or, if offered, an always option. In Control UI chat, **Add a note** tells the agent why.
+2. You choose **Allow once**, **Deny**, or, if offered, an always option.
 3. OpenClaw checks the policy again just before the command starts. A change or revocation in the meantime denies it.
 4. The agent gets the result, or the denial, in the same turn.
 

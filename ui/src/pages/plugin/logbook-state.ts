@@ -52,6 +52,7 @@ export function createLogbook(
   let backgroundRefresh: Promise<void> | null = null;
   let backgroundRefreshQueued = false;
   let dayLifetime = Promise.withResolvers<void>();
+  const pendingStandups = new Set<string>();
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
   type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
@@ -74,9 +75,10 @@ export function createLogbook(
     state.day = day;
     state.timeline = null;
     state.standup = null;
+    state.standupLoading = pendingStandups.has(day);
     state.askAnswer = null;
     state.askLoading = false;
-    if (errorOwner === "askLoading") {
+    if (errorOwner === "askLoading" || errorOwner === "standupLoading") {
       setError(null);
     }
   }
@@ -203,7 +205,14 @@ export function createLogbook(
     const routeLifetime = getRetired?.();
     const retainedStandup = state.standup !== null;
     const askDay = pending === "askLoading" ? actionDay : null;
-    const isCurrent = () => client === current && (askDay === null || askDay === dayLifetime);
+    const standupDay = pending === "standupLoading" ? state.day : null;
+    if (standupDay !== null) {
+      pendingStandups.add(standupDay);
+    }
+    const isCurrent = () =>
+      client === current &&
+      (askDay === null || askDay === dayLifetime) &&
+      (standupDay === null || standupDay === state.day);
     state[pending] = true;
     dismissActionToast(pending);
     if (errorOwner === pending) {
@@ -242,6 +251,9 @@ export function createLogbook(
           }
         }
       } finally {
+        if (standupDay !== null) {
+          pendingStandups.delete(standupDay);
+        }
         if (isCurrent()) {
           state[pending] = false;
           notify();
@@ -359,7 +371,7 @@ export function createLogbook(
           "logbook.standup",
           { day: requestedDay, refresh },
         );
-        if (isCurrent() && state.day === requestedDay) {
+        if (isCurrent()) {
           state.standup = standup;
         }
       });

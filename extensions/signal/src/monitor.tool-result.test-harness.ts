@@ -1,14 +1,16 @@
 import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import type { MockFn } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi, type Mock } from "vitest";
 import type { SignalDaemonHandle } from "./daemon.js";
 import type { MonitorSignalOpts } from "./monitor.js";
 import { setSignalRuntime } from "./runtime.js";
 import { clearSignalRuntimeForTest } from "./runtime.test-support.js";
+import type { sendMessageSignal, SignalSendResult } from "./send.js";
 import type { SignalIngressMonitor } from "./signal-ingress.js";
 
 type SignalDaemonExitEvent = Awaited<SignalDaemonHandle["exited"]>;
@@ -16,7 +18,7 @@ type SignalDaemonExitEvent = Awaited<SignalDaemonHandle["exited"]>;
 type SignalToolResultMocks = {
   waitForTransportReadyMock: MockFn;
   enqueueSystemEventMock: MockFn;
-  sendMock: MockFn;
+  sendMock: Mock<typeof sendMessageSignal>;
   replyMock: MockFn;
   updateLastRouteMock: MockFn;
   readAllowFromStoreMock: MockFn;
@@ -30,7 +32,7 @@ type SignalToolResultMocks = {
 const signalToolResultMocks: SignalToolResultMocks = vi.hoisted(() => ({
   waitForTransportReadyMock: vi.fn(),
   enqueueSystemEventMock: vi.fn(),
-  sendMock: vi.fn(),
+  sendMock: vi.fn<typeof sendMessageSignal>(),
   replyMock: vi.fn(),
   updateLastRouteMock: vi.fn(),
   readAllowFromStoreMock: vi.fn(),
@@ -42,6 +44,18 @@ const signalToolResultMocks: SignalToolResultMocks = vi.hoisted(() => ({
   spawnSignalDaemonMock: vi.fn(),
 }));
 export { signalToolResultMocks };
+
+export function createSignalSendResult(): SignalSendResult {
+  const messageId = "1700000000002";
+  return {
+    messageId,
+    receipt: createMessageReceiptFromOutboundResults({
+      results: [{ channel: "signal", messageId }],
+      sentAt: 1700000000002,
+    }),
+  };
+}
+
 const {
   waitForTransportReadyMock,
   enqueueSystemEventMock,
@@ -354,7 +368,7 @@ export function installSignalToolResultTestHooks() {
     for (const mock of Object.values(signalToolResultMocks)) {
       mock.mockReset();
     }
-    sendMock.mockResolvedValue(undefined);
+    sendMock.mockResolvedValue(createSignalSendResult());
     signalCheckMock.mockResolvedValue({ ok: true });
     signalRpcRequestMock.mockResolvedValue({});
     assertSignalDaemonEndpointAvailableMock.mockResolvedValue(undefined);

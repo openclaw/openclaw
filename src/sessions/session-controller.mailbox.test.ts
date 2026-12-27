@@ -1048,6 +1048,27 @@ describe("early source injection custody", () => {
     expect(claim.inputs).toEqual([second]);
   });
 
+  it("lets a later source go once the runtime has an earlier one it has not read", async () => {
+    const first = earlySource();
+    const second = earlySource();
+    const a = inject(first);
+    const b = inject(second);
+    a.submitted();
+    const { admitted, pending } = observeAdmission(b);
+    await new Promise(setImmediate);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(await a.admit()).toBe(true);
+    a.submitted();
+    expect(await pending).toBe(true);
+    expect([first.phase, second.phase]).toEqual(["injecting", "injecting"]);
+
+    b.finish(false);
+    a.finish(false);
+    const claim = await claimSessionControllerTask(first, () => {});
+    expect(claim.inputs).toEqual([first]);
+    expect(second.phase).toBe("preparing");
+  });
+
   it("keeps uncertain cancelled native work until finish and joins source cleanup", async () => {
     const cleanup = createDeferredCore();
     const cancel = vi.fn();

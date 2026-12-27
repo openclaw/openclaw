@@ -772,6 +772,32 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     }
   });
 
+  it("keeps completion and version available without the optional helper", async () => {
+    await fs.mkdir(path.join(root, "node_modules", "@openclaw", "fs-safe"), { recursive: true });
+    await writeFixture(
+      "node_modules/@openclaw/fs-safe/package.json",
+      JSON.stringify({
+        name: "@openclaw/fs-safe",
+        version: "0.28.2",
+        optionalDependencies: {
+          "@openclaw/fs-safe-darwin-arm64": "0.28.2",
+          "@openclaw/fs-safe-darwin-x64": "0.28.2",
+          "@openclaw/fs-safe-linux-x64-gnu": "0.28.2",
+        },
+      }),
+    );
+    await writeEntry('process.stdout.write("runtime-loaded\\n");');
+    await writePackage("2026.12.22");
+    const env = { HOME: root, OPENCLAW_HOME: root, NODE_DISABLE_COMPILE_CACHE: "1" };
+
+    const result = await runPreloadedLauncher("", ["completion", "--shell", "bash"], { env });
+    expectOutput(result, "runtime-loaded\n");
+
+    const version = await runPreloadedLauncher("", ["--version"], { env });
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout).toContain("2026.12.22");
+  });
+
   it("prints recovery guidance before legacy-incompatible modules can load", async () => {
     const result = await runPreloadedLauncher(
       [

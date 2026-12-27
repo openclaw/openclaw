@@ -217,6 +217,31 @@ it("returns a neutral skipped check without an error", async () => {
   });
 });
 
+it.each([
+  [
+    "unknown",
+    "excluded_by_auth_order",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  ],
+  [
+    "rate_limit",
+    "usage_limit_reached",
+    "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
+  ],
+  ["rate_limit", undefined, "The provider rate limit was reached."],
+] as const)("reports safe %s guidance for %s", async (status, reasonCode, error) => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ status, reasonCode, error: "private diagnostic" })]),
+  );
+  const { respond } = await probe({ provider: "openai" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status,
+    error,
+    results: [{ label: "Profile env", status, error }],
+  });
+});
+
 it("maps target results and reports provider success when one credential works", async () => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([
