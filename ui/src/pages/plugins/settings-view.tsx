@@ -91,6 +91,7 @@ type SharedProps = Omit<
 };
 export type InventoryProps = SharedProps & {
   tab: PluginSettingsTab;
+  iconUnavailable?: (pluginId: string) => boolean;
   query: string;
   onTabChange: (tab: PluginSettingsTab) => void;
   onQueryChange: (query: string) => void;
