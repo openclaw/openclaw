@@ -393,14 +393,14 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
   });
 
-  it("prints the config path in the Windows update command", async () => {
+  it("restores the PowerShell config path even if the node update fails", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("custom", "node.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
     await runNodeDaemonInstall({ force: true });
     installedPlan();
     expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
-      `Update this node: $env:OPENCLAW_CONFIG_PATH = '${config}'; npx -y openclaw@latest node install --force`,
+      `Update this node: & { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH='${config}'; npx -y openclaw@latest node install --force } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`,
     );
   });
 
@@ -435,13 +435,18 @@ describe("runNodeDaemonInstall", () => {
       environment: {
         OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json",
         OPENCLAW_ALLOW_INSECURE_PRIVATE_WS: "1",
+        CF_ACCESS_CLIENT_ID: "installed-id",
+        CF_ACCESS_CLIENT_SECRET: "installed-secret",
       },
     });
     await runNodeDaemonInstall({ force: true });
     expect(mocks.service.install).not.toHaveBeenCalled();
-    expect(mocks.runtime.log.mock.calls.join("\n")).toContain(
-      "openclaw node install with OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1 set",
+    const output = mocks.runtime.log.mock.calls.join("\n");
+    expect(output).toContain(
+      "set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET in this shell, then run openclaw node uninstall",
     );
+    expect(output).not.toMatch(/installed-id|installed-secret/u);
+    expect(output).toContain("openclaw node install with OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1 set");
   });
 
   it("gives PowerShell and Command Prompt forms in the Windows refusal", async () => {

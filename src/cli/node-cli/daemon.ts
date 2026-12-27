@@ -204,6 +204,10 @@ function formatNodeServiceConfigMismatch(
     return undefined;
   }
   const installed = effective?.environment ?? managed.environment ?? {};
+  const cloudflare =
+    installed.CF_ACCESS_CLIENT_ID || installed.CF_ACCESS_CLIENT_SECRET
+      ? "set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET in this shell, then "
+      : "";
   const carried = (
     ["OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"] as const
   ).flatMap((key) => {
@@ -216,7 +220,7 @@ function formatNodeServiceConfigMismatch(
     message: `The node service reads its config from ${serviceConfig}, but this shell uses ${shellConfig}. The service was not changed.`,
     hints: [
       `To keep the service's config, ${process.platform === "win32" ? `run $env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(serviceConfig)} in PowerShell, or set "OPENCLAW_CONFIG_PATH=${serviceConfig}" in Command Prompt,` : `set OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)}`} and run the command again. Set it the same way when you change the node's settings, such as with ${formatCliCommand("openclaw config set")}.`,
-      `To use ${shellConfig} instead, run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}${carried.length ? ` with ${carried.join(" ")} set, as the current service has` : ""}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
+      `To use ${shellConfig} instead, ${cloudflare}run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}${carried.length ? ` with ${carried.join(" ")} set, as the current service has` : ""}. If OPENCLAW_CONFIG_PATH is set in a file the service reads, such as node.systemd.env or .env in the state directory, change it there first.`,
     ],
   };
 }
@@ -598,16 +602,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     "openclaw",
     "npx -y openclaw@latest",
   );
-  const windowsConfigSelector =
+  const updateLine =
     process.platform === "win32" &&
     normalizePathForComparison(shellConfig) !== normalizePathForComparison(freshShellConfig)
-      ? `$env:OPENCLAW_CONFIG_PATH = ${quotePowerShellArg(shellConfig)}; `
-      : "";
+      ? `& { $previous=$env:OPENCLAW_CONFIG_PATH; try { $env:OPENCLAW_CONFIG_PATH=${quotePowerShellArg(shellConfig)}; ${updateCommand} } finally { $env:OPENCLAW_CONFIG_PATH=$previous } }`
+      : [...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ");
   const installationMessage = [
     `OpenClaw ${VERSION}`,
     `Runtime: ${runtime} (${programArguments[0]})`,
     `Service command: ${programArguments.map(quoteCliArg).join(" ")}`,
-    `Update this node: ${windowsConfigSelector}${[...(updateSelectors.length ? ["env"] : []), ...updateSelectors, updateCommand].join(" ")}`,
+    `Update this node: ${updateLine}`,
   ].join("\n");
 
   if (!json) {
