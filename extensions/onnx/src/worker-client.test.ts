@@ -11,7 +11,7 @@ import {
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as artifacts from "./artifacts.js";
 import { createOnnxProvider } from "./decisions.js";
-import { createLocalEmbeddings } from "./embeddings.js";
+import { startLocalEmbeddings } from "./embeddings.js";
 import { InferenceWorkerClient } from "./worker-client.js";
 
 const clients: InferenceWorkerClient[] = [];
@@ -100,7 +100,6 @@ process.on('message', async (request) => {
   return {
     client,
     config,
-    workerUrl: pathToFileURL(entry),
     classify,
     events,
     waitFor,
@@ -119,8 +118,7 @@ process.on('message', async (request) => {
 it.each(["mkdir", "open"])(
   "reports %s denial without publishing the host path",
   async (operation) => {
-    const { config, workerUrl } = fixture();
-    const model = createLocalEmbeddings(workerUrl, config);
+    const { config, client } = fixture();
     const folder = path.join(config.modelDir, "hs-embed-1");
     if (operation === "open") {
       fs.mkdirSync(folder);
@@ -131,9 +129,9 @@ it.each(["mkdir", "open"])(
       operation === "open"
         ? vi.spyOn(fs.promises, "open").mockRejectedValueOnce(failure)
         : vi.spyOn(artifacts, "downloadModel").mockRejectedValue(failure);
+    const report = Promise.withResolvers<string>();
+    const model = startLocalEmbeddings(client, config.modelDir, report.resolve);
     try {
-      const report = Promise.withResolvers<string>();
-      model.start(report.resolve);
       expect(await report.promise).toBe("Local embedding preparation failed (EACCES).");
       expect(model.status()).toBe("permission");
     } finally {
@@ -144,12 +142,11 @@ it.each(["mkdir", "open"])(
 );
 
 it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
-  const { config, workerUrl, events } = fixture({ missingRuntime: status === "runtime" });
-  const model = createLocalEmbeddings(workerUrl, config);
+  const { config, client, events } = fixture({ missingRuntime: status === "runtime" });
   const download = Promise.withResolvers<void>();
   const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
+  const model = startLocalEmbeddings(client, config.modelDir, vi.fn());
   try {
-    model.start(vi.fn());
     expect(model.status()).toBe("preparing");
     download.resolve();
     await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });

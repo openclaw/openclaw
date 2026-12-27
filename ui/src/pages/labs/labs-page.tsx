@@ -31,12 +31,7 @@ import {
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { isRetryableGatewayReadError } from "../../lib/gateway-errors.ts";
-import {
-  loadPluginCatalog,
-  runPluginConfigMutation,
-  setPluginEnabled,
-  type PluginMutationResult,
-} from "../../lib/plugins/index.ts";
+import type { PluginMutationResult } from "../../lib/plugins/index.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -54,6 +49,8 @@ class EmbeddingSetupError extends Error {
     super(reason);
   }
 }
+
+const enabledEmbeddingRevision = new WeakMap<GatewayBrowserClient, string>();
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
   const method = "onnx.embeddings.status";
@@ -173,6 +170,11 @@ export function LabsPage() {
             gateway.snapshot.client === client &&
             gateway.snapshot.phase === "connected" &&
             gatewayPresentationScope(gateway) === connection;
+          const { loadPluginCatalog, runPluginConfigMutation, setPluginEnabled } =
+            await import("../../lib/plugins/index.ts");
+          if (!sameConnection()) {
+            return;
+          }
           const { plugins } = await loadPluginCatalog(client);
           if (!sameConnection()) {
             return;
@@ -312,9 +314,15 @@ export function LabsPage() {
         return;
       }
       pending = true;
+      const revision = context.runtimeConfig.state.configSnapshot?.appliedConfigHash;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
       if (page.isCurrent(scope) && response !== undefined) {
+        if (response && response.state !== "off" && revision) {
+          enabledEmbeddingRevision.set(scope.client, revision);
+        } else {
+          enabledEmbeddingRevision.delete(scope.client);
+        }
         setServiceState(response?.state ?? "unavailable");
       }
     }
@@ -377,7 +385,16 @@ export function LabsPage() {
       if (checked()) {
         return "enabled";
       }
-      return needsApply() ? (active ? "disabling" : "check") : null;
+      if (!needsApply()) {
+        return null;
+      }
+      if (active) {
+        return "disabling";
+      }
+      const revision = config.read().state.configSnapshot?.appliedConfigHash;
+      return revision && page.client && enabledEmbeddingRevision.get(page.client) === revision
+        ? "check"
+        : null;
     });
     const embeddingStatus = createMemo(() => {
       const mode = embeddingMode();

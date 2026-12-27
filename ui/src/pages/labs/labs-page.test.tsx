@@ -262,10 +262,11 @@ describe("LabsPage", () => {
       .mockResolvedValue({ state: "ready" });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      const { page, runtimeConfig } = await mountPage(
+      const { page, runtimeConfig, connected, unmount } = await mountPage(
         { agents: { defaults: { experimental: { localEmbeddings: true } } } },
         request,
       );
+      runtimeConfig.state.configSnapshot!.appliedConfigHash = "active";
       runtimeConfig.state.configNeedsApply = true;
       runtimeConfig.notify();
       await waitForSolid(() => expect(page.textContent).toContain("Apply changes"));
@@ -276,23 +277,42 @@ describe("LabsPage", () => {
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
-      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "off" });
-      runtimeConfig.state.configSnapshot = { hash: "off", sourceConfig: {} };
+      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" });
+      runtimeConfig.state.configSnapshot = {
+        hash: "off",
+        appliedConfigHash: "active",
+        sourceConfig: {},
+      };
       runtimeConfig.state.configNeedsApply = true;
       runtimeConfig.notify();
       await waitForSolid(() => expect(page.textContent).toContain("to turn off Local embeddings"));
       await vi.advanceTimersByTimeAsync(1000);
-      await waitForSolid(() => expect(page.textContent).toContain("Install the ONNX plugin"));
-      const reopened = await mountPage(
-        {},
-        vi.fn().mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" }),
-      );
+      unmount();
+
+      const probe = vi.fn().mockResolvedValue({ state: "off" });
+      const reopened = await mountPage({}, probe);
+      reopened.runtimeConfig.state.configSnapshot!.appliedConfigHash = "active";
       reopened.runtimeConfig.state.configNeedsApply = true;
       reopened.runtimeConfig.notify();
+      reopened.publish({
+        ...reopened.connected,
+        pluginCapabilities: { ok: true, descriptors: [], methods: ["onnx.embeddings.status"] },
+      });
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(probe).not.toHaveBeenCalled();
+
+      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" });
+      reopened.publish(connected);
       flush();
       await vi.advanceTimersByTimeAsync(1000);
       await waitForSolid(() =>
         expect(reopened.page.textContent).toContain("to turn off Local embeddings"),
+      );
+      reopened.runtimeConfig.state.configNeedsApply = false;
+      reopened.runtimeConfig.notify();
+      await waitForSolid(() =>
+        expect(reopened.page.textContent).toContain("Install the ONNX plugin"),
       );
     } finally {
       vi.useRealTimers();

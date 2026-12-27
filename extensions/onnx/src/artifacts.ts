@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { HS_MODEL, type ModelFile, type ModelPreset } from "./catalog.js";
+import { getEmbeddingModel, type ModelFile, type ModelPreset } from "./catalog.js";
 import { OnnxWorkerError } from "./protocol.js";
 
 const ExportSchema = Type.Object(
@@ -107,11 +107,8 @@ export async function resolveModelFiles(root: string, model: ModelPreset): Promi
 }
 
 function modelArtifactByteLimit(file: ModelFile): number {
-  if (HS_MODEL.source.files.includes(file)) {
-    return file.bytes;
-  }
   const limit = file.name === "model.onnx" ? 1_500_000_000 : 16_777_216;
-  if (file.bytes > limit) {
+  if (file.bytes > limit && !getEmbeddingModel().source.files.includes(file)) {
     throw new OnnxWorkerError("model-integrity");
   }
   return file.bytes;

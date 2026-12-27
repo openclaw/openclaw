@@ -1,15 +1,16 @@
 import { Tokenizer } from "@huggingface/tokenizers";
 import { InferenceSession, Tensor } from "onnxruntime-node";
 import { readModelArtifact } from "./artifacts.js";
-import { HS_MODEL } from "./catalog.js";
+import { getEmbeddingModel } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";
 
 export async function embed(config: WorkerConfig, text: string) {
+  const model = getEmbeddingModel();
   const read = (name: string) =>
     readModelArtifact(
       config.modelDir,
-      HS_MODEL,
-      HS_MODEL.source.files.find((f) => f.name === name)!,
+      model,
+      model.source.files.find((f) => f.name === name)!,
     );
   const json: unknown = JSON.parse((await read("tokenizer.json")).toString("utf8"));
   if (!json || typeof json !== "object") {

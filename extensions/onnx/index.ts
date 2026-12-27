@@ -7,7 +7,7 @@ import {
 import { findModel } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";
-import { createLocalEmbeddings } from "./src/embeddings.js";
+import type { startLocalEmbeddings } from "./src/embeddings.js";
 import { InferenceWorkerClient } from "./src/worker-client.js";
 
 function selectedModels(config: OpenClawConfig): string[] {
@@ -45,23 +45,35 @@ export default definePluginEntry({
     api.registerDecisionProvider(
       createPreparedOnnxProvider(client, (message) => api.logger.warn(message)),
     );
-    const embeddings = createLocalEmbeddings(workerUrl, config);
+    let embeddings: ReturnType<typeof startLocalEmbeddings> | undefined;
+    const stopEmbeddings = async () => {
+      await embeddings?.stop();
+      embeddings = undefined;
+    };
     api.registerGatewayMethod(
       "onnx.embeddings.status",
-      ({ respond }) => respond(true, { state: embeddings.status() }),
+      ({ respond }) => respond(true, { state: embeddings?.status() ?? "off" }),
       { scope: "operator.admin" },
     );
     api.registerService({
       id: "onnx-embeddings",
       reload: { configPrefixes: ["agents.defaults.experimental.localEmbeddings"] },
-      start(context) {
-        if (context.config.agents?.defaults?.experimental?.localEmbeddings) {
-          embeddings.start((error) => context.serviceHealth?.reportFailure(error));
+      async start(context) {
+        if (!context.config.agents?.defaults?.experimental?.localEmbeddings) {
+          return;
+        }
+        const module = await import("./src/embeddings.js");
+        if (!api.lifecycle.signal?.aborted) {
+          embeddings = module.startLocalEmbeddings(
+            new InferenceWorkerClient({ workerUrl, config }),
+            config.modelDir,
+            (error) => context.serviceHealth?.reportFailure(error),
+          );
         }
       },
-      stop: embeddings.stop,
+      stop: stopEmbeddings,
     });
-    api.lifecycle.onDispose?.(embeddings.stop);
+    api.lifecycle.onDispose?.(stopEmbeddings);
     api.registerService({
       id: "onnx-worker",
       async start(context) {
