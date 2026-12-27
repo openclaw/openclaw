@@ -949,38 +949,89 @@ describe("executeNodeHostCommand", () => {
 
   const sshNodes = { Lab: { host: "lab.example", user: "dev", port: 22 } };
   const lab = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false };
+  const sshConfig = (
+    nodes: import("../config/types.gateway.js").GatewayNodesConfig = { ssh: sshNodes },
+    exec: { allowMachines?: string[] } = { allowMachines: ["Lab"] },
+  ) => ({
+    gateway: { nodes },
+    agents: { entries: { "requested-agent": { tools: { exec } } } },
+  });
+  const accessRemoved = sshConfig(undefined, {});
 
   it.each([
-    ["removed", {}],
-    ["changed", { ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } }],
-    ["blocked", { ssh: sshNodes, commands: { deny: ["system.run"] } }],
-  ] satisfies [string, import("../config/types.gateway.js").GatewayNodesConfig][])(
-    "does not dispatch when an SSH destination is %s during approval",
-    async (_, next) => {
-      const ssh = await import("./bash-tools.exec-ssh.js");
-      using run = vi
-        .spyOn(ssh, "runSshMachineCommand")
-        .mockResolvedValue({ success: false, timedOut: true });
-      using config = vi
-        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
-        .mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
-      const decision = createDeferred<string | null>();
-      setHostPolicy("full", "always");
-      approvalDecisionMock.mockReturnValueOnce(decision.promise);
-      listNodesMock.mockResolvedValueOnce([lab]);
-      const result = await runNode({
-        requestedNode: lab.nodeId,
-        sshNodes,
-        approvalFollowupMode: "agent",
-      });
-      expect(result.details?.status).toBe("approval-pending");
-      config.mockReturnValue({ gateway: { nodes: next } });
-      decision.resolve("allow-once");
-      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
-      expect(run).not.toHaveBeenCalled();
-      expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
-    },
-  );
+    ["removed", sshConfig({})],
+    ["changed", sshConfig({ ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } })],
+    ["blocked", sshConfig({ ssh: sshNodes, commands: { deny: ["system.run"] } })],
+    ["no longer allowed", accessRemoved],
+  ])("does not dispatch when an SSH destination is %s during approval", async (_, next) => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi
+      .spyOn(ssh, "runSshMachineCommand")
+      .mockResolvedValue({ success: false, timedOut: true });
+    using config = vi
+      .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+      .mockReturnValue(sshConfig());
+    const decision = createDeferred<string | null>();
+    setHostPolicy("full", "always");
+    approvalDecisionMock.mockReturnValueOnce(decision.promise);
+    listNodesMock.mockResolvedValueOnce([lab]);
+    const result = await runNode({
+      requestedNode: lab.nodeId,
+      sshNodes,
+      approvalFollowupMode: "agent",
+    });
+    expect(result.details?.status).toBe("approval-pending");
+    config.mockReturnValue(next);
+    decision.resolve("allow-once");
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(run).not.toHaveBeenCalled();
+    expect(followupMock.mock.calls[0]?.[1]).toBe(
+      "Exec denied (node=ssh:Lab id=approval-1, ssh-access-changed): bun ./script.ts",
+    );
+  });
+
+  const globalConfig = (allowMachines?: string[]) => ({
+    gateway: { nodes: { ssh: sshNodes } },
+    tools: { exec: { allowMachines } },
+  });
+
+  it("does not dispatch when global SSH access is removed during approval", async () => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi
+      .spyOn(ssh, "runSshMachineCommand")
+      .mockResolvedValue({ success: true, timedOut: false });
+    using config = vi
+      .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+      .mockReturnValue(globalConfig(["*"]));
+    const decision = createDeferred<string | null>();
+    setHostPolicy("full", "always");
+    approvalDecisionMock.mockReturnValueOnce(decision.promise);
+    listNodesMock.mockResolvedValueOnce([lab]);
+    await runNode({ requestedNode: lab.nodeId, sshNodes, approvalFollowupMode: "agent" });
+    config.mockReturnValue(globalConfig());
+    decision.resolve("allow-once");
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(run).not.toHaveBeenCalled();
+    expect(followupMock.mock.calls[0]?.[1]).toBe(
+      "Exec denied (node=ssh:Lab id=approval-1, ssh-access-changed): bun ./script.ts",
+    );
+  });
+
+  it("rechecks SSH access before a command that needs no approval", async () => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi
+      .spyOn(ssh, "runSshMachineCommand")
+      .mockResolvedValue({ success: true, timedOut: false });
+    using config = vi
+      .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+      .mockReturnValue(accessRemoved);
+    listNodesMock.mockResolvedValueOnce([lab]);
+    await expect(runNode({ requestedNode: lab.nodeId, sshNodes })).rejects.toThrow(
+      "agents.entries.requested-agent.tools.exec.allowMachines",
+    );
+    expect(config).toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
 
   it.each([
     { success: false, timedOut: true },
@@ -992,7 +1043,7 @@ describe("executeNodeHostCommand", () => {
     setHostPolicy("full", "always");
     const observe = vi.fn();
     using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
-    config.mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+    config.mockReturnValue(sshConfig());
     listNodesMock.mockResolvedValueOnce([lab]);
     await runNode({
       requestedNode: "ssh:Lab",
