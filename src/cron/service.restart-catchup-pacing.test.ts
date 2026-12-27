@@ -116,8 +116,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
   it.each([
     "HTTP 429 Too Many Requests",
     "insufficient_quota: You exceeded your current quota",
-    "Rate limit (TPM): Limit 100, Requested 200",
-    "Rate limit (RPM). Try again in 1m30s.",
+    "Rate limit reached on tokens per second: Limit: 100, Requested: 200",
+    "Rate limit (RPM). Try again in 1m 30s.",
+    "Rate limit (TPM). Retry-After: 9007199254741 seconds",
   ])("pauses on %s", async (error) => {
     const { storePath } = await makeStorePath();
     const cron = restartService(storePath, {
@@ -134,7 +135,13 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       await cron.run(job.id, "due");
       expect(await cron.readJob(job.id)).toMatchObject({
         enabled: false,
-        state: { lastError: expect.stringContaining("Paused: provider limit") },
+        state: {
+          lastError: expect.stringContaining(
+            error.startsWith("insufficient_quota")
+              ? "restore provider billing or quota"
+              : "check the provider limit",
+          ),
+        },
       });
     } finally {
       cron.stop();
