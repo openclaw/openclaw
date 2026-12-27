@@ -319,7 +319,7 @@ it("uses the first retained message timestamp, never a later one", () => {
 it("reads the chat start through the history reader once per session", async () => {
   const tail = Array.from({ length: 100 }, (_, index) => ({ timestamp: 50 + index }));
   const readPage = vi.fn(async ({ before }: { before?: number }) =>
-    before === 499
+    before === 1
       ? { messages: [{ timestamp: 3 }], totalMessages: 500 }
       : { messages: [], totalMessages: 500 },
   );
@@ -335,5 +335,5 @@ it("reads the chat start through the history reader once per session", async () 
       1_000,
     ),
   ).toBe(20);
-  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(readPage).toHaveBeenCalledOnce();
 });

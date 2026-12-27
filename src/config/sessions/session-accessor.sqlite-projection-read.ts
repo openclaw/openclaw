@@ -127,6 +127,7 @@ export type SessionTranscriptBoundedMessageTailOptions = {
   maxBytes: number;
   maxMessages: number;
   offset: number;
+  endExclusive?: number;
   readOnly?: boolean;
   oversizedMessageCheck?: { roles: readonly string[]; includeEarlier?: boolean };
 };

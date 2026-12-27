@@ -37,7 +37,10 @@ function createAgentHookHistorySource(
         AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
         "maxBytes",
       );
-      const before = Math.max(0, Math.trunc(input.before ?? 0));
+      const before = input.before === 0 ? undefined : input.before;
+      if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) {
+        throw new RangeError("before must be a nonnegative integer");
+      }
       const memory = captureSessionActorTranscriptRead(target, signal);
       if (memory?.missing) {
         return { messages: [], totalMessages: 0 };
@@ -52,7 +55,7 @@ function createAgentHookHistorySource(
       const read = () =>
         readSessionTranscriptBoundedMessageTailPageAsync(
           scope,
-          { maxBytes, maxMessages, offset: before },
+          { maxBytes, maxMessages, offset: 0, endExclusive: before },
           signal,
         );
       const page = await read().catch(async (error: unknown) => {
@@ -65,16 +68,15 @@ function createAgentHookHistorySource(
       const contiguous = page.events.slice(
         page.events.length - Math.min(page.events.length, page.newestContiguousEventCount),
       );
-      const consumed = before + Math.max(1, contiguous.length);
+      const end = Math.min(before ?? page.totalMessages, page.totalMessages);
+      const nextBefore = end - Math.max(1, contiguous.length);
       return {
         messages: contiguous.map(({ event }) =>
           typeof event === "object" && event !== null ? Reflect.get(event, "message") : undefined,
         ),
         totalMessages: page.totalMessages,
         ...(contiguous.length === 0 && page.scannedMessages > 0 ? { skippedOversized: true } : {}),
-        ...(page.scannedMessages > 0 && consumed < page.totalMessages
-          ? { nextBefore: consumed }
-          : {}),
+        ...(nextBefore > 0 ? { nextBefore } : {}),
       };
     },
   };

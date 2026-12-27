@@ -31,7 +31,7 @@ function withStoredChat(
 const contents = (messages: readonly unknown[]) =>
   messages.map((message) => Reflect.get(Object(message), "content"));
 
-it("walks the whole stored chat oldest-first per page, flagging only the oversized message", async () => {
+it("keeps pages in order across an append and flags only the oversized message", async () => {
   const messages = Array.from({ length: 23 }, (_, index) => ({
     role: "user",
     content: index === 7 ? "x".repeat(4096) : `m${index}`,
@@ -61,6 +61,13 @@ it("walks the whole stored chat oldest-first per page, flagging only the oversiz
         maxMessages: 5,
         maxBytes: 1024,
       });
+      if (before === 0) {
+        await appendTranscriptMessage(target, {
+          eventId: "later",
+          parentId: "m22",
+          message: { role: "assistant", content: "arrived between pages" },
+        });
+      }
       read.unshift(...page.messages);
       if (page.skippedOversized) {
         skipped.push(before);
@@ -70,7 +77,7 @@ it("walks the whole stored chat oldest-first per page, flagging only the oversiz
     expect(contents(read)).toEqual(
       messages.filter((_, index) => index !== 7).map((message) => message.content),
     );
-    expect(skipped).toEqual([messages.length - 8]);
+    expect(skipped).toEqual([8]);
   });
 });
 

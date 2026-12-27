@@ -21,7 +21,10 @@ import {
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
-import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import {
+  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+  resolveBoundedMessageRange,
+} from "./session-accessor.sqlite-visible-cursor.js";
 
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
@@ -130,14 +133,7 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
     indexedSeq: projection.state.indexedSeq,
   };
   const totalMessages = visible.total;
-  const offset = resolveIntegerOption(options.offset, 0, { min: 0, max: totalMessages });
-  const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
-    min: 0,
-    max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-  });
-  const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
-  const endExclusive = Math.max(0, totalMessages - offset);
-  const start = Math.max(0, endExclusive - maxMessages);
+  const { start, end: endExclusive, maxBytes } = resolveBoundedMessageRange(options, totalMessages);
   const scannedMessages = endExclusive - start;
   const metadata =
     scannedMessages > 0 && maxBytes > 0

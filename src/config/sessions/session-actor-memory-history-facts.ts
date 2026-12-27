@@ -33,7 +33,7 @@ import type {
   SessionTranscriptBoundedMessageTailPage,
   SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import { resolveBoundedMessageRange } from "./session-accessor.sqlite-visible-cursor.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type {
   SessionActorMemoryHistoryFactsQuery,
@@ -88,14 +88,7 @@ export function readSessionActorMemoryBoundedTail(
 ): SessionTranscriptBoundedMessageTailPage {
   const { visibleMessages } = navigation;
   const totalMessages = visibleMessages.length;
-  const offset = resolveIntegerOption(options.offset, 0, { min: 0, max: totalMessages });
-  const maxMessages = resolveIntegerOption(options.maxMessages, 0, {
-    min: 0,
-    max: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-  });
-  const maxBytes = resolveIntegerOption(options.maxBytes, 0, { min: 0 });
-  const end = Math.max(0, totalMessages - offset);
-  const start = Math.max(0, end - maxMessages);
+  const { start, end, maxBytes } = resolveBoundedMessageRange(options, totalMessages);
   const oversized = options.oversizedMessageCheck;
   const checked = oversized
     ? {

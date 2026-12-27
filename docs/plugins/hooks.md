@@ -156,18 +156,18 @@ runs for every agent and session: check the context when you need only one.
 
 ### Conversation history
 
-Hooks that carry the conversation get its recent part, on every runtime: at most
-the last 100 messages and 5 MB. This applies to `messages` in
-`agent_turn_prepare`, `before_prompt_build`, `before_agent_finalize`, `agent_end`,
-`before_compaction`, and `before_reset`, and to `historyMessages` in `llm_input`.
-When the context starts with a compaction summary, that summary stays first. In
-`agent_end`, the whole current turn is kept, and the limit applies to the history
-before it.
+OpenClaw sends recent chat history in `messages` for `agent_turn_prepare`,
+`before_prompt_build`, `before_agent_finalize`, `agent_end`, `before_compaction`,
+and `before_reset`. The `llm_input` hook uses `historyMessages`.
 
-To read further back, use `ctx.history` in the same hooks except `before_reset`. For a
-reset, use `ctx.endedTranscript` in `session_end`. `ctx.history` needs conversation
-access, and incognito sessions don't offer it. It reads one page at a time, newest
-first, and keeps only one page in memory:
+OpenClaw normally includes up to 100 messages and 5 MiB of history. It keeps a
+leading compaction summary and the newest available message even if they exceed
+that size. For `agent_end`, OpenClaw also includes the whole current turn.
+
+To read older messages, check `ctx.history?.available` while your handler runs.
+The reader needs conversation access and a stored chat. Incognito sessions,
+`before_reset`, and the native Codex Stop hook don’t offer it. For resets, use
+`ctx.endedTranscript` in `session_end`.
 
 ```ts
 api.on("before_compaction", async (_event, ctx) => {
@@ -181,8 +181,13 @@ api.on("before_compaction", async (_event, ctx) => {
 });
 ```
 
-The reader works only while the handler runs. A message larger than `maxBytes` is
-skipped, and that page has `skippedOversized: true`.
+Start with `before: 0` for the newest page. Pass `nextBefore` back unchanged
+until it’s undefined. Each page lists messages oldest first. New messages
+appended during the read won’t shift earlier pages. The reader follows the
+active branch, so restart the read if the chat resets or changes branches.
+
+Each page accepts up to 10,000 messages and 8 MiB. If a single message exceeds
+`maxBytes`, the reader skips it and sets `skippedOversized: true` on that page.
 
 Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hooks do
 not receive `event.context.pluginConfig`. In hybrid reload mode, editing

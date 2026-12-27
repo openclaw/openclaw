@@ -71,12 +71,11 @@ export async function readMemoryIndexCutoff(
   if (cacheOnly) {
     return memoryIndexCutoff(messages, now);
   }
-  const page = { maxMessages: 1, maxBytes: 8 * 1024 * 1024 };
-  const { totalMessages } = await history.readPage(page);
-  const oldest =
-    totalMessages > 0
-      ? (await history.readPage({ ...page, before: totalMessages - 1 })).messages
-      : [];
+  const { messages: oldest } = await history.readPage({
+    before: 1,
+    maxMessages: 1,
+    maxBytes: 8 * 1024 * 1024,
+  });
   if (oldest.length === 0) {
     return memoryIndexCutoff(messages, now);
   }
