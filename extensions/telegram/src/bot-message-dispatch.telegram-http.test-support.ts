@@ -25,6 +25,7 @@ import {
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { dispatchInboundMessage } from "openclaw/plugin-sdk/reply-runtime";
 import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { TelegramMessageContext } from "./bot-message-context.js";
@@ -335,6 +336,7 @@ export function createTelegramDispatchHttpFixture() {
     resetPluginRuntimeStateForTest();
     resetGlobalHookRunner();
     clearTelegramRuntimeForTest();
+    await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
     vi.unstubAllEnvs();
     await state.cleanup();
