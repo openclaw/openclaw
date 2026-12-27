@@ -210,6 +210,20 @@ export async function prepareDoctorDatabaseMigrations(
           } finally {
             database.close();
           }
+          if (
+            agentEngineInput() &&
+            listOpenClawRegisteredAgentDatabases({
+              env: params.env,
+              includeIncompatibleSchemaVersions: true,
+            }).some((row) => row.agentId === target.agentId && row.path === target.path)
+          ) {
+            registerOpenClawAgentDatabase({
+              agentId: target.agentId,
+              path: target.path,
+              env: params.env,
+              schemaVersion: migration.supportedVersion,
+            });
+          }
           result.changes.push(
             `Upgraded agent database schema in ${target.path}: v${migration.foundVersion} -> v${migration.supportedVersion}.`,
           );
