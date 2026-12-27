@@ -29,14 +29,19 @@ describe("installed skill records", () => {
     expect(() => new SkillFrameReader(4).push(Buffer.from([0xff, 10]))).toThrow();
     expect(() => new SkillFrameReader(4).push(Buffer.from("a\r\n"))).toThrow(/invalid/);
     const partial = new SkillFrameReader(4);
+    const pending = partial.read();
     partial.push(Buffer.from("ab"));
     expect(() => partial.close()).toThrow(/unterminated/);
+    await expect(pending).rejects.toThrow(/unterminated/);
     const trailing = new SkillFrameReader(4);
     trailing.push(Buffer.from("one\n"));
     expect(await trailing.read()).toBe("one");
     trailing.push(Buffer.from("two\n"));
     trailing.close();
     expect(() => trailing.assertDrained()).toThrow(/trailing/);
+    const revoked = new Error("Exchange closed");
+    trailing.fail(revoked);
+    await expect(trailing.read()).rejects.toBe(revoked);
   });
 });
 

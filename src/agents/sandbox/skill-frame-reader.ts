@@ -79,8 +79,11 @@ export class SkillFrameReader {
 
   close() {
     this.ended = true;
+    this.buffer = Buffer.alloc(0);
     if (this.used) {
-      throw new Error("Installed skill exited with an unterminated frame.");
+      const error = new Error("Installed skill exited with an unterminated frame.");
+      this.fail(error);
+      throw error;
     }
     this.waiting?.resolve(null);
     this.waiting = undefined;
@@ -88,6 +91,10 @@ export class SkillFrameReader {
 
   fail(error: Error) {
     this.error ??= error;
+    // A plugin can retain the expired methods. Release the captured bytes and any queued record immediately.
+    this.buffer = Buffer.alloc(0);
+    this.used = 0;
+    this.ready = undefined;
     this.waiting?.reject(this.error);
     this.waiting = undefined;
   }
