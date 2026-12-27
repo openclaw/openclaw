@@ -1,4 +1,7 @@
-import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import {
+  extractBalancedJsonFragments,
+  extractBalancedJsonPrefix,
+} from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
@@ -216,8 +219,14 @@ const REJECTED_STRING = new RegExp(
 function isRejectedValue(prefix: string, suffix: string): boolean {
   return (
     REJECTED_VALUE.test(prefix) ||
-    (REJECTED_REQUEST.test(prefix) && /^\s*[.,;]?\s*supported values(?: are)?:/iu.test(suffix))
+    (REJECTED_REQUEST.test(prefix) && /^\s*(?:[.,;]\s*)?supported values(?: are)?:/iu.test(suffix))
   );
+}
+
+function omitRejectedValue(source: string, asJson = false) {
+  const marker = asJson ? '"(omitted)"' : "(omitted)";
+  // Do not join words on either side of a multiline value into one diagnostic.
+  return /[\r\n\u2028\u2029]/u.test(source) ? marker + "\n" : marker;
 }
 
 function cleanProse(prose: string): string {
@@ -226,8 +235,17 @@ function cleanProse(prose: string): string {
     (match: string, prefix: string, quoted: string, start: number) =>
       isRejectedValue(prefix, prose.slice(start + match.length)) &&
       typeof safeParseJson(quoted) === "string"
-        ? prefix + "(omitted)"
+        ? prefix + omitRejectedValue(quoted)
         : match,
+  );
+}
+
+function isValidationRecord(parent: Record<string, unknown> | undefined) {
+  const label = parent?.error ?? parent?.message;
+  return (
+    parent?.type === "invalid_request_error" ||
+    (typeof label === "string" &&
+      /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim()))
   );
 }
 
@@ -244,37 +262,56 @@ function cleanDiagnostic(json: string, echoed: boolean, depth: number): string {
       (item) => isRecord(item) && isFailureFragment(item, "retry"),
     )
   ) {
-    return "(omitted)";
+    return omitRejectedValue(json);
   }
-  let changed = false;
-  try {
-    const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
-      if (key === "received") {
-        const parent = asOptionalRecord(this);
-        const label = parent?.error ?? parent?.message;
-        if (
-          parent?.type === "invalid_request_error" ||
-          (typeof label === "string" &&
-            /^(?:input )?validation (?:failed|error)[.!:]?$/iu.test(label.trim()))
-        ) {
-          changed = true;
-          return "(omitted)";
-        }
+  // JSON has already been validated. Walk its values in source order so
+  // filtering a diagnostic cannot join fields for a line-sensitive matcher.
+  const fields = /(?:("(?:[^"\\]|\\.)*")\s*:\s*)?("(?:[^"\\]|\\.)*"|[{}[\]]|[^\s{}[\]",:]+)/gu;
+  const stack: { value: unknown; next: number }[] = [];
+  let kept = "";
+  let offset = 0;
+  for (const match of json.matchAll(fields)) {
+    if (match.index < offset) {
+      continue;
+    }
+    const [token, rawKey, raw = token] = match;
+    if (raw === "}" || raw === "]") {
+      stack.pop();
+      continue;
+    }
+    const frame = stack.at(-1);
+    const parent = asOptionalRecord(frame?.value);
+    const key = rawKey && safeParseJson(rawKey);
+    const value: unknown = !frame
+      ? envelope
+      : Array.isArray(frame.value)
+        ? frame.value[frame.next++]
+        : typeof key === "string"
+          ? parent?.[key]
+          : undefined;
+    const start = match.index + token.length - raw.length;
+    const nested = raw === "{" || raw === "[";
+    if (key === "received" && isValidationRecord(parent)) {
+      const span = nested ? extractBalancedJsonPrefix(json.slice(start))?.json : raw;
+      if (!span) {
+        return json;
       }
-      if (
-        typeof field !== "string" ||
-        (key !== "message" && key !== "details" && key !== "error")
-      ) {
-        return field;
+      kept += json.slice(offset, start) + omitRejectedValue(span, true);
+      offset = start + span.length;
+    } else if (nested) {
+      stack.push({ value, next: 0 });
+    } else if (
+      typeof value === "string" &&
+      (key === "message" || key === "details" || key === "error")
+    ) {
+      const cleaned = withoutRejectedInput(value, depth + 1);
+      if (cleaned !== value) {
+        kept += json.slice(offset, start) + JSON.stringify(cleaned);
+        offset = start + raw.length;
       }
-      const prose = withoutRejectedInput(field, depth + 1);
-      changed ||= prose !== field;
-      return prose;
-    });
-    return changed ? cleaned : json;
-  } catch {
-    return json;
+    }
   }
+  return kept + json.slice(offset);
 }
 
 export function withoutRejectedInput(raw: string, depth = 0): string {

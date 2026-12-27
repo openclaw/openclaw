@@ -711,6 +711,18 @@ describe("formatAssistantErrorText", () => {
     const providerPlugin = requireRegisteredProvider(providers, "cloudflare-ai-gateway");
     const quota = "workers_ai quota limit exceeded";
     const message = "Invalid value for 'mode': " + JSON.stringify(quota);
+    // The provider matches workers_ai and a quota word on the same line.
+    const fields = { provider: "workers_ai", param: "limit", message: 'Invalid value: "medium"' };
+    const classify = (raw: string) =>
+      classifyFailoverSignal({ status: 400, message: raw }, { providerPlugin });
+    expect(classify(JSON.stringify(fields, null, 2))).toMatchObject({ reason: "format" });
+    expect(classify(JSON.stringify(fields))).toMatchObject({ reason: "rate_limit" });
+    const nested =
+      '{"attempts":[{"error":"validation failed","provider":"workers_ai","received":[\n"HTTP 429"\n],"param":"limit"}]}';
+    expect(classify(nested)).toMatchObject({ reason: "format" });
+    expect(classify('workers_ai Invalid choice [\n"medium"\n] limit')).toMatchObject({
+      reason: "format",
+    });
     for (const status of [400, 422]) {
       for (const signal of [
         { status, message },
