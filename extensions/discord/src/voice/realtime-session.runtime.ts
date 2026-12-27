@@ -168,8 +168,12 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         this.notify(message);
         throw new Error(message);
       }
-      const warm = this.warmSession;
+      let warm = this.warmSession;
       this.warmSession = undefined;
+      if (warm && !warm.canReuseForCapture(transcripts)) {
+        void this.closeSpeaker(warm);
+        warm = undefined;
+      }
       if (!this.preparedProvider) {
         throw new Error("Discord realtime voice session is not ready");
       }

@@ -557,7 +557,13 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   notify(text: string): void {
-    this.playback.enqueueExactSpeechMessage(text);
+    const source = this.speechSource();
+    this.noteRecordingOrigin(source.capture);
+    this.playback.enqueueExactSpeechMessage(text, source);
+  }
+
+  canReuseForCapture(capture: DiscordVoiceTranscriptCapture | undefined): boolean {
+    return this.recordingOrigin === undefined || this.recordingOrigin === (capture ?? null);
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
