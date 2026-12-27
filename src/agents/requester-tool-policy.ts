@@ -518,7 +518,7 @@ export function resolveRequesterToolPolicies(
     const senderRestricted =
       toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy);
     const completionRoomPolicy =
-      delegatedPolicy.source === "completion-handoff"
+      delegatedPolicy.source === "completion-handoff" && delegatedPolicy.inheritedToolPolicyScope
         ? resolveRequesterConversationToolPolicy({
             ...params,
             conversationScope:

@@ -2871,6 +2871,39 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
   });
 
+  it("keeps the chat's thread when a helper result arrives with a different tool catalog", async () => {
+    const { sessionFile, workspaceDir } = createPaths();
+    const params = createParams(sessionFile, workspaceDir);
+    const { client, endTurn } = await createSequentialLifecycleHarness(() =>
+      threadStartResult("thread-1"),
+    );
+    await startOrResumeThread({
+      client,
+      params: { ...params, pluginHarnessToolPolicyScope: "conversation" },
+      dynamicTools: [createNamedDynamicTool("read"), createNamedDynamicTool("message")],
+    });
+    await endTurn("thread-1");
+    const result = await startOrResumeThread({
+      client,
+      params: {
+        ...params,
+        pluginHarnessToolPolicyScope: "conversation",
+        trustedInternalHandoff: {
+          kind: "subagent-completion",
+          sourceSessionKey: "agent:main:subagent:helper",
+          targetSessionKey: params.sessionKey,
+          targetSessionId: params.sessionId,
+          provider: params.provider,
+          model: params.modelId,
+        },
+      },
+      dynamicTools: [createNamedDynamicTool("read")],
+    });
+
+    expect(result.threadId).not.toBe("thread-1");
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe("thread-1");
+  });
+
   it("starts a fresh Codex thread when dynamic tools switch from deferred to direct", async () => {
     let starts = 0;
     const request = createLifecycleRequest(async (method: string) => {
