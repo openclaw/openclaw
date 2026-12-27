@@ -30,6 +30,7 @@ import {
   inlineLocalToolSchemaRefs,
   intersectToolSchemas,
   type CompactSchemaRefs,
+  EVALUATING_BRANCH_KEYS,
   SCHEMA_MAP_KEYS,
   SCHEMA_OBJECT_KEYS,
   SCHEMA_ARRAY_KEYS,
@@ -171,7 +172,11 @@ function mergePropertySchemas(
 
 type ArrayItemsMode = "add" | "omit" | "normalize";
 
-function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unknown {
+function normalizeArraySchemaItems(
+  schema: unknown,
+  mode: ArrayItemsMode,
+  parentChecksItems = false,
+): unknown {
   if (Array.isArray(schema)) {
     if (mode === "add") {
       return schema;
@@ -183,7 +188,11 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
     return schema;
   }
 
-  const missingItems = mode !== "omit" && schema.type === "array" && schema.items === undefined;
+  // Synthetic items: {} evaluates every entry and defeats unevaluatedItems,
+  // including when a branch provides just the array type.
+  const checksItems = parentChecksItems || "unevaluatedItems" in schema;
+  const missingItems =
+    mode !== "omit" && !checksItems && schema.type === "array" && schema.items === undefined;
   let changed = missingItems;
   const normalized: Record<string, unknown> = { ...schema };
   if (missingItems) {
@@ -195,11 +204,15 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
   }
   const allowsArray =
     schema.type === "array" || (Array.isArray(schema.type) && schema.type.includes("array"));
-  const normalizeValue = (value: unknown, valueMode: ArrayItemsMode): unknown => {
+  const normalizeValue = (
+    value: unknown,
+    valueMode: ArrayItemsMode,
+    inheritItems: boolean,
+  ): unknown => {
     if (!Array.isArray(value)) {
-      return normalizeArraySchemaItems(value, valueMode);
+      return normalizeArraySchemaItems(value, valueMode, inheritItems);
     }
-    const entries = value.map((entry) => normalizeArraySchemaItems(entry, valueMode));
+    const entries = value.map((entry) => normalizeArraySchemaItems(entry, valueMode, inheritItems));
     return entries.some((entry, index) => entry !== value[index]) ? entries : value;
   };
   for (const [key, value] of Object.entries(normalized)) {
@@ -226,7 +239,11 @@ function normalizeArraySchemaItems(schema: unknown, mode: ArrayItemsMode): unkno
     } else if (SCHEMA_OBJECT_KEYS.has(key) || SCHEMA_ARRAY_KEYS.has(key)) {
       const valueMode = SCHEMA_OBJECT_KEYS.has(key) || Array.isArray(value) ? mode : "add";
       if (valueMode === mode || mode !== "omit") {
-        next = normalizeValue(value, valueMode);
+        next = normalizeValue(
+          value,
+          valueMode,
+          checksItems && EVALUATING_BRANCH_KEYS.includes(key),
+        );
       }
     }
     if (next !== value) {
@@ -400,7 +417,7 @@ function normalizeToolParameterSchemaForPolicy(
   const { [flattenableVariantKey]: _, ...base } = schemaRecord;
   const rootProperties = isSchemaRecord(base.properties) ? { ...base.properties } : {};
   const root: Record<string, unknown> = {
-    additionalProperties: true,
+    ...("unevaluatedProperties" in base ? {} : { additionalProperties: true }),
     ...base,
     type: "object",
     properties: rootProperties,
@@ -502,11 +519,15 @@ function normalizeToolParameterSchemaForPolicy(
   const required = Array.from(requiredCounts)
     .filter(([, count]) => count === variants.length)
     .map(([key]) => key);
-  // Union the alternatives first. Every argument must also satisfy the root.
-  return applyProviderCleaning(
-    intersectToolSchemas(root, {
-      properties: mergedProperties,
-      ...(required.length > 0 ? { required } : {}),
-    }),
-  );
+  // A root union evaluates fields in the same scope as its parent. Apply the
+  // parent's closure after folding those fields, not inside a separate target.
+  const { unevaluatedProperties, ...declared } = root;
+  const projected = intersectToolSchemas(declared, {
+    properties: mergedProperties,
+    ...(required.length > 0 ? { required } : {}),
+  });
+  if (unevaluatedProperties !== undefined) {
+    projected.unevaluatedProperties = unevaluatedProperties;
+  }
+  return applyProviderCleaning(projected);
 }

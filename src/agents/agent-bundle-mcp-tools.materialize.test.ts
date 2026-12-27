@@ -560,6 +560,39 @@ describe("createBundleMcpToolRuntime", () => {
     },
   );
 
+  it("uses each embedded resource's dialect and local definitions for MCP arguments", () => {
+    const resource = (id: string, dialect?: string) => ({
+      $id: `https://example.invalid/${id}`,
+      ...(dialect ? { $schema: dialect } : {}),
+      type: "object",
+      definitions: { Locale: { type: "string", enum: ["en", "en-US"] } },
+      properties: { language: { $ref: "#/definitions/Locale", maxLength: 2 } },
+      required: ["language"],
+    });
+    const inputSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      $defs: {
+        Billing: resource("billing", "http://json-schema.org/draft-07/schema#"),
+        Shipping: resource("shipping"),
+      },
+      properties: { billing: { $ref: "#/$defs/Billing" }, shipping: { $ref: "#/$defs/Shipping" } },
+      required: ["billing", "shipping"],
+    };
+    const catalog = fixtureCatalog("docs", [{ toolName: "lookup", inputSchema }]);
+    const tool = firstTool({ tools: buildBundleMcpToolsFromCatalog({ catalog }) });
+    const validate = (billing: string, shipping: string) =>
+      validateToolArguments(tool, {
+        type: "toolCall",
+        id: "lookup",
+        name: tool.name,
+        arguments: { billing: { language: billing }, shipping: { language: shipping } },
+      });
+    expect(validate("en-US", "en")).toMatchObject({ billing: { language: "en-US" } });
+    expect(() => validate("en", "en-US")).toThrow(/shipping/);
+    expect(() => validate("xx", "en")).toThrow(/billing/);
+  });
+
   it("keeps root fields callable when an MCP input schema uses a root union (#128743)", async () => {
     const inputSchema = {
       type: "object",

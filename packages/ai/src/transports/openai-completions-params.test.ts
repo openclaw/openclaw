@@ -1222,6 +1222,24 @@ describe("OpenAI completions compatibility and tools", () => {
       },
     );
 
+    it.each(["anyOf", "oneOf"])("shows fields evaluated by a closed root %s", (keyword) => {
+      const parameters = project(
+        place(
+          { id: { type: "string" } },
+          {
+            unevaluatedProperties: false,
+            [keyword]: ["Paris", "Oslo"].map((value) => place({ city: { const: value } })),
+          },
+        ),
+      );
+      expect(parameters).toMatchObject({
+        properties: { id: { type: "string" }, city: { enum: ["Paris", "Oslo"] } },
+        required: expect.arrayContaining(["id", "city"]),
+        unevaluatedProperties: false,
+      });
+      expect(parameters).not.toHaveProperty("additionalProperties", true);
+    });
+
     it("keeps the sibling size limit outside separate evaluation scopes", () => {
       const location = objectSchema(
         { city },

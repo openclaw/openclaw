@@ -393,6 +393,114 @@ it.each([
   }
 });
 
+it("resolves identical reference fragments in different schema resources", () => {
+  const local = reference("Locale", "definitions");
+  const parameters = normalize({
+    ...required({ billing: local }),
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    definitions: {
+      Locale: {
+        ...required({ code: { ...local, maxLength: 2 } }),
+        $id: "https://example.invalid/billing",
+        $schema: "http://json-schema.org/draft-07/schema#",
+        definitions: { Locale: { type: "string", enum: ["en", "en-US"] } },
+      },
+    },
+  });
+  const validator = Compile(parameters);
+  expect(validator.Check({ billing: { code: "en-US" } })).toBe(true);
+  expect(validator.Check({ billing: { code: "xx" } })).toBe(false);
+});
+
+it("tracks evaluated object keys independently of array items across a reference", () => {
+  const input = { type: ["object", "array"] };
+  const text = { type: "string" };
+  const parameters = normalize({
+    ...object({
+      weather: { ...reference("place"), properties: { unit: text }, unevaluatedProperties: false },
+      values: { ...reference("list"), prefixItems: [text], unevaluatedItems: false },
+    }),
+    $defs: {
+      place: { ...input, properties: { city: text }, required: ["city"], unevaluatedItems: false },
+      list: { ...input, unevaluatedProperties: text },
+    },
+  });
+  const validator = Compile(parameters);
+  expect(validator.Check({ weather: { city: "Oslo", unit: "C" } })).toBe(true);
+  expect(validator.Check({ weather: { city: "Oslo", extra: true } })).toBe(false);
+  expect(validator.Check({ weather: [] })).toBe(true);
+  expect(validator.Check({ weather: ["C"] })).toBe(false);
+  expect(parameters).toHaveProperty("properties.values.prefixItems", [text]);
+  expect(validator.Check({ values: ["C"] })).toBe(true);
+  expect(validator.Check({ values: ["C", "F"] })).toBe(false);
+  expect(validator.Check({ values: { extra: true } })).toBe(false);
+});
+
+it("does not turn missing items into an evaluation of every array entry under a reference", () => {
+  const parameters = normalize({
+    ...object({
+      weather: {
+        ...reference("place"),
+        properties: { unit: { type: "string" } },
+        unevaluatedProperties: false,
+      },
+      unrelated: { type: "array" },
+    }),
+    $defs: {
+      place: {
+        anyOf: [{ type: "object" }, { type: "array" }],
+        properties: { city: { type: "string" } },
+        unevaluatedItems: false,
+      },
+    },
+  });
+  const validator = Compile(parameters);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool).toHaveProperty("parameters.properties.unrelated.items", {});
+  expect(tool).toHaveProperty("parameters.properties.weather.unevaluatedItems", false);
+  expect(tool).toHaveProperty("parameters.properties.weather.anyOf.1", { type: "array" });
+  expect(validator.Check({ weather: { city: "Oslo", unit: "C" } })).toBe(true);
+  expect(validator.Check({ weather: [] })).toBe(true);
+  expect(validator.Check({ weather: ["C"] })).toBe(false);
+});
+
+it("keeps an OpenAI array definition from evaluating items constrained at its reference site", () => {
+  const parameters = normalize(
+    {
+      ...object({
+        values: {
+          ...reference("list"),
+          prefixItems: [{ type: "string" }],
+          unevaluatedItems: false,
+        },
+      }),
+      $defs: { list: { type: "array" } },
+    },
+    openai,
+  );
+  const validator = Compile(parameters);
+  expect(validator.Check({ values: ["C"] })).toBe(true);
+  expect(validator.Check({ values: ["C", "F"] })).toBe(false);
+  expect(parameters).not.toHaveProperty("$defs.list.items");
+  expect(parameters).not.toHaveProperty("properties.values.items");
+});
+
+it("applies root unevaluatedProperties after union branches have evaluated their fields", () => {
+  const parameters = normalize(
+    {
+      ...required({ id: { type: "string" } }),
+      unevaluatedProperties: false,
+      anyOf: ["Paris", "Oslo"].map((city) => required({ city: { const: city } })),
+    },
+    { modelCompat: { unsupportedToolSchemaKeywords: ["allOf"] } },
+  );
+  const validator = Compile(parameters);
+  expect(validator.Check({ id: "1", city: "Oslo" })).toBe(true);
+  expect(validator.Check({ id: "1", city: "Rome" })).toBe(false);
+  expect(validator.Check({ id: "1", city: "Oslo", extra: true })).toBe(false);
+  expect(validator.Check({ id: "1" })).toBe(false);
+});
+
 it("keeps unevaluatedProperties scoped to the definition that declared it", () => {
   const place = required({ city: { type: "string" } });
   const weather = { ...reference("place"), properties: { unit: { type: "string" } } };

@@ -169,10 +169,6 @@ function ignoresRefSiblings(schema: unknown): boolean {
   );
 }
 
-function hasUnevaluatedKeyword(schema: Record<string, unknown>): boolean {
-  return "unevaluatedProperties" in schema || "unevaluatedItems" in schema;
-}
-
 function addsPropertyNames(declared: unknown, incoming: unknown): boolean {
   return (
     isSchemaRecord(incoming) &&
@@ -199,16 +195,49 @@ function needsSeparateScope(
   );
 }
 
+// These branches contribute annotations for the current instance, unlike
+// properties or items, which evaluate a child value.
+export const EVALUATING_BRANCH_KEYS: readonly string[] = [
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "if",
+  "then",
+  "else",
+];
+
+// Object keys and array indices are evaluated independently. A constraint on
+// one must not hide the other kind of annotation from the reference site.
+function changesEvaluatedLocations(
+  target: Record<string, unknown>,
+  other: Record<string, unknown>,
+): boolean {
+  const keys = "unevaluatedProperties" in target;
+  const items = "unevaluatedItems" in target;
+  if (!keys && !items) {
+    return false;
+  }
+  return (
+    (keys &&
+      (addsPropertyNames(target.properties, other.properties) ||
+        "patternProperties" in other ||
+        "additionalProperties" in other ||
+        "dependentSchemas" in other ||
+        "dependencies" in other)) ||
+    (items &&
+      ("prefixItems" in other ||
+        "items" in other ||
+        "contains" in other ||
+        "additionalItems" in other)) ||
+    EVALUATING_BRANCH_KEYS.some((key) => key in other)
+  );
+}
+
 function flattenRefSiblings(target: Record<string, unknown>, siblings: Record<string, unknown>) {
   if (
     needsSeparateScope(target, siblings) ||
     needsSeparateScope(siblings, target) ||
-    (hasUnevaluatedKeyword(target) &&
-      Object.keys(siblings).some((key) =>
-        key === "properties"
-          ? addsPropertyNames(target.properties, siblings.properties)
-          : SCHEMA_MAP_KEYS.has(key) || SCHEMA_NESTED_KEYS.has(key),
-      ))
+    changesEvaluatedLocations(target, siblings)
   ) {
     return undefined;
   }
@@ -351,7 +380,9 @@ export function intersectToolSchemas(
   if (Object.keys(inner).length > 0) {
     // Keep the target visible if a provider drops allOf. A sibling must
     // not open a closed target simply by evaluating an extra name or item.
-    const assertion = hasUnevaluatedKeyword(target) ? assertInSeparateScope(inner) : inner;
+    const assertion = changesEvaluatedLocations(target, inner)
+      ? assertInSeparateScope(inner)
+      : inner;
     result.allOf = [...(Array.isArray(result.allOf) ? result.allOf : []), assertion];
   }
   copySchemaMeta(target, result);
@@ -362,14 +393,13 @@ export function intersectToolSchemas(
 function inlineLocalSchemaRefsWithDefs(
   schema: unknown,
   defs: SchemaDefs | undefined,
-  refStack: Set<string> | undefined,
+  refStack: Set<unknown> | undefined,
   state: {
     unresolvedLocalRefs: boolean;
     depthExceeded: boolean;
     remainingRefNodes: number;
-    legacyRefs: boolean;
   },
-  rootDocument: unknown,
+  resource: { root: unknown; legacyRefs: boolean },
   depth: number,
   budgeted: boolean,
 ): unknown {
@@ -382,15 +412,7 @@ function inlineLocalSchemaRefsWithDefs(
   }
   if (Array.isArray(schema)) {
     return schema.map((entry) =>
-      inlineLocalSchemaRefsWithDefs(
-        entry,
-        defs,
-        refStack,
-        state,
-        rootDocument,
-        depth + 1,
-        budgeted,
-      ),
+      inlineLocalSchemaRefsWithDefs(entry, defs, refStack, state, resource, depth + 1, budgeted),
     );
   }
 
@@ -398,12 +420,22 @@ function inlineLocalSchemaRefsWithDefs(
     return schema;
   }
   const obj = schema;
-  const nextDefs = extendSchemaDefs(defs, obj);
+  // A nested resource has its own fragment base, and inherits the dialect
+  // unless it declares its own. Sibling branches keep the enclosing resource.
+  const active =
+    obj !== resource.root && typeof obj.$id === "string" && obj.$id !== ""
+      ? {
+          root: obj,
+          legacyRefs:
+            typeof obj.$schema === "string" ? ignoresRefSiblings(obj) : resource.legacyRefs,
+        }
+      : resource;
+  const nextDefs = extendSchemaDefs(active === resource ? defs : undefined, obj);
   const refValue = typeof obj.$ref === "string" ? obj.$ref : undefined;
-
+  const resolved = refValue ? tryResolveLocalRef(refValue, nextDefs, active.root) : undefined;
   let target: Record<string, unknown> | undefined;
-  if (refValue && !refStack?.has(refValue)) {
-    const resolved = tryResolveLocalRef(refValue, nextDefs, rootDocument);
+  // Identical fragments in two resources can point at different schemas.
+  if (refValue && !refStack?.has(resolved)) {
     if (resolved === undefined) {
       if (refValue.startsWith("#/") || parseLocalSchemaRefPointer(refValue)) {
         state.unresolvedLocalRefs = true;
@@ -411,20 +443,20 @@ function inlineLocalSchemaRefsWithDefs(
       return { ...obj };
     }
     const nextRefStack = new Set(refStack);
-    nextRefStack.add(refValue);
+    nextRefStack.add(resolved);
     const inlined = inlineLocalSchemaRefsWithDefs(
       resolved,
       nextDefs,
       nextRefStack,
       state,
-      rootDocument,
+      active,
       depth + 1,
       budgeted,
     );
     if (Object.keys(obj).length === 1) {
       return inlined;
     }
-    if (state.legacyRefs) {
+    if (active.legacyRefs) {
       // Legacy references ignore assertions but still supply tool help.
       if (isSchemaRecord(inlined)) {
         copySchemaMeta(obj, inlined);
@@ -446,7 +478,7 @@ function inlineLocalSchemaRefsWithDefs(
       nextDefs,
       refStack,
       state,
-      rootDocument,
+      active,
       depth + 1,
       budgeted || refValue !== undefined,
     );
@@ -499,7 +531,6 @@ export function inlineLocalToolSchemaRefs(
   }
   const state = {
     unresolvedLocalRefs: false,
-    legacyRefs: ignoresRefSiblings(schema),
     depthExceeded: false,
     remainingRefNodes: MAX_TOOL_SCHEMA_REF_NODES,
   };
@@ -510,7 +541,7 @@ export function inlineLocalToolSchemaRefs(
     Array.isArray(schema) ? extendSchemaDefs(undefined, schemaRecord) : undefined,
     undefined,
     state,
-    schema,
+    { root: schema, legacyRefs: ignoresRefSiblings(schema) },
     0,
     compact !== undefined,
   );
@@ -543,7 +574,7 @@ export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false):
   }
   const legacyRefs = ignoresRefSiblings(schema);
   let hasRefs = false;
-  function visit(node: unknown, inDefinitions = false): boolean {
+  function visit(node: unknown, inDefinitions = false, parentChecksItems = false): boolean {
     if (!isSchemaRecord(node)) {
       return true;
     }
@@ -557,8 +588,12 @@ export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false):
     ) {
       return false;
     }
+    const checksItems = parentChecksItems || "unevaluatedItems" in node;
     if ("$ref" in node) {
       if (
+        // Inline before adding default array items so the reference site's
+        // unevaluatedItems also governs the referenced array.
+        checksItems ||
         typeof node.$ref !== "string" ||
         !/^#\/(\$defs|definitions)\/[^/]+$/.test(node.$ref) ||
         node.nullable === true ||
@@ -570,16 +605,17 @@ export function canPreserveRootSchemaRefs(schema: unknown, filterAllOf = false):
       hasRefs ||= !inDefinitions;
     }
     for (const [key, value] of Object.entries(node)) {
+      const inheritItems = checksItems && EVALUATING_BRANCH_KEYS.includes(key);
       if (SCHEMA_MAP_KEYS.has(key) && isSchemaRecord(value)) {
         const childInDefinitions = inDefinitions || key === "$defs" || key === "definitions";
         if (!Object.values(value).every((entry) => visit(entry, childInDefinitions))) {
           return false;
         }
       } else if (SCHEMA_ARRAY_KEYS.has(key) && Array.isArray(value)) {
-        if (!value.every((entry) => visit(entry, inDefinitions))) {
+        if (!value.every((entry) => visit(entry, inDefinitions, inheritItems))) {
           return false;
         }
-      } else if (SCHEMA_OBJECT_KEYS.has(key) && !visit(value, inDefinitions)) {
+      } else if (SCHEMA_OBJECT_KEYS.has(key) && !visit(value, inDefinitions, inheritItems)) {
         return false;
       }
     }
