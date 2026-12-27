@@ -51,7 +51,6 @@ export async function resolveMinimaxMediaRequestConfig(params: {
     defaultBaseUrl: DEFAULT_MINIMAX_MEDIA_BASE_URL,
     provider: params.providerId,
     capability: params.capability,
-    providerHeaders: params.cfg?.models?.providers?.[params.providerId]?.headers,
     request: sanitizeConfiguredModelProviderRequest(
       params.cfg?.models?.providers?.[params.providerId]?.request,
     ),

@@ -282,7 +282,6 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
           defaultBaseUrl: DEFAULT_BASE_URL,
           provider: "novita",
           capability: "video",
-          providerHeaders: providerConfig?.headers,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
         });
       const deadline = createProviderOperationDeadline({

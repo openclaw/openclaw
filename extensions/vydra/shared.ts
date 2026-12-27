@@ -258,7 +258,6 @@ export async function runVydraGeneration(
     defaultBaseUrl: DEFAULT_VYDRA_BASE_URL,
     provider: "vydra",
     capability: params.kind,
-    providerHeaders: providerConfig?.headers,
     request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
   });
   const requestPolicy: VydraRequestPolicy = {

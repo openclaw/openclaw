@@ -30,7 +30,6 @@ export async function resolveFalHttpRequestConfig(params: {
   return resolveProviderHttpRequestConfig({
     baseUrl: normalizeOptionalString(params.req.cfg?.models?.providers?.fal?.baseUrl),
     defaultBaseUrl: DEFAULT_FAL_BASE_URL,
-    providerHeaders: params.req.cfg?.models?.providers?.fal?.headers,
     request: sanitizeConfiguredModelProviderRequest(
       params.req.cfg?.models?.providers?.fal?.request,
     ),

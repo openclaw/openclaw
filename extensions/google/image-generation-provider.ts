@@ -31,7 +31,6 @@ export const googleImageGenerationProvider: ImageGenerationProvider = {
       resolveGoogleGenerativeAiHttpRequestConfig({
         apiKey,
         baseUrl: req.cfg?.models?.providers?.google?.baseUrl,
-        providerHeaders: req.cfg?.models?.providers?.google?.headers,
         request: sanitizeConfiguredModelProviderRequest(
           req.cfg?.models?.providers?.google?.request,
         ),

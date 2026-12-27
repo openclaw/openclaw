@@ -108,7 +108,6 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
           req,
           missingApiKeyMessage: "BytePlus API key missing",
           baseUrl: req.cfg?.models?.providers?.byteplus?.baseUrl,
-          providerHeaders: req.cfg?.models?.providers?.byteplus?.headers,
           defaultBaseUrl: BYTEPLUS_BASE_URL,
           request: sanitizeConfiguredModelProviderRequest(
             req.cfg?.models?.providers?.byteplus?.request,

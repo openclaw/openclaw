@@ -374,7 +374,6 @@ export default definePluginEntry({
           missingApiKeyMessage: "Runway API key missing",
           baseUrl: req.cfg?.models?.providers?.runway?.baseUrl,
           defaultBaseUrl: DEFAULT_RUNWAY_BASE_URL,
-          providerHeaders: req.cfg?.models?.providers?.runway?.headers,
           request: sanitizeConfiguredModelProviderRequest(
             req.cfg?.models?.providers?.runway?.request,
           ),

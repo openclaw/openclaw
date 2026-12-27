@@ -86,7 +86,6 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
           baseUrl: config.baseUrl,
           defaultBaseUrl: DEFAULT_VYDRA_BASE_URL,
           allowPrivateNetwork: false,
-          providerHeaders: req.cfg?.models?.providers?.vydra?.headers,
           defaultHeaders: {
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": "application/json",

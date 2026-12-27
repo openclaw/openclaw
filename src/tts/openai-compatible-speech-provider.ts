@@ -260,8 +260,9 @@ export function createOpenAiCompatibleSpeechProvider<
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
       }
 
-      const modelProviderConfig = readModelProviderConfig(req.cfg, providerConfigKey);
-      const baseUrl = normalizeBaseUrl(config.baseUrl ?? modelProviderConfig?.baseUrl);
+      const baseUrl = normalizeBaseUrl(
+        config.baseUrl ?? readModelProviderConfig(req.cfg, providerConfigKey)?.baseUrl,
+      );
       const responseFormat = config.responseFormat ?? options.defaultResponseFormat;
       const {
         assertOkOrThrowHttpError,
@@ -273,7 +274,6 @@ export function createOpenAiCompatibleSpeechProvider<
         baseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork: false,
-        providerHeaders: modelProviderConfig?.headers,
         defaultHeaders: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",

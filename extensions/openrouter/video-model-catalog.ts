@@ -146,7 +146,6 @@ async function fetchOpenRouterModels(params: {
   surface: "videos" | "images";
   baseUrl: string | undefined;
   apiKey: string;
-  providerHeaders?: Parameters<typeof resolveProviderHttpRequestConfig>[0]["providerHeaders"];
   request: OpenRouterVideoRequestConfig;
   timeoutMs: number;
 }): Promise<unknown[]> {
@@ -157,7 +156,6 @@ async function fetchOpenRouterModels(params: {
       capability: params.surface === "videos" ? "video" : "image",
       baseUrl: params.baseUrl,
       defaultBaseUrl: OPENROUTER_BASE_URL,
-      providerHeaders: params.providerHeaders,
       defaultHeaders: { Authorization: `Bearer ${params.apiKey}` },
       request,
     });
@@ -196,7 +194,6 @@ export async function listOpenRouterImageModelCatalog(
     surface: "images",
     baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
     apiKey,
-    providerHeaders: ctx.config.models?.providers?.openrouter?.headers,
     request: ctx.config.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });
@@ -225,7 +222,6 @@ export async function listOpenRouterVideoModelCatalog(
     surface: "videos",
     baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
     apiKey,
-    providerHeaders: ctx.config.models?.providers?.openrouter?.headers,
     request: ctx.config.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });
@@ -272,7 +268,6 @@ export async function resolveOpenRouterVideoModelCapabilities(
     surface: "videos",
     baseUrl: ctx.cfg?.models?.providers?.openrouter?.baseUrl,
     apiKey: auth.apiKey,
-    providerHeaders: ctx.cfg?.models?.providers?.openrouter?.headers,
     request: ctx.cfg?.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });

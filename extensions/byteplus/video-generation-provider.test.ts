@@ -8,12 +8,8 @@ import { streamedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
-const {
-  postJsonRequestMock,
-  fetchWithTimeoutMock,
-  pollProviderOperationJsonMock,
-  resolveProviderHttpRequestConfigMock,
-} = getProviderHttpMocks();
+const { postJsonRequestMock, fetchWithTimeoutMock, pollProviderOperationJsonMock } =
+  getProviderHttpMocks();
 const model = "seedance-1-0-pro-250528";
 const videoUrl = "https://example.com/byteplus.mp4";
 const imageUrl = "https://example.com/first-frame.png";
@@ -67,22 +63,6 @@ function completeVideo(
 
 const postRequest = () =>
   requireFirstPostJsonRecordRequest(postJsonRequestMock, "BytePlus video request");
-
-it("sends models.providers headers on video generation requests", async () => {
-  await generateVideo({
-    cfg: {
-      models: {
-        providers: {
-          byteplus: { headers: { "x-tenant": "acme" }, models: [] },
-        },
-      },
-    },
-  }).catch(() => undefined);
-
-  expect(resolveProviderHttpRequestConfigMock).toHaveBeenCalledWith(
-    expect.objectContaining({ providerHeaders: { "x-tenant": "acme" } }),
-  );
-});
 
 it("cancels the unread response body when a generated-video MIME type is rejected", async () => {
   const canceled = vi.fn();

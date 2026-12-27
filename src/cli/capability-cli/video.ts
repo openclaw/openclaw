@@ -117,7 +117,6 @@ export function registerVideoCapabilityCommands(capability: Command): void {
               const { allowPrivateNetwork, dispatcherPolicy } = resolveProviderHttpRequestConfig({
                 baseUrl: downloadUrl,
                 defaultBaseUrl: downloadUrl,
-                providerHeaders: providerConfig?.headers,
                 request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
                 provider: downloadProvider,
                 capability: "video",

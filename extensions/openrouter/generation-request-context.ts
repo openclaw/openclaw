@@ -22,7 +22,6 @@ export async function resolveOpenRouterGenerationRequestContext(params: {
     baseUrl: params.cfg.models?.providers?.openrouter?.baseUrl,
     defaultBaseUrl: OPENROUTER_BASE_URL,
     allowPrivateNetwork: false,
-    providerHeaders: params.cfg.models?.providers?.openrouter?.headers,
     request: sanitizeConfiguredModelProviderRequest(
       params.cfg.models?.providers?.openrouter?.request,
     ),
