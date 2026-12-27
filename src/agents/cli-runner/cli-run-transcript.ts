@@ -154,28 +154,50 @@ export function collectCliNativeReplies(
           }
           return settledIds;
         };
-        if (!pending.length) {
+        if (
+          !pending.length ||
+          runParams.currentInboundEventKind === "room_event" ||
+          !runParams.persistAssistantTranscript ||
+          !runParams.sessionKey
+        ) {
           return collectSettled();
         }
-        const save = persistCliAssistantTranscript({
-          runParams,
-          text: "",
-          modelId,
-          stopReason: "stop",
-          nativeReplies: pending,
-          contextHandoff,
-        }).then((result) => {
+        const persistOrdered = async (batch: readonly CliNativeReply[]) => {
+          const result = await persistCliAssistantTranscript({
+            runParams,
+            text: "",
+            modelId,
+            stopReason: "stop",
+            nativeReplies: batch,
+            stopOnUnsettledReply: true,
+            contextHandoff,
+          });
           const settled = new Set(result.settledNativeExternalIds);
-          for (const reply of pending) {
+          const remaining: CliNativeReply[] = [];
+          for (const reply of batch) {
             if (settled.has(reply.externalId)) {
               flushed.set(reply.externalId, reply);
               if (replies.get(reply.externalId) === reply) {
                 replies.delete(reply.externalId);
               }
+            } else {
+              remaining.push(reply);
             }
           }
+          return remaining;
+        };
+        const save = (async () => {
+          let remaining = await persistOrdered(pending);
+          if (remaining.length) {
+            remaining = await persistOrdered(remaining);
+          }
+          if (remaining.length) {
+            log.warn(
+              `Pre-steer assistant flush left unsettled replies: ${remaining.map((r) => r.externalId).join(", ")}`,
+            );
+          }
           return collectSettled();
-        });
+        })();
         flushing = save.catch(() => undefined);
         return save;
       },
@@ -348,6 +370,7 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  stopOnUnsettledReply?: boolean;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -417,7 +440,13 @@ export async function persistCliAssistantTranscript(params: {
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
       });
-      if (child.owned && !("offset" in reply)) {
+      if (!child.owned) {
+        if (params.stopOnUnsettledReply) {
+          break;
+        }
+        continue;
+      }
+      if (!("offset" in reply)) {
         settledNativeExternalIds.push(reply.externalId);
       }
     }

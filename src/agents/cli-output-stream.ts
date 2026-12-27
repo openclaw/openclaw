@@ -89,6 +89,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let previousMessageHadToolUse = false;
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
+  let responseBoundaryAfterCheckpoint = false;
   let usage: CliUsage | undefined;
   const usageObserver = createCliUsageObserver(params);
   let output: CliOutput | null = null;
@@ -138,7 +139,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawToolUseSinceText = false;
       const start = assistantText.length;
       appendAssistantText(text);
-      const nativeIdentity = nativeReplies.flushCommentary(assistantText.length);
+      const nativeIdentity = nativeReplies.flushCommentary(assistantText.length, text);
       if (nativeIdentity && text) {
         params.onNativeReplyStreamed?.(
           nativeIdentity.externalId,
@@ -212,6 +213,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
+    if (resumeCheckpointId) {
+      responseBoundaryAfterCheckpoint = true;
+    }
   };
 
   const finalStreamedMessageText = () =>
@@ -391,7 +395,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         currentClaudeMessageId ??= messageId;
       }
       nativeId = pickCliResumeCheckpointId({ backend, providerId, parsed });
-      resumeCheckpointId = nativeId ?? resumeCheckpointId;
+      if (nativeId) {
+        resumeCheckpointId = nativeId;
+        responseBoundaryAfterCheckpoint = false;
+      }
       nativeSource = nativeReplies.record(
         parsed,
         sessionId,
@@ -438,6 +445,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = retained?.length ? retained : undefined;
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
+      responseBoundaryAfterCheckpoint = false;
       pendingNativeText = "";
     }
     if (stopHook) {
@@ -453,6 +461,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
+      const hadPendingNativeText = Boolean(pendingNativeText);
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
@@ -529,6 +538,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
+        ...(resumeCheckpointId && (responseBoundaryAfterCheckpoint || hadPendingNativeText)
+          ? { resultAfterCheckpointBoundary: true }
+          : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };

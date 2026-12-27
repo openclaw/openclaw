@@ -722,7 +722,6 @@ export function createCliEventHandlers(params: {
   return {
     emitLiveEvents,
     assistantSource,
-    getLiveTextOffset: () => liveTextOffset,
     recordNativeReplyStreamed: (externalId: string, key: string, end: number, start?: number) => {
       if (
         emitLiveEvents &&

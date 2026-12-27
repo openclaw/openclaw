@@ -119,8 +119,9 @@ export function resolveCliAssistantRows(params: {
   ) {
     const finalTrimmed = params.finalMessageText.trimEnd();
     if (
-      finalTrimmed !== flushedCheckpoint.text.trimEnd() &&
-      finalTrimmed !== flushedCheckpoint.sourceText?.trimEnd()
+      output.resultAfterCheckpointBoundary ||
+      (finalTrimmed !== flushedCheckpoint.text.trimEnd() &&
+        finalTrimmed !== flushedCheckpoint.sourceText?.trimEnd())
     ) {
       persistedText = params.finalMessageText;
     }

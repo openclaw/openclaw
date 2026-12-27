@@ -794,6 +794,11 @@ it("passes native identity for commentary and streams offsets only for assistant
       tool,
       delta("Checking the result"),
       msg("n2", "m2", "Checking the result"),
+      ev({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } }),
+      delta(" unsaved"),
+      ev({ type: "message_stop" }),
+      ev({ type: "message_start", message: { id: "m3" } }),
+      delta("Checking the result"),
       ev({ type: "message_stop" }),
       result("Checking the result"),
       "",
@@ -804,4 +809,5 @@ it("passes native identity for commentary and streams offsets only for assistant
     { text: "Checking", nativeIdentity: { cliSessionId: "s1", externalId: "n1" } },
   ]);
   expect(streamed).toEqual([["n2", "s1", "Checking the result".length, 0]]);
+  expect(parser.getOutput()?.resultAfterCheckpointBoundary).toBe(true);
 });

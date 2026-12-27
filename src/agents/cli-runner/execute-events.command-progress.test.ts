@@ -300,41 +300,34 @@ it("resetLiveAssistantText emits empty replace projection after completed reply 
     }
   });
   try {
-    handlers.emitCliAssistantDelta({ text: "Checking", delta: "Checking" });
-    handlers.emitCliCompletedReply("Checking", 0);
+    const a = "Checking";
+    const ab = `${a}\n\nChecking the result`;
+    const abc = `${ab}\n\nNOTE-TWO`;
+    const abcd = `${abc}\n\nFound it.`;
+    handlers.emitCliAssistantDelta({ text: a, delta: a });
+    handlers.emitCliCompletedReply(a, 0);
     handlers.assistantSource.nativeReplies = new Map([
-      ["note-1", { key: "cli:s:note-1", end: "Checking".length }],
-      ["note-2", { key: "cli:s:note-2", end: "Checking\n\nChecking the result".length }],
+      ["note-1", { key: "cli:s:note-1", end: a.length }],
+      ["note-2", { key: "cli:s:note-2", end: ab.length }],
     ]);
-    handlers.emitCliAssistantDelta({
-      text: "Checking\n\nChecking the result",
-      delta: "\n\nChecking the result",
-    });
+    handlers.emitCliAssistantDelta({ text: ab, delta: "\n\nChecking the result" });
     handlers.resetLiveAssistantText(["commentary-id"]);
     handlers.resetLiveAssistantText(["commentary-id", "note-1"]);
     handlers.resetLiveAssistantText(["note-2"]);
-    handlers.emitCliAssistantDelta({
-      text: "Checking\n\nChecking the result\n\nNOTE-TWO",
-      delta: "\n\nNOTE-TWO",
-    });
-    const withGap = "Checking\n\nChecking the result\n\nNOTE-TWO\n\nFound it.";
-    handlers.emitCliAssistantDelta({ text: withGap, delta: "\n\nFound it." });
-    handlers.recordNativeReplyStreamed(
-      "found-1",
-      "cli:s:found-1",
-      withGap.length,
-      withGap.length - "Found it.".length,
-    );
+    handlers.emitCliAssistantDelta({ text: abc, delta: "\n\nNOTE-TWO" });
+    handlers.emitCliAssistantDelta({ text: abcd, delta: "\n\nFound it." });
+    handlers.recordNativeReplyStreamed("found-1", "cli:s:found-1", abcd.length, abcd.length - 9);
     handlers.resetLiveAssistantText(["found-1"]);
   } finally {
     off();
   }
+  expect(events.slice(3).map((e) => [e.projection?.text, e.projection?.replace])).toEqual([
+    ["Checking the result", true],
+    ["", true],
+    ["NOTE-TWO", false],
+    ["NOTE-TWO\n\nFound it.", false],
+  ]);
   expect(events[3]?.data).toMatchObject({ text: "Checking\n\nChecking the result", delta: "" });
   expect(events[3]?.data.replace).toBeUndefined();
-  expect(events[3]?.projection).toMatchObject({ text: "Checking the result", replace: true });
-  expect(events[4]?.projection).toMatchObject({ text: "", replace: true });
   expect(events[5]?.data).toMatchObject({ text: "Checking\n\nChecking the result\n\nNOTE-TWO" });
-  expect(events[5]?.projection).toMatchObject({ text: "NOTE-TWO", replace: false });
-  expect(events[6]?.projection).toMatchObject({ text: "NOTE-TWO\n\nFound it.", replace: false });
-  expect(events).toHaveLength(7);
 });
