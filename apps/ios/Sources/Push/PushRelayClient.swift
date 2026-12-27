@@ -215,6 +215,14 @@ final class PushRelayClient: @unchecked Sendable {
         }
     }
 
+    /// `attestKey` reports a key ID from an earlier install as `invalidKey` or, on some
+    /// systems, `invalidInput`. Its other input is always a SHA-256 digest, so both mean the
+    /// key ID is unusable. Outages keep the key: Apple asks clients to retry with the same one.
+    static func isUnusableAppAttestKeyError(_ error: any Error) -> Bool {
+        guard let code = (error as? DCError)?.code else { return false }
+        return code == .invalidKey || code == .invalidInput
+    }
+
     private func createAppAttestProofIfNeeded(
         proofPolicy: PushProofPolicy,
         challenge: String,
@@ -238,7 +246,17 @@ final class PushRelayClient: @unchecked Sendable {
             attestationObject = nil
         } else {
             let challengeHash = Data(SHA256.hash(data: Data(challenge.utf8)))
-            let attestation = try await service.attestKey(keyID, clientDataHash: challengeHash)
+            let attestation: Data
+            do {
+                attestation = try await service.attestKey(keyID, clientDataHash: challengeHash)
+            } catch {
+                if Self.isUnusableAppAttestKeyError(error) {
+                    // The Keychain outlives app installs, but App Attest keys do not. Drop the
+                    // rejected key ID so the next enrollment attempt generates a fresh key.
+                    _ = PushRelayRegistrationStore.clearAppAttestKeyID(scope: scope)
+                }
+                throw error
+            }
             // Attestation is one-time. Retain it before receipt/network work can fail.
             _ = PushRelayRegistrationStore.saveAttestedKeyID(keyID, scope: scope)
             attestationObject = attestation.base64EncodedString()
