@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
-import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
+import {
+  createCliExitFailoverError,
+  resolveCliRunError,
+} from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
@@ -49,6 +52,19 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it("explains a broken CLI input pipe when no backup answers", () => {
+  const error = resolveCliRunError(
+    Object.assign(new Error("write EPIPE: private diagnostic"), {
+      code: "EPIPE",
+      syscall: "write",
+    }),
+    { provider: "local-cli", model: "primary" },
+  );
+  expect(knownReply(error)?.text).toBe(
+    "The local CLI input pipe closed. Check the CLI configuration or choose another model.",
+  );
+});
 
 it.each(["rate_limit", "billing"] as const)(
   "explains %s when the backup cannot resume",

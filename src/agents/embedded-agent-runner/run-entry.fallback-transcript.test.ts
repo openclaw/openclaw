@@ -264,6 +264,26 @@ describe("run entry durable fallback notices", () => {
     },
   );
 
+  it("keeps the local CLI input failure in the saved model switch notice", async () => {
+    using f = await fixture({
+      onCandidate(provider) {
+        if (provider === "openai") {
+          throw new FailoverError("private diagnostic", {
+            reason: "unknown",
+            code: "cli_input_closed",
+          });
+        }
+      },
+    });
+    await f.run();
+    const notices = (await loadTranscriptEvents(f.scope))
+      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
+      .filter(Boolean);
+    expect(notices).toMatchObject([
+      { fromModel: primary, toModel: backup, reason: "local CLI input pipe closed" },
+    ]);
+  });
+
   it.each([undefined, true] as const)(
     "persists a real transition once (privateCompletion=%s), preserving callbacks and source-session binding",
     async (privateCompletion) => {

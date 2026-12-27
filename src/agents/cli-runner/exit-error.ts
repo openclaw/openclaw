@@ -14,6 +14,7 @@ import {
   resolveFailoverReasonFromError,
   resolveFailoverStatus,
 } from "../failover-error.js";
+import { CLI_INPUT_CLOSED_CODE, CLI_INPUT_CLOSED_TEXT } from "../failover/error.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { readCliExitUsage, withCliExitUsage } from "./exit-usage.js";
 
@@ -66,10 +67,9 @@ export function resolveCliRunError(
     hasErrnoCode(error, "EPIPE") &&
     !isFailoverError(error) &&
     getFailoverHttpStatus(error) === undefined
-      ? createCliFailoverError("The CLI pipe closed during a write (EPIPE).", "unknown", context, {
-          code: "EPIPE",
+      ? createCliFailoverError(CLI_INPUT_CLOSED_TEXT, "unknown", context, {
+          code: CLI_INPUT_CLOSED_CODE,
           cause: error,
-          rawError: formatErrorMessage(error),
         })
       : coerceToFailoverError(error, context);
   return failover && failover !== error

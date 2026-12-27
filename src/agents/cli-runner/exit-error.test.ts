@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { type FailoverError, resolveModelFallbackError } from "../failover-error.js";
+import {
+  type FailoverError,
+  isTimeoutError,
+  resolveModelFallbackError,
+} from "../failover-error.js";
 import { createCliExitFailoverError, resolveCliRunError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
@@ -14,14 +18,14 @@ describe("resolveCliRunError", () => {
     const cause = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
     const error = resolveCliRunError(cause, context);
 
+    expect(isTimeoutError(error)).toBe(false);
     expect(resolveModelFallbackError(error)).toMatchObject({
       kind: "failover",
       error: {
         ...context,
         reason: "unknown",
-        code: "EPIPE",
+        code: "cli_input_closed",
         status: undefined,
-        rawError: "write EPIPE",
         cause,
       },
     });

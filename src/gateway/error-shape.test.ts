@@ -157,6 +157,17 @@ it.each([
   });
 });
 
+it("returns CLI input recovery guidance without serializing the subprocess error", () => {
+  const failure = new FailoverError("CLI input failed", {
+    reason: "unknown",
+    code: "cli_input_closed",
+    cause: new Error("write EPIPE: private diagnostic"),
+  });
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, failure).message).toBe(
+    "The local CLI input pipe closed. Check the CLI configuration or choose another model.",
+  );
+});
+
 it("serializes provider-authored recovery text instead of the raw provider diagnostic", () => {
   const recovery =
     'Ollama model "qwen3:1.7b" was not found. Run `ollama pull qwen3:1.7b` on the configured Ollama host. Choose another model in the OpenClaw app instead.';
