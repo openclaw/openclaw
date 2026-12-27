@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import type { DaemonRuntimePinSnapshot } from "../../daemon/runtime-pin-types.js";
-import { registerNodeSelectorCases } from "./daemon.install-context.test-helpers.js";
+import {
+  registerNodeSelectorCases,
+  registerNodeTlsCases,
+} from "./daemon.install-context.test-helpers.js";
 import { resolveNodeGatewayOptions } from "./gateway-options.js";
 const pinSnapshotMock = vi.hoisted(() =>
   vi.fn<() => DaemonRuntimePinSnapshot>(() => ({ revision: "empty", stored: false })),
@@ -60,6 +63,7 @@ const mocks = vi.hoisted(() => {
         typeof import("../../commands/daemon-install-runtime-warning.js").emitNodeRuntimeWarning
       >(),
     loadNodeHostConfig: vi.fn(),
+    gatewayTlsEnabled: false,
     isSystemdUserServiceAvailable: vi.fn<() => Promise<boolean>>(),
     resolveSystemdUserServiceAccount:
       vi.fn<typeof import("../../daemon/systemd.js").resolveSystemdUserServiceAccount>(),
@@ -104,6 +108,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("../../infra/device-identity-async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/device-identity-async.js")>()),
   loadDeviceIdentityIfPresentAsync: async () => null,
+}));
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => async () => ({
+    gateway: { tls: { enabled: mocks.gatewayTlsEnabled } },
+  }),
 }));
 vi.mock("../../node-host/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../node-host/config.js")>()),
@@ -155,6 +165,7 @@ function expectJson(payload: object) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.gatewayTlsEnabled = false;
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
@@ -267,6 +278,8 @@ describe("runNodeDaemonInstall", () => {
     [undefined, undefined],
   ])("selects wrapper %s with managed wrapper %s", async (wrapper, managed) => {
     vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    mocks.loadNodeHostConfig.mockResolvedValue(null);
+    mocks.gatewayTlsEnabled = true;
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: ["/override/wrapper", "node", "run"],
@@ -288,6 +301,7 @@ describe("runNodeDaemonInstall", () => {
         selected === "" ? NODE_RUNTIME_PATH : path.resolve(selected),
       );
     }
+    expect(installedCommand()).toContain(selected ? "--no-tls" : "--tls");
     expect(installedPlan().env.OPENCLAW_WRAPPER).toBe(selected);
     expect(installedPlan().environment?.OPENCLAW_WRAPPER).toBe(
       selected ? path.resolve(selected) : undefined,
@@ -419,6 +433,14 @@ describe("runNodeDaemonInstall", () => {
     } else {
       expect(command).not.toContain("--all-commands");
     }
+  });
+
+  registerNodeTlsCases({
+    mocks,
+    installedCommand,
+    installedPlan,
+    NODE_RUNTIME_PATH,
+    TLS_FINGERPRINT,
   });
 
   it("installs unpaired Gateway credentials with their file-backed source metadata", async () => {

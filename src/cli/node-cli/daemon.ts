@@ -9,6 +9,7 @@ import {
   resolveGatewayDaemonRuntime,
   isGatewayDaemonRuntime,
 } from "../../commands/daemon-runtime.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   normalizePathForComparison,
   resolveConfigPath,
@@ -54,6 +55,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { defaultNodeHostGatewayTls } from "../../node-host/gateway-candidate-connection.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -83,6 +85,8 @@ import {
   classifyNodeRunLauncher,
   formatNodeServiceConfigMismatch,
   formatNodeStateSelectors,
+  gatewayComparisonUrl,
+  readInstalledGatewayEndpoint,
   resolveStartupEnv,
   resolveUnsavedNodeWrapper,
 } from "./daemon.install-context.js";
@@ -175,11 +179,6 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail("--no-tls cannot be combined with --tls-fingerprint");
     return;
   }
-  if (cloudflareAccess && tls !== true) {
-    fail("Cloudflare Access credentials require --tls for the node Gateway connection");
-    return;
-  }
-
   const service = resolveNodeService();
   let existingServiceCommand;
   try {
@@ -207,6 +206,52 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       existingManagedCommand?.environment?.OPENCLAW_WRAPPER ??
       unsaved.path,
   };
+  const wrapperPath = installEnv.OPENCLAW_WRAPPER?.trim();
+  const plannedUrl = gatewayTarget ? undefined : gatewayComparisonUrl({ host, port, contextPath });
+  const installedEndpoint = readInstalledGatewayEndpoint(existingManagedCommand?.programArguments);
+  const installedForTarget =
+    plannedUrl && installedEndpoint?.url?.origin === plannedUrl.origin
+      ? installedEndpoint
+      : undefined;
+  const savedForTarget =
+    plannedUrl && config?.gateway && config.gateway.kind !== "openclaw-id"
+      ? gatewayComparisonUrl(config.gateway)?.origin === plannedUrl.origin
+        ? config.gateway
+        : undefined
+      : undefined;
+  const recordedTransport =
+    tls !== undefined
+      ? undefined
+      : installedForTarget?.tls !== undefined
+        ? installedForTarget
+        : savedForTarget
+          ? {
+              tls: savedForTarget.tls ?? Boolean(savedForTarget.tlsFingerprint),
+              tlsFingerprint: savedForTarget.tlsFingerprint,
+            }
+          : undefined;
+  let serviceTls = tls ?? recordedTransport?.tls ?? (wrapperPath ? false : undefined);
+  if (serviceTls === undefined && !gatewayTarget) {
+    try {
+      serviceTls = defaultNodeHostGatewayTls(
+        await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })(),
+      );
+    } catch (error) {
+      fail(
+        `Could not read gateway.tls.enabled to choose the node's TLS mode: ${formatErrorMessage(error)}. Fix the config, or pass --tls or --no-tls.`,
+      );
+      return;
+    }
+  }
+  const serviceTlsFingerprint =
+    tlsFingerprint ??
+    (serviceTls
+      ? (recordedTransport?.tlsFingerprint ?? savedForTarget?.tlsFingerprint)
+      : undefined);
+  if (cloudflareAccess && serviceTls !== true) {
+    fail("Cloudflare Access credentials require --tls for the node Gateway connection");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -249,7 +294,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   }
 
   try {
-    if (!installEnv.OPENCLAW_WRAPPER?.trim() || opts.runtimePath !== undefined) {
+    if (!wrapperPath || opts.runtimePath !== undefined) {
       pinnedRuntimePath = await resolvePinnedDaemonRuntimePath(
         pinnedRuntimePath,
         runtimeRaw,
@@ -329,13 +374,12 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const recordedRuntime =
     opts.runtime === undefined &&
     !pinnedRuntimePath &&
-    !installEnv.OPENCLAW_WRAPPER?.trim() &&
+    !wrapperPath &&
     (!existingLauncher || existingLauncher.kind === "standalone")
       ? await resolveRecordedDaemonRuntime(existingManagedCommand?.programArguments[0], installEnv)
       : undefined;
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
-  const wrapperPath = installEnv.OPENCLAW_WRAPPER;
   // Planning validates the runtime and wrapper; the durable copy is checked and placed during install.
   const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
     await resolveDaemonInstallPlanInputs({
@@ -356,8 +400,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     host,
     port,
     contextPath,
-    tls: Boolean(tls),
-    tlsFingerprint,
+    tls: serviceTls,
+    tlsFingerprint: serviceTlsFingerprint,
     nodeId: opts.nodeId,
     displayName: opts.displayName,
     installedAppsSharing: opts.shareInstalledApps,
@@ -409,7 +453,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       ...installEnv,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
-      ...(wrapperPath?.trim() ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
+      ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
     runtime,
@@ -435,7 +479,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       identity &&
       (await canReuseNodeHostDeviceToken({
         savedGateway,
-        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(tls) }],
+        gatewayCandidates: [{ host, port, contextPath, tls: Boolean(serviceTls) }],
         deviceId: identity.deviceId,
         env: installEnv,
       }))

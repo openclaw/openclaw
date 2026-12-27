@@ -152,6 +152,7 @@ describe.skipIf(process.platform === "win32")("node-host runtime install boundar
         explicit ? "unrelated-gateway-password" : undefined,
       );
       expect(plan.programArguments.includes("--auth-from-env")).toBe(explicit);
+      expect(plan.programArguments).toContain("--no-tls");
     },
   );
 });

@@ -14,6 +14,7 @@ import type {
 } from "../../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../../daemon/service-types.js";
 import { loadGlobalRuntimeDotEnvFiles } from "../../infra/dotenv-global.js";
+import { formatGatewayCandidateUrl } from "../../node-host/gateway-candidate-connection.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 
@@ -21,9 +22,67 @@ export {
   classifyNodeRunLauncher,
   formatNodeServiceConfigMismatch,
   formatNodeStateSelectors,
+  gatewayComparisonUrl,
+  readInstalledGatewayEndpoint,
   resolveStartupEnv,
   resolveUnsavedNodeWrapper,
 };
+
+function readGatewayEndpoint(args: readonly string[]) {
+  const run = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run");
+  if (run < 0) {
+    return undefined;
+  }
+  const endpoint: string[] = [];
+  for (let index = run + 2; index < args.length; index++) {
+    const arg = args[index]!;
+    if (/^--(?:host|port|context-path|tls-fingerprint)=/u.test(arg)) {
+      return undefined;
+    }
+    if (["--host", "--port", "--context-path", "--tls-fingerprint"].includes(arg)) {
+      endpoint.push(arg, args[++index] ?? "");
+    } else if (arg === "--tls" || arg === "--no-tls") {
+      endpoint.push(arg);
+    }
+  }
+  return endpoint.includes("--host") ? endpoint : undefined;
+}
+
+function gatewayComparisonUrl(gateway: { host?: string; port?: number; contextPath?: string }) {
+  try {
+    return new URL(formatGatewayCandidateUrl({ ...gateway, tls: false }));
+  } catch {
+    return undefined;
+  }
+}
+
+function readInstalledGatewayEndpoint(installed: readonly string[] | undefined) {
+  const endpoint = installed ? readGatewayEndpoint(installed) : undefined;
+  if (!endpoint) {
+    return undefined;
+  }
+  const values = new Map<string, string>();
+  const selection: boolean[] = [];
+  for (let index = 0; index < endpoint.length; index++) {
+    const arg = endpoint[index]!;
+    if (arg === "--tls" || arg === "--no-tls") {
+      selection.push(arg === "--tls");
+    } else {
+      values.set(arg, endpoint[++index]!);
+    }
+  }
+  const tlsFingerprint = values.get("--tls-fingerprint");
+  const tls = tlsFingerprint ? true : selection.length === 1 ? selection[0] : undefined;
+  return {
+    url: gatewayComparisonUrl({
+      host: values.get("--host"),
+      port: Number(values.get("--port")),
+      contextPath: values.get("--context-path"),
+    }),
+    tls,
+    tlsFingerprint,
+  };
+}
 
 function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
