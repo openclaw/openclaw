@@ -677,6 +677,46 @@ it("leaves an older former store that records another owner", async () => {
   });
 });
 
+it("keeps a stale registration whose schema metadata is still old", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const database = new DatabaseSync(former);
+    database.exec(`UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
+    database.close();
+    fs.copyFileSync(former, `${former}.next`);
+    fs.renameSync(`${former}.next`, former);
+    const find = () =>
+      listOpenClawRegisteredAgentDatabases({ includeIncompatibleSchemaVersions: true }).find(
+        (row) => row.path === former,
+      )!;
+    registerOpenClawAgentDatabase({
+      agentId: find().agentId,
+      path: former,
+      schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+    });
+    await closeOpenClawAgentDatabasesAsync();
+    const maintenance = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent: () => {},
+    });
+    try {
+      await maintenance.run(() =>
+        prepareDoctorDatabaseMigrations({
+          env: { ...process.env },
+          check: undefined,
+          databasePaths: [],
+          agentDatabaseTargets: [],
+          pendingDatabasePaths: [],
+          verifiedSnapshots: [],
+        }),
+      );
+    } finally {
+      await maintenance.close();
+    }
+    expect(find().schemaVersion).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+  });
+});
+
 it("finishes when a stale registered database cannot be read", async () => {
   await withFormerStore(async ({ stateDir }) => {
     const unreadable = databaseAt(stateDir, "locked");

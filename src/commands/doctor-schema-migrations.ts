@@ -92,9 +92,12 @@ function isCurrentAgentStore(agentId: string, pathname: string): boolean {
         }
       }
     }
+    const meta = readExistingAgentSchemaMeta(database);
     return (
       database.prepare("PRAGMA user_version").get()?.user_version ===
-        OPENCLAW_AGENT_SCHEMA_VERSION && readExistingAgentSchemaMeta(database)?.agentId === agentId
+        OPENCLAW_AGENT_SCHEMA_VERSION &&
+      meta?.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION &&
+      meta.agentId === agentId
     );
   } finally {
     database.close();
