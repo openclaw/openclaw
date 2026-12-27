@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { expectDefined } from "@openclaw/normalization-core";
+import { createComponent, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -14,7 +15,10 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { flush } from "../../test-helpers/solid-settle.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
+import { chatItemGroups } from "./chat-agent-run-grouping.ts";
 import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-support.ts";
 import {
   createDeliveryAttachmentBatch,
@@ -30,6 +34,9 @@ import { moveQueuedChatMessage } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import * as pageState from "./chat-state-page.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -1288,31 +1295,64 @@ it("retries an account-switched waiting input from its original failed row", asy
   expect(matches).toHaveLength(1);
   const row = expectDefined(matches[0], "original account's waiting input");
   expect(row.sendState).toBe("failed");
-  const sendId = expectDefined(row.sendRunId, "original send ID");
-  const failedStatus = () =>
-    pane
-      .querySelector(`[data-message-id="msg:send:${sendId}:0"]`)
-      ?.closest(".chat-group")
-      ?.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]');
-  await vi.waitFor(() =>
-    expect(failedStatus()?.title).toBe("Couldn’t send your message. Try again."),
+  const projectedStatus = () =>
+    buildChatItems({
+      paneId: pane.paneId,
+      sessionKey: state.sessionKey,
+      runId: state.chatRunId,
+      messages: state.chatMessages,
+      queue: state.chatQueue,
+      toolMessages: state.chatToolMessages ?? [],
+      streamSegments: state.chatStreamSegments ?? [],
+      stream: state.chatStream,
+      streamStartedAt: state.chatStreamStartedAt,
+      showToolCalls: true,
+    })
+      .flatMap(chatItemGroups)
+      .flatMap(({ messages }) =>
+        messages.map(({ message }) => readPendingSendStatus(message, "footer")),
+      )
+      .find((entry) => entry?.id === row.id) ?? null;
+  const [status, setStatus] = createSignal(projectedStatus());
+  expect(status()).toMatchObject({ id: row.id, state: "failed" });
+  let retrying: Promise<void> | undefined;
+  const recovery = mountSolid(() =>
+    createComponent(ChatSendStatus, {
+      get status() {
+        return status();
+      },
+      actions: {
+        connected: state.connected,
+        onRetryQueuedMessage: (id) => {
+          retrying = state.retryQueuedChatMessage(id);
+        },
+      },
+    }),
   );
+  onTestFinished(recovery.unmount);
+  flush();
+  const failedStatus = expectDefined(
+    recovery.container.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]'),
+    "rendered failed status",
+  );
+  expect(failedStatus.title).toBe("Couldn’t send your message. Try again.");
   for (const item of state.chatQueue.filter((candidate) => candidate.id !== row.id)) {
     state.removeQueuedMessage(item.id, "discard");
   }
   expect(state.chatQueue.map((item) => item.id)).toEqual([row.id]);
   expect(send).not.toHaveBeenCalled();
-  const retry = await vi.waitFor(() =>
-    expectDefined(
-      failedStatus()?.querySelector<HTMLButtonElement>("button.chat-send-status__retry"),
-      "Retry",
-    ),
+  const retry = expectDefined(
+    failedStatus.querySelector<HTMLButtonElement>("button.chat-send-status__retry"),
+    "Retry",
   );
+  expect(retry.textContent?.trim()).toBe("Retry");
   retry.click();
-  await vi.waitFor(() => {
-    expect(send).toHaveBeenCalledOnce();
-    expect(state.chatQueue).toEqual([]);
-  });
+  await expectDefined(retrying, "rendered Retry started delivery");
+  expect(send).toHaveBeenCalledOnce();
+  expect(state.chatQueue).toEqual([]);
+  setStatus(projectedStatus());
+  flush();
+  expect(recovery.queryByRole("button", { name: "Retry queued message" })).toBeNull();
   expect(send.mock.calls[0]?.[1]).toMatchObject({
     sessionKey: original,
     message: draft.text.trim(),
