@@ -808,21 +808,33 @@ extension OpenClawChatViewModel {
 extension OpenClawChatViewModel {
     @discardableResult
     public func resumeFromForeground() -> Task<Void, Never> {
-        // Reconcile wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+        self.expireOverdueQuestions()
+        return Task { _ = await self.refreshRunStateAfterForeground() }
+    }
+
+    /// Reconciles wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+    func expireOverdueQuestions() {
         let now = Date()
         for model in self.questionCards where model.localExpiryDelay(at: now) == 0 {
             self.expireQuestionIfNeeded(model, at: now)
         }
-        return Task { await self.refreshRunStateAfterForeground() }
     }
 
-    private func refreshRunStateAfterForeground() async {
-        if self.usesWebConversation { self.loadWebConversationChrome()
-            return
+    func refreshRunStateAfterForeground() async -> RunHistoryRefreshResult {
+        if self.usesWebConversation {
+            self.loadWebConversationChrome()
+            return .failed
         }
+        guard await self.transport.hasLiveConnection() != false else {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: self.currentSessionSnapshot())
+            return .failed
+        }
+        let wasPending = self.needsForegroundCatchUp
+        self.needsForegroundCatchUp = false
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
-        guard self.isCurrentSession(context.session) else { return }
+        guard self.isCurrentSession(context.session) else { return refresh }
+        if wasPending, !refresh.applied { self.needsForegroundCatchUp = true }
         if refresh.applied,
            refresh.runSnapshotApplied,
            context.runOwnershipGeneration == self.runOwnershipGeneration,
@@ -845,6 +857,8 @@ extension OpenClawChatViewModel {
             }
         }
         await pollHealthIfNeeded(force: true, sessionSnapshot: context.session)
+        if refresh.applied { await self.markCurrentSessionReadIfPresented(context.session) }
+        return refresh
     }
 
     func canApplyHistory(_ request: HistoryRequest) -> Bool {
@@ -877,6 +891,7 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         self.pendingRewind = nil
         #endif
+        self.runsHeldAcrossGap = nil
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -1072,6 +1087,10 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
+        let entryIDs = Set(incoming.compactMap(\.transcriptMessageID))
+        self.outboxRestoreEvidence.confirmedEntryIDs = isDelta
+            ? self.outboxRestoreEvidence.confirmedEntryIDs.union(entryIDs) : entryIDs
         self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)

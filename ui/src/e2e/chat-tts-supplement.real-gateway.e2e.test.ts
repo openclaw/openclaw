@@ -13,6 +13,7 @@ import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:speech-supplement";
@@ -270,9 +271,12 @@ suite.define(() => {
                 consumedAfterResponse: boolean;
               }> = [];
               page.on("websocket", (socket) => {
+                const observedFrames = new ControlUiWebSocketFrames();
+                socket.on("close", () => observedFrames.dispose());
                 const connection = ++historyConnection;
                 const historyRequests = new Map<string, boolean>();
                 socket.on("framesent", ({ payload }) => {
+                  observedFrames.sent(payload);
                   const frame: HistoryFrame = JSON.parse(payload.toString());
                   const initialHistory =
                     frame.method === "sessions.messages.subscribe" &&
@@ -299,7 +303,11 @@ suite.define(() => {
                   }
                 });
                 socket.on("framereceived", ({ payload }) => {
-                  const frame: HistoryFrame = JSON.parse(payload.toString());
+                  const observed = observedFrames.received(payload);
+                  if (!observed?.complete) {
+                    return;
+                  }
+                  const frame: HistoryFrame = JSON.parse(observed.text);
                   if (!frame.id || !historyRequests.has(frame.id)) {
                     return;
                   }

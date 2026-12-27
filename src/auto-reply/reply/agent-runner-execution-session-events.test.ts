@@ -21,6 +21,7 @@ import {
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -438,6 +439,7 @@ describe("ordinary session event execution", () => {
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
     { delivery: "progress" as const, expectsRequired: true },
+    { delivery: "waiting" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -498,7 +500,12 @@ describe("ordinary session event execution", () => {
         );
       } else {
         for (const payload of payloads) {
-          ledger.sendQueued("final", payload);
+          ledger.sendQueued(
+            "final",
+            delivery === "waiting"
+              ? setReplyPayloadMetadata(payload, { continuationStatus: true })
+              : payload,
+          );
         }
         dispatcher.markComplete();
         await ledger.settleQueued();

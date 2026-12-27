@@ -25,10 +25,15 @@ private struct ChatIdentityButtonStyle: ButtonStyle {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openClawChatDrawerTrailingInset: CGFloat?
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -176,6 +181,8 @@ struct ChatProTab: View {
             // return header anchored to the available region instead of centering overflow.
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .padding(.trailing, self.drawerTrailingInset ?? 0)
+        .ignoresSafeArea(.container, edges: self.drawerTrailingInset == nil ? [] : .trailing)
         .fullScreenCover(isPresented: self.$showsVideoCall) {
             TalkCameraControls(
                 manager: self.appModel.talkMode,
@@ -389,7 +396,7 @@ struct ChatProTab: View {
 
     private var isGatewayTransitionPending: Bool {
         self.appModel.isGatewayPickerRequestInFlight ||
-            self.gatewayController.hasPendingConnectionHandoff ||
+            self.gatewayController.hasPendingHandoff(awayFrom: self.appModel.chatTranscriptCacheGatewayID) ||
             // Route commitment precedes SwiftUI applying the new presentation.
             // A deliberately pinned attachment owner keeps its existing controls
             // so the user can remove/finish it rather than becoming stuck.

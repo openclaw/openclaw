@@ -17,6 +17,8 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
+import { forceKillAdmittedSession } from "../session-force-kill.js";
+import { admittedSessionSnapshot } from "../session-force-kill.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import * as sessionUtils from "../session-utils.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
@@ -224,6 +226,27 @@ async function withWorkerTransport(
     await listener.claim.release();
   }
 }
+
+it("force-kill spares a worker in another chat with the same transcript ID", () =>
+  withAbortFixture(async ({ context }) => {
+    await withWorkerTransport(context, async (worker) => {
+      const signal = await worker.start("worker");
+      const kill = (sessionKey: string) =>
+        forceKillAdmittedSession({
+          context,
+          sessionKey,
+          snapshot: admittedSessionSnapshot({
+            ...scope,
+            sessionKey,
+            storePath: "fixture-worker-store",
+          }),
+        }).cleanup;
+      await kill("agent:main:other");
+      expect(signal.aborted).toBe(false);
+      await kill(scope.sessionKey);
+      expect(signal.aborted).toBe(true);
+    });
+  }));
 
 it("fences worker Stop across revoked admission and unreadable session facts, retaining unfenced best effort", () =>
   withAbortFixture(async (f) => {

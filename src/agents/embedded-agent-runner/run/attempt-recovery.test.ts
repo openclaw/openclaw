@@ -30,6 +30,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { normalizeUsage } from "../../usage.js";
+import { log } from "../logger.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import {
@@ -804,14 +805,19 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each([402, 429])("continues after a thrown %i following settled tools", async (status) => {
       const message = status === 402 ? "402 insufficient credits" : overCap.errorMessage;
+      const onTranscriptContinuation = vi.fn();
       await expect(
         recoverAfterTransportDrop({
           ...overCap,
+          onTranscriptContinuation,
           errorMessage: message,
           ...promptError(providerError(undefined, message, status)),
         }),
       ).rejects.toMatchObject({ reason: status === 402 ? "billing" : "rate_limit" });
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
+      const handoff = getAgentRunContext(runId)?.transcriptContinuation;
+      expect(handoff).toBeDefined();
+      expect(onTranscriptContinuation).toHaveBeenCalledOnce();
+      expect(onTranscriptContinuation.mock.calls[0]?.[0]).toBe(handoff);
     });
 
     it("resumes settled tools when a thrown rate limit rotates profiles", async () => {
@@ -829,6 +835,182 @@ describe("recoverEmbeddedRunAttempt", () => {
         transcript: fixture.attempt.messagesSnapshot,
         unsettledTail: true,
       });
+    });
+
+    const exhaustedAccount = {
+      ...overCap,
+      errorMessage: "HTTP 429: Monthly usage limit reached. Retry-After: 30 seconds",
+      errorType: "usage_limit_reached",
+      nextProfileAvailable: true,
+    } satisfies TransportDropScenario;
+
+    it("continues from settled tools on the next account after a usage limit", async () => {
+      const fixture = await recoverAfterTransportDrop(exhaustedAccount);
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledOnce();
+      expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: false,
+      });
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    });
+
+    const followUp = { role: "user", content: "Include the totals.", timestamp: 1 } as const;
+    const steer = { ...followUp, __openclaw: { steerTargetRunId: runId } };
+    it("keeps a same-run steer with the settled tools when an account runs out", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        afterToolMessages: [steer],
+      });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: false,
+      });
+      expect(fixture.attempt.messagesSnapshot).toContainEqual(steer);
+    });
+
+    it.each([
+      { label: "a pending answer" },
+      { label: "a pending answer before a billing rejection", billing: true },
+      { label: "a pending answer before an authentication rejection", auth: true },
+      { label: "a pending answer after a read", replaySafe: true },
+      { label: "a pending attachment", text: "MEDIA:https://example.test/result.png" },
+      { label: "a sent answer", sent: true },
+      { label: "tool commentary", commentary: true },
+    ])("retries the new input after $label", async (scenario) => {
+      const text = ("text" in scenario && scenario.text) || "Here is the previous result.";
+      const prior = buildEmbeddedRunnerAssistant({
+        stopReason: "commentary" in scenario ? "toolUse" : "stop",
+        content: [{ type: "text", text }],
+      });
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        ...("billing" in scenario
+          ? { errorType: "billing", errorMessage: "HTTP 402: insufficient credits" }
+          : "auth" in scenario
+            ? { errorType: "authentication_error", errorMessage: "HTTP 401: Invalid API key" }
+            : {}),
+        replaySafe: "replaySafe" in scenario,
+        assistantTexts: [text],
+        afterToolMessages: [prior, steer],
+        answerSegments: [
+          {
+            textEnd: 1,
+            messageEnd: 2,
+            finalMessageStart: 2,
+            lastAssistant: prior,
+            sourceReplyDeliveryState: "sent" in scenario ? "delivered" : "missing",
+          },
+        ],
+      });
+      const outcome = await handleAssistantFailureAfterRecovery(fixture);
+      expect(outcome.action).toBe("retry");
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.onTranscriptContinuation).toHaveBeenCalledOnce();
+    });
+
+    it("stops when the latest input has its own delivered answer", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        afterToolMessages: [steer],
+        priorEffects: { sourceReplyDeliveryState: "delivered" },
+      });
+      const outcome = await handleAssistantFailureAfterRecovery(fixture);
+      expect(outcome.action).toBe("proceed");
+      expect(fixture.onTranscriptContinuation).not.toHaveBeenCalled();
+      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+    });
+
+    const ordinaryTurn = { ...followUp, __openclaw: { runId } };
+    const otherSteer = { ...followUp, __openclaw: { steerTargetRunId: "other" } };
+    it.each<[string, TransportDropScenario]>([
+      ["a different turn", { afterToolMessages: [followUp, steer] }],
+      ["an ordinary input tagged with the same run", { afterToolMessages: [ordinaryTurn] }],
+      ["another run's steer", { afterToolMessages: [otherSteer] }],
+      ["an incomplete tool batch", { afterToolMessages: [steer], missingToolResult: true }],
+      ["an active tool", { afterToolMessages: [steer], activeCount: 1 }],
+    ])("does not carry tool results across %s", async (_, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...exhaustedAccount, ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+
+    it("records both exhausted accounts and hands off without trying a third", async () => {
+      using decisions = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const fixture = await recoverAfterTransportDrop(exhaustedAccount);
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+      });
+      const recovery = await fixture.recover();
+      await expect(
+        handleAssistantFailureAfterRecovery({ ...fixture, recovery }, "rate_limit"),
+      ).rejects.toMatchObject({ reason: "rate_limit", status: 429 });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledTimes(2);
+      for (const decision of ["rotate_profile", "fallback_model"]) {
+        expect(decisions).toHaveBeenCalledWith(
+          "embedded run failover decision",
+          expect.objectContaining({ decision, profileRotationCount: 1 }),
+        );
+      }
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    });
+
+    it("hands the same settled tools to the backup when no account remains", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        nextProfileAvailable: false,
+      });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "rate_limit",
+        status: 429,
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledOnce();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    });
+
+    it.each([
+      { errorMessage: "429 Organization-wide usage limit reached" },
+      { errorMessage: "429 Organization-wide monthly usage limit reached" },
+      { errorMessage: "429 Organization-wide monthly allowance exhausted" },
+      { errorMessage: "429 Project monthly limit reached" },
+      { errorMessage: "429 Organization spending limit exceeded" },
+      { errorMessage: "429 Your organization has reached its monthly usage limit" },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({
+          detail: "Your organization has reached its monthly usage limit",
+        }),
+      },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({ detail: "Organization-wide monthly usage limit reached" }),
+      },
+      {
+        errorMessage: "HTTP 429: Usage limit reached",
+        errorBody: JSON.stringify({ detail: "Organization-wide usage limit reached" }),
+      },
+      { content: [{ type: "text", text: "Partial answer" }] },
+    ] satisfies TransportDropScenario[])("skips account rotation for %j", async (scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...exhaustedAccount, ...scenario });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "rate_limit",
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -925,6 +1107,9 @@ describe("recoverEmbeddedRunAttempt", () => {
           action: "proceed",
           settledToolContinuation: "model_fallback",
         });
+        expect(fixture.onTranscriptContinuation).toHaveBeenCalledExactlyOnceWith(
+          getAgentRunContext(runId)?.transcriptContinuation,
+        );
         expect(sleepWithAbort).not.toHaveBeenCalled();
         await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
           name: "FailoverError",
@@ -1578,6 +1763,24 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(promptFailover).not.toHaveBeenCalled();
     expect(failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
     expect(failoverRetryController.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
+
+  it("continues the latest input across a second refresh before any new tool starts", async () => {
+    const prior = buildEmbeddedRunnerAssistant({
+      stopReason: "stop",
+      content: [{ type: "text", text: "The note was saved." }],
+    });
+    const { recovery } = await recoverAfterTransportDrop({
+      noTools: true,
+      replaySafe: true,
+      errorCode: PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
+      errorMessage: "prepared model runtime publication was superseded",
+      content: [],
+      diagnostics: [],
+      afterToolMessages: [prior, { role: "user", content: "Include the totals.", timestamp: 3 }],
+      answerSegments: [{ textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: prior }],
+    });
+    expect(recovery.action).toBe("refresh_runtime");
   });
 
   it.each([
