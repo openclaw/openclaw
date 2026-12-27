@@ -69,10 +69,10 @@ For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID fr
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
 
-- **Scope-only change:** the next memory search starts a background rebuild
-  and returns indexed notes that are still in scope. This can re-embed content
-  and incur provider costs.
-- **Any other change:** vector search pauses with a warning until you rebuild.
+- Enabling `rememberAcrossConversations` alone adds chats without reindexing notes.
+- After folder changes, the next search returns notes still in scope and starts
+  a background rebuild. Embeddings may cost extra.
+- Other incompatible changes pause vector search until you rebuild.
 
 Inspect with `openclaw memory status --index --agent <id>`. Rebuild with
 `openclaw memory index --force --agent <id>`.

@@ -210,6 +210,7 @@ type MemoryIndexIdentityParams = {
   providerKeyKnown?: boolean;
   configuredSources: MemorySource[];
   configuredScopeHash: string;
+  rememberAcrossConversations?: boolean;
   chunkTokens: number;
   chunkOverlap: number;
   vectorReady: boolean;
@@ -284,7 +285,14 @@ function resolveConfigurationIndexIdentityState(
     }
     return configuredIndexMismatch("provider_settings", "index provider settings changed");
   }
-  const contentIdentity = resolveContentScopeIdentityState(params, meta);
+  const addingChatMemory =
+    params.rememberAcrossConversations &&
+    params.configuredSources.includes("memory") &&
+    !meta.sources?.includes("sessions");
+  const contentIdentity = resolveContentScopeIdentityState(
+    addingChatMemory ? { ...params, configuredSources: ["memory"] } : params,
+    meta,
+  );
   if (contentIdentity.status !== "valid") {
     return contentIdentity.code === "scope" &&
       meta.scopeHash &&

@@ -30,6 +30,21 @@ const seedTranscript = (sessionId: string, content: string) =>
     messages: [{ role: "assistant", timestamp: "2026-04-07T15:25:04.113Z", content }],
   });
 
+it("adds chats to a notes index without embedding the notes again", async () => {
+  const settings = { cacheEnabled: false, vectorEnabled: false };
+  const notes = await getFreshManager(createCfg(settings), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+  await seedTranscript("before", "The project is called Nebula.");
+  providerFixture.embeddedBatchTexts.length = 0;
+
+  const cfg = createCfg({ ...settings, rememberAcrossConversations: true });
+  const manager = await getFreshManager(cfg, "cli");
+  const hits = await manager.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  expect(hits[0]?.snippet).toContain("Nebula");
+  expect(providerFixture.embeddedBatchTexts).toEqual([expect.stringContaining("Nebula")]);
+});
+
 it.each([
   { source: "memory", provider: "none" },
   { source: "sessions", provider: "openai" },
