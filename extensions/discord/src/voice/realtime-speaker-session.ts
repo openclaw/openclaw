@@ -702,7 +702,7 @@ export class DiscordRealtimeSpeakerSession {
     const speech = this.playback.takeSpeechSource(text);
     const started = this.responseStartedAt !== undefined;
     const observedInput = started ? this.responseInput : this.latestInput;
-    const input = speech ? speech.source.input : observedInput;
+    const input = speech?.source.input ?? observedInput;
     const throughInput = this.latestInput;
     const acceptedWrite = input?.participantWrite;
     const trusted = speech

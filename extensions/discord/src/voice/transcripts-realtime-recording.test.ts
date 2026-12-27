@@ -1969,9 +1969,37 @@ defineDiscordVoiceTests((harness) => {
         harness.sentUserMessages(warm.session).some((text) => text.includes("lost a speaker")),
       ).toBe(true),
     );
-    await f.audio(OWNER, 2);
-    expect(lastRealtimeBridgeParams()).toBe(warm.bridgeParams);
+    warm.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return { text: "New question?" };
+    });
+    const previous = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    try {
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+      await receiving;
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      expect(lastRealtimeBridgeParams()).toBe(warm.bridgeParams);
+      warm.bridgeParams.onEvent?.({
+        direction: "server",
+        type: "response.created",
+        responseId: "new",
+      });
+      warm.bridgeParams.onTranscript?.("assistant", "New answer.", true);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(texts()).toEqual(["audio-1-96000"]);
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
     await f.manager.leave({ guildId: "g1" });
+    expect(texts()).toEqual(["audio-1-96000", "New question?", "New answer."]);
   });
 
   it.each([
