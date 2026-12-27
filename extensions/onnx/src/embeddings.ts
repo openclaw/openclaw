@@ -7,7 +7,7 @@ import { InferenceWorkerClient } from "./worker-client.js";
 export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
   let current: AbortController | undefined;
   let preparation: Promise<void> | undefined;
-  let state: "off" | "preparing" | "ready" | "damaged" | "failed" = "off";
+  let state: "off" | "preparing" | "ready" | "damaged" | "runtime" | "failed" = "off";
 
   async function prepare(signal: AbortSignal) {
     await downloadModel(config.modelDir, HS_MODEL, signal);
@@ -32,10 +32,13 @@ export function createLocalEmbeddings(workerUrl: URL, config: WorkerConfig) {
       state = "preparing";
       preparation = prepare(signal).catch((error: unknown) => {
         if (!signal.aborted) {
+          const code = error instanceof OnnxWorkerError ? error.code : undefined;
           state =
-            error instanceof OnnxWorkerError && error.code === "model-integrity"
+            code === "model-integrity"
               ? "damaged"
-              : "failed";
+              : code === "dependency-unavailable"
+                ? "runtime"
+                : "failed";
           onFailure(error);
         }
       });

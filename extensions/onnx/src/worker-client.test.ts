@@ -31,7 +31,7 @@ afterAll(() => receipts.close());
 
 type FixtureEvent = { kind: string; pid: number; text?: string };
 
-function fixture(options: { holdInit?: boolean } = {}) {
+function fixture(options: { holdInit?: boolean; missingRuntime?: boolean } = {}) {
   const dir = tempDirs.make("openclaw-onnx-client-");
   const entry = path.join(dir, "worker.mjs");
   const eventsPath = path.join(dir, "events.jsonl");
@@ -53,7 +53,9 @@ process.on('message', async (request) => {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
     record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-    if (request.kind === 'embed') process.send({ kind: 'vector', vector: Array(384).fill(1) });
+    if (request.kind === 'embed') process.send(${options.missingRuntime === true}
+      ? { kind: 'error', code: 'dependency-unavailable' }
+      : { kind: 'vector', vector: Array(384).fill(1) });
     if (request.kind === 'warm') process.send({ kind: 'warmed' });
     return;
   }
@@ -114,8 +116,8 @@ process.on('message', async (request) => {
   };
 }
 
-it("reports ready only after a local embedding and worker shutdown", async () => {
-  const { config, workerUrl, events } = fixture();
+it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
+  const { config, workerUrl, events } = fixture({ missingRuntime: status === "runtime" });
   const model = createLocalEmbeddings(workerUrl, config);
   const download = Promise.withResolvers<void>();
   const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
@@ -123,7 +125,7 @@ it("reports ready only after a local embedding and worker shutdown", async () =>
     model.start(vi.fn());
     expect(model.status()).toBe("preparing");
     download.resolve();
-    await vi.waitFor(() => expect(model.status()).toBe("ready"), { timeout: 10_000 });
+    await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });
     expectDead(events("embed")[0]!.pid);
     await model.stop();
     expect(model.status()).toBe("off");

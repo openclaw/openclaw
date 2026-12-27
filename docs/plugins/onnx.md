@@ -38,8 +38,10 @@ openclaw onnx download gliclass-edge-v3.0
 openclaw onnx probe gliclass-edge-v3.0
 ```
 
-Inference needs the optional `onnxruntime-node` native package, which installs
-with the plugin on supported platforms.
+Inference needs the optional `onnxruntime-node` package. If ONNX can’t start,
+check that the computer running OpenClaw is on the [supported platforms list](https://onnxruntime.ai/docs/get-started/with-javascript/node.html).
+On a supported computer, reinstall the ONNX plugin with optional dependencies enabled,
+then turn **Local embeddings** off and on again.
 
 ### Configuration
 

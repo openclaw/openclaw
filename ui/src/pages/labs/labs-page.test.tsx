@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,7 @@ import { LabsPage } from "./labs-page.tsx";
 type RuntimeConfigState = {
   connected: boolean;
   configLoading: boolean;
+  configNeedsApply?: boolean;
   configAutoSaveStatus: ConfigAutoSaveStatus;
   configSnapshot: ConfigSnapshot | null;
   lastError: string | null;
@@ -208,18 +210,31 @@ describe("LabsPage", () => {
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });
 
-  it("leaves the setting off when an older plugin lacks embeddings", async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: true }] })
-      .mockRejectedValueOnce(new Error("Unknown method"));
-    const { page, runtimeConfig } = await mountPage({}, request);
-    changeToggle(labToggle(page, "Local embeddings"), true);
-    await waitForSolid(() => expect(page.textContent).toContain("Check that ONNX"));
-    expect(runtimeConfig.patch).not.toHaveBeenCalled();
-  });
+  it.each([
+    [new Error("Unknown method"), "Check that ONNX"],
+    [
+      new GatewayProtocolRequestTimeoutError({
+        method: "onnx.embeddings.status",
+        timeoutMs: 30_000,
+        requestSent: true,
+      }),
+      "Try turning on Local embeddings again",
+    ],
+  ] as const)(
+    "leaves the switch off and explains how to recover from %s",
+    async (error, message) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: true }] })
+        .mockRejectedValueOnce(error);
+      const { page, runtimeConfig } = await mountPage({}, request);
+      changeToggle(labToggle(page, "Local embeddings"), true);
+      await waitForSolid(() => expect(page.textContent).toContain(message));
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    },
+  );
 
-  it("shows readiness when the service starts after the preference is saved", async () => {
+  it("pauses while the saved setting requires Apply and waits through delayed startup", async () => {
     const request = vi
       .fn()
       .mockResolvedValueOnce({ state: "off" })
@@ -227,10 +242,17 @@ describe("LabsPage", () => {
       .mockResolvedValue({ state: "ready" });
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      const { page } = await mountPage(
+      const { page, runtimeConfig } = await mountPage(
         { agents: { defaults: { experimental: { localEmbeddings: true } } } },
         request,
       );
+      runtimeConfig.state.configNeedsApply = true;
+      runtimeConfig.notify();
+      await waitForSolid(() => expect(page.textContent).toContain("Apply changes"));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(request).toHaveBeenCalledOnce();
+      runtimeConfig.state.configNeedsApply = false;
+      runtimeConfig.notify();
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
@@ -242,6 +264,7 @@ describe("LabsPage", () => {
   it.each([
     ["failed", "Couldn’t prepare the model"],
     ["damaged", "move the model folder aside"],
+    ["runtime", "Check the installation requirements"],
   ])("refreshes readiness when the reloaded plugin reports %s", async (state, message) => {
     const request = vi.fn().mockResolvedValueOnce({ state: "ready" }).mockResolvedValue({ state });
     const { page, runtimeConfig, connected, publish } = await mountPage(

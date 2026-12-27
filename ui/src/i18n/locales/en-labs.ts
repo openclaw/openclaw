@@ -22,6 +22,9 @@ const enLabs = {
       description:
         "Install the ONNX plugin and download a 187 MB model on the computer running OpenClaw.",
       preparing: "Preparing the model…",
+      apply: "Select “Apply changes” or restart OpenClaw to start preparing the model.",
+      retry: "Couldn’t check ONNX. Try turning on Local embeddings again.",
+      runtime: "ONNX couldn’t start. Check the installation requirements.",
       ready: "Model ready.",
       restart: "Restart OpenClaw, then return to Labs and turn on Local embeddings.",
       damaged:

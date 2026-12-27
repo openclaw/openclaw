@@ -199,7 +199,10 @@ export function LabsPage() {
           if (!sameConnection()) {
             return;
           }
-          if (!status) {
+          if (status === undefined) {
+            throw new UserFacingError(t("labsPage.localEmbeddings.retry"));
+          }
+          if (status === null) {
             throw new UserFacingError(t("labsPage.localEmbeddings.unavailable"));
           }
         }
@@ -267,9 +270,21 @@ export function LabsPage() {
   const epoch = createMemo(() => page.epoch);
   const generation = createMemo(() => page.snapshot?.pluginCapabilities?.generation);
   function EmbeddingStatus() {
-    const [status, setStatus] = createSignal<
-      "preparing" | "ready" | "failed" | "damaged" | "unavailable"
-    >("preparing");
+    const [serviceState, setServiceState] = createSignal<string | undefined>("preparing");
+    const status = createMemo(() => {
+      const state = serviceState();
+      if (state === "off") {
+        const { configNeedsApply, configApplyPromptHeld } = config.read().state;
+        return configNeedsApply && !configApplyPromptHeld ? "apply" : "preparing";
+      }
+      return state === "ready" ||
+        state === "failed" ||
+        state === "preparing" ||
+        state === "damaged" ||
+        state === "runtime"
+        ? state
+        : "unavailable";
+    });
     let pending = false;
     async function refresh() {
       const scope = page.capture();
@@ -279,18 +294,9 @@ export function LabsPage() {
       pending = true;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
-      if (!page.isCurrent(scope)) {
-        return;
+      if (page.isCurrent(scope) && response !== undefined) {
+        setServiceState(response?.state);
       }
-      if (response === undefined || response?.state === "off") {
-        return;
-      }
-      const state = response?.state;
-      setStatus(
-        state === "ready" || state === "failed" || state === "preparing" || state === "damaged"
-          ? state
-          : "unavailable",
-      );
     }
     useVisiblePoll(1_000, () => void refresh(), {
       enabled: () =>
@@ -302,10 +308,16 @@ export function LabsPage() {
     return (
       <span role="status">
         {t(`labsPage.localEmbeddings.${status()}`)}
-        {status() === "damaged" ? (
+        {status() === "damaged" || status() === "runtime" ? (
           <>
             {" "}
-            <LearnMoreLink url="https://docs.openclaw.ai/plugins/onnx#local-embeddings" />
+            <LearnMoreLink
+              url={
+                status() === "runtime"
+                  ? "https://docs.openclaw.ai/plugins/onnx#setup"
+                  : "https://docs.openclaw.ai/plugins/onnx#local-embeddings"
+              }
+            />
           </>
         ) : null}
       </span>
