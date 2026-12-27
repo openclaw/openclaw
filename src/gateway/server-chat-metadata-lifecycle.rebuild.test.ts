@@ -4,8 +4,10 @@ import {
   getPreparedModelRuntimeMocks,
   resetPreparedModelRuntimeHarness,
 } from "../agents/prepared-model-runtime.test-harness.js";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as agentScope from "../agents/agent-scope-config.js";
 import * as authProfiles from "../agents/auth-profiles.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
@@ -15,6 +17,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createMetadataConfig, model } from "./server-chat-metadata-lifecycle.auth.test-support.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
@@ -33,6 +36,10 @@ let state: OpenClawTestState;
 let sidecars = createGatewaySidecarStopOwner();
 
 beforeEach(async () => {
+  const actual = await vi.importActual<typeof agentScope>("../agents/agent-scope-config.js");
+  vi.spyOn(agentScope, "resolveAgentWorkspaceDir").mockImplementation(
+    actual.resolveAgentWorkspaceDir,
+  );
   vi.stubEnv("OPENAI_API_KEY", "");
   state = await createOpenClawTestState({ label: "metadata-rebuild" });
   await resetPreparedModelRuntimeHarness(state);
@@ -49,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(async ({ task }) => {
   await sidecars.stop();
+  vi.mocked(agentScope.resolveAgentWorkspaceDir).mockRestore();
   mocks.pluginMetadataSnapshot.owners.providers = providerOwners;
   await cleanupPreparedModelRuntimeHarness(state, task.result?.state === "fail");
   vi.unstubAllEnvs();
@@ -74,14 +82,14 @@ async function attach(getConfig: () => OpenClawConfig) {
 
 it("drops removed agents but keeps a pinned workspace when the default moves", async () => {
   const main = { agentDir: state.agentDir("main") };
-  const pinned = { workspace: state.path("pinned"), agentDir: state.agentDir("pinned") };
+  const pinned = { workspace: state.path("caf\u00e9"), agentDir: state.agentDir("pinned") };
   let active: OpenClawConfig = {
     ...config,
     agents: { ...config.agents, entries: { main, second: {}, pinned } },
   };
   mocks.configuredAgentIds = ["main", "second", "pinned"];
   await publishOwner(active);
-  const { lifecycle } = await attach(() => active);
+  const { context, lifecycle } = await attach(() => active);
   const read = (agentId: string, retainedOnly = false) =>
     lifecycle.readModelsList(
       { agentId, params: { view: "configured" }, includeManualSelection: false },
@@ -96,6 +104,7 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
   const rebuild = publishOwner(active);
   try {
     active = { ...active, agents: { ...active.agents, entries: { main, pinned } } };
+    publishOperatorRoleConfigChange(context);
     await expect(read("second", true)).rejects.toBeInstanceOf(
       PreparedModelRuntimePublicationSupersededError,
     );
@@ -106,21 +115,39 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
         defaults: { ...active.agents?.defaults, workspace: state.path("moved") },
       },
     };
+    publishOperatorRoleConfigChange(context);
     await expect(read("main", true)).rejects.toBeInstanceOf(
       PreparedModelRuntimePublicationSupersededError,
     );
-    expect.soft((await read("pinned", true))?.models).toContainEqual(selected);
+    const expectKept = async () => {
+      publishOperatorRoleConfigChange(context);
+      expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    };
+    await expectKept();
     pinned.workspace += "/.";
-    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    await expectKept();
     pinned.agentDir += "/.";
-    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    await expectKept();
     main.agentDir += "/.";
-    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    await expectKept();
+    pinned.workspace = path.relative(process.cwd(), pinned.workspace);
+    await expectKept();
+    pinned.agentDir = path.relative(process.cwd(), pinned.agentDir);
+    main.agentDir = path.relative(process.cwd(), main.agentDir);
+    await expectKept();
     active = {
       ...active,
       agents: { ...active.agents, entries: { main: {}, pinned: { workspace: pinned.workspace } } },
     };
-    expect.soft((await read("pinned", true))?.models ?? []).toContainEqual(selected);
+    await expectKept();
+    if (process.platform === "linux") {
+      const changed = { workspace: pinned.workspace.normalize("NFD") };
+      active = { ...active, agents: { ...active.agents, entries: { main: {}, pinned: changed } } };
+      publishOperatorRoleConfigChange(context);
+      await expect(read("pinned", true)).rejects.toBeInstanceOf(
+        PreparedModelRuntimePublicationSupersededError,
+      );
+    }
   } finally {
     discovery.resolve({ entries: [model], routeVariants: [] });
     await rebuild;
@@ -185,19 +212,23 @@ it("retains unchanged providers during discovery and immediately applies auth an
       );
     const main = expectDefined(activeConfig.agents?.entries?.main, "main agent");
     main.agentDir = state.agentDir("main");
+    publishOperatorRoleConfigChange(context);
     expect.soft((await read()) ?? []).toContain("openai/gpt-5.4");
     main.agentDir = state.path("replacement-agent");
     await expectWithdrawal();
     delete main.agentDir;
     main.workspace = workspace;
+    publishOperatorRoleConfigChange(context);
     expect.soft((await read()) ?? []).toContain("openai/gpt-5.4");
     main.workspace = state.path("replacement-workspace");
+    publishOperatorRoleConfigChange(context);
     await expectWithdrawal();
     await retry();
     delete main.workspace;
     vi.stubEnv("OPENCLAW_WORKSPACE_DIR", state.path("moved-workspace"));
     await expectWithdrawal();
     vi.stubEnv("OPENCLAW_WORKSPACE_DIR", workspace);
+    publishOperatorRoleConfigChange(context);
     const defaults = expectDefined(activeConfig.agents?.defaults, "agent defaults");
     defaults.authInheritance = { agentId: "other" };
     await expectWithdrawal();

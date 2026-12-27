@@ -210,6 +210,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
       const unregisterRolePolicy = onOperatorRolePolicyChanged((change) => {
         if (change.kind === "config" && change.context === next && context === next) {
           const config = next.getCommittedRuntimeConfig?.() ?? params.getConfig();
+          runtime.publishModelListConfig(config);
           const unchanged = modelSelectionPoliciesMatch(
             selectionConfig,
             config,

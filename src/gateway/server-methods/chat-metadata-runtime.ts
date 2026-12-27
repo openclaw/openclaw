@@ -98,6 +98,7 @@ export function createGatewayChatMetadataRuntime(params: {
   };
 }): {
   invalidate: () => void;
+  publishModelListConfig: (config: OpenClawConfig) => void;
   fail: (error: unknown) => void;
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
@@ -411,6 +412,7 @@ export function createGatewayChatMetadataRuntime(params: {
     {
       result: ModelsListResult;
       source: Parameters<typeof retainPublishedModelsList>[1];
+      publishConfig: (config: OpenClawConfig) => void;
       readAuthStore: (config: OpenClawConfig) => AuthProfileStore | undefined;
     }
   >();
@@ -501,6 +503,7 @@ export function createGatewayChatMetadataRuntime(params: {
           authStore: agent.authStore,
           providerPlugins: metadataSnapshot.owners.providers,
         },
+        publishConfig: agent.authScope.publish,
         readAuthStore: agent.readAuthStore,
       });
       pruneMapToMaxSize(publishedModelLists, CHAT_METADATA_CACHE_MAX_ENTRIES);
@@ -715,6 +718,14 @@ export function createGatewayChatMetadataRuntime(params: {
   return {
     fail,
     invalidate,
+    publishModelListConfig(config) {
+      const publications = new Set(
+        [...publishedModelLists.values()].map((list) => list.publishConfig),
+      );
+      for (const publish of publications) {
+        publish(config);
+      }
+    },
     read: (readParams) => trackWork(read(readParams)),
     readModelsList: (request, options) => trackWork(readModelsList(request, options)),
     readStartup: (startupParams) => trackWork(readStartup(startupParams)),
