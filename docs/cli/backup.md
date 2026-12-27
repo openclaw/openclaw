@@ -97,6 +97,7 @@ To find a file, read `manifest.json` in the archive. Original paths such as `.op
 | Path                                                                                   | Recovery                                                                      |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | State `dev/`, `git/`, `npm/`, `npm-runtime/`, `plugin-runtime-deps/`, `tmp/`, `tools/` | Reinstall or update the runtime or plugin. Commit or copy local `dev/` edits. |
+| State `git-install/` (OpenClaw releases and their launcher)                            | Reinstall or update OpenClaw.                                                 |
 | State `.pnpm-store/`                                                                   | `pnpm install` refills it.                                                    |
 | `extensions/**/node_modules/`                                                          | `openclaw plugins update <id>` or `openclaw plugins install <spec> --force`.  |
 | `plugin-skills/`                                                                       | `openclaw skills list` or a new agent session rebuilds it.                    |
