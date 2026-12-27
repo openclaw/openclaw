@@ -61,7 +61,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly renderer = new ChatTranscriptRenderer();
   readonly offsetState = new TranscriptOffsetState();
   readonly entryAnimations = new ChatMessageEntryAnimations();
-  readonly messageElements = createTranscriptMessageElements(this.entryAnimations.refFor);
+  readonly messageElements = createTranscriptMessageElements(
+    this.entryAnimations.refFor,
+    (indicator) => this.#position.holdIndicator(indicator),
+  );
   expandedAssistantMessages = new Map<string, AssistantMessageExpansionState>();
   readonly #positionRail: ReturnType<typeof createPositionRailGutter>;
   readonly virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;

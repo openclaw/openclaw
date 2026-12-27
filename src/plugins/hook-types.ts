@@ -116,6 +116,7 @@ export type PluginHookName = keyof PluginHookHandlerMap;
 
 type PluginHookMetadata = {
   conversationAccess?: boolean;
+  conversationContent?: boolean;
   promptInjection?: boolean;
   voidTimeoutMs?: number;
   modifyingTimeoutMs?: number;
@@ -146,6 +147,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
     },
   },
   before_compaction: {
+    conversationContent: true,
     get voidTimeoutMs() {
       return resolveTimeoutMs("hooks.before-compaction", 30_000);
     },
@@ -155,7 +157,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
       return resolveTimeoutMs("hooks.after-compaction", 30_000);
     },
   },
-  before_reset: {},
+  before_reset: { conversationContent: true },
   before_channel_ingress: {
     conversationAccess: true,
     get modifyingTimeoutMs() {
@@ -199,7 +201,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
     },
   },
   session_start: {},
-  session_end: {},
+  session_end: { conversationContent: true },
   run_stopped: {},
   subagent_delivery_target: {},
   subagent_spawned: {},

@@ -14,7 +14,7 @@ import {
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
-import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
+import { captureOlderHistoryWindow, readOlderHistoryWindow } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
@@ -117,9 +117,10 @@ it("preserves prepared quiet activity through older pages", async () => {
     activity: [{ messageId: "wait-result", items: [] }],
   });
   const expected = [{ ...result, activity: [] }];
-  expect((await loadOlderChatHistoryPage(state, { cursor: "older-1" }))?.result.messages).toEqual(
-    expected,
-  );
+  expect(
+    (await readOlderHistoryWindow(captureOlderHistoryWindow(state, { cursor: "older-1" })))?.result
+      .messages,
+  ).toEqual(expected);
   expect(result).not.toHaveProperty("activity");
 });
 
