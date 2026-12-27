@@ -206,6 +206,9 @@ error. An explicitly selected provider never falls back.
 **Parallel Search (Free)**, **DuckDuckGo**, **Ollama Web Search**, and **Codex Hosted Search** never win
 auto-detection; select them with `tools.web.search.provider` or `openclaw configure --section web`.
 
+Set `tools.web.search.excludeProviders` to exclude providers from auto-detect and
+failover. An explicit `provider` wins.
+
 <Note>
   Provider key fields support SecretRef objects. In auto-detect mode, only the selected provider's
   SecretRef is resolved.
@@ -310,6 +313,7 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
       search: {
         enabled: true, // default: true
         provider: "brave", // or omit for auto-detection
+        excludeProviders: ["gemini"],
         maxResults: 5,
         timeoutSeconds: 30,
         cacheTtlMinutes: 15,
@@ -319,11 +323,12 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
 }
 ```
 
-| Key                                | Default     | Description                                                                                              |
-| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                              |
-| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
-| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
+| Key                                 | Default     | Description                                                                                              |
+| ----------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| `tools.web.search.enabled`          | `true`      | `false` disables managed and native search.                                                              |
+| `tools.web.search.provider`         | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
+| `tools.web.search.excludeProviders` | `[]`        | Provider ids to skip during auto-detection and failover.                                                 |
+| `tools.web.search.cacheTtlMinutes`  | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
 
 If startup warns that a configured provider's plugin is missing, reinstall it or run `openclaw doctor --fix`.
 

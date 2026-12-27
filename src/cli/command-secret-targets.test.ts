@@ -305,6 +305,43 @@ describe("command secret target ids", () => {
     });
   });
 
+  it("skips excluded providers in unpinned search auto-detect secret scoping", () => {
+    const scoped = getCapabilityWebSearchCommandSecretTargets({
+      tools: { web: { search: { enabled: true, excludeProviders: ["gemini"] } } },
+      ...modelKeys({ google: "google-key", openai: secretRef("OPENAI_API_KEY") }),
+    } as never);
+    expect(scoped.targetIds.has("plugins.entries.gemini.config.webSearch.apiKey")).toBe(false);
+    expect(scoped.targetIds.has("models.providers.*.apiKey")).toBe(false);
+    expectScope(scoped, { optionalActivePaths: undefined });
+  });
+
+  it("activates the unpinned gemini model fallback only when it is not excluded", () => {
+    const scoped = getCapabilityWebSearchCommandSecretTargets(
+      webConfig(
+        undefined,
+        modelKeys({ google: "google-key", openai: secretRef("OPENAI_API_KEY") }),
+      ) as never,
+    );
+    expect(scoped.targetIds.has("plugins.entries.gemini.config.webSearch.apiKey")).toBe(true);
+    expectScope(scoped, { optionalActivePaths: ["models.providers.google.apiKey"] });
+  });
+
+  it("keeps pinned gemini secret scoping despite excludeProviders", () => {
+    const scoped = getCapabilityWebSearchCommandSecretTargets({
+      tools: {
+        web: { search: { provider: "gemini", enabled: true, excludeProviders: ["gemini"] } },
+      },
+      ...modelKeys({ google: secretRef("GOOGLE_API_KEY") }),
+    } as never);
+    const pluginPath = "plugins.entries.gemini.config.webSearch.apiKey";
+    const modelPath = "models.providers.google.apiKey";
+    expectScope(scoped, {
+      targetIds: ["models.providers.*.apiKey", pluginPath],
+      allowedPaths: [modelPath, pluginPath],
+      forcedActivePaths: [modelPath],
+    });
+  });
+
   it("falls back to broad web search command targets for stale configured providers", () => {
     const scoped = getCapabilityWebSearchCommandSecretTargets(
       webConfig("stale", pluginWebKeys("exa", { webSearch: secretRef("EXA_API_KEY") })) as never,

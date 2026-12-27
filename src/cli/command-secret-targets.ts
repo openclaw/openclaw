@@ -30,6 +30,7 @@ import {
   listSecretTargetRegistryEntries,
 } from "../secrets/target-registry.js";
 import { parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { isProviderExcludedByConfig } from "../web/provider-runtime-shared.js";
 import { MODEL_COMMAND_SECRET_TARGET_IDS } from "./model-secret-targets.js";
 
 const STATIC_QR_REMOTE_TARGET_IDS = ["gateway.remote.token", "gateway.remote.password"] as const;
@@ -189,6 +190,19 @@ function addFallbackPathTargets(
   }
 }
 
+function getCapabilityWebAutoDetectExcludeProviders(config: OpenClawConfig): string[] | undefined {
+  const raw = asOptionalRecord(config.tools?.web?.search)?.excludeProviders;
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  return raw.filter((entry): entry is string => typeof entry === "string");
+}
+
+function credentialTargetIdsForProvider(provider: CapabilityWebCredentialProvider): string[] {
+  const path = provider.credentialPath?.trim();
+  return path ? targetIdsForConfigPath(path) : [];
+}
+
 function getCapabilityWebAutoDetectTargets(
   config: OpenClawConfig,
   kind: WebCapability,
@@ -197,7 +211,29 @@ function getCapabilityWebAutoDetectTargets(
   const targetIds = new Set(baseTargetIds);
   const fallbackTargetIds = new Set<string>();
   const fallbackPaths = new Set<string>();
-  for (const provider of sortPluginEntriesForAutoDetect(resolveWebProviders(config, kind))) {
+  const excludeProviders =
+    kind === "search" ? getCapabilityWebAutoDetectExcludeProviders(config) : undefined;
+  const sortedProviders = sortPluginEntriesForAutoDetect(resolveWebProviders(config, kind));
+  const eligibleProviders = sortedProviders.filter(
+    (provider) => !isProviderExcludedByConfig(provider.id, excludeProviders),
+  );
+  if (kind === "search" && eligibleProviders.length !== sortedProviders.length) {
+    const eligibleIds = new Set(eligibleProviders.map((provider) => provider.id));
+    const eligibleCredentialTargetIds = new Set<string>(
+      eligibleProviders.flatMap((provider) => credentialTargetIdsForProvider(provider)),
+    );
+    for (const provider of sortedProviders) {
+      if (eligibleIds.has(provider.id)) {
+        continue;
+      }
+      for (const targetId of credentialTargetIdsForProvider(provider)) {
+        if (!eligibleCredentialTargetIds.has(targetId)) {
+          targetIds.delete(targetId);
+        }
+      }
+    }
+  }
+  for (const provider of eligibleProviders) {
     if (isConfiguredSecretCandidate(provider.getConfiguredCredentialValue?.(config))) {
       break;
     }

@@ -168,6 +168,7 @@ export function registerWebCapabilityCommands(capability: Command): void {
       await import("../../web-fetch/runtime.js");
     const { isWebSearchProviderConfigured, listWebSearchProvidersAsync } =
       await import("../../web-search/runtime.js");
+    const { isProviderExcludedByConfig } = await import("../../web/provider-runtime-shared.js");
     const agentDir = resolveAgentDir(cfg, agentId);
     const { ensureAuthProfileStoreWithoutExternalProfilesAsync } =
       await import("../../agents/auth-profiles/store-runtime.js");
@@ -175,12 +176,14 @@ export function registerWebCapabilityCommands(capability: Command): void {
     const selectedSearchProvider = normalizeLowercaseStringOrEmpty(
       cfg.tools?.web?.search?.provider,
     );
+    const excludeProviders = cfg.tools?.web?.search?.excludeProviders;
     const selectedFetchProvider = normalizeLowercaseStringOrEmpty(cfg.tools?.web?.fetch?.provider);
     return {
       search: (await listWebSearchProvidersAsync({ config: cfg })).map((provider) => ({
         available: true,
         configured: isWebSearchProviderConfigured({ provider, config: cfg, agentDir, authStore }),
         selected: provider.id === selectedSearchProvider,
+        excluded: isProviderExcludedByConfig(provider.id, excludeProviders),
         id: provider.id,
         envVars: provider.envVars,
       })),

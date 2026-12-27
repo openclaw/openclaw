@@ -19,6 +19,7 @@ import {
 } from "../plugins/web-provider-public-artifacts.explicit.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import { isProviderExcludedByConfig } from "../web/provider-runtime-shared.js";
 import { secretRefKey } from "./ref-contract.js";
 import {
   describeSecretResolutionError,
@@ -513,11 +514,22 @@ export async function resolveRuntimeWebTools(params: {
             provider.getConfiguredCredentialFallback?.(params.sourceConfig)?.value !== undefined),
       );
     const providers = hasConfiguredSurface || !isSearch ? allProviders : [];
+    const excludeProviders =
+      isSearch && Array.isArray(search?.excludeProviders)
+        ? search.excludeProviders.filter((entry): entry is string => typeof entry === "string")
+        : undefined;
     const configuredProvider =
-      rawProvider &&
-      (isSearch ? providers : allProviders).some((provider) => provider.id === rawProvider)
+      rawProvider && providers.some((provider) => provider.id === rawProvider)
         ? rawProvider
         : undefined;
+    const eligibleProviders =
+      isSearch && excludeProviders?.length
+        ? providers.filter(
+            (provider) =>
+              !isProviderExcludedByConfig(provider.id, excludeProviders) ||
+              provider.id === configuredProvider,
+          )
+        : providers;
     const invalidConfiguredProvider = isSearch && Boolean(rawProvider) && !configuredProvider;
     if (rawProvider && !configuredProvider) {
       const diagnostic = {
@@ -542,7 +554,7 @@ export async function resolveRuntimeWebTools(params: {
       kind,
       toolConfig,
       enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
-      providers,
+      providers: eligibleProviders,
       configuredProvider,
       metadata,
       diagnostics,

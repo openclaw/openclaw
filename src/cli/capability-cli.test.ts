@@ -1983,6 +1983,33 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it("reports excluded status in web providers output", async () => {
+    mocks.loadConfig.mockReturnValue({
+      tools: {
+        web: {
+          search: { excludeProviders: ["gemini"] },
+          fetch: { provider: "firecrawl" },
+        },
+      },
+    });
+    const search = await import("../web-search/runtime.js");
+    const fetch = await import("../web-fetch/runtime.js");
+    vi.mocked(search.listWebSearchProvidersAsync).mockResolvedValue([
+      { id: "brave", envVars: ["BRAVE_API_KEY"] } as never,
+      { id: "gemini", envVars: ["GEMINI_API_KEY"] } as never,
+    ]);
+    vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce([]);
+    mocks.isWebSearchProviderConfigured.mockReturnValue(true);
+    await runCapability("web", "providers", "--json");
+    expect(firstJsonOutput()).toMatchObject({
+      search: [
+        { id: "brave", excluded: false },
+        { id: "gemini", excluded: true },
+      ],
+    });
+  });
+
   it("reports structured web search failures and exits nonzero", async () => {
     const provider = "kitchen-sink-search";
     const message = "Kitchen Sink rate limit.";
