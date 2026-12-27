@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
+import type { VideoToolClip } from "@openclaw/ai/provider-types";
 import { Type } from "typebox";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import type { AnyAgentTool } from "./common.js";
 
 type VideoTurn = {
   sources: Map<string, () => Promise<Buffer>>;
-  audio: Map<string, string>;
+  audio: Map<string, VideoToolClip>;
   acceptsAudio: boolean;
 };
 const turns = new WeakMap<AbortSignal, VideoTurn>();
@@ -13,7 +14,7 @@ const turns = new WeakMap<AbortSignal, VideoTurn>();
 export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
   const turn = turns.get(owner) ?? {
     sources: new Map<string, () => Promise<Buffer>>(),
-    audio: new Map<string, string>(),
+    audio: new Map<string, VideoToolClip>(),
     acceptsAudio,
   };
   turn.sources.clear();
@@ -82,11 +83,16 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
             text: "Audio omitted: video audio limit reached for this turn.",
           });
         } else {
-          turn.audio.set(callId, page.audio.toString("base64"));
-          content.push({
+          const marker: TextContent = {
             type: "text",
             text: "Sound is available in the current turn only. Read again for later audio questions.",
+          };
+          turn.audio.set(callId, {
+            marker,
+            text: marker.text,
+            data: page.audio.toString("base64"),
           });
+          content.push(marker);
         }
       }
       return { content, details: page.metadata };

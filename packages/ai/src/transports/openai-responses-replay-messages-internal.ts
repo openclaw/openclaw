@@ -645,16 +645,6 @@ function convertResponsesMessagesWithStyle(
         }
         output = parts;
       }
-      if (supportsAudio && msg.toolName === "video_view" && !msg.isError) {
-        const sound = (context as ProviderContext)[VIDEO_TOOL_AUDIO]?.get(msg.toolCallId);
-        if (sound) {
-          const parts: ResponseFunctionCallOutputItemList =
-            typeof output === "string" ? [{ type: "input_text", text: output }] : output;
-          // The Responses SDK does not yet type audio_url on function results.
-          const clip = { type: "input_audio", audio_url: `data:audio/wav;base64,${sound}` };
-          output = [...parts, clip] as ResponseFunctionCallOutputItemList;
-        }
-      }
       converted.push({
         type: "function_call_output",
         call_id: replayCallId(callId),
@@ -705,6 +695,30 @@ function convertResponsesMessagesWithStyle(
       output = convertMessage(msg, msgIndex);
       if (reusable) {
         publishResponsesProjection(msg, key, output, immutable);
+      }
+    }
+    if (
+      supportsAudio &&
+      msg.role === "toolResult" &&
+      msg.toolName === "video_view" &&
+      !msg.isError
+    ) {
+      const sound = (context as ProviderContext)[VIDEO_TOOL_AUDIO]?.get(msg.toolCallId);
+      if (
+        sound &&
+        msg.content.some((block) => block === sound.marker && block.text === sound.text)
+      ) {
+        output = output.map((item) => {
+          if (item.type !== "function_call_output") {
+            return item;
+          }
+          const parts: ResponseFunctionCallOutputItemList =
+            typeof item.output === "string"
+              ? [{ type: "input_text", text: item.output }]
+              : item.output;
+          const clip = { type: "input_audio", audio_url: `data:audio/wav;base64,${sound.data}` };
+          return { ...item, output: [...parts, clip] as ResponseFunctionCallOutputItemList };
+        });
       }
     }
     if (reusable && options?.mutableInput) {

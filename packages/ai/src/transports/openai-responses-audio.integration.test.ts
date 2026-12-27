@@ -198,3 +198,40 @@ it("projects video references for an image-only model without enabling audio", a
   expect(result.stopReason).toBe("stop");
   expect(server.requests[0]?.input).toEqual([wireUser("video_view source_ref=clip")]);
 });
+
+it.each(["replacement", "replay"] as const)("keeps video sound out of a %s", async (mode) => {
+  const { VIDEO_TOOL_AUDIO } = await import("../provider-types.js");
+  const { convertProviderResponsesMessages } =
+    await import("./openai-responses-replay-messages-internal.js");
+  const { createAssistant } = await import("./openai-responses-prompt-observer.test-support.js");
+  const call = createAssistant(
+    model,
+    [{ type: "toolCall", id: "call_clip", name: "video_view", arguments: {} }],
+    { stopReason: "toolUse" },
+  );
+  const marker = Object.freeze(text("Audio available"));
+  const result = Object.freeze({
+    role: "toolResult" as const,
+    toolCallId: "call_clip",
+    toolName: "video_view",
+    isError: false,
+    timestamp: 2,
+    content: [marker],
+  });
+  Object.freeze(result.content);
+  const clips = new Map([[result.toolCallId, { marker, text: marker.text, data: wav.data }]]);
+  const send = (message: typeof result, active: boolean) =>
+    JSON.stringify(
+      convertProviderResponsesMessages(
+        model,
+        { messages: [call, message], ...(active ? { [VIDEO_TOOL_AUDIO]: clips } : {}) },
+        new Set([model.provider]),
+        { providerInput: ["text", "image", "audio"] },
+      ),
+    );
+  expect(send(result, true)).toContain(wav.data);
+  const replacement = { ...result, content: [text("withheld")] };
+  expect(mode === "replacement" ? send(replacement, true) : send(result, false)).not.toContain(
+    wav.data,
+  );
+});

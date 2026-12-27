@@ -77,6 +77,8 @@ Select **+** beside the composer to attach images, videos, and other files.
 - Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
+Video inspection with `video_view` is limited to 16 MiB, even when chat accepts a larger upload. If the clip exceeds that limit, attach a shorter or smaller copy.
+
 #### Compress to fit
 
 If a video is too large, choose **Compress to fit**. Your browser makes a smaller local

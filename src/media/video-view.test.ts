@@ -62,6 +62,7 @@ it.skipIf(!ffmpeg || !ffprobe)(
     const tail = await read({ start: 4, end: 5 });
     expect(tail.frames).toHaveLength(1);
     expect(tail.audio).toBeUndefined();
+    expect(tail.metadata).toMatchObject({ hasAudio: true, intervalHasAudioSamples: false });
   },
   20000,
 );

@@ -184,10 +184,17 @@ export async function readVideoPage(
             "wav",
           ])
         : undefined;
+    const samples = audio && hasSamples(audio) ? audio : undefined;
     return {
-      metadata: { ...metadata, start, end, cursor: end < stop ? end : undefined },
+      metadata: {
+        ...metadata,
+        start,
+        end,
+        cursor: end < stop ? end : undefined,
+        ...(modes.includes("audio") ? { intervalHasAudioSamples: Boolean(samples) } : {}),
+      },
       frames,
-      audio: audio && hasSamples(audio) ? audio : undefined,
+      audio: samples,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

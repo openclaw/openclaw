@@ -1,4 +1,5 @@
 import path from "node:path";
+import { VIDEO_TOOL_AUDIO } from "@openclaw/ai/provider-types";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import {
   MAX_AUDIO_BYTES,
@@ -10,7 +11,6 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   isMediaUserMessage,
-  VIDEO_TOOL_AUDIO,
   type ModelInputContent,
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
@@ -845,7 +845,9 @@ async function materializePromptMediaMessages(
                   true,
                 );
                 if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
-                  throw new Error("Video attachment unavailable");
+                  throw new Error(
+                    `Video attachment unavailable. Inspection is limited to ${MAX_VIDEO_BYTES / 1024 / 1024} MiB. Attach a shorter or smaller copy.`,
+                  );
                 }
                 return loaded.buffer;
               }),

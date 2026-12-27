@@ -18,7 +18,7 @@ it("reports transient audio and keeps frames when the sound budget runs out", as
   const first = await tool.execute("first", { source_ref });
   expect(JSON.stringify(first.content)).toContain("current turn only");
   for (let i = 1; i < 16; i++) {
-    turn.audio.set(String(i), "AQ==");
+    turn.audio.set(String(i), turn.audio.get("first")!);
   }
   const next = await tool.execute("next", { source_ref });
   expect(next.content.some((item) => item.type === "image")).toBe(true);
