@@ -180,8 +180,8 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       }
       const session = warm ?? this.createSession(this.preparedProvider);
       if (replaced) {
+        void this.closeSpeaker(replaced, "detach");
         replaced.transferPendingSpeechTo(session);
-        void this.closeSpeaker(replaced);
       }
       speaker = {
         userId,

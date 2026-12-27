@@ -375,6 +375,9 @@ export class DiscordRealtimeSpeakerSession {
         this.markProviderGenerationObserved();
         this.responseInput = undefined;
         this.responseStartedAt = undefined;
+        this.responseCapture = undefined;
+        this.responseSource = undefined;
+        this.responseItem = undefined;
         this.inferredResponse = false;
         this.playback.handleResponseDone(outcome);
         if (outcome.status === "cancelled") {
@@ -716,8 +719,13 @@ export class DiscordRealtimeSpeakerSession {
     if (this.assistantIsClosed || !this.outputEnabled || !trimmed) {
       return;
     }
+    const open = this.responseStartedAt !== undefined;
+    const ownsAudio = this.playback.ownsResponseAudio;
+    if (!open && ownsAudio) {
+      this.responseSource ??= this.playback.claimSpeechSource();
+    }
     const bound = this.responseSource;
-    const hint = bound ? undefined : this.playback.speechSourceHint();
+    const hint = bound || (open && ownsAudio) ? undefined : this.playback.speechSourceHint();
     const observedInput =
       this.responseStartedAt === undefined ? this.latestInput : this.responseInput;
     const input = bound?.input ?? observedInput;
@@ -849,6 +857,9 @@ export class DiscordRealtimeSpeakerSession {
       this.responseSource ??= audibleSource;
       this.responseInput = this.latestInput;
       this.playback.beginResponse();
+    }
+    if (event.direction === "server" && event.type === "tool.call.cancelled" && event.itemId) {
+      this.playback.cancelExpectedResponse(event.itemId);
     }
     if (event.direction === "server" && event.type === "input_audio_buffer.speech_started") {
       this.turns.resetPartialWakeNameTracking();

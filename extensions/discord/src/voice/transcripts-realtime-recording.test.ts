@@ -2142,6 +2142,15 @@ defineDiscordVoiceTests((harness) => {
     const current = lastRealtimeBridgeParams();
     expect(current).not.toBe(warm.bridgeParams);
     expect(warm.session.close).toHaveBeenCalledOnce();
+    await vi.waitFor(() =>
+      expect(
+        harness
+          .sentUserMessages(harness.lastRealtimeBridge().session)
+          .some((text) => text.includes(notice)),
+      ).toBe(true),
+    );
+    current.onEvent?.({ direction: "server", type: "response.created", responseId: "resent" });
+    current.onResponseDone?.({ status: "completed", responseId: "resent" });
     const doneFirst =
       mode === "after response done" ||
       mode === "paraphrased after done" ||
@@ -2403,6 +2412,239 @@ defineDiscordVoiceTests((harness) => {
       } finally {
         connecting.resolve();
       }
+    },
+  );
+
+  it.each(["response event", "older response active", "final before audio"] as const)(
+    "keeps the accepted source on a native consult reply (%s)",
+    async (mode) => {
+      const answer = createDeferred<{ payloads: { text: string }[] }>();
+      const batch = createDeferred<void>();
+      agentCommandMock.mockReturnValueOnce(answer.promise);
+      const f = await fixture("bidi");
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      await startTranscripts(f.manager, f.sink);
+      try {
+        await f.audio(OWNER, 1);
+        const bridge = harness.lastRealtimeBridge();
+        const provider = bridge.bridgeParams;
+        const consult = provider.onToolCall?.(
+          {
+            itemId: "item-1",
+            callId: "call-1",
+            name: "openclaw_agent_consult",
+            args: { question: "When?" },
+          },
+          bridge.session,
+        );
+        await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
+        transcribeAudioFileMock.mockImplementationOnce(async () => {
+          await batch.promise;
+          return { text: "Later?" };
+        });
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        const respond = (responseId: string) =>
+          provider.onEvent?.({ direction: "server", type: "response.created", responseId });
+        if (mode === "older response active") {
+          respond("filler");
+        }
+        answer.resolve({ payloads: [{ text: "Thursday." }] });
+        await consult;
+        if (mode === "older response active") {
+          provider.onResponseDone?.({ status: "completed", responseId: "filler" });
+        }
+        if (mode !== "final before audio") {
+          respond("tool");
+        }
+        provider.onTranscript?.("assistant", "It is Thursday.", true);
+        await vi.waitFor(() => expect(texts()).toContain("It is Thursday."));
+        await stopTranscripts();
+        expect(texts().filter((text) => text === "It is Thursday.")).toHaveLength(1);
+      } finally {
+        answer.resolve({ payloads: [] });
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+    },
+  );
+
+  it("does not let a cancelled native consult lend its source to the next reply", async () => {
+    const answer = createDeferred<{ payloads: { text: string }[] }>();
+    const batch = createDeferred<void>();
+    agentCommandMock.mockReturnValueOnce(answer.promise);
+    const f = await fixture("bidi");
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    await startTranscripts(f.manager, f.sink);
+    try {
+      await f.audio(OWNER, 1);
+      const bridge = harness.lastRealtimeBridge();
+      const provider = bridge.bridgeParams;
+      const consult = provider.onToolCall?.(
+        {
+          itemId: "item-1",
+          callId: "call-1",
+          name: "openclaw_agent_consult",
+          args: { question: "When?" },
+        },
+        bridge.session,
+      );
+      await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Later?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+      await receiving;
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      provider.onEvent?.({ direction: "server", type: "tool.call.cancelled", itemId: "call-1" });
+      answer.resolve({ payloads: [{ text: "Thursday." }] });
+      await consult;
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "next" });
+      provider.onTranscript?.("assistant", "Next answer.", true);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(texts()).toEqual(["audio-1-96000"]);
+    } finally {
+      answer.resolve({ payloads: [] });
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+  });
+
+  it.each(["talkback", "forced consult"] as const)(
+    "uses the accepted input when the spoken final arrives before its audio (%s)",
+    async (mode) => {
+      const answer = createDeferred<{ payloads: { text: string }[] }>();
+      const batch = createDeferred<void>();
+      agentCommandMock.mockReturnValueOnce(answer.promise);
+      const f = await fixture("agent-proxy", false, {}, false, mode === "talkback");
+      const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+      await startTranscripts(f.manager, f.sink);
+      try {
+        await f.audio(OWNER, 1);
+        const bridge = harness.lastRealtimeBridge();
+        bridge.bridgeParams.onTranscript?.("user", "OpenClaw, when?", true);
+        await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledOnce());
+        transcribeAudioFileMock.mockImplementationOnce(async () => {
+          await batch.promise;
+          return { text: "Later?" };
+        });
+        const previous = f.streams.get(OWNER);
+        const receiving = f.begin(OWNER);
+        await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+        f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+        await receiving;
+        await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+        answer.resolve({ payloads: [{ text: "Thursday." }] });
+        await vi.waitFor(() =>
+          expect(
+            harness.sentUserMessages(bridge.session).some((text) => text.includes("Thursday.")),
+          ).toBe(true),
+        );
+        bridge.bridgeParams.onTranscript?.("assistant", "It is Thursday.", true);
+        bridge.bridgeParams.audioSink.sendAudio(Buffer.alloc(3840, 32));
+        bridge.bridgeParams.onResponseDone?.({ status: "completed" });
+        await vi.waitFor(() => expect(texts()).toContain("It is Thursday."));
+        await stopTranscripts();
+        expect(texts().filter((text) => text === "It is Thursday.")).toHaveLength(1);
+      } finally {
+        answer.resolve({ payloads: [] });
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+    },
+  );
+
+  it.each(["completed", "cancelled"] as const)(
+    "drops a %s notice source before the next final",
+    async (status) => {
+      const notice = "I lost a speaker's voice connection. Please try speaking again.";
+      const f = await fixture("bidi");
+      await f.audio(OWNER, 1);
+      const failed = lastRealtimeBridgeParams();
+      const connecting = createDeferred<void>();
+      harness.createRealtimeVoiceBridgeSessionMock.mockImplementationOnce(() => {
+        const session = harness.createRealtimeSessionMock();
+        session.connect.mockReturnValue(connecting.promise);
+        return session;
+      });
+      failed.onClose?.("error");
+      await vi.waitFor(() => expect(lastRealtimeBridgeParams()).not.toBe(failed));
+      await startTranscripts(f.manager, f.sink);
+      try {
+        await f.audio(OWNER, 2);
+        const current = harness.lastRealtimeBridge();
+        await vi.waitFor(() =>
+          expect(
+            harness.sentUserMessages(current.session).some((text) => text.includes(notice)),
+          ).toBe(true),
+        );
+        current.bridgeParams.audioSink.sendAudio(Buffer.alloc(3840, 32));
+        current.bridgeParams.onResponseDone?.({ status });
+        current.bridgeParams.onTranscript?.("assistant", "Real answer.", true);
+        await f.manager.leave({ guildId: "g1" });
+        expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", "Real answer."]);
+      } finally {
+        connecting.resolve();
+      }
+    },
+  );
+
+  it.each(["unplayed", "playing"] as const)(
+    "hands a submitted notice to the new connection only while %s",
+    async (mode) => {
+      const notice = "I lost a speaker's voice connection. Please try speaking again.";
+      const f = await fixture("bidi");
+      await f.audio(OWNER, 1);
+      const failed = lastRealtimeBridgeParams();
+      failed.onClose?.("error");
+      await vi.waitFor(() => expect(lastRealtimeBridgeParams()).not.toBe(failed));
+      const warm = harness.lastRealtimeBridge();
+      const spokenBy = (session: typeof warm.session) =>
+        harness.sentUserMessages(session).filter((text) => text.includes(notice));
+      await vi.waitFor(() => expect(spokenBy(warm.session)).toHaveLength(1));
+      if (mode === "playing") {
+        const player = harness.getLastAudioPlayer();
+        const plays = player.play.mock.calls.length;
+        warm.bridgeParams.audioSink.sendAudio(Buffer.alloc(96_000, 32));
+        await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
+      }
+      await startTranscripts(f.manager, f.sink);
+      await f.audio(OWNER, 2);
+      const current = harness.lastRealtimeBridge();
+      expect(current.bridgeParams).not.toBe(warm.bridgeParams);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(spokenBy(current.session)).toHaveLength(mode === "unplayed" ? 1 : 0);
+      expect(warm.bridgeParams.audioSink.isOpen?.()).toBe(false);
+      if (mode === "unplayed") {
+        current.bridgeParams.onEvent?.({
+          direction: "server",
+          type: "response.created",
+          responseId: "notice",
+        });
+        current.bridgeParams.onTranscript?.("assistant", "I lost the speaker connection.", true);
+        current.bridgeParams.onResponseDone?.({ status: "completed", responseId: "notice" });
+      }
+      current.bridgeParams.onEvent?.({
+        direction: "server",
+        type: "response.created",
+        responseId: "answer",
+      });
+      current.bridgeParams.onTranscript?.("assistant", "Real answer.", true);
+      await f.manager.leave({ guildId: "g1" });
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-2-96000", "Real answer."]);
+      expect(warm.session.close).toHaveBeenCalledOnce();
     },
   );
 });

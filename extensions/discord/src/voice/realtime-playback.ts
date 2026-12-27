@@ -43,6 +43,7 @@ type RealtimeExactSpeechState =
       status: "active";
       message: string;
       source?: DiscordReplySource;
+      responded?: boolean;
       output?: DiscordRealtimeOutput;
       direct?: { clock: BigInt64Array; epoch: bigint };
     };
@@ -54,6 +55,7 @@ function normalizeControlSpeechText(text: string): string {
 export type DiscordRealtimePlaybackPort = Pick<
   DiscordRealtimePlayback<unknown>,
   | "enqueueExactSpeechMessage"
+  | "expectResponse"
   | "deliverRetainedSpeech"
   | "handleBargeIn"
   | "hasInterruptibleOutputAudio"
@@ -75,6 +77,9 @@ export class DiscordRealtimePlayback<TState> {
   private readonly unregisterPlayerLane: () => void;
   private queuedExactSpeechMessages: { text: string; source?: DiscordReplySource }[] = [];
   private pendingSpeechSource: DiscordReplySource | undefined;
+  private expectedCall: string | undefined;
+  private expectationSurvivesDone = false;
+  private readonly cancelledCalls = new Set<string>();
   private closingSpeechSource: DiscordReplySource | undefined;
   private speechSuccessor: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech"> | undefined;
   private retainedSpeechClosed = false;
@@ -378,7 +383,14 @@ export class DiscordRealtimePlayback<TState> {
   handleResponseDone(outcome: {
     status: "completed" | "cancelled" | "failed" | "incomplete";
   }): void {
-    this.pendingSpeechSource = undefined;
+    if (this.expectationSurvivesDone) {
+      this.expectationSurvivesDone = false;
+    } else {
+      this.pendingSpeechSource = undefined;
+    }
+    if (this.exactSpeechState.status === "active") {
+      this.exactSpeechState.responded = true;
+    }
     if (this.directOutput && outcome.status === "completed") {
       const marker = this.params.entry.audio.allocateId();
       this.pendingDirectCompletion = marker;
@@ -404,9 +416,31 @@ export class DiscordRealtimePlayback<TState> {
     return this.pendingSpeechSource !== undefined;
   }
 
+  get ownsResponseAudio(): boolean {
+    return this.directOutput === undefined;
+  }
+
+  expectResponse(source: DiscordReplySource, callId: string): void {
+    if (this.pendingSpeechSource || this.cancelledCalls.has(callId)) {
+      return;
+    }
+    this.pendingSpeechSource = source;
+    this.expectedCall = callId;
+    this.expectationSurvivesDone = this.responseAudio === "accepting";
+  }
+
+  cancelExpectedResponse(callId: string): void {
+    this.cancelledCalls.add(callId);
+    if (this.expectedCall === callId) {
+      this.claimSpeechSource();
+    }
+  }
+
   claimSpeechSource(): DiscordReplySource | undefined {
     const source = this.pendingSpeechSource;
     this.pendingSpeechSource = undefined;
+    this.expectedCall = undefined;
+    this.expectationSurvivesDone = false;
     return source;
   }
 
@@ -415,7 +449,8 @@ export class DiscordRealtimePlayback<TState> {
   }
 
   private activeSpeechSource(): DiscordReplySource | undefined {
-    return this.exactSpeechState.status === "active" ? this.exactSpeechState.source : undefined;
+    const speech = this.exactSpeechState;
+    return speech.status === "active" && !speech.responded ? speech.source : undefined;
   }
 
   private forwardSpeech(
@@ -562,7 +597,7 @@ export class DiscordRealtimePlayback<TState> {
 
   resetProviderContinuity(reason: string): void {
     this.lastControlSpeech = undefined;
-    this.pendingSpeechSource = undefined;
+    this.claimSpeechSource();
     this.retireExactSpeech(true);
     this.responseAudio = "discarding";
     this.params.harness.flushOutput(() => this.clearOutputAudio(reason));
@@ -668,6 +703,7 @@ export class DiscordRealtimePlayback<TState> {
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
+    this.claimSpeechSource();
     this.pendingSpeechSource = source;
     this.exactSpeechState = { status: "active", message: text, source, direct };
     if (direct) {

@@ -274,7 +274,7 @@ export class DiscordRealtimeConsults {
         logger.warn(`discord voice: realtime consult failed call=${callId}`);
       }
       delivery.submissionStarted = true;
-      await this.submitAgentProxyConsultResult(callId, session, result);
+      await this.submitAgentProxyConsultResult(callId, session, result, false, state.source);
       if (state.delivery === "provider-pending") {
         state.delivery = "provider";
       }
@@ -580,6 +580,7 @@ export class DiscordRealtimeConsults {
         session,
         result,
         (state.delivery === "forced-pending" || state.delivery === "playback") && !providerDelivery,
+        state.source,
       );
       if (
         providerDelivery &&
@@ -622,6 +623,7 @@ export class DiscordRealtimeConsults {
     session: RealtimeVoiceBridgeSession,
     result: AgentProxyConsultResult,
     alreadyDelivered = false,
+    source?: DiscordReplySource,
   ): Promise<void> {
     const terminal = "status" in result || alreadyDelivered;
     const payload =
@@ -636,6 +638,9 @@ export class DiscordRealtimeConsults {
     if (terminal && session.bridge.supportsToolResultSuppression !== false) {
       await session.submitToolResult(callId, payload, { suppressResponse: true });
     } else {
+      if (!terminal && source) {
+        this.params.playback.expectResponse(source, callId);
+      }
       await session.submitToolResult(callId, payload);
     }
   }
