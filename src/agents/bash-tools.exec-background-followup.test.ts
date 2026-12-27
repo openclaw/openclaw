@@ -1750,6 +1750,23 @@ test("a later silent wake keeps an earlier undelivered result visible", async ({
   await wait.settled();
 });
 
+test("a yielded wait in an archived chat ends its card with the finished command", async ({
+  signal,
+}) => {
+  const wait = await startYieldedWait("archived", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  const chat = { agentId: "main", sessionKey: wait.key };
+  await replaceSessionEntry(chat, {
+    ...expectDefined(loadSessionEntry(chat), "waiting chat"),
+    archivedAt: Date.now(),
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
+  expect(model).not.toHaveBeenCalled();
+});
+
 test("stopping a yielded wait clears its card without reporting a failure", async ({ signal }) => {
   const wait = await startYieldedWait("stopped", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);

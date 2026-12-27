@@ -437,7 +437,10 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 
 export function listOwnedYieldWaits(runId: string): ProcessSession[] {
   return [...(yieldWaiters.get(runId)?.keys() ?? [])].filter(
-    (session) => session.resumeOwnerRunId === runId && !session.independentService,
+    (session) =>
+      !session.independentService &&
+      session.resumeOwnerRunId !== undefined &&
+      yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
   );
 }
 

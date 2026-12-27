@@ -13,6 +13,7 @@ import { followRunToolActivity } from "./run-tool-activity.js";
 type LiveDraft = {
   draft: ProgressContinuationDraft;
   members: Set<ProcessSession>;
+  runs: Set<string>;
   wakes: number;
   unanswered: boolean;
 };
@@ -74,11 +75,11 @@ function track(live: LiveDraft, runId: string): boolean {
     live.draft.push(projectCommand(session));
     onYieldWaitReleased(session, (adopted) => {
       live.members.delete(session);
-      if (endedQuietly(session)) {
+      const quiet = endedQuietly(session);
+      if (quiet || !adopted) {
         live.draft.push(projectCommand(session, "wait ended"));
-      } else {
-        live.unanswered ||= !adopted;
       }
+      live.unanswered ||= !quiet && !adopted;
       settle(live);
     });
   }
@@ -93,7 +94,13 @@ export function adoptExecProgressDraft(runId: string, draft: ProgressContinuatio
   ) {
     return false;
   }
-  const live: LiveDraft = { draft, members: new Set(), wakes: 0, unanswered: false };
+  const live: LiveDraft = {
+    draft,
+    members: new Set(),
+    runs: new Set([runId]),
+    wakes: 0,
+    unanswered: false,
+  };
   liveDrafts.add(live);
   track(live, runId);
   return true;
@@ -103,12 +110,11 @@ export function joinExecWakeProgress(
   resumesRunId: string,
   runId: string,
 ): ExecWakeProgress | undefined {
-  const live = [...liveDrafts].find((candidate) =>
-    [...candidate.members].some((session) => session.resumeOwnerRunId === resumesRunId),
-  );
+  const live = [...liveDrafts].find((candidate) => candidate.runs.has(resumesRunId));
   if (!live) {
     return undefined;
   }
+  live.runs.add(runId);
   live.wakes++;
   for (const session of live.members) {
     if (session.exited) {

@@ -3,14 +3,17 @@ import type {
   AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
-import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -260,13 +263,11 @@ export type SessionEventExecution = {
   onTerminal: (
     runId: string,
     outcome: "completed" | "failed" | "aborted",
-    deliveryEvidence?: Pick<
-      EmbeddedAgentRunResult,
-      | "didDeliverSourceReplyViaMessageTool"
-      | "messagingToolSourceReplyPayloads"
-      | "sourceReplyDelivered"
-      | "sourceReplyDeliveryState"
-    > & {
+    deliveryEvidence?: {
+      didDeliverSourceReplyViaMessageTool?: boolean;
+      messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+      sourceReplyDelivered?: true;
+      sourceReplyDeliveryState?: ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;
