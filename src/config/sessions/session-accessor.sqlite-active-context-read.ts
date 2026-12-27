@@ -62,6 +62,8 @@ import {
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
+const MAX_OLDER_CUSTOM_ENTRIES = 10_000;
+
 function readUnindexedLogicalParents(
   projection: CurrentTranscriptProjection,
   contextSequences: number[],
@@ -208,6 +210,8 @@ function readIndexedLogicalParents(
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
   carryCustomEntries?: boolean;
+  threadFork?: boolean;
+  onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -243,7 +247,7 @@ export function createSessionTranscriptActiveContextReader(
         });
     const requiresFullFork =
       forkFrom !== undefined &&
-      ((options.carryCustomEntries &&
+      ((options.threadFork &&
         (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
         hasForkRowsStoredBeforeParents(projection));
     const fence =
@@ -563,7 +567,7 @@ export function createSessionTranscriptActiveContextReader(
       for (const type of [
         "model_change",
         "thinking_level_change",
-        ...(options.carryCustomEntries ? ["session_info"] : []),
+        ...(options.threadFork ? ["session_info"] : []),
       ]) {
         const rows =
           forkFrom && projection.hasUnindexedPrefix
@@ -608,15 +612,17 @@ export function createSessionTranscriptActiveContextReader(
         }
       }
     }
-    if (forkFrom) {
-      for (const row of iterateForkCustomRows(
-        projection,
-        fence?.beforeRawSeq,
-        options.carryCustomEntries,
-      )) {
-        settings.push(row);
-      }
-    }
+    const carryAll = options.carryCustomEntries && !projection.hasUnindexedPrefix;
+    const readCustomRows = (all?: boolean, older?: { beforePosition: number; limit: number }) =>
+      forkFrom ? [...iterateForkCustomRows(projection, fence?.beforeRawSeq, all, older)] : [];
+    const customRows = readCustomRows(carryAll && options.threadFork);
+    const olderRows =
+      carryAll && !options.threadFork && startPosition !== undefined
+        ? readCustomRows(true, {
+            beforePosition: startPosition,
+            limit: MAX_OLDER_CUSTOM_ENTRIES + 1,
+          })
+        : [];
     const firstKeptPosition =
       forkFrom && window?.boundaryType === "reset" ? window.firstKeptActivePosition : undefined;
     const retainedPlacements =
@@ -628,23 +634,34 @@ export function createSessionTranscriptActiveContextReader(
               readBackgroundResultPlacement(row.event),
           )
         : [];
-    const fitted = fitBackgroundResultDependencies(
-      [
-        ...candidateSequences.map((seq) => ({
-          seq,
-          serialized_bytes:
-            seq === boundary?.seq
-              ? boundary.serialized_bytes
-              : selectedBySeq.get(seq)!.serialized_bytes,
-        })),
-        ...retainedPlacements,
-      ],
-      dependencyCandidates,
-      headerBytes,
-      limits?.maxBytes,
-      boundaryReserved ? boundary?.seq : undefined,
-      settings,
-    );
+    const fit = (custom: Iterable<(typeof settings)[number]>) =>
+      fitBackgroundResultDependencies(
+        [
+          ...candidateSequences.map((seq) => ({
+            seq,
+            serialized_bytes:
+              seq === boundary?.seq
+                ? boundary.serialized_bytes
+                : selectedBySeq.get(seq)!.serialized_bytes,
+          })),
+          ...retainedPlacements,
+        ],
+        dependencyCandidates,
+        headerBytes,
+        limits?.maxBytes,
+        boundaryReserved ? boundary?.seq : undefined,
+        [...settings, ...custom],
+      );
+    let fitted = fit([...customRows, ...olderRows]);
+    const tooMany = olderRows.length > MAX_OLDER_CUSTOM_ENTRIES;
+    if (
+      tooMany ||
+      (olderRows.length > 0 && fitted.serializedBytes > (options.maxMaterializedBytes ?? Infinity))
+    ) {
+      const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
+      options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
+      fitted = fit(customRows);
+    }
     const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (
