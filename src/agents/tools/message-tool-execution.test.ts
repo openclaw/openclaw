@@ -443,8 +443,8 @@ it.each([
     accepted: "1 message(s) before the send failed (accepted message ids: m-1)",
   },
   {
-    name: "no confirmed ids",
-    delivery: { messageIds: [""] },
+    name: "only placeholder ids",
+    delivery: { messageIds: ["", "unknown"], receipt: receiptFor("suppressed") },
     accepted: "some content before the send failed",
   },
   {

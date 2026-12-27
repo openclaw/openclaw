@@ -35,6 +35,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citati
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
+import { isConcreteDeliveryMessageId } from "./delivery-placement-evidence.js";
 import {
   createChannelActionContext,
   type MessageActionInput,
@@ -124,7 +125,7 @@ export function describeMessageActionPartialDelivery(error: unknown): unknown {
   const messageIds = uniqueStrings([
     ...normalizeTrimmedStringList(delivery?.messageIds),
     ...normalizeTrimmedStringList(asResultRecord(delivery?.receipt)?.platformMessageIds),
-  ]);
+  ]).filter(isConcreteDeliveryMessageId);
   const accepted = messageIds.length
     ? `${messageIds.length} message(s) before the send failed (accepted message ids: ${messageIds.join(", ")})`
     : "some content before the send failed";
