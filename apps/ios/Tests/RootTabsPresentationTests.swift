@@ -871,6 +871,20 @@ struct RootTabsPresentationTests {
         #expect(!RootTabs.pinnableSidebarPages.contains(.chat))
     }
 
+    @Test func `side rail shows only the pages that fit below the bar's buttons`() {
+        func pages(menuButtonTop: CGFloat?, bottom: CGFloat = 636) -> [RootTabs.SidebarDestination] {
+            RootSideRail.pages(
+                pinned: [.sessions, .cron, .usage],
+                menuButtonTop: menuButtonTop,
+                bottom: bottom)
+        }
+
+        #expect(pages(menuButtonTop: 179) == [.chat, .sessions, .cron, .usage])
+        #expect(pages(menuButtonTop: 269) == [.chat, .sessions])
+        #expect(pages(menuButtonTop: 179, bottom: 360).isEmpty)
+        #expect(pages(menuButtonTop: nil).isEmpty)
+    }
+
     @Test func `drawer content follows reveal and dismiss drag`() {
         #expect(RootTabs.sidebarContentOffset(
             sidebarWidth: 340,

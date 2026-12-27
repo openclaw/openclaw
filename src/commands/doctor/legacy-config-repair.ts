@@ -2,7 +2,7 @@ import { readConfigFileSnapshot, replaceConfigFile } from "../../config/config.j
 import { getDeferredPluginMigrationConfigFacts } from "../../config/deferred-plugin-migration-config.js";
 import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { resolveConfigIncludeWriteBoundary } from "../../config/mutate.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ValidateConfigWithPluginsParams } from "../../config/validation-plugin-rules.js";
 import { validateConfigObjectRawWithPlugins } from "../../config/validation.js";
 import {
@@ -42,6 +42,7 @@ export function planLegacyConfigWithPluginContracts(
   configSnapshot: ConfigSnapshot,
   includeIdentity: LegacyConfigUpdatePlan["includeIdentity"] = {},
   semanticValidation?: ValidateConfigWithPluginsParams["semanticValidation"],
+  onValidationFailure?: (issues: ConfigValidationIssue[]) => void,
 ): LegacyConfigUpdatePlan | undefined {
   const hasAuthoredIncludes = containsAuthoredInclude(configSnapshot.parsed);
   const migrated = migrateLegacyConfig(
@@ -67,6 +68,7 @@ export function planLegacyConfigWithPluginContracts(
       ? { ok: true as const, config: migrated.config }
       : validateConfigObjectRawWithPlugins(migrated.config ?? nextConfig, { semanticValidation });
   if (!validated.ok) {
+    onValidationFailure?.(validated.issues);
     return undefined;
   }
 
