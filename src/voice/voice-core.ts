@@ -154,6 +154,9 @@ async function askModel(params: {
         options: {
           maxTokens: params.maxTokens,
           temperature: 0.35,
+          // Ohne das verbraucht ein denkendes Modell das ganze Budget fuer
+          // Zwischenschritte und liefert leeren Text (gesehen bei clowy-lora).
+          reasoning: "off",
           strictReasoningTags: true,
           signal: controller.signal,
         },
@@ -165,7 +168,13 @@ async function askModel(params: {
           .filter(Boolean)
           .join("\n"),
       ).trim();
-      return text.length > 0 ? text : null;
+      if (text.length === 0) {
+        log.warn(
+          `voice pass returned no text (${message.content.length} blocks, stopReason=${message.stopReason ?? "?"})`,
+        );
+        return null;
+      }
+      return text;
     } finally {
       await prepared[Symbol.asyncDispose]();
     }
