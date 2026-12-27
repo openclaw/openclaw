@@ -239,6 +239,23 @@ function withNativeLogin<T>(
 }
 
 const claudeCliRoute = { configuredCliBackends: ["claude-cli"] };
+it("keeps the saved OAuth credential selected when a native login also exists", async () => {
+  const saved = { token: "stored-oauth", authProfileId: "anthropic:oauth" };
+  const options = { ...claudeCliRoute, resolveOAuthToken: async () => saved };
+  await withNativeLogin(nativeLogin, async () => {
+    expect(await resolveAuth(options)).toEqual(saved);
+    expect(await resolveAuth({ ...options, requiredAuthProfileId: saved.authProfileId })).toEqual(
+      saved,
+    );
+    expect(probeClaudeCliAuthStatus).not.toHaveBeenCalled();
+    const cli = await resolveAuth({ ...options, requiredAuthProfileId: "anthropic:claude-cli" });
+    expect(cli).toMatchObject({
+      token: nativeLogin.accessToken,
+      authProfileId: "anthropic:claude-cli",
+    });
+  });
+});
+
 const inferenceApiKey = {
   resolveApiKeyCandidatesFromConfigAndStore: async () => ["sk-ant-api03-inference"],
 };

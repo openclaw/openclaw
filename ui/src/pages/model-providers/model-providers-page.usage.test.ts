@@ -112,80 +112,69 @@ describe("ModelProvidersPage usage convergence", () => {
     },
   );
 
-  it("shows a native Claude allowance beside a saved account with only daily costs", async () => {
-    const { context, request, setUsageStatus } = createHarness("main");
-    const original = request.getMockImplementation()!;
-    const anthropic = { provider: "anthropic", displayName: "Anthropic" };
-    setUsageStatus({
-      updatedAt: 1,
-      providers: [
-        {
-          ...anthropic,
-          usageSource: "provider",
-          plan: "Max",
-          windows: [{ label: "5h", usedPercent: 40 }],
+  it.each(["profile", "provider"] as const)(
+    "shows %s cost history once beside a saved account",
+    async (usageSource) => {
+      const { context, request, setUsageStatus } = createHarness("main");
+      const original = request.getMockImplementation()!;
+      const service = { provider: "metered-service", displayName: "Metered service" };
+      const reading = (amount: number) => ({
+        ...service,
+        windows: [],
+        costHistory: {
+          unit: "USD",
+          periodDays: 1,
+          daily: [{ date: "2026-06-01", amount, inputTokens: 5, outputTokens: 2, totalTokens: 7 }],
+          models: [],
+          categories: [],
         },
-      ],
-    });
-    request.mockImplementation(async (method) => {
-      if (method === "models.authStatus") {
-        return createAuthStatus([
-          { ...anthropic, profiles: [profile("anthropic:work", { accountUsage: true })] },
-        ]);
-      }
-      if (method === "usage.account") {
-        return {
-          updatedAt: 2,
-          providers: [
-            {
-              ...anthropic,
-              windows: [],
-              costHistory: {
-                unit: "USD",
-                periodDays: 1,
-                daily: [
-                  {
-                    date: "2026-06-01",
-                    amount: 3,
-                    inputTokens: 5,
-                    outputTokens: 2,
-                    totalTokens: 7,
-                  },
-                ],
-                models: [],
-                categories: [],
-              },
-            },
-          ],
-        };
-      }
-      return original(method);
-    });
-    const page = appendPage(context);
-    await waitForProviders(page);
-    const row = await expandProvider(page, "anthropic");
-    const account = () =>
-      row.querySelector('[data-profile-id="anthropic:work"] .model-providers__account-limits');
-    await waitForSolid(() => expect(account()?.textContent).toContain("$3.00"));
-    expect(account()?.querySelector('[role="meter"]')).toBeNull();
-    expect(row.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("60");
-  });
+      });
+      setUsageStatus({
+        updatedAt: 1,
+        providers: [{ ...reading(usageSource === "profile" ? 3 : 12), usageSource }],
+      });
+      request.mockImplementation(async (method) => {
+        if (method === "models.authStatus") {
+          return createAuthStatus([
+            { ...service, profiles: [profile("work", { accountUsage: true })] },
+          ]);
+        }
+        if (method === "usage.account") {
+          return { updatedAt: 2, providers: [reading(3)] };
+        }
+        return original(method);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const row = await expandProvider(page, service.provider);
+      await waitForSolid(() =>
+        expect(
+          row.querySelector('[data-profile-id="work"] .model-providers__account-limits')
+            ?.textContent,
+        ).toContain("$3.00"),
+      );
+      expect(row.textContent?.match(/\$3\.00/g)).toHaveLength(1);
+      expect(row.textContent?.includes("$12.00")).toBe(usageSource === "provider");
+    },
+  );
 
-  it.each(["replace", "remove", "mixed keys", "web fallback"] as const)(
+  it.each(["replace", "remove", "mixed keys", "web fallback", "native fallback"] as const)(
     "keeps the provider reading separate on %s",
     async (change) => {
       const { context, request, setUsageStatus, publishEvent } = createHarness("main");
       const original = request.getMockImplementation()!;
       const web = change === "web fallback";
-      const provider = web ? "anthropic" : "google";
+      const native = change === "native fallback";
+      const independent = web || native;
+      const provider = independent ? "anthropic" : "google";
       const reading = (usedPercent: number) => ({
         provider,
         displayName: provider,
         windows: [{ label: "Monthly allowance", usedPercent }],
       });
       const initial = {
-        ...reading(web ? 42 : 100),
-        usageSource: web ? ("provider" as const) : ("profile" as const),
+        ...reading(independent ? 42 : 100),
+        usageSource: independent ? ("provider" as const) : ("profile" as const),
       };
       setUsageStatus({ updatedAt: 1, providers: [initial] });
       let changed = false;
@@ -201,7 +190,10 @@ describe("ModelProvidersPage usage convergence", () => {
               profiles:
                 changed && change === "remove"
                   ? []
-                  : [profile(`${provider}:saved`, { type: "oauth", accountUsage: true })],
+                  : [
+                      ...(native ? [profile("anthropic:setup", { type: "token" })] : []),
+                      profile(`${provider}:saved`, { type: "oauth", accountUsage: true }),
+                    ],
               ...(changed && change === "replace"
                 ? { usage: { providerId: provider, windows: reading(13).windows } }
                 : {}),
@@ -214,7 +206,7 @@ describe("ModelProvidersPage usage convergence", () => {
           }
           return {
             updatedAt: 2,
-            providers: [reading(changed || change === "mixed keys" ? 13 : 100)],
+            providers: [reading(changed || change === "mixed keys" || native ? 13 : 100)],
           };
         }
         return original(method, ...args);
@@ -225,6 +217,11 @@ describe("ModelProvidersPage usage convergence", () => {
       const meters = () =>
         [...row.querySelectorAll('[role="meter"]')].map((m) => m.getAttribute("aria-valuenow"));
       const summary = row.querySelector<HTMLButtonElement>(".provider-row__summary")!;
+      if (native) {
+        await waitForSolid(() => expect(meters().toSorted()).toEqual(["58", "87"]));
+        expect(requestCount(request, "usage.account")).toBe(1);
+        return;
+      }
       if (web) {
         await waitForSolid(() => expect(row.textContent).toContain("Account quota unavailable"));
         expect(meters()).toEqual(["58"]);

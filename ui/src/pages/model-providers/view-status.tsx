@@ -180,11 +180,13 @@ export function accountUsageMethod(
 }
 
 export function isOrganizationUsage({ profiles, usage }: ModelProviderCard): boolean {
-  // A saved key can report its own spend alongside its remaining quota.
+  // A saved profile can report its own daily costs and spend alongside its quota.
+  if (usage?.usageSource === "profile" || usage?.authProfileId) {
+    return false;
+  }
   return Boolean(
     usage?.costHistory ||
     (usage?.billing?.some((entry) => entry.type === "spend") &&
-      !usage.authProfileId &&
       !profiles.some((profile) => profile.type === "api_key" && profile.accountUsage)),
   );
 }

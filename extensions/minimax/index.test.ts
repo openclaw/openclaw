@@ -49,6 +49,10 @@ const cnApi = "https://api.minimaxi.com/anthropic";
 const currentCnApi = "https://api.minimax.cn/anthropic";
 const globalToken = "https://account.minimax.io/oauth2/token";
 const cnToken = "https://account.minimaxi.com/oauth2/token";
+function usageRequestUrl(input: string | URL | Request): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+}
+
 function modelConfig(
   baseUrl: string,
   provider = "minimax-portal",
@@ -712,7 +716,7 @@ describe("minimax provider hooks", () => {
         timeoutMs: 5000,
         fetchFn: fetchFn as typeof fetch,
       });
-      expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual(
+      expect(fetchFn.mock.calls.map(([input]) => usageRequestUrl(input))).toEqual(
         origin ? [origin + "/v1/token_plan/remains"] : [],
       );
     },
@@ -745,16 +749,14 @@ describe("minimax provider hooks", () => {
       timeoutMs: 5000,
       fetchFn: fetchFn as typeof fetch,
     });
-    expect(fetchFn.mock.calls.map(([url]) => String(url))).toEqual([
+    expect(fetchFn.mock.calls.map(([input]) => usageRequestUrl(input))).toEqual([
       origin + "/v1/token_plan/remains",
     ]);
   });
 
   it("uses the configured MiniMax base URL for usage snapshots", async () => {
     const fetchFn = vi.fn(async (input: string | URL | Request) => {
-      const url =
-        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      expect(url).toBe("https://api.minimax.io/v1/token_plan/remains");
+      expect(usageRequestUrl(input)).toBe("https://api.minimax.io/v1/token_plan/remains");
       return Response.json({
         data: { current_interval_total_count: 100, current_interval_usage_count: 98 },
       });
