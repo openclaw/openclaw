@@ -106,6 +106,8 @@ function createPausedCardStore(delegate: WorkboardCardStore) {
       delete: (key) => write(key, undefined, () => delegate.delete(key), Boolean),
       entries: (boardId) => delegate.entries(boardId),
       maxPosition: (boardId, status) => delegate.maxPosition(boardId, status),
+      dependsOn: (cardId, targetParentId) => delegate.dependsOn(cardId, targetParentId),
+      countActiveByOwner: (now) => delegate.countActiveByOwner(now),
       listReferencingCardIds: (id) => delegate.listReferencingCardIds(id),
       findCardIdsByPrefix: (prefix) => delegate.findCardIdsByPrefix(prefix),
       listCardStatuses: (ids) => delegate.listCardStatuses(ids),
