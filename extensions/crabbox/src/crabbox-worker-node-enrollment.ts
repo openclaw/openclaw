@@ -307,9 +307,13 @@ setPhase("preparation");
       const nodeDir = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
       fs.writeFileSync(path.join(runtimeRoot, ".prefetch"), runtimeDir + "\\n" + nodeDir + "\\n");
       fs.writeFileSync(script, '#!/bin/sh\\ncd "$(dirname "$0")" || exit 0\\ndate +%s.%N > .prefetch.log\\nwhile IFS= read -r dir; do find "$dir" -type f -print0; done < .prefetch | xargs -0 -n 64 -P 64 cat > /dev/null 2>&1\\ndate +%s.%N >> .prefetch.log\\n', { mode: 0o700 });
-      const current = spawnSync("crontab", ["-l"], { encoding: "utf8", timeout: ${crontabMs} });
-      const kept = (current.status === 0 ? current.stdout : "").split("\\n").filter((line) => line && !line.includes(script));
-      spawnSync("crontab", ["-"], { input: [...kept, "@reboot /bin/sh " + script].join("\\n") + "\\n", timeout: ${crontabMs} });
+      const current = spawnSync("crontab", ["-l"], { encoding: "utf8", timeout: ${crontabMs}, env: { ...process.env, LC_ALL: "C" } });
+      if (current.error || current.signal) return;
+      if (current.status !== 0 && !(current.status === 1 && !current.stdout && current.stderr.trim() === "no crontab for " + os.userInfo().username)) return;
+      const entry = "@reboot /bin/sh " + script;
+      if (current.stdout.split("\\n").includes(entry)) return;
+      const separator = current.stdout && !current.stdout.endsWith("\\n") ? "\\n" : "";
+      spawnSync("crontab", ["-"], { input: current.stdout + separator + entry + "\\n", timeout: ${crontabMs} });
     } catch { /* Prefetch is optional; failed setup keeps the ordinary cold-start path. */ }
   };
   const launcher = path.join(process.env.ProgramFiles || "C:\\\\Program Files", "Crabbox", "bin", "Start-CrabboxDetachedProcess.ps1");

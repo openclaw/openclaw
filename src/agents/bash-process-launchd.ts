@@ -249,7 +249,7 @@ ${environment}<key>WorkingDirectory</key>${strings([directory()])}
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><false/>
 <key>ProcessType</key><string>Interactive</string>
-<key>ExitTimeOut</key><integer>${getKillGraceMs() / 1000 + 5}</integer>
+<key>ExitTimeOut</key><integer>${Math.ceil(spec.killGraceMs / 1000) + 5}</integer>
 <key>SoftResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
 <key>HardResourceLimits</key><dict><key>Core</key><integer>0</integer></dict>
 <key>StandardOutPath</key>${strings([params.logPath])}

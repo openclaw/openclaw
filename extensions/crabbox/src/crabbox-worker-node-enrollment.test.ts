@@ -312,6 +312,7 @@ async function enroll(
     timeoutMs?: number;
     signal?: AbortSignal;
     trustBin?: string;
+    crontab?: "timeout" | "error" | "absent" | "existing";
     retainedRuntimeDigests?: string[];
     disk?: { now: number; availableBlocks: number };
     target?: CrabboxOperatingSystem;
@@ -391,8 +392,18 @@ require("node:fs").statfsSync = () => ({ bavail: ${options.disk.availableBlocks}
 }
 const childProcess = require("node:child_process");
 const spawnSync = childProcess.spawnSync;
+const crontab = ${JSON.stringify(options?.crontab)};
+if (crontab) process.env.CRABBOX_LEASE_ID = ${JSON.stringify(leaseId)};
 // The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
 childProcess.spawnSync = (command, args, options) => {
+  if (command === "crontab") {
+    const file = require("node:path").join(process.env.HOME, "cron-" + (args[0] === "-l" ? "read" : "write"));
+    require("node:fs").writeFileSync(file, options.input ?? String(options.timeout));
+    if (crontab === "timeout") return {status:null, error:new Error("ETIMEDOUT")};
+    if (crontab === "error") return {status:1, stdout:"", stderr:"permission denied"};
+    if (crontab === "absent") return {status:1, stdout:"", stderr:"no crontab for " + require("node:os").userInfo().username};
+    return {status:0, stdout:"@daily /bin/true\\n",stderr:""};
+  }
   if (${JSON.stringify(Boolean(desktop))} && command === "bash" && args[0] === "-c") {
     options = { ...options, env: { ...options.env, PATH: ${JSON.stringify(bin)} + require("node:path").delimiter + options.env.PATH } };
   }
@@ -558,6 +569,35 @@ exit ${testCase.status}`,
       expect(authorizations).toHaveLength(1);
     }
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "preserves scheduled jobs when runtime prefetch cannot read the crontab",
+    async ({ signal }) => {
+      const { home } = testHome();
+      const { nodeBootstrap } = await servePackage("prefetch-cron");
+      const worker = await serveArtifact(Buffer.from("worker archive"));
+      const bundle = workerBundleFor(worker.nodeBootstrap);
+      const installed = path.join(home, "cron-write");
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.prefetch-crontab": 125 }));
+      try {
+        for (const crontab of ["timeout", "error", "absent", "existing"] as const) {
+          await expectSetupPhases(
+            enroll(home, nodeBootstrap, undefined, true, bundle, { crontab, signal }),
+          );
+          expect(readText(home, "cron-read")).toBe("125");
+          if (crontab === "timeout" || crontab === "error") {
+            expectAbsent(installed);
+            continue;
+          }
+          const jobs = readText(installed);
+          expect(jobs).toContain("@reboot /bin/sh ");
+          expect(jobs.includes("@daily /bin/true")).toBe(crontab === "existing");
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("reports why tar rejected a downloaded bundle", async () => {
     const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));

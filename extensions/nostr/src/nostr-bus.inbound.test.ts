@@ -211,7 +211,7 @@ describe("startNostrBus inbound guards", () => {
     },
   );
 
-  it.each([500, 20_000])(
+  it.each([500, 20_000, 2_147_000_000])(
     "keeps the library's synthetic EOSE after the %i ms confirmation deadline",
     async (ms) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -222,6 +222,7 @@ describe("startNostrBus inbound guards", () => {
         cfg: { timeouts: { "plugin.nostr.backfill-confirm": ms } },
       });
       expect(mocks.handlers[0]).toMatchObject({ maxWait: ms + 1_000 });
+      expect(ms + 1_000).toBeLessThanOrEqual(2_147_483_647);
       await vi.advanceTimersByTimeAsync(ms);
       mocks.handlers[0]?.oneose?.();
       await bus.close();
