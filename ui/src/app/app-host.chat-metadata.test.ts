@@ -9,6 +9,7 @@ import type { ModelAuthStatusResult, ModelCatalogResult } from "../api/types.ts"
 import { invalidateChatMetadataStore } from "../lib/chat/chat-metadata-cache.ts";
 import { peekChatMetadata, beginChatMetadataPublication } from "../lib/chat/chat-metadata-store.ts";
 import { loadModelAuthStatus } from "../lib/model-auth.ts";
+import { isModelCatalogRetired } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import {
   loadModelCatalog,
@@ -258,6 +259,36 @@ it("settles discovery receipts without refetching unchanged warm catalogs", asyn
     "changed",
   ]);
   expect(metadataCalls(request, "models.list")).toHaveLength(4);
+});
+
+it("withdraws only the moved agent's picker and rejects stale replies", async () => {
+  const { gateway, current, client, emit } = connectedGateway();
+  listenShell(gateway);
+  const result = { models: [{ id: "saved", name: "Saved", provider: "example" }] };
+  const wire = createDeferred<ModelCatalogResult>();
+  const request = current().request.mockResolvedValue(result);
+  const moved = { agentId: "writer" };
+  const kept = { agentId: "reader" };
+  const session = { sessionKey: "agent:reader:main" };
+  await Promise.all([moved, kept, session].map((scope) => loadModelCatalog(client, scope)));
+  request.mockReturnValueOnce(wire.promise);
+  const loading = loadModelCatalog(client, { ...moved, includeDetails: true }).catch(() => null);
+  emit("chat.metadata.changed", {
+    ...moved,
+    modelSelectionChanged: true,
+    modelCatalogChanged: true,
+    commandsChanged: false,
+  });
+  wire.resolve(result);
+  expect(await loading).toBeNull();
+  expect(peekModelCatalog(client, moved, { allowStale: true })).toBeUndefined();
+  expect(peekModelCatalog(client, kept)).toEqual(result);
+  expect.soft(peekModelCatalog(client, session)).toEqual(result);
+  expect.soft(isModelCatalogRetired(client, { agentId: "other" })).toBe(false);
+  await loadModelCatalog(client, { agentId: "other" });
+  expect.soft(isModelCatalogRetired(client, moved)).toBe(true);
+  await loadModelCatalog(client, moved);
+  expect(isModelCatalogRetired(client, moved)).toBe(false);
 });
 
 it("keeps a pending agent catalog read when another agent publishes changes", async () => {

@@ -37,9 +37,11 @@ export function handleShellMetadataEvent(
     invalidateModelAuthStatusRequests(client, agentId);
   }
   if (modelInvalidation || commandsChanged) {
+    const globalReset =
+      modelInvalidation === "clear" && metadataChange?.modelCatalogChanged !== true;
     invalidateChatMetadataStore(
       client,
-      agentId === undefined ? undefined : { agentId },
+      agentId === undefined || globalReset ? undefined : { agentId },
       undefined,
       modelInvalidation ?? "preserve",
       {
