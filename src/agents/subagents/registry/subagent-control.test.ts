@@ -36,7 +36,7 @@ import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
-import { peekSystemEvents } from "../../../infra/system-events.js";
+import * as systemEvents from "../../../infra/system-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -2492,7 +2492,7 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
     expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(previousSession.runId)?.delivery?.status).toBe("pending");
-    expect(peekSystemEvents(owner.controllerSessionKey)).toEqual(
+    expect(systemEvents.peekSystemEvents(owner.controllerSessionKey)).toEqual(
       expect.arrayContaining([
         expect.stringContaining("left out results of 1 finished sub-agent."),
       ]),
@@ -2525,11 +2525,17 @@ describe("killSubagentRunAdmin", () => {
         expectsCompletionMessage: false,
       }),
     );
-    const command = startForceKillTestCommand(
-      run.childSessionKey,
-      "sess-force-kill-replaced-child",
-      run.runId,
-    );
+    const startCommand = (child: SubagentRunRecord) =>
+      startForceKillTestCommand(
+        child.childSessionKey,
+        child.childSessionIdentity!.sessionId,
+        child.runId,
+      );
+    const commands = [startCommand(run)];
+    for (let i = 0; i < 6; i++) {
+      commands.push(startCommand(await addRun(runFixture(`force-kill-active-${i}`, owner))));
+    }
+    const other = startForceKillTestCommand(run.childSessionKey, "replacement-session", run.runId);
     const replacement = reserveSessionControllerSource(run.childSessionKey, {
       target: captureSessionTarget({
         sessionKey: run.childSessionKey,
@@ -2543,11 +2549,15 @@ describe("killSubagentRunAdmin", () => {
     registerRpcSource(run.runId, { input: replacement, adapter: { kind: "agent" } });
     onTestFinished(() => retireSessionControllerInput(replacement));
 
+    using scans = vi.spyOn(systemEvents, "peekExecRequestSystemEventEntries");
     const { receipt, cleanup } = forceKillParent(run);
-    expect(command.signal.aborted).toBe(true);
+    const immediateScans = scans.mock.calls.length;
+    expect(commands.every((command) => command.signal.aborted)).toBe(true);
     await cleanup;
 
-    expect(receipt).toMatchObject({ subagentsSignalled: 1, subagentsPending: 0 });
+    expect(immediateScans).toBeLessThan(commands.length);
+    expect(receipt).toMatchObject({ subagentsSignalled: commands.length, subagentsPending: 0 });
+    expect(other.signal.aborted).toBe(false);
     expect(replacement.abortSignal.aborted).toBe(false);
   });
 

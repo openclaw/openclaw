@@ -76,6 +76,13 @@ it("ends a turn that never settles and its queued work without waiting", async (
   });
   onTestFinished(() => retireSessionControllerInput(queued));
 
+  const foreign = forceKillAdmittedSession({
+    context: { ...forceKillTestContext(), resolveGatewayContext: () => undefined },
+    sessionKey: session.sessionKey,
+    snapshot: session.snapshot,
+  });
+  expect(foreign.receipt.found).toBe(false);
+
   const { receipt, cleanup } = forceKill(session);
 
   expect(session.operation.abortSignal.reason).toMatchObject({ gatewayStopReason: "rpc" });

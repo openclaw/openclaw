@@ -1,7 +1,4 @@
-import {
-  captureExecRequestCancellation,
-  captureExecRequestPresence,
-} from "../agents/bash-process-control.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { listExecSessionsForCancellation } from "../agents/bash-process-registry.js";
 import { withAgentHarnessDescendantCancellation } from "../agents/harness/descendant-cancellation.js";
 import { matchesSubagentChildSessionOwner } from "../agents/subagents/registry/subagent-child-owner-match.js";
@@ -24,8 +21,11 @@ import { matchesSessionGeneration } from "../config/sessions/session-delivery-ge
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
+  activeExecRequestOwners,
   captureExecRequestCustodySelection,
+  execRequestMatches,
   readExecRequestOwners,
+  type ExecRequestIdentity,
 } from "../infra/exec-request-context.js";
 import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -226,13 +226,13 @@ export function forceKillAdmittedSession(params: {
     agentId,
     incarnation: sessionId,
   });
-  const owner = {
+  const storePaths = [session.storePath, ...(physicalStorePath ? [physicalStorePath] : [])];
+  const tree = collectSessionSubagentTree({
     key: sessionKey,
     agentId,
     sessionId,
-    storePaths: [session.storePath, ...(physicalStorePath ? [physicalStorePath] : [])],
-  };
-  const tree = collectSessionSubagentTree(owner);
+    storePaths,
+  });
   const yieldedRunId = resolveSessionYieldedRequesterRunId(sessionEntry);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const wakes = yieldedRunId
@@ -248,7 +248,10 @@ export function forceKillAdmittedSession(params: {
           .map(getSubagentRunRuntimeKey),
       )
     : undefined;
-  const before = captureSessionControllerStop({ targets: [target] });
+  const before = captureSessionControllerStop({
+    targets: [target],
+    resolveGatewayContext: context.resolveGatewayContext,
+  });
   const rootOperations = operationsOf(before);
   const workers = getWorkerInferenceSessionControl(context.workerEnvironmentService);
   const inference = workers?.captureSessionCancellation(sessionId);
@@ -257,7 +260,7 @@ export function forceKillAdmittedSession(params: {
     return (
       worker?.sessionKey === sessionKey &&
       worker.agentId === agentId &&
-      owner.storePaths.includes(worker.storePath)
+      storePaths.includes(worker.storePath)
     );
   });
   const plan = prepareChatSessionAbort(
@@ -316,24 +319,36 @@ export function forceKillAdmittedSession(params: {
   ).length;
 
   const commandOwners = new Set(plan.commands.owners);
-  const hasCommand = tree.live.length ? captureExecRequestPresence() : undefined;
-  let subagentsSignalled = 0;
+  const signalled = new Set<(typeof tree.live)[number]>();
+  if (tree.live.length) {
+    try {
+      const commands = captureExecRequestCancellation({});
+      const selected = new Set<Readonly<ExecRequestIdentity>>();
+      for (const entry of tree.live) {
+        const child = {
+          runId: entry.runId,
+          sessionKey: entry.childSessionKey,
+          sessionId: entry.childSessionIdentity?.sessionId,
+          agentId: entry.childAgentId,
+        };
+        for (const owner of [
+          ...activeExecRequestOwners(child, () => true),
+          ...commands.owners.filter((candidate) => execRequestMatches(candidate, child)),
+        ]) {
+          selected.add(owner.identity);
+          commandOwners.add(owner);
+          if (!owner.signal.aborted) {
+            signalled.add(entry);
+          }
+        }
+      }
+      commands.cancel((identity) => selected.has(identity));
+    } catch (error) {
+      failures.push(formatErrorMessage(error));
+    }
+  }
   for (const entry of tree.live) {
     try {
-      const child = {
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        agentId: entry.childAgentId,
-      };
-      const commands = hasCommand?.(child) ? captureExecRequestCancellation(child) : undefined;
-      for (const owner of commands?.owners ?? []) {
-        commandOwners.add(owner);
-      }
-      const commandCancelled = commands?.cancel();
-      if (commandCancelled) {
-        subagentsSignalled += 1;
-      }
       const source = getRpcSourceForGateway(entry.runId, context.resolveGatewayContext);
       if (!source) {
         continue;
@@ -341,7 +356,7 @@ export function forceKillAdmittedSession(params: {
       const identity = getRpcSourceIdentity(source);
       if (
         !matchesSubagentChildSessionOwner(entry, identity.sessionKey, identity.agentId) ||
-        !inputMatchesStopIncarnation(source.input, child.sessionId)
+        !inputMatchesStopIncarnation(source.input, entry.childSessionIdentity?.sessionId)
       ) {
         continue;
       }
@@ -358,8 +373,8 @@ export function forceKillAdmittedSession(params: {
       void stopped.completed.catch(() => {
         log?.warn(`force-kill helper cancellation failed for ${sessionKey}`);
       });
-      if (!commandCancelled && stopped.activeCancelled + stopped.queuedCancelled > 0) {
-        subagentsSignalled += 1;
+      if (stopped.activeCancelled + stopped.queuedCancelled > 0) {
+        signalled.add(entry);
       }
     } catch (error) {
       failures.push(formatErrorMessage(error));
@@ -497,8 +512,8 @@ export function forceKillAdmittedSession(params: {
     receipt: {
       found: true,
       sessionKey,
-      subagentsSignalled,
-      subagentsPending: tree.live.length - subagentsSignalled,
+      subagentsSignalled: signalled.size,
+      subagentsPending: tree.live.length - signalled.size,
       turnsSignalled,
       turnsFinishing,
       turnsReleasing,
