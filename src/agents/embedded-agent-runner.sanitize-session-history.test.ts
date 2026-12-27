@@ -117,7 +117,7 @@ const user = (content: string, timestamp = nextTimestamp()): UserMessage => ({
 });
 const assistant = (
   content: AssistantMessage["content"],
-  params: Partial<Pick<AssistantMessage, "stopReason" | "usage" | "timestamp">> = {},
+  params: Partial<Pick<AssistantMessage, "model" | "stopReason" | "usage" | "timestamp">> = {},
 ): AssistantMessage => ({
   role: "assistant",
   content,
@@ -529,7 +529,7 @@ describe("sanitizeSessionHistory", () => {
           thinking(`reasoning ${id}`, JSON.stringify({ id: `rs_${id}`, type: "reasoning" })),
           signedText(id, { id: `msg_${id}` }),
         ],
-        { provider: "openai", api: "openai-responses", model, timestamp },
+        { model, timestamp },
       );
     const first = reasoningTurn("first", "gpt-5.4", 150);
     const last = reasoningTurn("last", "gpt-5.4", 350);

@@ -236,9 +236,9 @@ describe("dropOpenAIReasoning", () => {
         },
       ],
     };
-    expect(
-      dropOpenAIReasoning([message] as Parameters<typeof dropOpenAIReasoning>[0]),
-    ).toEqual([{ ...message, content: [{ type: "text", text: "answer" }] }]);
+    expect(dropOpenAIReasoning([message] as Parameters<typeof dropOpenAIReasoning>[0])).toEqual([
+      { ...message, content: [{ type: "text", text: "answer" }] },
+    ]);
   });
   it("drops all paired message ids while preserving phases", () => {
     const phases = ["commentary", "final_answer"] as const;
