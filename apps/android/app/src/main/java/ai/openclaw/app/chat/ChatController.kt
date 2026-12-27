@@ -7765,13 +7765,15 @@ class ChatController internal constructor(
                     ?: toolResultText(data["output"])
                     ?: toolResultText(dispatched)
                     ?: details.nonBlankString("aggregated")
+                    ?: envelope.truncatedToolPreview()
                     ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
-                val target = if (dispatched == null) null else outer?.get("tool").asObjectOrNull().nonBlankString("name")
-                val completed = unwrapToolCallForDisplay(if (args.isNullOrEmpty()) call.name else name, mergeToolArgs(call.args, args), target)
+                val target = if (dispatched == null) null else outer?.get("tool").asObjectOrNull()
+                val input = mergeToolArgs(call.args, args)
+                val completed = unwrapToolCallForDisplay(if (args.isNullOrEmpty()) call.name else name, input, target.nonBlankString("name"))
                 call.copy(
                   name = completed.name,
                   args = completed.args,
-                  exitedNonzero = exitedNonzero(details),
+                  exitedNonzero = exitedNonzero(details) && (dispatched == null || matchesCoreTarget(target, input, completed.name)),
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   activity = resultActivity,
                   isComplete = true,
@@ -9939,6 +9941,25 @@ private fun isProcessPoll(
   return (details["sessionId"] as? JsonPrimitive)?.isString == true &&
     details.nonBlankString("status") in setOf("running", "completed") &&
     (details["aggregated"] as? JsonPrimitive)?.isString == true
+}
+
+private fun JsonObject?.truncatedToolPreview(): String? {
+  if (this == null || this["truncated"] != JsonPrimitive(true)) return null
+  return this["preview"].asJsonStringOrNull()?.takeIf(String::isNotBlank)
+}
+
+private fun matchesCoreTarget(
+  target: JsonObject?,
+  input: JsonObject?,
+  name: String,
+): Boolean {
+  val id = "openclaw:core:$name"
+  val requested = input.nonBlankString("id")
+  return target != null &&
+    target.nonBlankString("id") == id &&
+    target.nonBlankString("name") == name &&
+    ("source" !in target || target.nonBlankString("source") == "openclaw") &&
+    (requested == null || requested == name || requested == id)
 }
 
 private fun exitedNonzero(details: JsonObject?): Boolean {

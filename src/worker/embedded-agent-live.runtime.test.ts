@@ -159,6 +159,35 @@ describe("createWorkerLiveRuntime", () => {
     }
   });
 
+  it("previews output rather than the serialized envelope on oversized command results", () => {
+    const { emitted, send } = liveFixture();
+    const text = "checking draft\n".repeat(3_000);
+    send({
+      type: "tool_execution_end",
+      toolCallId: "check",
+      toolName: "exec",
+      isError: false,
+      result: {
+        content: [{ type: "text", text }],
+        details: { status: "completed", exitCode: 2, exitReason: "exit", aggregated: text },
+      },
+    });
+    expect(emitted).toMatchObject([
+      {
+        kind: "tool",
+        payload: {
+          phase: "result",
+          result: {
+            truncated: true,
+            preview: expect.stringMatching(/^checking draft\n[\s\S]*…$/u),
+            details: { status: "completed", exitCode: 2, exitReason: "exit" },
+          },
+        },
+      },
+    ]);
+    expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(32 * 1024);
+  });
+
   it("runs a catalog tool when its parent call ID does not fit in the start frame", async () => {
     const { emitted, runtime } = liveFixture();
     const result = await runtime.executeTool({

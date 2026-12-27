@@ -7,7 +7,7 @@ import {
   projectAgentActivityItem,
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
-import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
+import { readDispatchedCommand, unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolCallIdentity } from "../chat/tool-call-grouping.js";
@@ -145,6 +145,24 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
     { args: tool.args, result: tool.result, nativeOperation: tool.nativeOperation },
   );
   return { ...activity, name: call.name };
+}
+
+export function projectStandaloneToolActivity(
+  tool: ToolActivityInput,
+  activity: AgentActivityItem = projectAgentToolActivity(tool),
+): AgentActivityItem {
+  if (tool.phase !== "result" || activity.status !== "completed") {
+    return activity;
+  }
+  const target = readDispatchedCommand(tool.name, tool.result);
+  if (!target || activity.name !== target.name) {
+    return activity;
+  }
+  const invocation = asOptionalRecord(tool.args);
+  if (!invocation || (invocation.id !== target.id && invocation.id !== target.name)) {
+    return activity;
+  }
+  return projectAgentActivityItem(activity, { args: invocation.args, result: target.result });
 }
 
 function isProcessPollResultDetails(value: unknown): boolean {
@@ -359,6 +377,7 @@ export function projectAgentHistoryActivity(
     }
     return {
       key,
+      fact,
       callId: fact.callId,
       runId: fact.runId,
       parentToolCallId: fact.parentToolCallId,
@@ -366,19 +385,24 @@ export function projectAgentHistoryActivity(
     };
   });
   const wrappers = resolveCompletedActivityWrappers(prepared);
-  const preparedByKey = new Map(prepared.map((call) => [call.key, call]));
+  const visible = new Map<string, AgentActivityItem>();
+  for (const call of prepared) {
+    if (wrappers.has(call)) {
+      continue;
+    }
+    const item = projectStandaloneToolActivity(call.fact, call.activity);
+    if (!item.hideFromChannelProgress && !item.suppressChannelProgress) {
+      visible.set(call.key, item);
+    }
+  }
   return entries.flatMap(({ messageId, blocks, hasTools }) => {
     if (!hasTools) {
       return [];
     }
     const items = new Map<string, AgentActivityItem>();
     for (const { key } of blocks) {
-      const call = preparedByKey.get(key);
-      if (!call || wrappers.has(call)) {
-        continue;
-      }
-      const item = call.activity;
-      if (!item.hideFromChannelProgress && !item.suppressChannelProgress) {
+      const item = visible.get(key);
+      if (item) {
         items.set(item.itemId, item);
       }
     }

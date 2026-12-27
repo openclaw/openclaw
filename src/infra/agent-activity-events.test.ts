@@ -140,6 +140,38 @@ test("projects Tool Search names for live and history activity without changing 
   }
 });
 
+test("keeps the matched command outcome on saved dispatchers without duplicating a visible child", () => {
+  const parent = "dispatch";
+  const name = "dispatch_action";
+  const run = { __openclaw: { runId: "run" } };
+  const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+  const command = { command: "check draft" };
+  const args = { id: target.id, args: command };
+  const result = { details: { status: "completed", exitCode: 2, exitReason: "exit" } };
+  const start = call("wrapper", parent, run, name, args);
+  const receipt = {
+    messageId: "receipt",
+    message: toolResult(parent, name, { ...run, details: { tool: target, result } }),
+  };
+  const saved = projectAgentHistoryActivity([start, receipt]);
+  const failed = { toolCallId: parent, name: "exec", status: "failed", meta: command.command };
+  expect(saved.map((entry) => entry.items)).toMatchObject([[failed], [failed]]);
+  const child = nestedEntry("child", {
+    parentToolCallId: parent,
+    toolName: "exec",
+    input: command,
+    result: { ...result, content: [] },
+  });
+  const separate = projectAgentHistoryActivity([start, child, receipt]);
+  expect(separate.flatMap((entry) => entry.items)).toMatchObject([
+    { toolCallId: "child", name: "exec", status: "failed" },
+  ]);
+  const unrelated = call("other", parent, run, name, { ...args, id: "mcp:tracker:exec" });
+  expect(projectAgentHistoryActivity([unrelated, receipt])[1]?.items).toMatchObject([
+    { toolCallId: parent, status: "completed" },
+  ]);
+});
+
 test("derives historical Tool Search metadata from the executed inner input", () => {
   const projected = projectAgentHistoryActivity([
     nestedEntry("child", {

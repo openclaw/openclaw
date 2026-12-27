@@ -31,6 +31,23 @@ export function isToolCallDispatcherName(name: string | undefined): boolean {
   );
 }
 
+export function readDispatchedCommand(name: string, result: unknown) {
+  if (!isToolCallDispatcherName(name)) {
+    return undefined;
+  }
+  const details = asOptionalRecord(asOptionalRecord(result)?.details);
+  const target = asOptionalRecord(details?.tool);
+  const command = target?.name;
+  if (command !== "exec" && command !== "bash" && command !== "process") {
+    return undefined;
+  }
+  const id = `openclaw:core:${command}`;
+  if (target?.id !== id || target.source !== "openclaw") {
+    return undefined;
+  }
+  return { id, name: command, result: details?.result };
+}
+
 export function stripOpenClawMcpToolPrefix(toolName: string): string {
   return toolName.startsWith(OPENCLAW_MCP_TOOL_PREFIX)
     ? toolName.slice(OPENCLAW_MCP_TOOL_PREFIX.length)

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
@@ -9,11 +10,13 @@ import {
   projectAgentRunAttemptTerminal,
   type AgentRunAttemptTerminal,
 } from "../agents/agent-run-terminal-outcome.js";
+import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
-import { isToolResultError } from "../agents/tool-result-error.js";
+import { readDispatchedCommand } from "../agents/tool-display-call.js";
+import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
@@ -63,6 +66,41 @@ function boundLiveValue(value: unknown): unknown {
   }
 }
 
+function boundLiveResult(name: string, result: unknown): unknown {
+  const dispatched = readDispatchedCommand(name, result);
+  if (!dispatched && name !== "exec" && name !== "bash" && name !== "process") {
+    return boundLiveValue(result);
+  }
+  const command = dispatched?.result ?? result;
+  const details = readToolResultDetails(command);
+  const output =
+    collectTextContentBlocks(asOptionalRecord(command)?.content).join("\n") ||
+    (typeof details?.aggregated === "string" ? details.aggregated : undefined);
+  if (!output) {
+    return boundLiveValue(result);
+  }
+  const bounded = { truncated: true, preview: truncateLiveText(output) };
+  if (details?.status !== "completed" || typeof details.exitCode !== "number") {
+    return bounded;
+  }
+  const outcome = {
+    status: details.status,
+    exitCode: details.exitCode,
+    ...(details.exitReason === "manual-cancel" || details.exitReason === "exit"
+      ? { exitReason: details.exitReason }
+      : {}),
+  };
+  return {
+    ...bounded,
+    details: dispatched
+      ? {
+          tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
+          result: { details: outcome },
+        }
+      : outcome,
+  };
+}
+
 function redactLiveText(value: string): string {
   const redacted = redactAgentDiagnosticPayload(value);
   return truncateLiveText(typeof redacted === "string" ? redacted : "[unreadable diagnostic text]");
@@ -105,7 +143,7 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
           ? { args: boundLiveValue(event.payload.args), parentToolCallId: undefined }
           : event.payload.phase === "update"
             ? { partialResult: boundLiveValue(event.payload.partialResult) }
-            : { result: boundLiveValue(event.payload.result) }),
+            : { result: boundLiveResult(event.payload.name, event.payload.result) }),
       },
     };
   } else {

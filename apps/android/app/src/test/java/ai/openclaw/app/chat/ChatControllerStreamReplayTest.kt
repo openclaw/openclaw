@@ -1350,6 +1350,42 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun attachedWorkerPreviewIsBoundedAndNeverReplacesAvailableText() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      val preview = "draft ".repeat(520)
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"large","isError":false,"result":{"truncated":true,"preview":"$preview"}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"error","isError":true,"result":{"truncated":true,"preview":"access denied…"}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"full","result":{"content":[{"type":"text","text":"complete"}],"truncated":true,"preview":"partial"}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"other","result":{"preview":"not a truncated result"}}""")
+      val rows = controller.attachedRows().associateBy { it.toolCallId }
+      assertEquals(preview.take(2000).trimEnd() + "…", rows.getValue("large").result)
+      val failure = completedToolResultPresentation(rows.getValue("error"))
+      assertEquals("access denied…", failure.output)
+      assertEquals("Failed", failure.outcome)
+      assertEquals("complete", rows.getValue("full").result)
+      assertNull(rows.getValue("other").result)
+    }
+
+  @Test
+  fun earlierCatalogReceiptsDoNotApplyCoreExitRulesToAnUnrelatedTool() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      for (name in listOf("tool_call", "dispatch_action")) {
+        val target = if (name == "tool_call") "mcp:tracker:exec" else "openclaw:core:exec"
+        val source = if (name == "tool_call") "mcp" else "openclaw"
+        controller.attachedFrame("tool", """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"mcp:tracker:exec","args":{"command":"show issue"}}}""")
+        controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"tool":{"name":"exec","id":"$target","source":"$source"},"result":{"details":{"status":"completed","exitCode":2,"aggregated":"issue details"}}}}}""")
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:$name","toolCallId":"$name","phase":"end","name":"exec","title":"Exec","status":"completed"}""")
+        val row = controller.attachedRows().single { it.toolCallId == name }
+        assertEquals("issue details", row.result)
+        assertNull(completedToolResultPresentation(row).outcome)
+      }
+    }
+
+  @Test
   fun rawAndLateVisibilityKeepPollsQuietWithoutHidingFailures() =
     runTest {
       val controller = loadSubscribedController()
