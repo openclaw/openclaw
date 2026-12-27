@@ -7,12 +7,14 @@ import WebKit
 @MainActor
 private final class DashboardAppLinkRecorder: NSObject, WKScriptMessageHandler {
     var urls: [String] = []
+    var lastMessage: WKScriptMessage?
     let received = AsyncTestGate()
 
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         #expect(message.world === DashboardAppLinkMessageHandler.world)
         #expect(message.frameInfo.isMainFrame)
         if let url = message.body as? String { self.urls.append(url) }
+        self.lastMessage = message
         self.received.open()
     }
 }
@@ -20,10 +22,10 @@ private final class DashboardAppLinkRecorder: NSObject, WKScriptMessageHandler {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardAppLinkBridgeTests {
-    @Test(arguments: ["_self", "_blank"])
-    func `native app-link activation is isolated from page scripts`(_ target: String) async throws {
+    @Test(arguments: ["_self", "_blank"], ["openclaw://dashboard", "onepassword://example-approval"])
+    func `native app-link activation is isolated from page scripts`(_ target: String, _ link: String) async throws {
         let server = try await DashboardHTTPFixture.start(
-            html: "<html><body><a id='launch' href='openclaw://dashboard' target='\(target)'>Open</a></body></html>")
+            html: "<html><body><a id='launch' href='\(link)' target='\(target)'>Open</a></body></html>")
         defer { server.stop() }
         let auth = DashboardWindowAuth.unauthenticated
         let controller = DashboardWindowController(
@@ -72,6 +74,15 @@ struct DashboardAppLinkBridgeTests {
         controller.webView.keyDown(with: enter)
         await recorder.received.wait()
         try Task.checkCancellation()
-        #expect(recorder.urls == ["openclaw://dashboard"])
+        #expect(recorder.urls == [link])
+        guard link.hasPrefix("onepassword:") else { return }
+        let message = try #require(recorder.lastMessage)
+        var launched: [URL] = []
+        controller.openApprovalLink = { launched.append($0) }
+        controller.receiveAppLinkMessage(message)
+        #expect(launched.map(\.absoluteString) == [link])
+        _ = controller.detachWindowForReplacement()
+        controller.receiveAppLinkMessage(message)
+        #expect(launched.count == 1)
     }
 }

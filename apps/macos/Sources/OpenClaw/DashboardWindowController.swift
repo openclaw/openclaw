@@ -143,6 +143,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     private var pendingNativeCommands: [DashboardNativeCommand] = []
     private var pendingNativeNavigation: DashboardNativeNavigation?
     var onClosed: (() -> Void)?
+    var openApprovalLink: (URL) -> Void = { _ = AppActivation.shared.open($0) }
     private var documentLoad: DashboardDocumentLoad? {
         (self.window as? DashboardWindow)?.documentLoad
     }
@@ -654,8 +655,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         case "inline":
             guard ControlUIDocumentHost.isHTTPURL(url) else { return nil }
         case "external":
-            guard ControlUIDocumentHost.isExternalURL(url) || ControlUIDocumentHost.isTrustedAppLinkURL(url)
-            else { return nil }
+            guard ControlUIDocumentHost.isExternalURL(url) else { return nil }
         default:
             return nil
         }
@@ -1412,9 +1412,13 @@ extension DashboardWindowController {
               message.webView === self.webView, message.frameInfo.isMainFrame,
               self.isWindowOpen, self.canDispatchNativeCommands, self.documentHost.hasCurrentBrowserSession,
               ControlUIDocumentHost.isTrustedLinkSource(message.frameInfo.request.url, dashboardURL: self.currentURL),
-              let rawURL = message.body as? String, let url = URL(string: rawURL),
-              url.scheme?.lowercased() == "openclaw", DeepLinkParser.parse(url) != nil else { return }
-        self.openAppLink(url)
+              let rawURL = message.body as? String, let url = URL(string: rawURL) else { return }
+        // Only the isolated click handler can hand off an approval to 1Password.
+        if url.scheme?.lowercased() == "onepassword" {
+            self.openApprovalLink(url)
+        } else if url.scheme?.lowercased() == "openclaw", DeepLinkParser.parse(url) != nil {
+            self.openAppLink(url)
+        }
     }
 
     private func handleAppLinkNavigation(_ action: WKNavigationAction) -> Bool {

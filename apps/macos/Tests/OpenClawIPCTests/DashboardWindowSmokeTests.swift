@@ -647,13 +647,13 @@ struct DashboardWindowSmokeTests {
             "url": "mailto:hello@example.com",
             "target": "inline",
         ]) == nil)
-        // 1Password approval links reach macOS only through the trusted Control UI bridge.
+        // Neither the page-world bridge nor ordinary navigation may open approval links.
         let approvalURL = try #require(URL(string: "onepassword://example-approval"))
         #expect(DashboardWindowController.linkRequest(from: [
             "type": "open-link",
             "url": approvalURL.absoluteString,
             "target": "external",
-        ]) == approvalURL)
+        ]) == nil)
         #expect(DashboardWindowController.linkRequest(from: [
             "type": "open-link",
             "url": approvalURL.absoluteString,
