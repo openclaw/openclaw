@@ -400,7 +400,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
 
       let later: Promise<unknown>[] = [];
       await whileWaiting(
-        () => [save(chats.a, "a2"), save(chats.b, "b3")],
+        () => [save(chats.a, "a2"), save(chats.b, "b3"), save(chats.d, "d1")],
         () => {
           const message = (content: string) => ({ message: { role: "assistant", content } });
           later = [
@@ -408,6 +408,12 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
             persistSessionTranscriptTurn(chats.b, {
               expectedSessionId: chats.b.sessionId,
               messages: [message("b4")],
+            }),
+            recordChannelFeedbackEvent({
+              cfg: { session: { store: first.storePath } },
+              agentId: first.agentId,
+              sessionKey: chats.d.sessionKey,
+              event: { type: "feedback", id: "after-group", value: "negative" },
             }),
           ];
         },
@@ -420,8 +426,9 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       ["a1", "a2", "a3"],
       ["b1", "b2", "b3", "b4"],
       ["c1"],
-      [],
+      ["d1"],
     ]);
+    expect(loadTranscriptEventsSync(chats.d).at(-1)).toMatchObject({ id: "after-group" });
   });
 });
 

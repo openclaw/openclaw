@@ -29,6 +29,7 @@ import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionMessageRewriteOperation } from "./session-message-rewrite-domain.js";
 import type { SessionTranscriptEventCommitted } from "./session-transcript-mutation.types.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { settleGroupedSessionTurns } from "./session-turn-group.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
@@ -110,6 +111,7 @@ export async function appendTranscriptEventInWorker(params: {
   const assertCurrent = params.assertCurrent ?? (() => undefined);
   const database = { ...toDatabaseOptions(scope), path: scope.path };
   const eventJson = JSON.stringify(event);
+  await settleGroupedSessionTurns(database, scope.agentId, scope.sessionKey);
   return runSessionEntryWorkerOperation<SessionTranscriptEventCommitted, boolean>({
     database,
     agentId: scope.agentId,

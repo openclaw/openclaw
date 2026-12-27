@@ -180,7 +180,7 @@ export async function appendSessionTurnInWorker(
     !holdsOpenClawAgentWriteAdmission(database)
       ? execution
       : undefined;
-  if (!groupExecution && !holdsOpenClawAgentWriteAdmission(database)) {
+  if (!groupExecution) {
     await settleGroupedSessionTurns(database, plan.agentId, plan.sessionKey);
   }
   let outcome = await (async () => {

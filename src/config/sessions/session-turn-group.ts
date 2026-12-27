@@ -5,6 +5,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import type {
@@ -47,10 +48,14 @@ const databaseKey = (database: { path: string }, agentId: string) => `${agentId}
 
 /** Resolves once this chat's grouped turns are settled, so a later write keeps its place behind them. */
 export async function settleGroupedSessionTurns(
-  database: { path: string },
+  database: GroupDatabase,
   agentId: string,
   sessionKey: string,
 ): Promise<void> {
+  // Grouped turns need the writer this caller already holds.
+  if (holdsOpenClawAgentWriteAdmission(database)) {
+    return;
+  }
   await waitingByDatabase.get(databaseKey(database, agentId))?.pending.get(sessionKey);
 }
 
