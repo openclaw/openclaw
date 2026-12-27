@@ -135,11 +135,21 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
-// An executor error can span two lines, so hold whatever follows its first line until the turn ends.
-const AGY_NOTICE = /(?:^|\n)⚠ ?(agent executor error: [^\n]*\n[^\n]*\S|[^\n]*?)\s*$/;
+const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_TWO_LINE_NOTICE =
+  /(?:^|\n)⚠ ?(agent executor error: [^\n]*discarded due to a generation error\n([^\n]*\S))\s*$/;
+const AGY_EXHAUSTED_LINE = "Output retries exhausted after ";
 const AGY_BACKEND_ERROR = /^(?:agent executor error: .*: )?([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_GENERATION_EXHAUSTED =
   /^agent executor error: .*(A response attempt was discarded due to a generation error)\n(Output retries exhausted after \d+ attempts)$/;
+// The second line may still be streaming, so any prefix of it counts.
+const matchAgyNotice = (text: string) => {
+  const notice = AGY_TWO_LINE_NOTICE.exec(text);
+  const line = notice?.[2];
+  return line && (line.startsWith(AGY_EXHAUSTED_LINE) || AGY_EXHAUSTED_LINE.startsWith(line))
+    ? notice
+    : AGY_NOTICE.exec(text);
+};
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -621,7 +631,7 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    const notice = AGY_NOTICE.exec(joined);
+    const notice = matchAgyNotice(joined);
     if (!notice) {
       return joined;
     }
@@ -1918,7 +1928,7 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
+      const notice = antigravity ? matchAgyNotice(text) : null;
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       const exhausted = AGY_GENERATION_EXHAUSTED.exec(body);
@@ -1941,7 +1951,9 @@ export async function runAcpHarnessAttempt(params: {
         // Antigravity has already retried, so another prompt would only repeat the failure.
         return {
           retry: false,
-          error: new Error(`${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}`),
+          error: new Error(
+            `${params.label} generation failed: ${exhausted[1]}. ${exhausted[2]}. Choose another model, and check what this turn already did before you send the message again.`,
+          ),
         };
       }
       if (!backend) {
