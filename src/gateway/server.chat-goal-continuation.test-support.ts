@@ -21,6 +21,7 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal-tools.js";
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
+import * as replyConfig from "../auto-reply/reply/agent-runner-utils.js";
 import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
@@ -37,6 +38,7 @@ import { listSessionPendingInputs } from "../config/sessions/session-pending-inp
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getSystemEventStorePath } from "../infra/system-event-ownership.js";
 import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
 import {
@@ -44,6 +46,8 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import type { SessionControllerMailboxClaim } from "../sessions/session-controller.contracts.js";
+import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
@@ -339,6 +343,51 @@ export function registerGoalAutomaticContinuationCases(
           : ["session_goal_continue"],
     );
     expect(userMessages()).toHaveLength(when === "summary" ? 2 : 1);
+    expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+  });
+
+  it("resumes the Goal after deleting a message returned by reply preparation", async () => {
+    const { sessionKey } = scope();
+    const runId = randomUUID();
+    const resolveConfig = replyConfig.resolveQueuedReplyExecutionConfig;
+    const select = goalContinuation.enqueueTurnSuccessor;
+    const installed = createDeferred<SessionControllerMailboxClaim>();
+    using resolver = vi.spyOn(replyConfig, "resolveQueuedReplyExecutionConfig");
+    using _ = vi
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
+      .mockImplementationOnce(async (params) => {
+        await queueMessage(runId);
+        const input = expectDefined(
+          params.base.controllerInput?.mailbox.entries.find(
+            (entry) => entry.protocolRunId === runId,
+          ),
+          "Missing queued message",
+        );
+        resolver.mockImplementation(async (...args) => {
+          if (input.claim?.operation && !input.putBack) {
+            installed.resolve(input.claim);
+            throw new GatewayDispatchUnavailableError("chat.send", true);
+          }
+          return resolveConfig(...args);
+        });
+        return select(params);
+      });
+    runEmbeddedAgent.mockImplementationOnce(async ({ sessionId }) => result(sessionId));
+    await start("Finish the checklist");
+    const claim = await installed.promise;
+    await claim.settlement.promise;
+    const input = listRpcSourceEntries().find(([id]) => id === runId)?.[1].input;
+    expect(input).toBe(claim.inputs[0]);
+    expect(input?.putBack).toBe(true);
+    expect(input?.phase).toBe("waiting");
+    expect(input?.claim).toBeUndefined();
+    const deleted = await rpc("chat.abort", { sessionKey, runId, discardPendingInput: true });
+    expect(deleted.mock.calls[0]?.[1]).toMatchObject({ aborted: true, runIds: [runId] });
+    await expectDrained();
+    expect(
+      runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn.inputProvenance?.sourceTool),
+    ).toEqual(["session_goal_continue"]);
+    expect(userMessages()).toHaveLength(1);
     expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
   });
 

@@ -618,6 +618,7 @@ export type SessionControllerMailboxClaim = {
   operation?: ReplyOperation;
   released: boolean;
   releaseRequested?: boolean;
+  pendingReplyTakeovers?: readonly ((event: ReplyTakeover) => void)[];
   retryBeforeExecution?: boolean;
   failedBeforeExecution?: true;
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */

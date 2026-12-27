@@ -102,11 +102,15 @@ export function installReplyOperationAdmission(
     mailboxClaim.operation = operation;
   }
   if (owner.mailbox?.replyTakeovers?.size && !isProgressCardRefreshOnlyClaim(mailboxClaim)) {
-    const direct = operation[sessionControllerOperationState].turnKind === "direct";
-    notifyListeners(
-      owner.mailbox.replyTakeovers,
-      direct ? (mailboxClaim?.inputs ?? []) : undefined,
-    );
+    const kind = operation[sessionControllerOperationState].turnKind;
+    if (kind === "queued_followup" && mailboxClaim?.sources.length) {
+      mailboxClaim.pendingReplyTakeovers = [...owner.mailbox.replyTakeovers];
+    } else {
+      notifyListeners(
+        owner.mailbox.replyTakeovers,
+        kind === "direct" ? (mailboxClaim?.inputs ?? []) : undefined,
+      );
+    }
   }
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({
