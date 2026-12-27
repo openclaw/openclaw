@@ -2,6 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import { getLoadedChannelThreadingAdapter } from "../../channels/thread-addressing.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -22,6 +24,7 @@ type RecordedPlacement = DeliveryPlacementEvidence & {
 type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
 type PlacementProof = { canonicalTo?: string };
 type PlacementApi = {
+  matchesTranscriptTarget?: (to: string, reported: string) => boolean;
   captureTransportContext?: (result: {
     meta?: Record<string, unknown>;
   }) => TransportContext | undefined;
@@ -36,6 +39,52 @@ function placementApi(channel: string): PlacementApi | undefined {
     channelId: channel,
     artifactBasename: "thread-binding-api.js",
   });
+}
+
+export function resolveTranscriptThreadId(
+  target: PlacementContext & { cfg: OpenClawConfig; accountId?: string | null },
+  replyToId: string | null | undefined,
+  placement?: DeliveryPlacementEvidence,
+): string | number | null | undefined {
+  const threadId = target.threadId ?? undefined;
+  const threading = getLoadedChannelThreadingAdapter(target.channel);
+  if (threading?.threadAddressing !== "message") {
+    return threadId;
+  }
+  const confirmed = placement?.threads[0];
+  const reported = placement?.targets.length === 1 ? placement.targets[0] : undefined;
+  const validationTarget =
+    reported && placementApi(target.channel)?.matchesTranscriptTarget?.(target.to, reported)
+      ? reported
+      : target.to;
+  if (
+    placement &&
+    (placement.threads.length > 1 ||
+      !resolveDeliveryPlacementEvidence(placement, {
+        channel: target.channel,
+        to: validationTarget,
+        threadId: confirmed ?? threadId,
+      }))
+  ) {
+    return null;
+  }
+  if (confirmed !== undefined) {
+    return confirmed || undefined;
+  }
+  if (!replyToId) {
+    return threadId;
+  }
+  const transport = threading.resolveReplyTransport?.({
+    cfg: target.cfg,
+    to: target.to,
+    accountId: target.accountId,
+    threadId,
+    replyToId,
+    replyToIsExplicit: true,
+  });
+  return transport
+    ? (transport.threadId ?? transport.replyToId ?? undefined)
+    : (threadId ?? replyToId);
 }
 
 export function resolveDeliveryPlacementEvidence(
