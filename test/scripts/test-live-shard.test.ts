@@ -303,6 +303,7 @@ it.each([
   ["test/e2e/mxc-protected-skill.live.test.ts", "OPENCLAW_E2E_MXC"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
   ["test/e2e/mxc-autoreview-duplex.live.test.ts", "OPENCLAW_E2E_MXC_AUTOREVIEW"],
+  ["test/e2e/mxc-autoreview-git.live.test.ts", "OPENCLAW_E2E_MXC_AUTOREVIEW_GIT"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],

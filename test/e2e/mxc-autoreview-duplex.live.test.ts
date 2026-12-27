@@ -1,39 +1,34 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { promisify } from "node:util";
-import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { expect, it, vi } from "vitest";
-import mxc from "../../extensions/mxc/index.js";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
 import { createTestOperatorAuthority } from "../../src/agents/admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "../../src/agents/embedded-agent-runner/sandbox-skills.js";
 import { resolveOpenClawPluginToolsForOptionsAsync } from "../../src/agents/openclaw-plugin-tools.js";
 import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-tool-execution.js";
-import {
-  acquireOwner,
-  createConfig,
-} from "../../src/agents/sandbox/context-custody.test-support.js";
+import { createConfig } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
 import { isMissingPathError } from "../../src/infra/errno.js";
 import { buildSkillSnapshot } from "../../src/skills/loading/workspace-skill-prompt.js";
-import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
-import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
 import {
   buildFakeProvider,
   readWireRequest,
   writeReply,
 } from "../helpers/fake-model-transports.js";
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
+import {
+  base,
+  sandboxConfig,
+  seedGitWorkspace,
+  setupMxcWorkspace,
+} from "./mxc-autoreview.test-support.js";
 
 const state = useSandboxRegistryState("mxc-autoreview-duplex-");
 const api = "openai-completions";
 const externalSkill = process.env.OPENCLAW_E2E_AUTOREVIEW_SKILL;
 const marker = "private workspace instructions must stay out of the reviewer";
-const base = "function discount(total) {\n  // inclusive threshold\n  return total >= 100;\n}\n";
-
 it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) === true)(
   "runs the installed Rust guest through Windows MXC with caller model and cancellation policy",
   async () => {
@@ -44,26 +39,11 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       );
     }
     await using resources = new AsyncDisposableStack();
-    const previous = CONFIG_DIR;
-    resources.defer(async () => {
-      await closeSkillsWatchers(true);
-      pinConfigDir({ OPENCLAW_STATE_DIR: previous });
-    });
-    expect(pinConfigDir()).toBe(state.root);
-    resources.use(acquireOwner(state.root));
-    mxc.register(
-      createTestPluginApi({
-        id: "mxc",
-        registerRuntimeLifecycle: (lifecycle) =>
-          resources.defer(() => lifecycle.cleanup?.({ reason: "disable" })),
-      }),
-    );
+    const workspace = await setupMxcWorkspace(resources, state.root);
     const external = await fs.realpath(externalSkill);
     const installed = path.join(state.root, "skills", "autoreview");
     await fs.mkdir(path.dirname(installed));
     await fs.cp(external, installed, { recursive: true, errorOnExist: true, force: false });
-    const workspace = path.join(state.root, "agent");
-    await fs.mkdir(workspace);
     await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
 
     let phase: "allowed" | "denied" | "revoked" | "interrupted" = "allowed";
@@ -153,12 +133,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
     const provider = buildFakeProvider(api, origin);
     const model = provider.config.models[0]!.id;
     const config = createConfig(
-      {
-        backend: "mxc",
-        scope: "session",
-        workspaceAccess: "none",
-        workspaceRoot: path.join(state.root, "guests"),
-      },
+      sandboxConfig(state.root),
       {
         agents: {
           defaults: {
@@ -203,38 +178,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW) ==
       skillsSnapshot: snapshot,
     });
     const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
-    const git = (...args: string[]) =>
-      promisify(execFile)(
-        "git",
-        [
-          "-c",
-          "user.name=Fixture",
-          "-c",
-          "user.email=fixture@example.invalid",
-          "-c",
-          "commit.gpgSign=false",
-          ...args,
-        ],
-        { cwd: sandbox.workspaceDir },
-      );
-    await git("init", "--template=", "-b", "main");
-    await fs.mkdir(path.join(sandbox.workspaceDir, ".git", "info"), { recursive: true });
-    await fs.writeFile(
-      path.join(sandbox.workspaceDir, ".git", "info", "exclude"),
-      "/*\n!/discount.js\n",
-    );
-    const source = path.join(sandbox.workspaceDir, "discount.js");
-    await fs.writeFile(source, base);
-    await git("config", "core.autocrlf", "false");
-    await git("add", "discount.js");
-    await git("commit", "-qm", "Inclusive threshold");
-    await fs.writeFile(source, base.replace(">= 100", "> 100"));
-    await git("add", "discount.js");
-    await fs.writeFile(source, base);
-    expect((await git("diff", "HEAD", "--", "discount.js")).stdout).toBe("");
-    expect((await git("diff", "--cached", "--", "discount.js")).stdout).toContain(
-      "+  return total > 100;",
-    );
+    const { git, source } = await seedGitWorkspace(sandbox.workspaceDir);
 
     async function diagnoseGitStartup() {
       const commands = preparePluginToolExecutionCapabilities({ sandbox })(() => {}).sandbox!;

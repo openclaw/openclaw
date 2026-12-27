@@ -1,0 +1,75 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { expect } from "vitest";
+import mxc from "../../extensions/mxc/index.js";
+import { acquireOwner } from "../../src/agents/sandbox/context-custody.test-support.js";
+import { closeSkillsWatchers } from "../../src/skills/runtime/refresh.js";
+import { CONFIG_DIR, pinConfigDir } from "../../src/utils.js";
+
+export const base =
+  "function discount(total) {\n  // inclusive threshold\n  return total >= 100;\n}\n";
+
+export async function setupMxcWorkspace(resources: AsyncDisposableStack, stateRoot: string) {
+  const previous = CONFIG_DIR;
+  resources.defer(async () => {
+    await closeSkillsWatchers(true);
+    pinConfigDir({ OPENCLAW_STATE_DIR: previous });
+  });
+  expect(pinConfigDir()).toBe(stateRoot);
+  resources.use(acquireOwner(stateRoot));
+  mxc.register(
+    createTestPluginApi({
+      id: "mxc",
+      registerRuntimeLifecycle: (lifecycle) =>
+        resources.defer(() => lifecycle.cleanup?.({ reason: "disable" })),
+    }),
+  );
+  const workspace = path.join(stateRoot, "agent");
+  await fs.mkdir(workspace);
+  return workspace;
+}
+
+export function sandboxConfig(stateRoot: string) {
+  return {
+    backend: "mxc",
+    scope: "session",
+    workspaceAccess: "none",
+    workspaceRoot: path.join(stateRoot, "guests"),
+  } as const;
+}
+
+export async function seedGitWorkspace(cwd: string) {
+  const git = (...args: string[]) =>
+    promisify(execFile)(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        ...args,
+      ],
+      { cwd },
+    );
+  await git("init", "--template=", "-b", "main");
+  await fs.mkdir(path.join(cwd, ".git", "info"), { recursive: true });
+  await fs.writeFile(path.join(cwd, ".git", "info", "exclude"), "/*\n!/discount.js\n");
+  const source = path.join(cwd, "discount.js");
+  await fs.writeFile(source, base);
+  await git("config", "core.autocrlf", "false");
+  await git("add", "discount.js");
+  await git("commit", "-qm", "Inclusive threshold");
+  await fs.writeFile(source, base.replace(">= 100", "> 100"));
+  await git("add", "discount.js");
+  await fs.writeFile(source, base);
+  expect((await git("diff", "HEAD", "--", "discount.js")).stdout).toBe("");
+  expect((await git("diff", "--cached", "--", "discount.js")).stdout).toContain(
+    "+  return total > 100;",
+  );
+  return { git, source };
+}
