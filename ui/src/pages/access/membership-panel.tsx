@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show, latest } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { DEFAULT_NODE_INVITE_LIFETIME_SECONDS } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { openMemberKit } from "../../lib/openclaw-id/member-kit.ts";
 import {
@@ -172,6 +172,7 @@ function KitMisuse(props: { advice: string }) {
 export function MembershipPanel(props: {
   inventory: Membership;
   pendingDevice?: PendingDevice | null;
+  home: () => HTMLElement | undefined;
   host: AccessHost;
   params?: AccessParams;
   motion: PeopleMotion;
@@ -196,7 +197,6 @@ export function MembershipPanel(props: {
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
   const [clearing, setClearing] = createSignal("");
-  const [reviewing, setReviewing] = createSignal(false);
   let active = false;
   let disposed = false;
   let stopKit: (() => void) | undefined;
@@ -326,23 +326,12 @@ export function MembershipPanel(props: {
         {(device) => (
           <DeviceRequest
             device={device()}
+            member={!owner()}
             inventory={props.inventory}
             disabled={disabled()}
-            opening={reviewing()}
-            onReview={() => {
-              if (latest(reviewing)) {
-                return;
-              }
-              setError(undefined);
-              setReviewing(true);
-              void props.host
-                .reviewDevice(device().operationId)
-                .catch(() => setError({ message: roleText("deviceRequestFailed"), diagnostic: "" }))
-                .then(() => {
-                  setReviewing(false);
-                  return props.refresh();
-                });
-            }}
+            review={props.host.reviewDevice}
+            refresh={() => void props.refresh()}
+            home={props.home}
           />
         )}
       </Show>

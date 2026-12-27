@@ -17,7 +17,7 @@ import type { AccessParams } from "./access-location.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
-import { readPendingDevice, type PendingDevice } from "./device-request.tsx";
+import { DeviceRequest, readPendingDevice, type PendingDevice } from "./device-request.tsx";
 import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
@@ -102,24 +102,26 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let pendingLookups = 0;
   let pendingShown = 0;
   let checksDevices = false;
-  let pendingRetry: ReturnType<typeof setTimeout> | undefined;
+  let page: HTMLElement | undefined;
+  const [pendingFailed, setPendingFailed] = createSignal(false);
+  const [viewer, setViewer] = createSignal<"owner" | "member" | null>(null);
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
   // Separate from the inventory, so neither waits for the other. Later answers win.
   const checkPendingDevice = async () => {
-    clearTimeout(pendingRetry);
     const lookup = ++pendingLookups;
     try {
       const device = await readPendingDevice(host().bindRequest());
       if (!disposed && lookup > pendingShown) {
         pendingShown = lookup;
         setPendingDevice(device);
+        setPendingFailed(false);
       }
     } catch {
       // A failed check says nothing about the request, so what is shown stays until one succeeds.
-      if (!disposed && lookup === pendingLookups && lookup > pendingShown) {
-        pendingRetry = setTimeout(() => void checkPendingDevice(), PENDING_RETRY_MS);
+      if (!disposed && lookup > pendingShown) {
+        setPendingFailed(true);
       }
     }
   };
@@ -145,6 +147,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       ) {
         if (!checksDevices) {
           checksDevices = true;
+          setViewer(summary.connection?.kind === "member" ? "member" : "owner");
           void checkPendingDevice();
         }
         const inventory = await readMembership(
@@ -211,7 +214,8 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setPendingDevice(null);
       // Answers from the old connection must not reach the new one.
       pendingShown = pendingLookups;
-      clearTimeout(pendingRetry);
+      setPendingFailed(false);
+      setViewer(null);
       checksDevices = false;
       setError(null);
       setNotice(null);
@@ -225,7 +229,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     return () => {
       disposed = true;
       stopRequests();
-      clearTimeout(pendingRetry);
       observer?.dispose();
     };
   });
@@ -233,6 +236,10 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   // The Gateway tells only owners when people or requests change.
   useVisiblePoll(MEMBER_REFRESH_MS, () => void refreshMembership(), {
     enabled: () => latest(state)?.inventory?.role === "member",
+  });
+
+  useVisiblePoll(PENDING_RETRY_MS, () => void checkPendingDevice(), {
+    enabled: () => latest(pendingFailed),
   });
 
   const run = async <T,>(
@@ -390,7 +397,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   return (
     <section class="ocid-access">
       <header class="ocid-access__header">
-        <h1 class="plugin-page-title">Remote access</h1>
+        <h1 class="plugin-page-title" tabindex={-1} ref={(element) => (page = element)}>
+          Remote access
+        </h1>
         <p class="ocid-access__hint">
           Who can reach this claw from other devices through OpenClaw ID. Devices paired with this
           Gateway are in Settings → Devices.
@@ -566,6 +575,20 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           </Show>
         )}
       </Show>
+      <Show
+        when={!latest(state)?.inventory && viewer() && !props.params?.member && pendingDevice()}
+      >
+        {(device) => (
+          <DeviceRequest
+            device={device()}
+            member={viewer() === "member"}
+            disabled={false}
+            review={host().reviewDevice}
+            refresh={() => void refreshMembership()}
+            home={() => page}
+          />
+        )}
+      </Show>
       <Show when={latest(state)?.inventory}>
         {(inventory) => (
           <Show
@@ -580,6 +603,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
             <MembershipPanel
               inventory={inventory()}
               pendingDevice={pendingDevice()}
+              home={() => page}
               params={props.params}
               host={host()}
               motion={motion}

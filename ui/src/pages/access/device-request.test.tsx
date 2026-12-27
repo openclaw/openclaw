@@ -19,10 +19,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function setup(role: "owner" | "member", first: Pending | null, delay = 0, wait = delay) {
+async function setup(
+  role: "owner" | "member",
+  first: Pending | null,
+  delay = 0,
+  wait = delay,
+  stalledFromStart = false,
+) {
   const harness = hostFor([]);
   let pending = first;
-  let stalled = false;
+  let stalled = stalledFromStart;
   let failing = false;
   const link = { linked: true, clawId: "claw-1" };
   harness.request.mockImplementation(async (method: string) => {
@@ -248,4 +254,47 @@ it("keeps a request through a failed check, and finds one whose check failed", a
   view.fail(false);
   await view.settle(5_000);
   expect(view.container.textContent).toContain(title);
+});
+
+it.each(["owner", "member"] as const)(
+  "shows a request to the %s before the first inventory arrives",
+  async (role) => {
+    const view = await setup(role, waiting("member", "acct-river"), 0, 0, true);
+    expect(view.container.textContent).toContain(title);
+    expect(view.container.textContent!.includes("A new device wants to use your account")).toBe(
+      role === "member",
+    );
+    button(view.container, "Review request")!.click();
+    await view.settle();
+    expect(view.reviewDevice).toHaveBeenCalledExactlyOnceWith("request-acct-river");
+  },
+);
+
+it("moves focus to the page heading when the request is gone once its check closes", async () => {
+  const view = await setup("owner", waiting("owner"));
+  document.body.append(view.container);
+  const closed = Promise.withResolvers<void>();
+  view.reviewDevice.mockReturnValueOnce(closed.promise);
+  const review = button(view.container, "Review request")!;
+  review.focus();
+  review.click();
+  view.set(null);
+  await view.changed();
+  expect(view.container.textContent).not.toContain(title);
+  closed.resolve();
+  await view.settle();
+  expect(document.activeElement).toBe(view.container.querySelector("h1"));
+});
+
+it("stops looking again after a failed check while the page is hidden", async () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const view = await setup("owner", null);
+  view.fail(true);
+  await view.changed();
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  const reads = view.reads();
+  await view.settle(60_000);
+  expect(view.reads()).toBe(reads);
+  visibility.mockRestore();
 });

@@ -1,3 +1,4 @@
+import { createSignal, latest, Show } from "solid-js";
 import type { Membership } from "../../lib/openclaw-id/membership.ts";
 import { formatDateTimeMs } from "../../lib/reactive/format.ts";
 import type { AccessRequest } from "./access-host.ts";
@@ -19,22 +20,47 @@ export async function readPendingDevice(request: AccessRequest): Promise<Pending
   return pending;
 }
 
+/** Works from its own read of the request. The inventory only adds the name of its member. */
 export function DeviceRequest(props: {
   device: PendingDevice;
-  inventory: Membership;
+  /** Whether the person looking is a member, who only ever sees their own devices. */
+  member: boolean;
+  inventory?: Membership;
   disabled: boolean;
-  /** The code check is opening or open. The button stays focusable, so focus can return to it. */
-  opening: boolean;
-  onReview: () => void;
+  review: (operationId: string) => Promise<void>;
+  refresh: () => void;
+  /** Takes the keyboard focus when the request is gone once its code check closes. */
+  home: () => HTMLElement | undefined;
 }) {
+  // The button stays focusable while the code check is open, so focus can return to it.
+  const [opening, setOpening] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
   const title = () => {
-    if (props.device.role === "owner" || props.inventory.role === "member") {
+    if (props.device.role === "owner" || props.member) {
       return roleText("deviceRequestOwn");
     }
-    const member = props.inventory.members.find((row) => row.accountId === props.device.accountId);
+    const member = props.inventory?.members.find((row) => row.accountId === props.device.accountId);
     return roleText("deviceRequestMember", {
       name: member?.displayName || member?.email || props.device.accountId || "",
     });
+  };
+  const review = async () => {
+    if (latest(opening)) {
+      return;
+    }
+    const { home, refresh } = props;
+    setFailed(false);
+    setOpening(true);
+    try {
+      await props.review(props.device.operationId);
+    } catch {
+      setFailed(true);
+    }
+    setOpening(false);
+    if (document.activeElement === document.body) {
+      home()?.focus();
+    }
+    refresh();
   };
   return (
     <section class="ocid-access__section" aria-label={roleText("deviceRequests")}>
@@ -57,14 +83,19 @@ export function DeviceRequest(props: {
               type="button"
               class="btn btn--sm primary"
               disabled={props.disabled}
-              aria-disabled={props.opening ? "true" : undefined}
-              onClick={() => props.onReview()}
+              aria-disabled={opening() ? "true" : undefined}
+              onClick={() => void review()}
             >
               {roleText("deviceRequestReview")}
             </button>
           </div>
         </li>
       </ul>
+      <Show when={failed()}>
+        <p role="alert" class="ocid-access__hint">
+          {roleText("deviceRequestFailed")}
+        </p>
+      </Show>
     </section>
   );
 }
