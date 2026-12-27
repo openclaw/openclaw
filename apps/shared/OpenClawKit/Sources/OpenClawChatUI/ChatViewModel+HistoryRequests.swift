@@ -362,11 +362,9 @@ extension OpenClawChatViewModel {
             if let invalidationRequest, !self.canRefreshInvalidatedHistory(invalidationRequest) {
                 return .failed
             }
-            // A read from before the gap cannot tell whether a held run is still going.
             if self.canApplyHistory(request), request.runOwnershipGeneration == self.runOwnershipGeneration {
                 self.releaseRunsHeldAcrossGap(
                     continuing: ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId))
-                // Releasing held runs is this snapshot's own change, not a newer owner.
                 request.runOwnershipGeneration = self.runOwnershipGeneration
             }
             let runSnapshotApplied = request.runOwnershipGeneration == self.runOwnershipGeneration &&
@@ -378,6 +376,7 @@ extension OpenClawChatViewModel {
                 replacingCanonicalHistory: history.replacingCanonicalHistory,
                 syncThinkingOptions: policy.syncThinkingOptions,
                 decodedMessages: history.messages)
+            if applied { self.dismissChatLoadFailure() }
             let hasInFlightRun = ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId) != nil
             let sessionHasActiveRun = payload.sessionInfo?.hasActiveRun == true
             // `hasActiveRun` is session-wide and can be true for an embedded agent run.

@@ -1079,7 +1079,6 @@ public protocol OpenClawChatTransport: Sendable {
     func setActiveSessionKey(_ sessionKey: String) async throws
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage?
     func subscribeWithOpeningPage(sessionKey: String, cursor: String?) async throws -> OpenClawChatOpeningPage?
-    /// Whether this session still has to subscribe on the current connection, which can also return its history page.
     func subscriptionCanReturnHistory(sessionKey: String) async -> Bool
     func hasLiveConnection() async -> Bool?
     func resetSession(sessionKey: String) async throws

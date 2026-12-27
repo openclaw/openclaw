@@ -3934,6 +3934,46 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "still writing")
     }
 
+    @Test @MainActor func `text that streams under the session ID during recovery stays on screen`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        emitAssistantText(transport: transport, runId: "sess-main", text: "before the gap")
+        await waitForObservedState { vm.streamingAssistantText == "before the gap" }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        emitAssistantText(transport: transport, runId: "sess-main", text: "still writing", seq: 5)
+        await waitForObservedState { vm.streamingAssistantText == "still writing" }
+        await gapHistory.release()
+        await recovery?.value
+        #expect(vm.pendingRuns.isEmpty)
+        #expect(vm.streamingAssistantText == "still writing")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `an empty chat drops its failed catch-up once history loads`(unrelatedError: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.badServerResponse) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.errorText != nil)
+        if unrelatedError { vm.errorText = "Sign in to use this model" }
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == (unrelatedError ? "Sign in to use this model" : nil))
+    }
+
     @Test @MainActor func `a read from before the gap does not end the reply on screen`() async {
         let oldRead = SessionSubscribeGate()
         let gapRead = SessionSubscribeGate()

@@ -15,7 +15,6 @@ actor IOSChatMessageSubscriptions {
         let cursor: String?
     }
 
-    /// Answers without waiting for queued cleanup, so a slow release cannot hold a history read.
     func needsAttach(_ target: OpenClawChatSessionTarget, gateway: GatewayNodeSession) async -> Bool {
         guard let current = await gateway.currentRoute() else { return false }
         return self.route != current || !self.subscribed.contains(target)
@@ -134,7 +133,10 @@ actor IOSChatMessageSubscriptions {
               let history = response.initialHistory, history.ok, let page = history.payload else { return nil }
         if page.kind == "reset" { return cursor == nil ? nil : page }
         guard page.messages != nil else { return nil }
-        if page.kind == "delta" { return cursor == nil ? nil : page }
+        if page.kind == "delta" {
+            let crowded = page.inFlightRun != nil && data.count > IOSGatewayChatTransport.historyPageMaxBytes / 2
+            return cursor == nil || crowded ? nil : page
+        }
         guard page.sessionKey == response.key else { return nil }
         if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page

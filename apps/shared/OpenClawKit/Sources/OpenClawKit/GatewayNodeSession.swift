@@ -250,7 +250,6 @@ public actor GatewayNodeSession {
         }
     }
 
-    /// Returns false when a newer connection already replaced `route`.
     @discardableResult
     public func recoverAfterSuspension(replacing route: GatewayNodeSessionRoute? = nil) async -> Bool {
         if let route, !self.isCurrentRoute(route) { return false }

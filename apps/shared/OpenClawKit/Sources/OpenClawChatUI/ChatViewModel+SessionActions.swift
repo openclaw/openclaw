@@ -38,6 +38,12 @@ extension OpenClawChatViewModel {
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error)
     }
 
+    func dismissChatLoadFailure() {
+        guard let failure = self.chatLoadFailure else { return }
+        self.chatLoadFailure = nil
+        if self.errorText == failure.errorText { self.errorText = nil }
+    }
+
     public func deleteSession(_ sessionKey: String, agentID: String? = nil) {
         let target = self.sessionMutationTarget(key: sessionKey, agentID: agentID)
         let transport = self.transport

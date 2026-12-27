@@ -66,18 +66,21 @@ extension OpenClawChatViewModel {
     }
 
     func holdRunsAcrossGap() {
+        guard !self.pendingRuns.isEmpty else {
+            self.runsHeldAcrossGap = nil
+            self.clearStreamingActivity()
+            return
+        }
         self.runsHeldAcrossGap = RunsHeldAcrossGap(
             runIDs: (self.runsHeldAcrossGap?.runIDs ?? []).union(self.pendingRuns),
             toolCalls: self.turnToolCallsById,
             startup: self.runStartup)
-        // Events after the gap rebuild this bookkeeping, so the snapshot can tell them from older state.
         self.cliAssistantStream = nil
         for runID in self.pendingRuns {
             self.clearLiveRunState(for: runID)
         }
     }
 
-    /// A live event settles a held run before the recovery snapshot does.
     func settleRunsHeldAcrossGap(liveRunID runID: String) {
         guard let held = self.runsHeldAcrossGap, self.liveRunStateByRunID[runID]?.terminal != true else { return }
         if held.runIDs.contains(runID) {
@@ -87,8 +90,6 @@ extension OpenClawChatViewModel {
         }
     }
 
-    /// While a gap recovers, only newer text outranks the snapshot; a tool call keeps the run and lets
-    /// the snapshot restore the text the gap missed.
     func recordLiveUpdate(for runID: String, carriesText: Bool) {
         if self.runsHeldAcrossGap?.runIDs.contains(runID) == true {
             self.settleRunsHeldAcrossGap(liveRunID: runID)
@@ -108,6 +109,7 @@ extension OpenClawChatViewModel {
             return
         }
         let ended = held.runIDs.intersection(self.pendingRuns).subtracting(held.resumedRunIDs)
+        guard !ended.isEmpty else { return }
         self.gapReleasedRunIDs.formUnion(ended)
         guard self.pendingRuns == ended else {
             for runID in ended {

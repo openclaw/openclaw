@@ -242,8 +242,19 @@ private actor ChatSendHydrationGateway {
         }
         if let cursor = (params["initialHistory"] as? [String: Any])?["cursor"] as? String {
             payload["key"] = try XCTUnwrap(params["key"] as? String)
-            let history: [String: Any] = cursor == "rewritten"
+            var history: [String: Any] = cursor == "rewritten"
                 ? ["kind": "reset"] : ["kind": "delta", "messages": [], "deltaCursor": "tip"]
+            if cursor == "crowded" {
+                history["inFlightRun"] = ["runId": "run-a", "text": ""]
+                history["messages"] = [[
+                    "sessionKey": "agent:main:main", "messageId": "missed",
+                    "message": ["role": "assistant", "content": [
+                        ["type": "text", "text": String(repeating: "a", count: 200 * 1024)],
+                    ]],
+                ]]
+            } else if cursor == "replying" {
+                history["inFlightRun"] = ["runId": "run-a", "text": "Still writing"]
+            }
             payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
         } else if let openingHistory, params["initialHistory"] != nil {
             switch openingHistory {
@@ -417,7 +428,9 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testReturningToAChatReadsTheCursorAnswerFromTheSubscription() async throws {
-        for (cursor, kind) in [("current", "delta"), ("rewritten", "reset")] {
+        for (cursor, kind) in [
+            ("current", "delta"), ("replying", "delta"), ("rewritten", "reset"), ("crowded", nil),
+        ] as [(String, String?)] {
             let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .bundled)
             let gateway = try await self.connectOpeningChat(fixture, approvals: false)
             let transport = IOSGatewayChatTransport(gateway: gateway)

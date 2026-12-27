@@ -75,7 +75,6 @@ extension OpenClawChatViewModel {
         return nil
     }
 
-    /// Catches up after a reconnect whose gap event has not arrived, keeping a visible reply on screen.
     public func recoverAfterReconnect() {
         self.handleTransportEvent(.seqGap)
     }
@@ -157,7 +156,6 @@ extension OpenClawChatViewModel {
                     cursor: context.deltaCursor)
             } : nil
             let healthConfirmed = await self.confirmHealthAfterRecovery(session: context.session)
-            // The read registers before the subscription answers, so opening the app joins it.
             var openingPage: OpenClawChatOpeningPage?
             if requestsPage, let subscription { openingPage = { await subscription.value?() } }
             let history = await self.refreshHistoryOnOpen(
