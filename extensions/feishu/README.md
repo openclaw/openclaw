@@ -38,7 +38,9 @@ download chunks.
 | `chat-task`                             |       300000 | Wait before releasing a per-chat queue slot; releasing the slot does not cancel its running task           |
 | `webhook-drain`                         |         5000 | Wait on shutdown for pending webhook responses before closing them                                         |
 
-An explicit caller budget takes precedence. For ordinary HTTP, media transfer, and
-WebSocket discovery, an existing `OPENCLAW_FEISHU_HTTP_TIMEOUT_MS` or account
-`httpTimeoutMs` setting takes precedence over the corresponding map default.
+An explicit caller budget takes precedence. For ordinary HTTP and media transfer,
+an existing `OPENCLAW_FEISHU_HTTP_TIMEOUT_MS` or account `httpTimeoutMs` setting
+takes precedence over the corresponding map default. Neither changes WebSocket
+endpoint discovery: use `plugin.feishu.websocket.discovery` to override the SDK’s
+15-second deadline.
 `OPENCLAW_FEISHU_STARTUP_PROBE_TIMEOUT_MS` still overrides `startup-probe`.

@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { GatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { sendJsonNoStore } from "openclaw/plugin-sdk/http-response-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildHostedOutboundMediaResponseHeaders } from "openclaw/plugin-sdk/outbound-media";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -201,7 +200,7 @@ export function createBeamV2Handler(options: {
           let body: unknown;
           const raw = await readRequestBodyWithLimit(req, {
             maxBytes: 1024,
-            timeoutMs: Math.min(10_000, resolveTimeoutMs("plugin.beam.webhook-read", 10_000)),
+            timeoutMs: limits.bodyReadTimeoutMs,
             destroyOnLimit: false,
           });
           try {
@@ -310,7 +309,7 @@ export function createBeamV2Handler(options: {
                   6 * BEAM_MAX_BODY_BYTES +
                   4096
                 : BEAM_MAX_BODY_BYTES,
-              timeoutMs: Math.min(10_000, resolveTimeoutMs("plugin.beam.webhook-read", 10_000)),
+              timeoutMs: limits.bodyReadTimeoutMs,
               encoding: "latin1",
               destroyOnLimit: false,
             }),

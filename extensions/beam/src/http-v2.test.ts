@@ -1,10 +1,17 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
 import { crc32 } from "node:zlib";
+import { createMockIncomingRequest, withEnvAsync } from "openclaw/plugin-sdk/test-env";
+import * as ingress from "openclaw/plugin-sdk/webhook-ingress";
 import { expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { parseBeamPacket } from "../packet-contract/packet-v2.generated.js";
-import { sampleUpload, staffReceipt } from "./beam-store.test-support.js";
+import {
+  memoryStore,
+  releaseSource,
+  sampleUpload,
+  staffReceipt,
+} from "./beam-store.test-support.js";
 import { beamTestAuthority, persistentBeamTestStore } from "./beam.test-support.js";
 import { readBeamDestination } from "./destination-v2.js";
 import { createBeamV2Handler } from "./http-v2.js";
@@ -363,6 +370,69 @@ it("keeps exhausted Visitor receipt capacity local to its publisher", async () =
     expect(await send("two", "second", "c")).toMatchObject({ disposition: "applied" });
   } finally {
     await close();
+  }
+});
+
+it("passes the current, capped read timeout to every Beam request body reader", async () => {
+  const store = memoryStore();
+  const beamId = sampleUpload().beamId;
+  const generation = await releaseSource(store, Date.now());
+  const resource = `/api/v2/beam/publications/${beamId}.${generation}`;
+  const authority = () => beamTestAuthority({ personProfileId: "source-publisher" });
+  const limits = createBeamIngressLimits();
+  const v1 = createBeamRequestHandler({
+    store,
+    limits,
+    resolveAuthority: authority,
+    resolveControlUiBasePath: () => undefined,
+  });
+  const v2 = createBeamV2Handler({
+    ...store,
+    limits,
+    currentAuthority: authority,
+    controlUiBasePath: () => undefined,
+    continuation: { continue: vi.fn(), status: vi.fn() },
+  });
+  const json = vi.spyOn(ingress, "readJsonWebhookBodyOrReject");
+  const raw = vi.spyOn(ingress, "readRequestBodyWithLimit");
+  const routes = [
+    ["POST", "/api/v1/beam/sessions", v1],
+    ["PUT", `/api/v2/beam/snapshots/${beamId}`, v2],
+    ["POST", `${resource}/release`, v2],
+    ["POST", `${resource}/continue`, v2],
+  ] as const;
+  for (const [configured, expected] of [
+    [undefined, 10_000],
+    [1200, 1200],
+    [20_000, 10_000],
+    [0, 10_000],
+  ] as const) {
+    await withEnvAsync(
+      { OPENCLAW_TIMEOUTS: JSON.stringify({ "plugin.beam.webhook-read": configured }) },
+      async () => {
+        for (const [method, url, handle] of routes) {
+          const req = createMockIncomingRequest(["{}"]);
+          req.method = method;
+          req.url = url;
+          req.headers = {
+            "content-type": "application/json",
+            "idempotency-key": "12345678-1234-4123-abcd-000000000001",
+            "if-match": '"selected"',
+          };
+          const res = new http.ServerResponse(req);
+          await handle(req, res);
+          expect(res.statusCode, url).toBe(400);
+          if (handle === v1) {
+            expect(json.mock.lastCall?.[0]).toMatchObject({ req, timeoutMs: expected });
+          } else {
+            expect(raw.mock.lastCall).toEqual([
+              req,
+              expect.objectContaining({ timeoutMs: expected }),
+            ]);
+          }
+        }
+      },
+    );
   }
 });
 

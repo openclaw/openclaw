@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
 
@@ -13,6 +14,8 @@ describe("operation timeout catalog", () => {
       'function unrelated(budget) { return budget("not.real", 1); }',
       '// budget("comment.only", 2);',
       'const message = \x27budget("string.only", 3)\x27;',
+      'Math.min(budget("rpc.reply", 1000), 2000);',
+      'function shadow(Math) { return Math.min(budget("rpc.reply", 1000), 5); }',
     ].join("\n");
     const files = [
       { file: "src/rpc/lifecycle.ts", text },
@@ -29,7 +32,15 @@ describe("operation timeout catalog", () => {
         key: "rpc.reply",
         unit: "ms",
         fallback: 1000,
-        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:5"],
+        maximum: 2000,
+        locations: ["src/rpc/lifecycle.ts:10"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:11", "src/rpc/lifecycle.ts:5"],
       },
       {
         surface: "operation",
@@ -47,6 +58,22 @@ describe("operation timeout catalog", () => {
       },
     ]);
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
+  });
+  it("reports the enforced maximum as well as the default for Beam body reads", () => {
+    const files = [
+      "extensions/beam/src/http.ts",
+      "extensions/beam/src/http-v2.ts",
+      "extensions/beam/src/http-v2-conversation.ts",
+    ];
+    const rows = buildTimeoutCatalog(
+      files.map((file) => ({
+        file,
+        text: readFileSync(new URL("../../" + file, import.meta.url), "utf8"),
+      })),
+    ).filter(({ key }) => key === "plugin.beam.webhook-read");
+    expect(rows).toMatchObject([
+      { surface: "operation", unit: "ms", fallback: 10_000, maximum: 10_000 },
+    ]);
   });
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [

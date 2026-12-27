@@ -472,10 +472,7 @@ export async function createFeishuWSClient(
         opts?.timeout === 15_000 &&
         opts.method?.toLowerCase() === "post" &&
         opts.url?.endsWith("/callback/ws/endpoint")
-          ? resolveConfiguredHttpTimeoutMs(
-              account,
-              resolveTimeoutMs("plugin.feishu.websocket.discovery", 15_000, account.timeoutConfig),
-            )
+          ? resolveTimeoutMs("plugin.feishu.websocket.discovery", 15_000, account.timeoutConfig)
           : (opts?.timeout ?? resolveConfiguredHttpTimeoutMs(account)),
       domain,
     ),

@@ -13,6 +13,8 @@ import type { BeamPublisher } from "../upload-operation-api.js";
 import type { BeamStore } from "./store.js";
 import { BEAM_MAX_BODY_BYTES, BEAM_SESSION_SHARE_ROUTE, parseBeamUpload } from "./types.js";
 
+const MAX_BODY_READ_MS = 10_000;
+
 export function createBeamIngressLimits() {
   const rateLimiter = createFixedWindowRateLimiter({
     windowMs: 60_000,
@@ -23,7 +25,16 @@ export function createBeamIngressLimits() {
     maxInFlightPerKey: 2,
     maxTrackedKeys: 2_048,
   });
-  return { rateLimiter, inFlightLimiter };
+  return {
+    rateLimiter,
+    inFlightLimiter,
+    get bodyReadTimeoutMs() {
+      return Math.min(
+        MAX_BODY_READ_MS,
+        resolveTimeoutMs("plugin.beam.webhook-read", MAX_BODY_READ_MS),
+      );
+    },
+  };
 }
 
 export function createBeamRequestHandler(params: {
@@ -33,7 +44,7 @@ export function createBeamRequestHandler(params: {
   resolveAuthority?: typeof getGatewayRequestAuthorityV1;
   resolveControlUiBasePath: () => string | undefined;
 }): (req: IncomingMessage, res: ServerResponse) => Promise<boolean> {
-  const { rateLimiter, inFlightLimiter } = params.limits ?? createBeamIngressLimits();
+  const limits = params.limits ?? createBeamIngressLimits();
 
   return async (req, res) => {
     const authority = (params.resolveAuthority ?? getGatewayRequestAuthorityV1)();
@@ -62,9 +73,9 @@ export function createBeamRequestHandler(params: {
       res,
       allowMethods: ["POST"],
       requireJsonContentType: true,
-      rateLimiter,
+      rateLimiter: limits.rateLimiter,
       rateLimitKey: clientIp,
-      inFlightLimiter,
+      inFlightLimiter: limits.inFlightLimiter,
       inFlightKey: clientIp,
     });
     if (!pipeline.ok) {
@@ -76,7 +87,7 @@ export function createBeamRequestHandler(params: {
         req,
         res,
         maxBytes: BEAM_MAX_BODY_BYTES,
-        timeoutMs: Math.min(10_000, resolveTimeoutMs("plugin.beam.webhook-read", 10_000)),
+        timeoutMs: limits.bodyReadTimeoutMs,
         emptyObjectOnEmpty: false,
         invalidJsonMessage: "invalid Beam request body",
       });

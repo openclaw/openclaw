@@ -240,7 +240,11 @@ describe("createFeishuClient HTTP timeout", () => {
   ] as const)(
     "passes discovery and ping budgets to the WS SDK",
     async (timeouts, expected, pongSeconds) => {
-      await createFeishuWSClient({ ...baseAccount, timeoutConfig: { timeouts } });
+      await createFeishuWSClient({
+        ...baseAccount,
+        config: { ...baseAccount.config, httpTimeoutMs: 1_000 },
+        timeoutConfig: { timeouts },
+      });
       const options = wsClientCtorMock.mock.lastCall![0];
       expect(options).toMatchObject({ wsConfig: { pingTimeout: pongSeconds } });
       const url = sdkOrigin + "/callback/ws/endpoint";
@@ -251,12 +255,18 @@ describe("createFeishuClient HTTP timeout", () => {
         timeout: expected,
       });
       const otherUrl = sdkOrigin + "/open-apis/bot/v3/info";
-      await options.httpInstance.request({ url: otherUrl, method: "post", timeout: 15_000 });
-      expect(mockBaseHttpInstance.request).toHaveBeenLastCalledWith({
-        url: otherUrl,
-        method: "post",
-        timeout: 15_000,
-      });
+      for (const [request, timeout] of [
+        [{ url, timeout: 0 }, 0],
+        [{ url: otherUrl }, 1_000],
+        [{ url: otherUrl, timeout: 15_000 }, 15_000],
+      ] as const) {
+        await options.httpInstance.request({ ...request, method: "post" });
+        expect(mockBaseHttpInstance.request).toHaveBeenLastCalledWith({
+          ...request,
+          method: "post",
+          timeout,
+        });
+      }
     },
   );
   it.each([false, true])(
