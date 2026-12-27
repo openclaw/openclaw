@@ -187,9 +187,9 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
       ]),
     ).toBe(1);
     expect(stdout).not.toHaveBeenCalled();
-    expect(
-      stderr.mock.calls.some(([line]) => String(line).includes("before confirming completion")),
-    ).toBe(true);
+    expect(stderr.mock.calls.map(([line]) => String(line)).join("")).toContain(
+      "before confirming completion",
+    );
     expect(await run("worker-interrupted")).toBe(143);
     expect(stderr.mock.calls.filter(([line]) => line === `Retained state: ${root}\n`)).toHaveLength(
       1,

@@ -407,7 +407,7 @@ export async function runSupervisedAgentExec(
       throw failure;
     }
     if (result.code === 0 && reportedCode === undefined) {
-      throw new Error(
+      throw expectedCliError(
         "Agent exec worker exited before confirming completion. Check the output destination and inspect the run before retrying.",
       );
     }
