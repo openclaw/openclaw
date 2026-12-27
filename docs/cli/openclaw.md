@@ -120,16 +120,20 @@ Terminal chat input is visible. For channel tokens, search keys, and Gateway pas
 chat and open a terminal wizard with masked input.
 
 Try asking your regular agent “Help me connect Fireworks without changing my default model.”
-If the provider needs a plugin, review the install separately. An agent can have its own key
-even when shared config shows none. On the Gateway host, replace `AGENT_ID` with the intended
-agent's ID and check its accounts first. Keep the output out of chat.
+If the provider needs a plugin, review the install separately. In **Settings → Models**, check
+the Fireworks credential source. A shared key or SecretRef can be active even when both commands
+below show no accounts. To change that key, rotate it at its source.
+
+An agent can also have its own key. On the Gateway host, replace `AGENT_ID` with the intended
+agent's ID and check its accounts. Keep the output out of chat.
 
 ```bash
 openclaw models auth list --provider fireworks --agent AGENT_ID --json
 openclaw models auth order get --provider fireworks --agent AGENT_ID
 ```
 
-Masked entry can replace an existing key. Continue only if the agent has no saved account.
+Masked entry can replace an existing key. Continue only if the agent has no saved account
+and the Gateway has no shared key or SecretRef for Fireworks.
 Run `openclaw models auth paste-api-key --provider fireworks --agent AGENT_ID` and enter the
 key at the protected prompt. Other agents can inherit credentials saved for `main`. Saving a
 key this way keeps your model selection. Completing a setup wizard can change it.
