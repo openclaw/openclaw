@@ -45,6 +45,7 @@ import {
 } from "./config-flow-steps.js";
 import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
+import { canRepairMainConfig } from "./include-migration-ownership.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";
@@ -67,9 +68,7 @@ export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): bool
     !snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-    ) &&
-    (snapshot.includedPaths?.length ?? 0) === 0 &&
-    !containsConfigIncludeDirective(snapshot.parsed)
+    )
   );
 }
 
@@ -167,6 +166,9 @@ async function planConfigRepair(
     !migration.warnings?.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
+    return null;
+  }
+  if (containsConfigIncludeDirective(snapshot.parsed) && !canRepairMainConfig(snapshot, config)) {
     return null;
   }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
@@ -346,6 +348,7 @@ export async function commitAutomaticConfigRepair(
     writeOptions: {
       expectedConfigPath: snapshot.path,
       auditOrigin: "doctor",
+      allowConfigSizeDrop: true,
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       skipOutputLogs: true,
       skipRuntimeSnapshotRefresh: true,
@@ -359,6 +362,7 @@ export async function repairNodeStartupConfig(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (
     snapshot.sourceConfig.gateway?.mode === "local" ||
+    containsConfigIncludeDirective(snapshot.parsed) ||
     resolveIsConfigReadOnly() ||
     configRepairMountRefusal(snapshot.path) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })

@@ -64,6 +64,8 @@ function withCardHooks(
     delete: (key) => cards.delete(key),
     deleteIfUpdatedAt: (key, expectedUpdatedAt) => cards.deleteIfUpdatedAt(key, expectedUpdatedAt),
     entries: (scope) => cards.entries(scope),
+    maxPosition: (boardId, status) => cards.maxPosition(boardId, status),
+    listReferencingCardIds: (id) => cards.listReferencingCardIds(id),
     findCardIdsByPrefix: (prefix) => cards.findCardIdsByPrefix(prefix),
     listCardStatuses: (ids) => cards.listCardStatuses(ids),
     listBoardAggregates: () => cards.listBoardAggregates(),
