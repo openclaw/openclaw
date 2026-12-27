@@ -441,6 +441,57 @@ class ChatUnifiedToolActivityTest {
     assertNull(calls.single().result)
   }
 
+  @Test fun followupKeepsAnOwnerlessSavedReceiptMatchedOnlyForASingleRun() {
+    val prompt = user.copy(runId = "run")
+    val saved = result("exec", output = "saved").copy(runId = null)
+    val history = listOf(prompt, saved)
+    val next = history + user.copy(id = "next", runId = "next-run")
+    val args = Json.parseToJsonElement("""{"command":"check report"}""").jsonObject
+    val live = second.copy(args = args, result = "stale", isComplete = true, isError = true, originalScope = "user")
+    for (runs in listOf(1, 2)) {
+      val bridge = LiveToolActivityBridge()
+      bridge.update("user", listOf(live), runs, history)
+      val retired = bridge.update("user", emptyList(), messages = history)
+      val earlier = prepareChatHistory(history, "main", "main").buildTimeline(0, retired, null, parallelToolRuns = bridge.hadParallelRuns)
+      val retained = bridge.update("next", emptyList(), 1, next)
+      val later = prepareChatHistory(next, "main", "main").buildTimeline(1, retained, null, parallelToolRuns = bridge.hadParallelRuns)
+      for (frame in listOf(earlier, later)) {
+        val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        val tools = group.tools.map { it.activity }
+        if (runs == 1) {
+          assertEquals("saved", tools.single().result)
+          assertEquals("check report", completedCommandText(tools.single()))
+          assertFalse(tools.single().hasFailedOutcome)
+        } else {
+          assertEquals(listOf("saved", "stale"), tools.map { it.result })
+        }
+      }
+    }
+  }
+
+  @Test fun followupKeepsAnOutcomeUntilTheSavedResultProvidesOne() {
+    val prompt = user.copy(runId = "run")
+    val next = user.copy(id = "next", runId = "next-run")
+    for (status in listOf("blocked", "failed")) {
+      val item = ChatAgentActivity("tool:exec", "tool", "end", "Exec", toolCallId = "exec", status = status)
+      val live = second.copy(activity = item, result = "old", isComplete = true, originalScope = "user")
+      val bridge = LiveToolActivityBridge()
+      bridge.update("user", listOf(live), messages = listOf(prompt))
+      val saved = result("exec")
+      val retained = bridge.update("next", emptyList(), messages = listOf(prompt, saved, next))
+
+      fun receipt(message: ChatMessage): ChatToolActivity {
+        val frame = timeline(listOf(prompt, message, next), retained)
+        val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        return group.tools.single().activity
+      }
+
+      assertEquals(status, receipt(saved).activity?.status)
+      assertEquals("output", receipt(saved).result)
+      assertEquals("completed", receipt(saved.copy(activity = listOf(item.copy(status = "completed")))).activity?.status)
+    }
+  }
+
   @Test fun latePreparedOutcomeControlsVisibilityOutsideFoldedCompletedWork() {
     val answer = ChatMessage("answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run")
     for ((status, visible) in listOf("blocked" to true, "failed" to true, "skipped" to false, "completed" to false, null to false)) {

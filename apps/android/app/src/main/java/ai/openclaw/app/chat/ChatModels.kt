@@ -289,6 +289,7 @@ data class ChatPendingToolCall(
   val result: String? = null,
   val originalScope: String? = null,
   val hideFromChannelProgress: Boolean = false,
+  val matchedReceiptScope: String? = null,
 ) {
   internal val showsProgress: Boolean get() = !hideFromChannelProgress && activity?.isVisible != false
 

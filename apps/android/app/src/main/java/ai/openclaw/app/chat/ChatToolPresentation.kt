@@ -17,7 +17,9 @@ internal class LiveToolActivityBridge(
     private set
 
   fun remember(call: ChatPendingToolCall) {
-    calls[call.presentationKey()] = call
+    val key = call.presentationKey()
+    val matched = calls[key]?.matchedReceiptScope
+    calls[key] = if (matched == null) call else call.copy(matchedReceiptScope = matched)
   }
 
   fun update(
@@ -33,15 +35,19 @@ internal class LiveToolActivityBridge(
       scope = toolScope
     }
     if (activeRunCount > 1) hadParallelRuns = true
-    val current = live.associateBy { it.presentationKey() }
+    val current = live.mapTo(mutableSetOf()) { it.presentationKey() }
     calls.replaceAll { key, call ->
-      current[key] ?: call.copy(
-        isComplete = true,
-        activity =
-          call.activity?.let {
-            if (it.status == "running") it.copy(phase = "end", status = null) else it
-          },
-      )
+      if (key in current) {
+        call
+      } else {
+        call.copy(
+          isComplete = true,
+          activity =
+            call.activity?.let {
+              if (it.status == "running") it.copy(phase = "end", status = null) else it
+            },
+        )
+      }
     }
     live.sortedBy { it.startedAtMs }.forEach(::remember)
     return calls.values.toList()
@@ -51,25 +57,52 @@ internal class LiveToolActivityBridge(
     messages: List<ChatMessage>,
     promptRunId: String?,
   ) {
-    val prompts = mutableSetOf<String>()
+    val prompts = mutableMapOf<String, String>()
     val saved = mutableSetOf<Pair<String, String>>()
-    for (message in messages.asReversed()) {
+    val ownerless = mutableSetOf<String>()
+    val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
+    for (index in messages.indices.reversed()) {
+      val message = messages[index]
       if (message.turnBoundary || message.transcriptMarker != null || message.isForwardedBoundary()) break
-      val run = message.runId ?: continue
-      if (message.startsUserTurn()) prompts.add(run)
+      val run = message.runId
+      if (run != null && message.startsUserTurn()) prompts[run] = message.toolScopeKey()
       for (part in message.content) {
         val id = part.toolActivity?.toolCallId ?: continue
-        if (part.type.equals("toolResult", ignoreCase = true)) saved.add(run to id)
+        if (!part.type.equals("toolResult", ignoreCase = true)) continue
+        if (run != null) {
+          saved.add(run to id)
+        } else if (!hadParallelRuns && scopes[index] == scope) {
+          ownerless.add(id)
+        }
       }
     }
+    val claims =
+      calls.values
+        .filter { it.toolCallId in ownerless && prompts[it.runId] == scope }
+        .groupingBy { it.toolCallId }
+        .eachCount()
     calls.entries.removeAll { entry ->
       val call = entry.value
       val run = call.runId ?: return@removeAll true
       if (run !in prompts) return@removeAll true
-      if (run != promptRunId && (run to call.toolCallId) in saved) {
+      val matched = prompts[run] == scope && claims[call.toolCallId] == 1
+      if (run != promptRunId && (matched || (run to call.toolCallId) in saved)) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
-        val args = toolPresentationArguments(display.args) ?: return@removeAll true
-        entry.setValue(call.copy(name = display.name, args = args, result = null, isError = null, activity = null, liveDiff = null, isComplete = true))
+        val args = toolPresentationArguments(display.args)
+        val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
+        if (!matched && args == null && outcome == null) return@removeAll true
+        entry.setValue(
+          call.copy(
+            name = display.name,
+            args = args,
+            result = null,
+            isError = null,
+            activity = outcome,
+            liveDiff = null,
+            isComplete = true,
+            matchedReceiptScope = if (matched) scope else call.matchedReceiptScope,
+          ),
+        )
       }
       false
     }

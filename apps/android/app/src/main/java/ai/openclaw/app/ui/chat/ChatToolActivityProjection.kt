@@ -43,7 +43,8 @@ internal fun PreparedChatHistory.projectToolActivity(
       if (scope != "root" || rootAnchor == null || call.runId == null) return@forEach
     }
     val recorded = call.runId?.let(toolScopesByRun::get) ?: scope
-    val uniqueClaim = recorded == scope && scope == toolScope && !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val currentClaim = scope == toolScope && !parallelToolRuns && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val uniqueClaim = recorded == scope && (currentClaim || call.matchedReceiptScope == scope)
     val qualifiedKey = call.runId?.let { "$it:${call.toolCallId}" }
 
     fun matchesCall(entry: ChatTimelineTool): Boolean =
