@@ -12,9 +12,13 @@ import type { PluginMcpAuthDeclarations } from "./plugin-cache-metadata.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
-export function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
+export function resolveOperatorMcpOAuthConfig(
+  serverName: string,
+  server: unknown,
+  enabled?: boolean,
+) {
   const raw = asOptionalObjectRecord(server);
-  if (!raw || raw.enabled === false) {
+  if (!raw || (enabled ?? raw.enabled) === false) {
     return undefined;
   }
   const config = resolveMcpTransportConfig(serverName, raw, { logWarnings: false });
@@ -73,14 +77,21 @@ export function resolveOperatorMcpOAuthConnection(params: {
   config: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  serverEnabled?: boolean;
 }) {
   const server = params.metadata
     ? mergeConfiguredBundleMcpServers(
         resolvePluginMcpAuthDeclarations(params.config, params.metadata).bundled,
-        { cfg: params.config },
+        {
+          cfg: params.config,
+          toolOverrides:
+            params.serverEnabled === undefined
+              ? undefined
+              : { mcpServers: { [params.serverName]: params.serverEnabled } },
+        },
       ).config.mcpServers[params.serverName]
     : params.config.mcp?.servers?.[params.serverName];
-  const config = resolveOperatorMcpOAuthConfig(params.serverName, server);
+  const config = resolveOperatorMcpOAuthConfig(params.serverName, server, params.serverEnabled);
   return config && server ? { config, server } : undefined;
 }
 
@@ -140,7 +151,7 @@ export async function readPluginMcpAuthStatus(params: {
     ({ serverName: name, url }) => {
       const configured = resolveOperatorMcpOAuthConfig(name, servers[name]);
       return configured && configured.url === url
-        ? [operatorMcpOAuthIdentity(name, configured.url)]
+        ? [{ ...operatorMcpOAuthIdentity(name, configured.url), oauth: configured.oauth }]
         : [];
     },
   );

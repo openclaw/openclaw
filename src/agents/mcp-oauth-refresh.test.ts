@@ -1,6 +1,7 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
@@ -136,6 +137,56 @@ describe("MCP OAuth provider", () => {
         (await readMcpOAuthStore(IDENTITY.storeKey)).pendingAuthorizationChallenge,
       ).toBeUndefined();
     }, "openclaw-mcp-oauth-concurrent-challenge-");
+  });
+
+  it("leaves the grant untouched when its lease is lost during the secret lookup", async () => {
+    await withTempHome(async () => {
+      await saveMcpOAuthAccessTokenForTest(IDENTITY, "decoy-token", -1);
+      const saved = await readMcpOAuthStore(IDENTITY.storeKey);
+      const refresh = resolveMcpOAuthAccessToken({
+        identity: IDENTITY,
+        resolveExchangeConfig: async () => {
+          openOpenClawStateDatabase()
+            .db.prepare("DELETE FROM state_leases WHERE lease_key = ?")
+            .run(IDENTITY.storeKey);
+          return undefined;
+        },
+      });
+      await expect(refresh).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST" });
+      expect(authMock).not.toHaveBeenCalled();
+      await expect(readMcpOAuthStore(IDENTITY.storeKey)).resolves.toEqual(saved);
+    }, "openclaw-mcp-oauth-lookup-lease-");
+  });
+
+  it("releases an aborted caller during the secret lookup and still settles the refresh", async () => {
+    await withTempHome(async () => {
+      await saveMcpOAuthAccessTokenForTest(IDENTITY, "decoy-token", -1);
+      authMock.mockImplementationOnce(async (refreshProvider) => {
+        await refreshProvider.saveTokens(ROTATED_TOKENS);
+        return "AUTHORIZED";
+      });
+      const started = createDeferred();
+      const gate = createDeferred();
+      const caller = new AbortController();
+      const refresh = resolveMcpOAuthAccessToken({
+        identity: IDENTITY,
+        signal: caller.signal,
+        resolveExchangeConfig: async () => {
+          started.resolve();
+          await gate.promise;
+          return undefined;
+        },
+      });
+      await started.promise;
+      caller.abort();
+      await expect(refresh).rejects.toMatchObject({ name: "AbortError" });
+      expect(authMock).not.toHaveBeenCalled();
+
+      const next = resolveMcpOAuthAccessToken({ identity: IDENTITY });
+      gate.resolve();
+      await expect(next).resolves.toBe(ROTATED_ACCESS);
+      expect(authMock).toHaveBeenCalledOnce();
+    }, "openclaw-mcp-oauth-lookup-abort-");
   });
 
   it("does not let a completed refresh resurrect a concurrent logout", async () => {

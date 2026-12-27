@@ -103,6 +103,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
+  sessionMcpServers?: OpenClawToolsOptions["sessionMcpServers"];
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
   assertInvocationCurrent?: () => void;

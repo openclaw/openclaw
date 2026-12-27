@@ -1,5 +1,6 @@
-import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { isHttpsOrHttpLoopback, isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
+import { SecretRefSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
@@ -12,6 +13,14 @@ const McpOAuthClientMetadataUrlSchema = z
     return url !== null && isHttpsUrl(url) && url.pathname !== "/";
   }, "Expected https:// URL with a non-root pathname");
 
+const McpOAuthIssuerUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = URL.parse(value);
+    return url !== null && isHttpsOrHttpLoopback(url);
+  }, "Expected https:// issuer URL or http:// loopback issuer URL");
+
 function createMcpSensitiveRecordSchema() {
   return z
     .record(
@@ -20,6 +29,22 @@ function createMcpSensitiveRecordSchema() {
     )
     .optional();
 }
+
+const McpOAuthInputShape = {
+  identity: z.enum(["shared", "per-requester"]).optional(),
+  authProfileId: z.string().trim().min(1).optional(),
+  scope: z.string().trim().min(1).optional(),
+  redirectUrl: HttpUrlSchema.optional(),
+  clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
+};
+
+const McpOAuthInputSchema = z.strictObject(McpOAuthInputShape);
+const GatewayMcpOAuthInputSchema = z.strictObject({
+  ...McpOAuthInputShape,
+  issuer: McpOAuthIssuerUrlSchema.optional(),
+  clientId: z.string().trim().min(1).optional(),
+  clientSecret: SecretRefSchema.register(sensitive).optional(),
+});
 
 export const McpServerSchema = z
   .object({
@@ -37,15 +62,7 @@ export const McpServerSchema = z
     requestTimeoutMs: z.number().finite().positive().optional(),
     supportsParallelToolCalls: z.boolean().optional(),
     auth: z.literal("oauth").optional(),
-    oauth: z
-      .strictObject({
-        identity: z.enum(["shared", "per-requester"]).optional(),
-        authProfileId: z.string().trim().min(1).optional(),
-        scope: z.string().trim().min(1).optional(),
-        redirectUrl: HttpUrlSchema.optional(),
-        clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
-      })
-      .optional(),
+    oauth: GatewayMcpOAuthInputSchema.optional(),
     sslVerify: z.boolean().optional(),
     clientCert: z.string().optional(),
     clientKey: z.string().optional(),
@@ -136,6 +153,37 @@ export const McpServerSchema = z
         });
       }
     }
+    const oauth = data.oauth;
+    if (oauth?.clientId || oauth?.issuer || oauth?.clientSecret) {
+      if (!oauth.clientId || !oauth.issuer) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", oauth.clientId ? "issuer" : "clientId"],
+          message: "A pre-registered client requires both oauth.clientId and oauth.issuer.",
+        });
+      }
+      if (
+        data.auth !== "oauth" ||
+        oauth.identity === "per-requester" ||
+        oauth.authProfileId ||
+        oauth.clientMetadataUrl
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", "clientId"],
+          message:
+            'Use oauth.clientId with shared auth: "oauth" and without authProfileId or clientMetadataUrl.',
+        });
+      }
+      if (!data.url || data.command !== undefined || data.transport === "stdio") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", "clientId"],
+          message:
+            'oauth.clientId requires a shared remote server with an HTTP URL in mcp.servers, without a command or "stdio" transport.',
+        });
+      }
+    }
     if (
       data.transport === "stdio" &&
       (typeof data.command !== "string" || data.command.trim().length === 0)
@@ -149,4 +197,9 @@ export const McpServerSchema = z
   })
   .catchall(z.unknown());
 
+export const NodeHostMcpServerSchema = McpServerSchema.safeExtend({
+  oauth: McpOAuthInputSchema.optional(),
+});
+
 export type McpServerConfigInput = z.input<typeof McpServerSchema>;
+export type NodeHostMcpServerConfigInput = z.input<typeof NodeHostMcpServerSchema>;

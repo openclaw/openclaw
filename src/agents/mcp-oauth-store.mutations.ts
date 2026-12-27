@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasMcpOAuthAuthorization } from "./mcp-oauth-authorization-facts.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import {
+  hasMcpOAuthAuthorization,
+  readMcpOAuthAuthorizationState,
+} from "./mcp-oauth-authorization-facts.js";
 import type { McpOAuthMutation, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export const MCP_OAUTH_DEFAULT_REDIRECT_URL = "http://127.0.0.1:8989/oauth/callback";
@@ -94,12 +98,17 @@ export function applyMcpOAuthMutation(
       const next = beginMcpOAuthAuthorization(store);
       if (mutation.kind === "clientInformation") {
         next.clientInformation = mutation.clientInformation;
+        next.preRegisteredClient = mutation.preRegisteredClient;
       } else {
         next.discoveryState = mutation.discoveryState;
       }
       return { store: next, applied: true };
     }
-    case "authorizationRedirect":
+    case "authorizationRedirect": {
+      if (isIncognitoSessionKey(mutation.session?.sessionKey)) {
+        throw new Error("An Incognito chat cannot be stored with an MCP sign-in.");
+      }
+      const state = readMcpOAuthAuthorizationState(mutation.authorizationUrl);
       return {
         store: {
           ...beginMcpOAuthAuthorization(store),
@@ -109,9 +118,12 @@ export function applyMcpOAuthMutation(
             mutation.redirectUrl ??
             normalizeOptionalString(store.redirectUrl) ??
             MCP_OAUTH_DEFAULT_REDIRECT_URL,
+          authorizationSession:
+            mutation.session && state ? { ...mutation.session, state } : undefined,
         },
         applied: true,
       };
+    }
     case "bindTokensIssuer":
       return { store: bindMcpOAuthTokensIssuer(store), applied: true };
     case "authorizationChallenge":
@@ -124,6 +136,7 @@ export function applyMcpOAuthMutation(
       delete next.codeVerifier;
       delete next.lastAuthorizationUrl;
       delete next.redirectUrl;
+      delete next.authorizationSession;
       return { store: next, applied: true };
     }
     case "tokens": {

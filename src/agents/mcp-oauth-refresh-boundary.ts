@@ -8,6 +8,7 @@ import {
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
+import { findMcpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 
 export function createMcpOAuthRefreshBoundary(
   options: Parameters<typeof mutateMcpOAuthStore>[0],
@@ -110,7 +111,11 @@ export function createMcpOAuthRefreshBoundary(
             headers: response.headers,
           });
         } catch (error) {
-          if (dispatched && isProvenDeliveryNotSentError(error)) {
+          if (
+            dispatched &&
+            (isProvenDeliveryNotSentError(error) ||
+              findMcpOAuthTransportError(error)?.requestSent === false)
+          ) {
             dispatched = false;
           }
           failure = dispatched

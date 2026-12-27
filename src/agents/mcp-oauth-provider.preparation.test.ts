@@ -29,7 +29,7 @@ vi.mock("./mcp-oauth-store.js", () => ({
   mutateMcpOAuthStore: update,
 }));
 
-import { createMcpOAuthClientProvider } from "./mcp-oauth-provider.js";
+import { createMcpOAuthClientProvider, withMcpOAuthLeaseSignal } from "./mcp-oauth-provider.js";
 
 const providerParams = {
   lease,
@@ -145,3 +145,24 @@ it.each([
     await expect(provider[operation]()).rejects.toBe(failure);
   },
 );
+
+it("discards a response that arrives after its sign-in was refused", async () => {
+  const cancelBody = vi.fn();
+  const refusal = new Error("The sign-in is no longer allowed");
+  let refused = false;
+  const fetchFn = withMcpOAuthLeaseSignal(
+    async () => {
+      refused = true;
+      return new Response(new ReadableStream({ cancel: cancelBody }));
+    },
+    lease.signal,
+    () => {
+      if (refused) {
+        throw refusal;
+      }
+    },
+  );
+
+  await expect(fetchFn("https://issuer.example.test/token")).rejects.toBe(refusal);
+  expect(cancelBody).toHaveBeenCalledOnce();
+});

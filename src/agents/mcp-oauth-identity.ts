@@ -29,12 +29,15 @@ export function operatorMcpOAuthIdentity(
   };
 }
 
+export function mcpOAuthLoginCommand(serverName: string): string {
+  return formatCliCommand(`openclaw mcp login ${quoteCliArg(serverName)}`);
+}
+
 export function mcpOAuthCliLoginSteps(identity: McpOAuthIdentity): string | undefined {
   if (identity.principal !== "operator") {
     return undefined;
   }
-  const login = formatCliCommand(`openclaw mcp login ${quoteCliArg(identity.serverName)}`);
-  return `run ${login} (works while the Gateway runs), or ask the agent to connect in a direct chat`;
+  return `run ${mcpOAuthLoginCommand(identity.serverName)} (works while the Gateway runs), or ask the agent to connect in a direct chat`;
 }
 
 function mcpOAuthSettingsHint(identity: McpOAuthIdentity): string {

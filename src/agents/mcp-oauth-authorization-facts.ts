@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { McpOAuthSession, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export function hasMcpOAuthAuthorization(store: McpOAuthStore): boolean {
   return Boolean(
@@ -7,6 +8,21 @@ export function hasMcpOAuthAuthorization(store: McpOAuthStore): boolean {
     store.credentialState === undefined &&
     store.pendingAuthorizationChallenge?.requiresAuthorization !== true,
   );
+}
+
+export function readMcpOAuthAuthorizationState(
+  authorizationUrl: string | undefined,
+): string | undefined {
+  return normalizeOptionalString(URL.parse(authorizationUrl ?? "")?.searchParams.get("state"));
+}
+
+export function readMcpOAuthAttemptSession(
+  store: Pick<McpOAuthStore, "authorizationSession" | "lastAuthorizationUrl">,
+): McpOAuthSession | undefined {
+  const session = store.authorizationSession;
+  return session && session.state === readMcpOAuthAuthorizationState(store.lastAuthorizationUrl)
+    ? { agentId: session.agentId, sessionKey: session.sessionKey }
+    : undefined;
 }
 
 export type McpOAuthAuthorizationFact = {

@@ -21,6 +21,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-
 import {
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
+  type McpOAuthStatusQuery,
 } from "./mcp-oauth-status.js";
 import { McpOAuthStoreCorruptionError } from "./mcp-oauth-store-error.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
@@ -55,6 +56,9 @@ function assertDiscoveryState(storeKey: string, value: unknown): void {
   }
   if (!isRecord(value) || typeof value.authorizationServerUrl !== "string") {
     throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState is invalid");
+  }
+  if (value.issuerVerified !== undefined && value.issuerVerified !== true) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState issuerVerified is invalid");
   }
   if (!URL.canParse(value.authorizationServerUrl)) {
     throw new McpOAuthStoreCorruptionError(storeKey, "discoveryState URLs are invalid");
@@ -115,6 +119,20 @@ function assertAuthorizationChallenge(storeKey: string, value: unknown): void {
   }
 }
 
+function assertAuthorizationSession(storeKey: string, value: unknown): void {
+  if (value === undefined) {
+    return;
+  }
+  if (
+    !isRecord(value) ||
+    [value.state, value.agentId, value.sessionKey].some(
+      (field) => typeof field !== "string" || field.length === 0,
+    )
+  ) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "authorizationSession is invalid");
+  }
+}
+
 export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthStore {
   let value: unknown;
   try {
@@ -132,6 +150,9 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
     !OAuthClientInformationSchema.safeParse(value.clientInformation).success
   ) {
     throw new McpOAuthStoreCorruptionError(storeKey, "clientInformation is invalid");
+  }
+  if (value.preRegisteredClient !== undefined && value.preRegisteredClient !== true) {
+    throw new McpOAuthStoreCorruptionError(storeKey, "preRegisteredClient is invalid");
   }
   if (value.tokens !== undefined && !OAuthTokensSchema.safeParse(value.tokens).success) {
     throw new McpOAuthStoreCorruptionError(storeKey, "tokens are invalid");
@@ -191,6 +212,7 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
     throw new McpOAuthStoreCorruptionError(storeKey, "refreshClaim requires a refresh grant");
   }
   assertDiscoveryState(storeKey, value.discoveryState);
+  assertAuthorizationSession(storeKey, value.authorizationSession);
   assertAuthorizationChallenge(storeKey, value.pendingAuthorizationChallenge);
   // SAFETY: SDK schemas and the field guards above validate known fields; preserve extension fields.
   return value as McpOAuthStore;
@@ -229,7 +251,10 @@ export function readMcpOAuthStoreInDatabase(
 export const MCP_OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
 
 export type McpOAuthReadOnlyOperations = {
-  "mcpOAuth.statuses": { input: readonly string[]; output: McpOAuthPrincipalStatus[] };
+  "mcpOAuth.statuses": {
+    input: readonly McpOAuthStatusQuery[];
+    output: McpOAuthPrincipalStatus[];
+  };
   "mcpOAuth.readOnly": { input: string; output: McpOAuthStore };
   "mcpOAuth.keys": { input: string; output: string[] };
   "mcpOAuth.pending": { input: string; output: string | undefined };
@@ -247,11 +272,12 @@ export function readMcpOAuthStoreIfPresentInDatabase(
 
 export function readMcpOAuthStatusesInDatabase(
   database: EngineConnection,
-  storeKeys: readonly string[],
+  queries: readonly McpOAuthStatusQuery[],
 ): McpOAuthPrincipalStatus[] {
   if (!tableExists(database, "mcp_oauth_stores")) {
-    return storeKeys.map(() => projectMcpOAuthCredentialsStatus({}));
+    return queries.map(() => projectMcpOAuthCredentialsStatus({}));
   }
+  const storeKeys = queries.map((query) => query.storeKey);
   const rows = executeSqliteQuerySync(
     database,
     getNodeSqliteKysely<McpOAuthDatabase>(database)
@@ -260,8 +286,9 @@ export function readMcpOAuthStatusesInDatabase(
       .where("store_key", "in", sqliteStringSet(storeKeys)),
   ).rows;
   const rowsByKey = new Map(rows.map((row) => [row.store_key, row]));
-  return storeKeys.map((storeKey) =>
+  return queries.map(({ storeKey, client }) =>
     projectMcpOAuthCredentialsStatus(storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))), {
+      client,
       includeRecheck: true,
     }),
   );

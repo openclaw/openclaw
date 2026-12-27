@@ -471,6 +471,27 @@ function collectCronAssignments(params: ConfigCollectorParams): void {
   });
 }
 
+function collectMcpOAuthClientSecretAssignments(params: ConfigCollectorParams): void {
+  const collect = createConfigSecretInputCollector(params);
+  for (const [name, server] of Object.entries(params.config.mcp?.servers ?? {})) {
+    if (!isRecord(server) || !isRecord(server.oauth)) {
+      continue;
+    }
+    const serverPath = appendConfigPathSegment("mcp.servers", name);
+    collect(server.oauth, "clientSecret", `${serverPath}.oauth.clientSecret`, {
+      active: server.enabled !== false,
+      inactiveReason: "MCP server is disabled.",
+      owner: {
+        ownerKind: "capability",
+        ownerId: serverPath,
+        requiredForGateway: false,
+        disposition: "isolate",
+        contract: server,
+      },
+    });
+  }
+}
+
 export function collectCoreConfigAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
@@ -524,5 +545,6 @@ export function collectCoreConfigAssignments(params: {
   collectMessagesTtsAssignments(params);
   collectAgentTtsAssignments(params);
   collectCronAssignments(params);
+  collectMcpOAuthClientSecretAssignments(params);
   collectMediaRequestAssignments(params);
 }

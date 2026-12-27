@@ -11,6 +11,7 @@ import type {
 } from "./agent-bundle-mcp-types.js";
 import type { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import type { McpServerConnectionResolved } from "./mcp-connection-resolver.js";
+import type { McpOAuthClientSecretResolver } from "./mcp-oauth-client-secret.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 import { McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import type { McpToolCatalogMetadata } from "./mcp-tool-metadata.js";
@@ -136,6 +137,7 @@ export type CreateSessionMcpRuntime = (params: {
   configFingerprint?: string;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
+  resolveOAuthClientSecret?: McpOAuthClientSecretResolver;
 }) => SessionMcpRuntime | Promise<SessionMcpRuntime>;
 
 export type BundleMcpSession = {

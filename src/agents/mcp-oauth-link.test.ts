@@ -58,9 +58,21 @@ describe("shared MCP sign-in links", () => {
   ] satisfies OpenClawConfig[])(
     "rejects servers without a shared OAuth connection: %j",
     async (cfg) => {
-      await expect(startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).rejects.toThrow(
-        "This MCP server has no shared OAuth sign-in.",
-      );
+      for (const serverEnabled of [undefined, false]) {
+        await expect(
+          startOperatorMcpOAuthLink({ cfg, serverName: "docs", serverEnabled }),
+        ).rejects.toThrow("This MCP server has no shared OAuth sign-in.");
+      }
     },
   );
+
+  it("sends a chat that turned a shared server off back to its own switch", async () => {
+    const docs = { url: "https://mcp.example.com", auth: "oauth" } as const;
+    for (const enabled of [true, false]) {
+      const cfg = { mcp: { servers: { docs: { ...docs, enabled } } } };
+      await expect(
+        startOperatorMcpOAuthLink({ cfg, serverName: "docs", serverEnabled: false }),
+      ).rejects.toThrow("This MCP server is turned off in this chat. Turn it on here");
+    }
+  });
 });

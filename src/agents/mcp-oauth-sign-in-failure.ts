@@ -1,6 +1,10 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
-import { McpOAuthCredentialsRetainedError } from "./mcp-oauth-provider.js";
+import {
+  McpOAuthClientConfigError,
+  McpOAuthCredentialsRetainedError,
+} from "./mcp-oauth-provider.js";
+import { findMcpOAuthTransportError } from "./mcp-oauth-transport-error.js";
 
 export async function createMcpOAuthSignInError(error: unknown, fallback: string): Promise<Error> {
   const failure = await describeMcpOAuthSignInFailure(error);
@@ -49,6 +53,13 @@ export async function describeMcpOAuthSignInFailure(
       message:
         "OpenClaw could not verify the sign-in provider. Review the connection settings before signing in again.",
     };
+  }
+  if (error instanceof McpOAuthClientConfigError) {
+    return { reason: "client-config", message: error.message };
+  }
+  const transportError = findMcpOAuthTransportError(error);
+  if (transportError) {
+    return { reason: "insecure-transport", message: transportError.message };
   }
   if (error instanceof McpOAuthCredentialsRetainedError) {
     return {

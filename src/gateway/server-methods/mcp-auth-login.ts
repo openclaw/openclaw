@@ -6,6 +6,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   mcpOAuthCliLoginSteps,
+  mcpOAuthLoginCommand,
   operatorMcpOAuthIdentity,
 } from "../../agents/mcp-oauth-identity.js";
 import {
@@ -28,6 +29,10 @@ import {
 } from "../../plugins/provider-auth-failure.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { WizardSession } from "../../wizard/session.js";
+import {
+  createGatewayMcpOAuthMetadataReader,
+  createMcpOAuthSessionOverrides,
+} from "../mcp-oauth-live-readers.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { startGatewayWizard } from "./setup-admission.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -46,17 +51,26 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       return;
     }
     const metadata = getGatewayPluginMetadataSnapshot();
-    const resolveConnection = () =>
+    const settlesPastedCallback = !("sessionId" in params) && params.callbackUrl !== undefined;
+    const resolveConnection = (serverEnabled?: boolean) =>
       resolveOperatorMcpOAuthConnection({
         config: context.getRuntimeConfig(),
         metadata,
         serverName: params.serverName,
+        serverEnabled,
       });
-    const connection = resolveConnection();
+    const connection = resolveConnection(settlesPastedCallback ? true : undefined);
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const isOperatorOwned = () =>
       getGatewayPluginMetadataSnapshot() === metadata &&
       getPluginRuntimeGatewayRequestScope()?.pluginRegistry === methodRegistry?.pluginRegistry;
+    if (!connection && !("sessionId" in params) && isOperatorOwned() && resolveConnection(true)) {
+      reject(
+        `This MCP server is turned off in Settings → MCP. Turn it on there, then run ${mcpOAuthLoginCommand(params.serverName)}. ` +
+          "To use it in only one chat, turn it on in that chat and ask there for a new link.",
+      );
+      return;
+    }
     if (!connection || !isOperatorOwned()) {
       reject(
         "sessionId" in params
@@ -66,18 +80,19 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       return;
     }
     if (!("sessionId" in params)) {
-      const input = {
-        cfg: context.getRuntimeConfig(),
-        metadata,
-        serverName: params.serverName,
-      };
+      const input = { cfg: context.getRuntimeConfig(), serverName: params.serverName };
       try {
         const result =
           params.callbackUrl === undefined
-            ? await startOperatorMcpOAuthLink(input, connection)
+            ? await startOperatorMcpOAuthLink({ ...input, metadata }, connection)
             : {
                 status: await completeOperatorMcpOAuthLink(
-                  { ...input, callbackUrl: params.callbackUrl },
+                  {
+                    ...input,
+                    callbackUrl: params.callbackUrl,
+                    readMetadata: createGatewayMcpOAuthMetadataReader(),
+                    sessionOverrides: createMcpOAuthSessionOverrides(() => context),
+                  },
                   connection,
                 ),
                 serverName: params.serverName,

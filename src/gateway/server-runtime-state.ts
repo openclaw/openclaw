@@ -223,6 +223,7 @@ export async function createGatewayHttpTransport(params: {
     return await handleMcpOAuthCallback(req, res, {
       config: loadRuntimeConfig(),
       log: params.log,
+      getGatewayRequestContext: params.getGatewayRequestContext,
     });
   };
 

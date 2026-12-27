@@ -39,6 +39,7 @@ async function resolveMcpBearerToken(params: {
   serverName: string;
   server: BundleMcpServerConfig;
   cfg?: OpenClawConfig;
+  sessionEnabled?: boolean;
   agentDir?: string;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
@@ -59,13 +60,23 @@ async function resolveMcpBearerToken(params: {
   if (!resolved || resolved.kind !== "http") {
     return undefined;
   }
-  const [{ operatorMcpOAuthIdentity }, { resolveMcpOAuthAccessToken }] = await Promise.all([
+  const [
+    { operatorMcpOAuthIdentity },
+    { resolveMcpOAuthAccessToken },
+    { resolveSessionMcpOAuthTransport },
+  ] = await Promise.all([
     import("./mcp-oauth-identity.js"),
     import("./mcp-oauth.js"),
+    import("./mcp-oauth-client-secret.js"),
   ]);
   return await resolveMcpOAuthAccessToken({
     identity: operatorMcpOAuthIdentity(params.serverName, resolved.url),
     config: resolved.oauth,
+    resolveExchangeConfig:
+      params.sessionEnabled === true
+        ? async () =>
+            (await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, resolved)).oauth
+        : undefined,
     fetchFn: buildMcpOAuthAuthorizationFetch(resolved),
     signal: params.signal,
   });
@@ -111,6 +122,7 @@ function buildTokenEnvVarName(serverName: string): string {
 export async function resolveMcpBearerBundleConfig(
   params: {
     config: BundleMcpConfig;
+    sessionMcpServers?: Record<string, boolean>;
     env?: Record<string, string>;
     tokenProjection?: "env" | "literal";
     omitUnavailableOAuthServers?: boolean;
@@ -130,6 +142,7 @@ export async function resolveMcpBearerBundleConfig(
         serverName,
         server,
         cfg: params.cfg,
+        sessionEnabled: params.sessionMcpServers?.[serverName],
         agentDir: params.agentDir,
         signal: params.signal,
       });

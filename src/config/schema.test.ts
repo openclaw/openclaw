@@ -246,6 +246,121 @@ describe("config schema", () => {
     }
   });
 
+  it("validates MCP OAuth pre-registered clients", () => {
+    const client = { clientId: "docs-client", issuer: "https://auth.example.com" };
+    const secretRef = { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" };
+    const server = (oauth: Record<string, unknown>) =>
+      mcpConfig({ url: mcpUrl, auth: "oauth", oauth });
+
+    expect(accepts(server(client))).toBe(true);
+    expect(accepts(server({ ...client, clientSecret: secretRef }))).toBe(true);
+    expect(accepts(mcpConfig({ url: mcpUrl, oauth: client }))).toBe(false);
+    for (const oauth of [
+      { clientId: client.clientId },
+      { issuer: client.issuer },
+      { clientSecret: secretRef },
+      { ...client, clientSecret: "plaintext" },
+      { ...client, identity: "per-requester" },
+      { ...client, clientMetadataUrl: "https://client.example/metadata" },
+      { ...client, authProfileId: "docs:mcp" },
+    ]) {
+      expect(accepts(server(oauth)), JSON.stringify(oauth)).toBe(false);
+    }
+
+    for (const host of ["localhost", "127.0.0.1:8080", "[::1]:8080"]) {
+      expect(accepts(server({ ...client, issuer: `http://${host}` })), host).toBe(true);
+    }
+    for (const clientSecret of [undefined, secretRef]) {
+      for (const issuer of [
+        "http://auth.example.com",
+        "http://10.0.0.5",
+        "http://127.0.0.1.nip.io",
+      ]) {
+        expect(
+          validateConfigObjectRaw(server({ ...client, issuer, clientSecret })),
+          issuer,
+        ).toMatchObject({
+          ok: false,
+          issues: [
+            {
+              path: "mcp.servers.docs.oauth.issuer",
+              message: expect.stringContaining("Expected https:// issuer URL"),
+            },
+          ],
+        });
+      }
+    }
+  });
+
+  it("rejects pre-registered MCP OAuth clients where sign-in is unsupported", () => {
+    const oauth = { clientId: "docs-client", issuer: "https://auth.example.com" };
+    const http = { url: mcpUrl, transport: "streamable-http", auth: "oauth" };
+    const clientIssue = () =>
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /shared remote server with an HTTP URL (?:in|to) mcp\.servers/,
+        ),
+        path: ["mcp", "servers", "docs", "oauth", "clientId"],
+      });
+    for (const unsupported of [
+      { command: "docs-mcp" },
+      { command: "docs-mcp", transport: "stdio" },
+      { command: "docs-mcp", url: mcpUrl },
+      { url: mcpUrl, transport: "stdio" },
+      { transport: "streamable-http" },
+      {},
+    ]) {
+      const server = { ...unsupported, auth: "oauth" };
+      const result = OpenClawSchema.safeParse(mcpConfig({ ...server, oauth }));
+      expect(result.error?.issues ?? [], JSON.stringify(server)).toContainEqual(clientIssue());
+    }
+    for (const { server, field } of [
+      { server: { ...http, oauth }, field: "clientId" },
+      { server: { ...http, oauth: { clientId: oauth.clientId } }, field: "clientId" },
+      { server: { command: "docs-mcp", oauth: { issuer: oauth.issuer } }, field: "issuer" },
+      {
+        server: {
+          ...http,
+          oauth: {
+            clientSecret: { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" },
+          },
+        },
+        field: "clientSecret",
+      },
+    ]) {
+      const result = OpenClawSchema.safeParse({ nodeHost: mcpConfig(server) });
+      expect(result.error?.issues ?? [], JSON.stringify(server)).toContainEqual(
+        expect.objectContaining({
+          code: "unrecognized_keys",
+          keys: expect.arrayContaining([field]),
+          path: ["nodeHost", "mcp", "servers", "docs", "oauth"],
+        }),
+      );
+    }
+
+    expect(accepts(mcpConfig({ ...http, oauth }))).toBe(true);
+    for (const oauthConfig of [
+      { identity: "shared" },
+      { authProfileId: "docs:mcp" },
+      { scope: "docs.read" },
+      { redirectUrl: "http://127.0.0.1:8989/oauth/callback" },
+      { clientMetadataUrl: "https://client.example/metadata" },
+    ]) {
+      const server = { ...http, oauth: oauthConfig };
+      expect(accepts(mcpConfig(server))).toBe(true);
+      expect(accepts({ nodeHost: mcpConfig(server) })).toBe(true);
+    }
+    expect(
+      accepts({
+        nodeHost: mcpConfig({
+          command: "docs-mcp",
+          auth: "oauth",
+          oauth: { scope: "docs.read" },
+        }),
+      }),
+    ).toBe(true);
+  });
+
   it("requires a bare HTTPS Gateway public origin except on loopback", () => {
     for (const publicOrigin of [
       "https://gateway.example.com",

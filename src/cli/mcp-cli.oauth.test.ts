@@ -120,6 +120,7 @@ it("configures enablement, timeouts, and OAuth login", async () => {
     }),
     expect.objectContaining({ url: "https://mcp.example.com" }),
     { code: "abc123", iss: "https://issuer.example/tenant/" },
+    expect.any(Function),
   );
 
   mockLog.mockClear();

@@ -5,7 +5,12 @@ import type {
   OAuthTokens,
   FetchLike,
 } from "@modelcontextprotocol/client";
+import { OAuthProtectedResourceMetadataSchema } from "@modelcontextprotocol/core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { coerceSecretRef } from "../config/types.secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { secretRefKey } from "../secrets/ref-contract.js";
+import { appendConfigPathSegment } from "../shared/dot-path.js";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import {
@@ -15,17 +20,120 @@ import {
 } from "./mcp-oauth-callback-relay.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
-import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
+import {
+  hasMcpOAuthIssuer,
+  isMcpOAuthStoreBoundToClient,
+  isMcpOAuthTokenBoundToClient,
+  type McpOAuthClientBinding,
+  projectMcpOAuthCredentialsStatus,
+} from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
-import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
+import type { McpOAuthMutation, McpOAuthSession } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthConfig = {
   scope?: unknown;
   redirectUrl?: unknown;
   clientMetadataUrl?: unknown;
+  clientId?: unknown;
+  issuer?: unknown;
+  clientSecret?: unknown;
 };
+
+export class McpOAuthClientConfigError extends Error {
+  override name = "McpOAuthClientConfigError";
+
+  constructor(
+    message: string,
+    readonly reason?: "secret-unavailable",
+  ) {
+    super(message);
+  }
+}
+
+export class McpOAuthAttemptMissingError extends Error {
+  override name = "McpOAuthAttemptMissingError";
+}
+
+export function withConfiguredMcpOAuthAuthorizationServer(
+  fetchFn: FetchLike,
+  config: McpOAuthConfig | undefined,
+): FetchLike {
+  const client = configuredMcpOAuthClient(config);
+  if (!client) {
+    return fetchFn;
+  }
+  return async (input, init) => {
+    const response = await fetchFn(input, init);
+    const method = init?.method?.toUpperCase() ?? (input instanceof Request ? input.method : "GET");
+    if (method !== "GET" || !response.ok) {
+      return response;
+    }
+    let document: unknown;
+    try {
+      document = await response.clone().json();
+    } catch {
+      return response;
+    }
+    const parsed = OAuthProtectedResourceMetadataSchema.safeParse(document);
+    const advertised = parsed.success ? parsed.data.authorization_servers : undefined;
+    if (!advertised) {
+      return response;
+    }
+    const selected = advertised.includes(client.issuer)
+      ? client.issuer
+      : advertised.find((url) => isMcpOAuthIssuerUrl(url, client.issuer));
+    if (selected === undefined || selected === advertised[0]) {
+      return response;
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    return new Response(
+      JSON.stringify({
+        ...parsed.data,
+        authorization_servers: [selected, ...advertised.filter((url) => url !== selected)],
+      }),
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      },
+    );
+  };
+}
+
+export function configuredMcpOAuthClient(
+  config: McpOAuthConfig | undefined,
+): McpOAuthClientBinding | undefined {
+  const clientId = normalizeOptionalString(config?.clientId);
+  if (!clientId) {
+    return undefined;
+  }
+  const issuer = normalizeOptionalString(config?.issuer);
+  if (!issuer) {
+    throw new McpOAuthClientConfigError("oauth.clientId requires oauth.issuer");
+  }
+  return { client_id: clientId, issuer };
+}
+
+function resolveConfiguredClientSecret(serverName: string, secret: unknown): string | undefined {
+  if (secret === undefined) {
+    return undefined;
+  }
+  if (typeof secret === "string" && secret.length > 0) {
+    registerSecretValueForRedaction(secret);
+    return secret;
+  }
+  const ref = coerceSecretRef(secret);
+  const path = `${appendConfigPathSegment("mcp.servers", serverName)}.oauth.clientSecret`;
+  throw new McpOAuthClientConfigError(
+    `MCP server "${serverName}": ${path}${ref ? ` (${secretRefKey(ref)})` : ""} is not resolved. ` +
+      "Make the secret available, then run openclaw secrets reload or restart the Gateway.",
+    "secret-unavailable",
+  );
+}
 
 export type McpOAuthLoginLifecycle = {
   signal: AbortSignal;
@@ -61,6 +169,30 @@ function canReuseStoredTokens(store: McpOAuthStore): boolean {
   );
 }
 
+function isMcpOAuthIssuerUrl(url: string | undefined, issuer: string): boolean {
+  return url === issuer || url === `${issuer}/`;
+}
+
+export function isMcpOAuthDiscoveryStateForClient(
+  discoveryState: McpOAuthStore["discoveryState"],
+  client: McpOAuthClientBinding,
+): boolean {
+  const discoveredUrl = discoveryState?.authorizationServerUrl;
+  return (
+    isMcpOAuthIssuerUrl(discoveredUrl, client.issuer) &&
+    (discoveryState?.authorizationServerMetadata?.issuer ?? discoveredUrl) === client.issuer
+  );
+}
+
+export function reusableMcpOAuthDiscoveryState(
+  discoveryState: McpOAuthStore["discoveryState"],
+  config: McpOAuthConfig | undefined,
+): McpOAuthStore["discoveryState"] {
+  return !discoveryState || config?.clientSecret === undefined || discoveryState.issuerVerified
+    ? discoveryState
+    : { ...discoveryState, authorizationServerMetadata: undefined };
+}
+
 function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = {}): string {
   return (
     normalizeOptionalString(config.redirectUrl) ??
@@ -80,7 +212,12 @@ export function withMcpOAuthLeaseSignal(
     const requestSignal = init?.signal;
     const signal = requestSignal ? AbortSignal.any([requestSignal, leaseSignal]) : leaseSignal;
     const response = await baseFetch(url, { ...init, signal });
-    assertCurrent?.();
+    try {
+      assertCurrent?.();
+    } catch (error) {
+      void response.body?.cancel().catch(() => undefined);
+      throw error;
+    }
     return response;
   };
 }
@@ -94,13 +231,21 @@ export async function createMcpOAuthClientProvider(params: {
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
+  session?: McpOAuthSession;
+  beforeTokensSaved?: () => void;
   storeContext: OpenClawStateWorkerContext;
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
   const config = params.config ?? {};
+  const configuredClient = configuredMcpOAuthClient(config);
+  const clientSecret =
+    configuredClient &&
+    resolveConfiguredClientSecret(params.identity.serverName, config.clientSecret);
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
-  const clientMetadataUrl = normalizeOptionalString(config.clientMetadataUrl);
+  const clientMetadataUrl = configuredClient
+    ? undefined
+    : normalizeOptionalString(config.clientMetadataUrl);
   let selectedMetadataClientId: string | undefined;
   let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
@@ -121,9 +266,13 @@ export async function createMcpOAuthClientProvider(params: {
     options: { beforeCommit?: () => void; onAcknowledged?: () => void } = {},
   ) => {
     params.login?.assertCurrent();
-    const authority = params.login
-      ? { assertCurrent: params.login.assertCurrent, beforeCommit: options.beforeCommit }
-      : undefined;
+    const authority =
+      params.login || options.beforeCommit
+        ? {
+            assertCurrent: params.login?.assertCurrent ?? (() => {}),
+            beforeCommit: options.beforeCommit,
+          }
+        : undefined;
     try {
       const { store } = await mutateMcpOAuthStore(
         { storeKey, lease: params.lease, context: storeContext },
@@ -179,6 +328,7 @@ export async function createMcpOAuthClientProvider(params: {
         if (
           store.tokens?.access_token &&
           hasMcpOAuthIssuer(store.tokens) &&
+          isMcpOAuthTokenBoundToClient(store, configuredClient) &&
           (!store.refreshClaim || store.refreshClaim === params.refreshBoundary?.claim) &&
           store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
           (store.tokenExpiresAt === undefined || store.tokenExpiresAt > Date.now())
@@ -205,13 +355,40 @@ export async function createMcpOAuthClientProvider(params: {
       }
       return randomUUID();
     },
-    async clientInformation() {
+    async clientInformation(ctx) {
       const store = await readStore();
       params.login?.assertCurrent();
       if (!canReuseStoredTokens(store)) {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
+      if (configuredClient && ctx?.issuer !== configuredClient.issuer) {
+        const advice = store.discoveryState?.resourceMetadata?.authorization_servers?.length
+          ? "Check oauth.issuer against the client registration."
+          : "The server did not provide protected-resource metadata that names its sign-in provider, so OpenClaw could only look at the server's own address. Ask the provider to publish metadata that lists your issuer, or connect through a bridge.";
+        throw new McpOAuthClientConfigError(
+          `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. ${advice}`,
+        );
+      }
+      const bound = isMcpOAuthStoreBoundToClient(store, configuredClient);
+      if (!bound && store.tokens) {
+        await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
+      }
+      if (configuredClient) {
+        if (!bound || !store.preRegisteredClient) {
+          await updateStore({
+            kind: "clientInformation",
+            clientInformation: configuredClient,
+            preRegisteredClient: true,
+          });
+        }
+        return clientSecret
+          ? { ...configuredClient, client_secret: clientSecret }
+          : configuredClient;
+      }
+      if (!bound) {
+        return undefined;
+      }
       if (clientInformation && !hasMcpOAuthIssuer(clientInformation)) {
         assertAuthorizationRedirectAllowed();
         return undefined;
@@ -235,11 +412,13 @@ export async function createMcpOAuthClientProvider(params: {
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       return clientInformation;
     },
-    async saveClientInformation(clientInformation) {
-      await updateStore({ kind: "clientInformation", clientInformation });
-      selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
-      params.login?.assertCurrent();
-    },
+    saveClientInformation: configuredClient
+      ? undefined
+      : async (clientInformation) => {
+          await updateStore({ kind: "clientInformation", clientInformation });
+          selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
+          params.login?.assertCurrent();
+        },
     async tokens() {
       if (params.suppressStoredTokens) {
         params.login?.assertCurrent();
@@ -259,7 +438,9 @@ export async function createMcpOAuthClientProvider(params: {
           "uncertainRefresh",
         );
       }
-      return hasMcpOAuthIssuer(store.tokens) && canReuseStoredTokens(store)
+      return hasMcpOAuthIssuer(store.tokens) &&
+        isMcpOAuthTokenBoundToClient(store, configuredClient) &&
+        canReuseStoredTokens(store)
         ? store.tokens
         : undefined;
     },
@@ -274,7 +455,7 @@ export async function createMcpOAuthClientProvider(params: {
           ...(params.refreshBoundary?.claim ? { refreshClaim: params.refreshBoundary.claim } : {}),
         },
         {
-          beforeCommit: params.login?.beforeTokensSaved,
+          beforeCommit: params.login?.beforeTokensSaved ?? params.beforeTokensSaved,
           onAcknowledged: params.login?.onTokensSaved,
         },
       );
@@ -282,6 +463,12 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (configuredClient?.issuer === "https://accounts.google.com") {
+        const prompts = new Set(authorizationUrl.searchParams.get("prompt")?.split(" "));
+        prompts.add("consent");
+        authorizationUrl.searchParams.set("access_type", "offline");
+        authorizationUrl.searchParams.set("prompt", [...prompts].join(" "));
+      }
       if (
         authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
         /\p{Cc}/u.test(authorizationUrl.href)
@@ -298,6 +485,7 @@ export async function createMcpOAuthClientProvider(params: {
           authorizationUrl: authorizationUrl.toString(),
           redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
+          session: params.session,
         },
         {
           onAcknowledged: () => {
@@ -343,13 +531,25 @@ export async function createMcpOAuthClientProvider(params: {
       });
     },
     async saveDiscoveryState(discoveryState) {
-      await updateStore({ kind: "discoveryState", discoveryState });
+      await updateStore({
+        kind: "discoveryState",
+        discoveryState:
+          config.clientSecret === undefined
+            ? discoveryState
+            : { ...discoveryState, issuerVerified: true },
+      });
       params.login?.assertCurrent();
     },
     async discoveryState() {
       const store = await readStore();
       params.login?.assertCurrent();
-      return store.discoveryState;
+      if (
+        configuredClient &&
+        !isMcpOAuthDiscoveryStateForClient(store.discoveryState, configuredClient)
+      ) {
+        return undefined;
+      }
+      return reusableMcpOAuthDiscoveryState(store.discoveryState, config);
     },
   };
 }

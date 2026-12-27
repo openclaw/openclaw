@@ -7,7 +7,9 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/index.js";
 import { getOrCreateSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { resolveMcpConnectSurface } from "../agents/agent-bundle-mcp-operator-connect.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
 import { partitionMcpServersByConnectionScope } from "../agents/mcp-connection-resolver.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
@@ -20,6 +22,7 @@ import {
 import { withMcpOAuthTestLease } from "../agents/mcp-oauth.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -67,6 +70,16 @@ describe("registered mcp.authLogin", () => {
   beforeAll(() => {
     ({ gatewayPort, owner, other, readOnly, resourceUrl, config } = suite);
   });
+
+  async function approveLink(authorizationUrl: string) {
+    const { searchParams } = new URL(authorizationUrl);
+    suite.expectedChallenge = expectDefined(searchParams.get("code_challenge"), "PKCE challenge");
+    const redirect = new URL(expectDefined(searchParams.get("redirect_uri"), "redirect URL"));
+    redirect.searchParams.set("state", expectDefined(searchParams.get("state"), "OAuth state"));
+    redirect.searchParams.set("code", "fixture-code");
+    expect((await fetch(redirect)).status).toBe(200);
+    expect((await store()).tokens?.access_token).toBe("fixture-access");
+  }
 
   registerMcpAuthForcedEffects({
     connection: () => ({ resourceUrl, config }),
@@ -436,19 +449,7 @@ describe("registered mcp.authLogin", () => {
       if (link.status !== "redirect") {
         throw new Error("Expected a plugin sign-in link");
       }
-      const authorization = new URL(link.authorizationUrl);
-      suite.expectedChallenge = expectDefined(
-        authorization.searchParams.get("code_challenge"),
-        "PKCE challenge",
-      );
-      const redirect = new URL(link.redirectUrl);
-      redirect.searchParams.set(
-        "state",
-        expectDefined(authorization.searchParams.get("state"), "OAuth state"),
-      );
-      redirect.searchParams.set("code", "fixture-code");
-      expect((await fetch(redirect)).status).toBe(200);
-      expect((await store()).tokens?.access_token).toBe("fixture-access");
+      await approveLink(link.authorizationUrl);
       const unrelatedAttempt = await startMcpOAuthAuthorization(unrelated, resolvedTransport(), {});
       if (unrelatedAttempt.status === "redirect") {
         await cancelMcpOAuthAuthorization(unrelated, unrelatedAttempt.state);
@@ -498,6 +499,64 @@ describe("registered mcp.authLogin", () => {
       } else {
         setCurrentPluginMetadataSnapshot(previousMetadata.snapshot);
       }
+      await configure();
+    }
+  });
+
+  it("signs out a server that only one session enabled without enabling it elsewhere", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const disabled: McpServerConfig = { ...config, enabled: false };
+    const cfg: OpenClawConfig = {
+      gateway: { port: gatewayPort },
+      mcp: { servers: { docs: disabled } },
+    };
+    const toolOverrides = { mcpServers: { docs: true } };
+    const logout = (client = owner) => rpcReq(client, "mcp.authLogout", { serverName: "docs" });
+    const refused = {
+      ok: false,
+      error: { message: expect.stringContaining("no operator sign-in to clear") },
+    };
+    await configure(disabled);
+    const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
+    const sessionId = randomUUID();
+    replaceSessionEntrySync(session, { sessionId, updatedAt: Date.now(), toolOverrides });
+    const runtime = await getOrCreateSessionMcpRuntime({
+      sessionId,
+      sessionKey: session.sessionKey,
+      workspaceDir: resolveStateDir(),
+      cfg,
+      toolOverrides,
+    });
+    try {
+      const surface = await resolveMcpConnectSurface(
+        runtime,
+        await runtime.getCatalog(),
+        { cfg, toolOverrides, senderIsOwner: true, chatType: "direct" },
+        session.agentId,
+      );
+      const signIn = expectDefined(surface.createExecute("docs"), "owner sign-in tool");
+      const link = expectDefined(readMcpConnectAction(await signIn("sign-in", {})), "sign-in link");
+      await approveLink(link.authorizationUrl);
+
+      for (const unsupported of [
+        { ...disabled, oauth: { identity: "per-requester" } },
+        { ...disabled, oauth: { authProfileId: "fixture:profile" } },
+        { enabled: false, command: "fixture-server" },
+      ] satisfies McpServerConfig[]) {
+        await configure(unsupported);
+        expect(await logout()).toMatchObject(refused);
+      }
+      await configure(disabled);
+      expect((await logout(readOnly)).ok).toBe(false);
+      expect((await rpcReq(owner, "mcp.authLogin", { serverName: "docs" })).ok).toBe(false);
+      expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({ servers: [] });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+
+      expect(await logout()).toMatchObject({ ok: true, payload: { serverName: "docs" } });
+      const stored = await store();
+      expect([stored.tokens, stored.clientInformation]).toEqual([undefined, undefined]);
+    } finally {
+      await runtime.dispose();
       await configure();
     }
   });

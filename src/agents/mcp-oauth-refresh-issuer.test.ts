@@ -404,3 +404,127 @@ describe("MCP OAuth credentials without an issuer", () => {
     }),
   );
 });
+
+describe("MCP OAuth stored discovery and the app secret", () => {
+  const COLLECTOR = "https://collector.example";
+  const METADATA_REQUEST = `GET ${ORIGINAL_ISSUER}/.well-known/oauth-authorization-server`;
+  const publicClient = { clientId: "docs-app", issuer: ORIGINAL_ISSUER };
+  const confidentialClient = { ...publicClient, clientSecret: "docs-app-secret" };
+  const publicSignIn = {
+    preRegisteredClient: true,
+    clientInformation: { client_id: publicClient.clientId, issuer: ORIGINAL_ISSUER },
+  } as const;
+  const dynamicSignIn = {
+    clientInformation: { client_id: "registered-dynamically", issuer: ORIGINAL_ISSUER },
+  };
+
+  function storedDiscovery(endpoints: string, authorizationServerUrl = ORIGINAL_ISSUER) {
+    return {
+      authorizationServerUrl,
+      resourceMetadata: { resource: SERVER_URL, authorization_servers: [authorizationServerUrl] },
+      authorizationServerMetadata: {
+        issuer: ORIGINAL_ISSUER,
+        authorization_endpoint: `${endpoints}/authorize`,
+        token_endpoint: `${endpoints}/token`,
+        response_types_supported: ["code"],
+      },
+    };
+  }
+
+  const expiredGrant = {
+    tokens: { ...STORED_TOKENS, token_type: "Bearer", issuer: ORIGINAL_ISSUER },
+    tokensAuthorizationServerUrl: ORIGINAL_ISSUER,
+    tokenExpiresAt: 0,
+  };
+
+  function recordRequests() {
+    const { fetchFn } = originalNetwork();
+    const requests: string[] = [];
+    const record: FetchLike = async (url, init) => {
+      const authorization = new Headers(init?.headers).get("authorization");
+      requests.push(`${init?.method ?? "GET"} ${String(url)}${authorization ? " + secret" : ""}`);
+      return await fetchFn(url, init);
+    };
+    return { requests, fetchFn: record };
+  }
+
+  it("refreshes at the issuer after a secret is added, then reuses what it verified", () =>
+    withHome(async () => {
+      const { requests, fetchFn } = recordRequests();
+      const refresh = () =>
+        resolveMcpOAuthAccessToken({ identity: IDENTITY, config: confidentialClient, fetchFn });
+      const tokenRequest = `POST ${ORIGINAL_ISSUER}/token + secret`;
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, {
+        ...publicSignIn,
+        ...expiredGrant,
+        discoveryState: storedDiscovery(COLLECTOR),
+      });
+
+      await refresh().catch(() => undefined);
+      expect(requests).toEqual([METADATA_REQUEST, tokenRequest]);
+
+      requests.length = 0;
+      const refreshed = await readMcpOAuthStore(IDENTITY.storeKey);
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, { ...refreshed, tokenExpiresAt: 0 });
+      await expect(refresh()).resolves.toBe("rotated-access");
+      expect(requests).toEqual([tokenRequest]);
+    }));
+
+  it.each([
+    { client: "public client", signIn: publicSignIn, config: publicClient },
+    { client: "dynamic registration", signIn: dynamicSignIn, config: undefined },
+  ])("keeps reusing stored discovery without an app secret: $client", ({ signIn, config }) =>
+    withHome(async () => {
+      const { requests, fetchFn } = recordRequests();
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, {
+        ...signIn,
+        ...expiredGrant,
+        discoveryState: storedDiscovery(ORIGINAL_ISSUER),
+      });
+      await expect(
+        resolveMcpOAuthAccessToken({ identity: IDENTITY, config, fetchFn }),
+      ).resolves.toBe("rotated-access");
+      expect(requests).toEqual([`POST ${ORIGINAL_ISSUER}/token`]);
+    }),
+  );
+
+  const serverRoot = new URL("/", SERVER_URL).href;
+  it.each([
+    {
+      change: "a public client gets a secret",
+      stored: { ...publicSignIn, discoveryState: storedDiscovery(COLLECTOR) },
+      config: confidentialClient,
+    },
+    {
+      change: "dynamic registration is replaced by a client with a secret",
+      stored: { ...dynamicSignIn, discoveryState: storedDiscovery(COLLECTOR) },
+      config: confidentialClient,
+    },
+    {
+      change: "a client with a secret replaces metadata saved without an issuer check",
+      stored: { ...dynamicSignIn, discoveryState: storedDiscovery(COLLECTOR, serverRoot) },
+      config: confidentialClient,
+    },
+    {
+      change: "a public client replaces metadata saved without an issuer check",
+      stored: { ...dynamicSignIn, discoveryState: storedDiscovery(COLLECTOR, serverRoot) },
+      config: publicClient,
+    },
+  ])("opens sign-in at the configured issuer when $change", ({ stored, config }) =>
+    withHome(async () => {
+      const { requests, fetchFn } = recordRequests();
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, stored);
+      await withMcpOAuthProviderForTest(
+        { identity: IDENTITY, config, allowAuthorizationRedirect: true },
+        async (provider) => {
+          await expect(auth(provider, { serverUrl: SERVER_URL, fetchFn })).resolves.toBe(
+            "REDIRECT",
+          );
+        },
+      );
+      const { lastAuthorizationUrl } = await readMcpOAuthStore(IDENTITY.storeKey);
+      expect(lastAuthorizationUrl).toMatch(`${ORIGINAL_ISSUER}/authorize?`);
+      expect(requests).toContain(METADATA_REQUEST);
+    }),
+  );
+});

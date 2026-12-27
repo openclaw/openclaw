@@ -22,6 +22,7 @@ export const mcpAuthLogoutHandlers: GatewayRequestHandlers = {
       config: context.getRuntimeConfig(),
       metadata: getGatewayPluginMetadataSnapshot(),
       serverName: params.serverName,
+      serverEnabled: true,
     });
     if (!connection) {
       respond(

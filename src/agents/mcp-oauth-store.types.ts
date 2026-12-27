@@ -4,18 +4,24 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/client";
 
+type McpOAuthDiscoveryState = OAuthDiscoveryState & { issuerVerified?: true };
+
+export type McpOAuthSession = { agentId: string; sessionKey: string };
+
 export type McpOAuthStore = {
   authorizationId?: string;
   credentialState?: "uninitialized" | "cleared";
   clientInformation?: OAuthClientInformationMixed;
+  preRegisteredClient?: true;
   tokens?: OAuthTokens;
   refreshClaim?: string;
   tokenExpiresAt?: number;
   tokensAuthorizationServerUrl?: string;
   codeVerifier?: string;
-  discoveryState?: OAuthDiscoveryState;
+  discoveryState?: McpOAuthDiscoveryState;
   lastAuthorizationUrl?: string;
   redirectUrl?: string;
+  authorizationSession?: McpOAuthSession & { state: string };
   pendingAuthorizationChallenge?: {
     resourceMetadataUrl?: string;
     scope?: string;
@@ -24,7 +30,11 @@ export type McpOAuthStore = {
 };
 
 export type McpOAuthMutation =
-  | { kind: "clientInformation"; clientInformation: OAuthClientInformationMixed }
+  | {
+      kind: "clientInformation";
+      clientInformation: OAuthClientInformationMixed;
+      preRegisteredClient?: true;
+    }
   | {
       kind: "tokens";
       tokens: OAuthTokens;
@@ -40,8 +50,9 @@ export type McpOAuthMutation =
       authorizationUrl: string;
       redirectUrl?: string;
       codeVerifier?: string;
+      session?: McpOAuthSession;
     }
-  | { kind: "discoveryState"; discoveryState: OAuthDiscoveryState }
+  | { kind: "discoveryState"; discoveryState: McpOAuthDiscoveryState }
   | {
       kind: "invalidate";
       scope: "all" | "client" | "tokens" | "verifier" | "discovery";

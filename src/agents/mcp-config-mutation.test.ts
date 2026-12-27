@@ -13,6 +13,7 @@ import { closeStateDatabaseForTest as closeState } from "../test-utils/database-
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
+  clearRetiredMcpOAuth,
   setConfiguredMcpServer as setServer,
   unsetConfiguredMcpServer as unsetServer,
   updateConfiguredMcpServer as updateServer,
@@ -246,6 +247,83 @@ it.each([
     }
   },
 );
+const METADATA = { clientMetadataUrl: "https://client.example/openclaw.json" };
+const EDITED_METADATA = { clientMetadataUrl: "https://client.example/edited.json" };
+const PER_REQUESTER = { identity: "per-requester" };
+const clientSecret = (id: string) => ({ source: "env", provider: "default", id });
+const CLIENT = { clientId: "registered-app", issuer: "https://auth.example.com" };
+const EVERYONE = ["operator", "requester"];
+const HTTP_SERVER = { url: SERVER_URL, transport: "streamable-http", auth: "oauth" };
+
+async function readRetained(identities: ReturnType<typeof seedOAuthState>) {
+  const retained: string[] = [];
+  for (const [principal, { storeKey }] of Object.entries(identities)) {
+    if ((await readMcpOAuthStore(storeKey)).tokens) {
+      retained.push(principal);
+    }
+  }
+  return retained;
+}
+
+it.each<[string, Record<string, unknown>, Record<string, unknown>, string[]]>([
+  ["metadata URL added", { oauth: {} }, { oauth: METADATA }, EVERYONE],
+  ["metadata URL edited", { oauth: METADATA }, { oauth: EDITED_METADATA }, EVERYONE],
+  ["metadata URL removed", { oauth: METADATA }, { oauth: {} }, EVERYONE],
+  [
+    "per-requester metadata URL edited",
+    { oauth: { ...PER_REQUESTER, ...METADATA } },
+    { oauth: { ...PER_REQUESTER, ...EDITED_METADATA } },
+    EVERYONE,
+  ],
+  [
+    "metadata URL edited while switching to shared",
+    { oauth: { ...PER_REQUESTER, ...METADATA } },
+    { oauth: EDITED_METADATA },
+    ["operator"],
+  ],
+  ["shared switched to per-requester", { oauth: {} }, { oauth: PER_REQUESTER }, []],
+  ["server URL changed", { oauth: {} }, { url: `${SERVER_URL}/v2`, oauth: {} }, []],
+  ["client added", { oauth: {} }, { oauth: CLIENT }, []],
+  ["client added to per-requester", { oauth: PER_REQUESTER }, { oauth: CLIENT }, []],
+  ["client ID changed", { oauth: CLIENT }, { oauth: { ...CLIENT, clientId: "other-app" } }, []],
+  [
+    "issuer changed",
+    { oauth: CLIENT },
+    { oauth: { ...CLIENT, issuer: "https://other.example.com" } },
+    [],
+  ],
+  ["client removed", { oauth: CLIENT }, { oauth: {} }, []],
+  ["client replaced by metadata URL", { oauth: CLIENT }, { oauth: METADATA }, []],
+  [
+    "client secret changed",
+    { oauth: { ...CLIENT, clientSecret: clientSecret("OLD_MCP_SECRET") } },
+    { oauth: { ...CLIENT, clientSecret: clientSecret("NEW_MCP_SECRET") } },
+    EVERYONE,
+  ],
+])("retires OAuth grants only with their pre-registered client: %s", async (_n, from, to, kept) => {
+  const identities = seedOAuthState();
+  await clearRetiredMcpOAuth(
+    { fixture: { ...HTTP_SERVER, ...from } },
+    { fixture: { ...HTTP_SERVER, ...to } },
+  );
+  expect(await readRetained(identities)).toEqual(kept);
+});
+
+it.each([
+  ["set", (server: Record<string, unknown>) => install(server)],
+  [
+    "update",
+    (server: Record<string, unknown>) => updateServer({ name: "fixture", update: () => server }),
+  ],
+] as const)("applies the same OAuth retirement through %s", async (_name, write) => {
+  await install({ ...HTTP_SERVER, oauth: METADATA });
+  const identities = seedOAuthState();
+  await write({ ...HTTP_SERVER, oauth: EDITED_METADATA });
+  expect(await readRetained(identities)).toEqual(EVERYONE);
+  await write({ ...HTTP_SERVER, oauth: CLIENT });
+  expect(await readRetained(identities)).toEqual([]);
+});
+
 it("waits for active Template ownership reconciliation before an ordinary mutation", async () => {
   const leaseGate = createEnteredGate();
   const order: string[] = [];

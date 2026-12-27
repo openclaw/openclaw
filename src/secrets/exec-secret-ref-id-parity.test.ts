@@ -18,6 +18,7 @@ it.each([
   "agents.entries.*.tools.github.app.privateKey",
   "gateway.controlUi.github.token",
   "gateway.remote.edgeAuth.*",
+  "mcp.servers.*.oauth.clientSecret",
   "storage.locations.*.encryption.passphrase",
 ])("rejects traversal exec refs on the registered credential surface %s", (targetType) => {
   const entry = listSecretTargetRegistryEntries().find((t) => t.targetType === targetType);
