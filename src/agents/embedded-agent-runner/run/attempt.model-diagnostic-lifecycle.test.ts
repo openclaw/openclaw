@@ -473,6 +473,13 @@ describe("model diagnostic lifecycle", () => {
     { buffered: false, transform: "none", expected: "firstlast" },
     {
       buffered: false,
+      transform: "retains suffix at a complete fragment boundary",
+      rewrite: { from: "first", to: "$&!" },
+      remove: "first",
+      expected: "!last",
+    },
+    {
+      buffered: false,
       transform: "retains literal match across fragments",
       rewrite: { from: "firstlast", to: "$&!" },
       expected: "firstlast!",
