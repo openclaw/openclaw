@@ -2,6 +2,8 @@ import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { modelOutputLimitSource, recordModelOutputLimit } from "../config/model-provider-rows.js";
+import { buildOpenAICompatibleLiveModels } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -683,7 +685,7 @@ it.each([
 ] as const)(
   "preserves only the selected eligible %s",
   async (_label, source, savedLimit, targetUrl, expected) => {
-    const api = "anthropic-messages";
+    const api = "anthropic-messages" as const;
     const fresh = recordModelOutputLimit(
       model({ maxTokens: 128000, contextWindow: 200000, reasoning: true }),
       {},
@@ -723,5 +725,63 @@ it.each([
       actual.push(params.max_tokens);
     }
     expect(actual).toEqual(expected);
+  },
+);
+
+it.each([65536, 128000])(
+  "preserves live defaults when retaining a saved endpoint (%s)",
+  async (savedLimit) => {
+    const api = "anthropic-messages" as const;
+    const source = provider({
+      api,
+      baseUrl: "https://live.example.test/v1",
+      models: [model({ id: "model-template", maxTokens: 128000 })],
+    });
+    const live = {
+      ...source,
+      models: buildOpenAICompatibleLiveModels([{ id: "model-template-next" }], source),
+    };
+    const saved = provider({
+      api,
+      baseUrl: "https://retained.example.test/v1",
+      models: [model({ id: "model-template-next", maxTokens: savedLimit })],
+    });
+    const bytes = JSON.stringify(saved);
+    const next = merge.mergeWithExistingProviderSecrets({
+      declarations: {},
+      nextProviders: { custom: live },
+      existingProviders: { custom: saved },
+      secretRefManagedProviders: new Set(),
+    });
+    const retained = merge.preserveSavedOutputLimits(next, { custom: saved }, "discovered");
+    const [selected] = parseRegistryRuntimeModels(
+      { custom: captureProviderSource(retained.custom!, "static") },
+      new Map(),
+    );
+    assert(selected);
+    expect(selected).toMatchObject({
+      api,
+      baseUrl: "https://retained.example.test/v1",
+      maxTokens: 128000,
+    });
+    const classified: ProviderRuntimeModel = selected;
+    expect(classified.maxTokensSource).toBe(savedLimit === 128000 ? "discovered" : undefined);
+    const limits: number[] = [];
+    for (const reasoning of ["off", "max"] as const) {
+      assert(selected.api === api);
+      const request = { ...selected, api };
+      const { params } = await buildAnthropicRequest(
+        request,
+        { messages: [] },
+        resolveAnthropicTransportOptions(request, { reasoning }),
+        "transport",
+        false,
+        false,
+      );
+      assert(params.max_tokens !== undefined);
+      limits.push(params.max_tokens);
+    }
+    expect(limits).toEqual(savedLimit === 128000 ? [128000, 128000] : [32000, 48384]);
+    expect(JSON.stringify(saved)).toBe(bytes);
   },
 );

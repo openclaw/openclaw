@@ -662,7 +662,13 @@ export async function planOpenClawModelCatalogs(params: {
 export async function planOpenClawModelsJson(
   params: Parameters<typeof planOpenClawModelCatalogs>[0],
 ): Promise<ModelsJsonPlan> {
-  const source = await planOpenClawModelCatalogs(params);
+  return serializeModelCatalogPlan(await planOpenClawModelCatalogs(params), params.existingRaw);
+}
+
+export function serializeModelCatalogPlan(
+  source: Awaited<ReturnType<typeof planOpenClawModelCatalogs>>,
+  existingRaw: string | null | undefined,
+): ModelsJsonPlan {
   if (!source) {
     return { action: "skip" };
   }
@@ -675,7 +681,7 @@ export async function planOpenClawModelsJson(
   );
   if (
     source.action !== "write" &&
-    params.existingRaw === nextContents &&
+    existingRaw === nextContents &&
     Object.keys(pluginCatalogWrites).length === 0
   ) {
     return {

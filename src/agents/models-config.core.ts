@@ -31,6 +31,7 @@ import { MODELS_JSON_STATE, publishModelsJsonCostSource } from "./models-config-
 import {
   planOpenClawModelCatalogs,
   planOpenClawModelsJson,
+  serializeModelCatalogPlan,
   type PreparedModelsConfigContext,
 } from "./models-config.plan.js";
 import {
@@ -355,28 +356,21 @@ export async function planOpenClawModelsJsonSourceWithInput(
   agentDirOverride?: string,
   options: PlanOpenClawModelsJsonSourceOptions = {},
 ): Promise<PlannedOpenClawModelsJsonSource> {
-  const { authStore } = options;
-  const context = await prepareModelsConfigContext(config, agentDirOverride, options);
-  const { agentDir } = context;
-  const existingModelsFile = await readExistingModelsFile(path.join(agentDir, "models.json"));
-  const existingPluginCatalogs = await loadPersistedPluginModelCatalogs(
-    agentDir,
-    undefined,
-    context.env,
+  return serializeOpenClawModelCatalogSource(
+    await planOpenClawModelCatalogSourceWithInput(config, agentDirOverride, options),
   );
-  const plan = await planOpenClawModelsJson({
-    context,
-    ...(authStore ? { authStore } : {}),
-    existingRaw: existingModelsFile.raw,
-    existingParsed: existingModelsFile.parsed,
-    pluginCatalogs: existingPluginCatalogs,
-  });
+}
+
+export function serializeOpenClawModelCatalogSource(
+  source: Awaited<ReturnType<typeof planOpenClawModelCatalogSourceWithInput>>,
+): PlannedOpenClawModelsJsonSource {
+  const plan = serializeModelCatalogPlan(source.plannedCatalogs, source.modelsJsonContents);
   return {
-    agentDir,
-    modelsJsonContents: plan.action === "write" ? plan.contents : existingModelsFile.raw || null,
+    agentDir: source.agentDir,
+    modelsJsonContents: plan.action === "write" ? plan.contents : source.modelsJsonContents,
     pluginCatalogs:
       plan.pluginCatalogWrites === undefined
-        ? existingPluginCatalogs
+        ? source.pluginCatalogs
         : materializePlannedPluginCatalogs(plan.pluginCatalogWrites),
   };
 }
@@ -401,6 +395,7 @@ export async function planOpenClawModelCatalogSourceWithInput(
     pluginCatalogs,
   });
   return {
+    agentDir: context.agentDir,
     modelsJsonContents: existing.raw || null,
     pluginCatalogs,
     ...(plannedCatalogs ? { plannedCatalogs } : {}),

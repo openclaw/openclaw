@@ -71,6 +71,7 @@ import {
   scopeSyntheticAuthProviderRefs,
 } from "./prepared-model-runtime.synthetic-auth.js";
 import type { AuthStorageData } from "./sessions/auth-storage.js";
+import { publishSavedModelOutputLimits } from "./sessions/model-registry-sources.js";
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 const WATCHDOG_TICK_MS = 1_000;
@@ -668,10 +669,16 @@ export function createPreparedModelCatalogWorker(
       if (message.kind !== "catalog") {
         throw new Error("prepared model catalog worker returned an auth refresh result");
       }
+      const publication = await saveCatalogs?.(message.pluginCatalogs);
       if (saveCatalogs) {
-        await saveCatalogs(message.pluginCatalogs);
         assertCurrent();
       }
+      const runtimeModels = publication
+        ? publishSavedModelOutputLimits(message.runtimeModels, publication.catalogs, {
+            config: input.config,
+            pluginMetadataSnapshot: metadataSnapshot,
+          })
+        : message.runtimeModels;
       if (message.refreshedResponseKeys?.size) {
         invalidateLiveCatalogResponses(message.refreshedResponseKeys);
       }
@@ -690,7 +697,7 @@ export function createPreparedModelCatalogWorker(
       return {
         modelCatalog,
         configuredRuntimeModels: message.configuredRuntimeModels,
-        runtimeModels: message.runtimeModels,
+        runtimeModels,
         providerExpiries: message.providerExpiries,
       };
     },

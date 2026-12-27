@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -11,8 +13,10 @@ import {
 import { createConfigIO } from "../config/io.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { markProviderModelOutputLimitDefault } from "../plugin-sdk/provider-catalog-shared.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
@@ -36,6 +40,7 @@ import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
 } from "./plugin-model-catalog.js";
+import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import * as runtimeFacts from "./prepared-model-runtime.facts.js";
@@ -118,7 +123,9 @@ function fixture(mode: "merge" | "replace" = "merge") {
     models: [model("curated-only"), { ...model("shared"), maxTokens: 8192 }],
   };
   const generation = {
-    pluginMetadataSnapshot: metadata,
+    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [{ id: pluginId, providers: [providerId] }],
+    }),
     inlineProviderModels: [],
     remoteCatalog: null,
     configuredCatalogEntries: [],
@@ -323,6 +330,7 @@ describe("prepared catalog source composition", () => {
       .spyOn(modelsPlan, "planOpenClawModelsJson")
       .mockResolvedValue({ action: "skip" });
     vi.spyOn(catalogAuth, "capturePluginModelCatalogAuth").mockResolvedValue([]);
+    vi.spyOn(modelsPlan, "planOpenClawModelCatalogs").mockResolvedValue(undefined);
     const sql = observeMainThreadSql({ includeClose: true });
     resetModelsJsonReadyCacheForTest();
     try {
@@ -407,6 +415,97 @@ describe("prepared catalog source composition", () => {
         await Promise.allSettled([pending, rejected]);
         workerRead.mockRestore();
       }
+    },
+  );
+
+  it.each([
+    { label: "generated", declared: false, limit: 128000, expected: 32000 },
+    { label: "declared", declared: true, limit: 65536, expected: 65536 },
+  ])(
+    "retains live-only $label limits through planned catalog admission",
+    async ({ declared, limit, expected }) => {
+      const { facts, generation } = fixture();
+      const id = "live-only";
+      fs.unlinkSync(path.join(facts.input.agentDir, "models.json"));
+      facts.input = {
+        ...facts.input,
+        readOnly: true,
+        config: {
+          models: {
+            providers: {
+              [providerId]: { api: "anthropic-messages", baseUrl: endpoint, models: [] },
+            },
+          },
+        },
+      };
+      const live = modelDefinition(id, {
+        maxTokens: limit,
+        contextWindow: 200000,
+        reasoning: true,
+      });
+      if (!declared) {
+        markProviderModelOutputLimitDefault(live);
+      }
+      const discover = vi
+        .spyOn(implicitCatalog, "resolveImplicitProviders")
+        .mockImplementation(async (params) => {
+          params.onProviderCatalogOutcome?.({ provider: providerId, status: "ready" });
+          return { [providerId]: { api: "anthropic-messages", baseUrl: endpoint, models: [live] } };
+        });
+      const source = await prepareAgentCatalogSource(facts, generation, "live", false);
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(source.providerOutcomes).toEqual([{ provider: providerId, status: "ready" }]);
+      const full = await prepareFullCatalogFacts(facts, generation, "live", source, {
+        includeNative: false,
+      });
+      const published = new Map([
+        [
+          providerId,
+          full.templateModelRegistry.getAll().filter((row) => row.provider === providerId),
+        ],
+      ]);
+      const snapshot = createPreparedModelRuntimeSnapshot(undefined, facts, generation, full, {
+        initialAuth: { authStore: facts.authStore, authModes: {}, providerAuthLabels: new Map() },
+        readUsage: (store) => store,
+        isCurrent: () => true,
+        withRefreshStatus: (catalog) => catalog,
+        readFullModelCatalog: () => full.modelCatalog,
+        refreshExpiredModelCatalog: () => {},
+        recheckNativeLogin: () => {},
+        readPublishedModels: () => published,
+        loadFullModelCatalog: async () => full.modelCatalog,
+        loadNativeModelCatalog: async () => full.modelCatalog,
+        loadAuth: async () => ({ authStore: facts.authStore, authModes: {}, credentials: {} }),
+      });
+      const captured = capturePreparedModelRuntimeCatalog(snapshot, snapshot);
+      const selected = await resolveModelAsync(
+        providerId,
+        id,
+        facts.input.agentDir,
+        facts.input.config,
+        {
+          preparedModelRuntime: captured,
+        },
+      );
+      assert(selected.model, selected.error);
+      expect(selected.modelRegistry.find(providerId, id)).toBeDefined();
+      expect(selected.model.api).toBe("anthropic-messages");
+      expect(selected.model.baseUrl).toBe("https://prepared.example.invalid");
+      expect(selected.model.maxTokens).toBe(limit);
+      const classified: ProviderRuntimeModel = selected.model;
+      expect(classified.maxTokensSource).toBe(declared ? "discovered" : undefined);
+      assert(selected.model.api === "anthropic-messages");
+      const anthropic = { ...selected.model, api: "anthropic-messages" as const };
+      const { params } = await buildAnthropicRequest(
+        anthropic,
+        { messages: [] },
+        resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }),
+        "transport",
+        false,
+        false,
+      );
+      expect(params.max_tokens).toBe(expected);
+      expect(fs.existsSync(path.join(facts.input.agentDir, "models.json"))).toBe(false);
     },
   );
 

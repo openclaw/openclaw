@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copyModelOutputLimit,
   modelOutputLimitSource,
@@ -9,12 +10,13 @@ import {
 import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
-import type { ModelRequestHeaders } from "../../llm/types.js";
+import type { Model, ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
-import type { PlannedModelCatalogSources } from "../model-catalog-json.js";
+import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { parseModelCatalogJson, type PlannedModelCatalogSources } from "../model-catalog-json.js";
 import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
@@ -379,4 +381,68 @@ export function readGeneratedPluginModelCatalogProviders<
       return [providerKey, { ...provider, models }];
     }),
   );
+}
+
+export function publishSavedModelOutputLimits(
+  runtimeModels: Map<string, Model[]>,
+  catalogs: readonly PersistedPluginModelCatalog[],
+  options: Pick<
+    Parameters<typeof filterGeneratedPluginModelCatalogProviders>[0],
+    "config" | "pluginMetadataSnapshot"
+  >,
+): Map<string, Model[]> {
+  const published = new Map(runtimeModels);
+  for (const { pluginId, contents } of catalogs) {
+    const catalog = parseModelCatalogJson(contents, true);
+    if (!isRecord(catalog) || !isRecord(catalog.providers)) {
+      continue;
+    }
+    const providers = filterGeneratedPluginModelCatalogProviders({
+      ...options,
+      catalogPluginId: pluginId,
+      parsedCatalog: catalog,
+      providers: catalog.providers,
+    });
+    for (const [id, provider] of Object.entries(providers)) {
+      const providerId = normalizeProviderId(id);
+      const models = published.get(providerId);
+      if (!models || !isRecord(provider) || !Array.isArray(provider.models)) {
+        continue;
+      }
+      const saved = new Map(provider.models.filter(isRecord).map((model) => [model.id, model]));
+      published.set(
+        providerId,
+        models.map((model: Model & Pick<ProviderRuntimeModel, "maxTokensSource">) => {
+          const row = saved.get(model.id);
+          if (
+            model.maxTokensSource !== undefined ||
+            !row ||
+            row.maxTokens !== model.maxTokens ||
+            !modelTransportRoutesMatch(
+              {
+                api:
+                  typeof row.api === "string"
+                    ? row.api
+                    : typeof provider.api === "string"
+                      ? provider.api
+                      : undefined,
+                baseUrl:
+                  typeof row.baseUrl === "string"
+                    ? row.baseUrl
+                    : typeof provider.baseUrl === "string"
+                      ? provider.baseUrl
+                      : undefined,
+              },
+              model,
+              options.pluginMetadataSnapshot?.owners,
+            )
+          ) {
+            return model;
+          }
+          return Object.assign({}, model, { maxTokensSource: "discovered" as const });
+        }),
+      );
+    }
+  }
+  return published;
 }

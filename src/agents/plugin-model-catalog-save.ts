@@ -14,7 +14,7 @@ import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.kernel.
 export async function preparePluginModelCatalogSave(agentDir: string, env: NodeJS.ProcessEnv) {
   const authSnapshot = await capturePluginModelCatalogAuth(agentDir, env);
   return async (pluginCatalogs: readonly PersistedPluginModelCatalog[]) => {
-    await MODELS_JSON_STATE.writeQueue
+    return await MODELS_JSON_STATE.writeQueue
       .enqueue(path.join(agentDir, "models.json"), () =>
         runOutsideAgentDatabasePreparation(() =>
           replacePersistedPluginModelCatalogs({

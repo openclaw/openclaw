@@ -29,12 +29,12 @@ mockNativeModuleExports(new URL("../../infra/sqlite-snapshot-source.ts", import.
   },
 });
 const models = await import("../models-config.core.js");
-const planModels = models.planOpenClawModelsJsonSourceWithInput;
+const planModels = models.planOpenClawModelCatalogSourceWithInput;
 mockNativeModuleExports(new URL("../models-config.core.ts", import.meta.url), {
   ...models,
-  planOpenClawModelsJsonSourceWithInput: async (...args: Parameters<typeof planModels>) => {
+  planOpenClawModelCatalogSourceWithInput: async (...args: Parameters<typeof planModels>) => {
     const plan = await planModels(...args);
-    plans.push(plan);
+    plans.push(models.serializeOpenClawModelCatalogSource(plan));
     return plan;
   },
 });

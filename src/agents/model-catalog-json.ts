@@ -1,9 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  copyConfiguredModelDefaults,
-  copyModelOutputLimit,
-} from "../config/model-provider-rows.js";
+import { copyModelOutputLimit } from "../config/model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 
@@ -14,7 +11,22 @@ export type PlannedModelCatalogSources = {
 
 export function cloneModelCatalogSource(source: unknown): unknown {
   const cloned = structuredClone(source);
-  copyConfiguredModelDefaults({ models: source }, { models: cloned });
+  if (isRecord(source) && isRecord(cloned) && isRecord(source.providers)) {
+    const copies = isRecord(cloned.providers) ? cloned.providers : {};
+    for (const [id, provider] of Object.entries(source.providers)) {
+      const target = copies[id];
+      if (!isRecord(provider) || !isRecord(target) || !Array.isArray(provider.models)) {
+        continue;
+      }
+      const models = Array.isArray(target.models) ? target.models : [];
+      provider.models.forEach((model: unknown, index) => {
+        const copy = models[index];
+        if (isRecord(model) && isRecord(copy)) {
+          copyModelOutputLimit(model, copy);
+        }
+      });
+    }
+  }
   if (isRecord(source) && isRecord(cloned) && isRecord(source.pluginModelDefaults)) {
     const copies = isRecord(cloned.pluginModelDefaults) ? cloned.pluginModelDefaults : {};
     for (const [provider, models] of Object.entries(source.pluginModelDefaults)) {

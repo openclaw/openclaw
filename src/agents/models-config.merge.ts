@@ -544,7 +544,7 @@ export function modelForChangedRoute(
     ...inventory
   } = withoutRouteAudio(model);
   const authored = declared && authoredModelThinking(declared);
-  return {
+  const projected = {
     ...inventory,
     input: declared?.input ?? inventory.input,
     ...(sizeSource?.parameterCount !== undefined
@@ -554,6 +554,8 @@ export function modelForChangedRoute(
     ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
     ...(authored?.compat ? { compat: authored.compat } : {}),
   };
+  copyModelOutputLimit(model, projected);
+  return projected;
 }
 
 export function mergeWithExistingProviderSecrets(params: {
