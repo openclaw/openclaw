@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listSessionEntriesCore as listEntries } from "../config/sessions/session-accessor.js";
@@ -345,5 +347,39 @@ describe("doctor reserved incognito session key repair", () => {
       const sessionKey = `agent:main:incognito-density-${String(index).padStart(3, "0")}`;
       expect(readEntry(sql, sessionKey)).toMatchObject({ parentSessionKey: newKey, payload });
     }
+  });
+
+  it("skips virtual tables such as vec0 when scanning session key columns without extensions loaded", async () => {
+    const { stateDir, env } = createState("openclaw-doctor-incognito-vec0-");
+    const database = openAgentDatabase({ agentId: "main", env });
+    const sql = sessionSqlFixture(database.db);
+    const oldKey = "agent:main:dashboard:incognito-vec0";
+    const newKey = "agent:main:dashboard:legacy-incognito-vec0";
+    sql`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (${oldKey}, 'vec0-session', ${JSON.stringify({ sessionId: "vec0-session", updatedAt: 1 })}, 1)`.run();
+    sql`UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ${oldKey}`.run();
+    sql`INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES ('vec0-session', ${oldKey}, 'conversation', 1, 1)`.run();
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
+    const agentPath = resolveAgentPath({ agentId: "main", env });
+    {
+      using vecDb = new DatabaseSync(agentPath, { allowExtension: true });
+      loadSqliteVec(vecDb);
+      vecDb.exec(
+        "CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3]);",
+      );
+    }
+
+    const reopened = openAgentDatabase({ agentId: "main", env });
+    const tables = new Set(listSessionKeyColumns(reopened.db).map(({ table }) => table));
+    expect(tables.has("memory_index_chunks_vec")).toBe(false);
+    expect(tables.has("session_nodes")).toBe(true);
+    await closeAgentDatabases(stateDir);
+    closeAgentHandles(stateDir);
+
+    expect(await repairKeys({ apply: true, cfg: {}, env })).toEqual({ found: 1, repaired: 1 });
+    expect(listEntries({ agentId: "main", env })).toMatchObject([
+      { sessionKey: newKey, entry: { sessionId: "vec0-session", updatedAt: 1 } },
+    ]);
   });
 });
