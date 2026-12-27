@@ -484,11 +484,7 @@ These limits are fixed and override role, database and DSN settings:
 | `lock_timeout`                                                          | 60 seconds |
 | `statement_timeout`                                                     | 90 seconds |
 | `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
-| `tcp_keepalives_idle`                                                   | 60 seconds |
-| `tcp_keepalives_interval`                                               | 30 seconds |
-| `tcp_keepalives_count`                                                  | 4          |
-
-The keepalive limits apply to TCP connections. If the Gateway's host or network goes away, the server ends its sessions within about 3 minutes, so they do not stay `idle in transaction` and hold locks that block migrations. The [ownership](#gateway-ownership-in-postgresql) session keeps the server's settings.
+| `tcp_keepalives_idle`/`_interval`/`_count`                              | 60s/30s/4  |
 
 After timeouts, check load, locks, network and storage before retrying.
 
@@ -563,7 +559,7 @@ These are exact error strings or stable prefixes:
 | `Invalid PostgreSQL anchor identity. Restore a matching backup.`                                                                                       | Restore the original anchor and server data.                                                  |
 | `PostgreSQL database identity mismatch:`                                                                                                               | Restore the matching pair.                                                                    |
 | `PostgreSQL schema drift detected.`                                                                                                                    | Use the compatible binary or restore matching data; do not edit metadata.                     |
-| `PostgreSQL connection lost; transaction rolled back`                                                                                                  | Restore connectivity and retry. Over TCP, the server ends the old session in about 3 minutes. |
+| `PostgreSQL connection lost; transaction rolled back`                                                                                                  | Restore connectivity and retry.                                                               |
 | `PostgreSQL connection lost; outcome unknown`                                                                                                          | Check whether the operation committed before repeating it.                                    |
 
 ### Outcome unknown after a connection loss
