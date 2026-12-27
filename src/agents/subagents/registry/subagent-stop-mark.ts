@@ -34,6 +34,7 @@ export type SubagentStopMark = {
   readonly lifted: Promise<void>;
   isRoot(entry: Pick<SubagentRunIdentity, "runId" | "taskRunId">): boolean;
   covers(entry: TreeMember): boolean;
+  isWakeCovered(entry: TreeMember): boolean;
   keepsRunning(entry: TreeMember): boolean;
   addRoot(entry: SubagentRunRecord): void;
   accept(): void;
@@ -48,6 +49,7 @@ export function markSubagentsStopping(
     exactRunSelection?: boolean;
     includeInteractive?: "root" | "all";
     ownsRoot?: (entry: SubagentRunRecord) => boolean;
+    isWakeOnlyRoot?: (entry: SubagentRunRecord) => boolean;
     isRootCurrent?: (
       root: SubagentRunRecord,
       entry?: Pick<SubagentRunIdentity, "runId" | "taskRunId">,
@@ -100,14 +102,33 @@ export function markSubagentsStopping(
         ? matchesSubagentChildSessionIdentity(candidate, requester)
         : isSpawner(candidate),
     );
+    const spawnerParent = candidates.find(isSpawner);
     const parent =
-      candidates.find(isSpawner) ??
-      (options.exactRunSelection ? undefined : latestSubagentRun(candidates));
+      spawnerParent ?? (options.exactRunSelection ? undefined : latestSubagentRun(candidates));
     return parent &&
       !isDashboardSessionKey(parent.childSessionKey) &&
       resolveSubagentChildAuthority(parent).status !== "mismatch"
-      ? parent
+      ? { parent, exact: spawnerParent !== undefined }
       : undefined;
+  };
+  const findCoveringRoot = (entry: TreeMember) => {
+    const visited = new Set<string>();
+    let current: TreeMember | undefined = entry;
+    let exactLineage = true;
+    while (current && !visited.has(current.runId)) {
+      const root = tasks.get(taskId(current));
+      if (root && rootCurrent(root, current) && (exactLineage || !options.isWakeOnlyRoot?.(root))) {
+        return root;
+      }
+      visited.add(current.runId);
+      const link = parentOf(current);
+      if (!link) {
+        return undefined;
+      }
+      exactLineage &&= link.exact;
+      current = link.parent;
+    }
+    return undefined;
   };
   const mark: SubagentStopMark = {
     get accepted() {
@@ -115,17 +136,10 @@ export function markSubagentsStopping(
     },
     lifted: lifted.promise,
     isRoot,
-    covers: (entry) => {
-      const visited = new Set<string>();
-      let current: TreeMember | undefined = entry;
-      while (current && !visited.has(current.runId)) {
-        if (isRoot(current)) {
-          return true;
-        }
-        visited.add(current.runId);
-        current = parentOf(current);
-      }
-      return false;
+    covers: (entry) => findCoveringRoot(entry) !== undefined,
+    isWakeCovered: (entry) => {
+      const root = findCoveringRoot(entry);
+      return Boolean(root && options.isWakeOnlyRoot?.(root));
     },
     keepsRunning,
     addRoot: (entry) => tasks.set(taskId(entry), entry),

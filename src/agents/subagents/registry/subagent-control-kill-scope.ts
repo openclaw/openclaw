@@ -60,6 +60,7 @@ import { hasSubagentRunEnded } from "./subagent-run-liveness.js";
 type KillBinding = {
   entry: SubagentRunRecord;
   session?: SubagentKillSession;
+  exactDescendants?: boolean;
   isCurrent: (entry: SubagentRunRecord) => boolean;
   ownsRun: () => boolean;
   canTraverse: () => boolean;
@@ -85,6 +86,7 @@ export type KillSelection = {
   prepareRead?: () => Promise<void> | undefined;
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
   isWakeOnlyRoot?: (entry: SubagentRunRecord) => boolean;
+  exactDescendants?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
   deferInertRoots?: boolean;
@@ -184,7 +186,9 @@ export async function withSubagentKillScope<T>(
       assertCurrent();
       if (
         parent &&
-        (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg)) &&
+        (params.exactRunSelection ||
+          parent.exactDescendants ||
+          !isCurrentSubagentRun(parent.entry, params.cfg)) &&
         snapshot.requesterTurnRunId !== parent.entry.runId
       ) {
         continue;
@@ -305,10 +309,13 @@ export async function withSubagentKillScope<T>(
           [parent?.prepareRead, hasClaimedKill(selectedEntry()) ? undefined : session?.prepareRead],
           () => assertSubagentRegistryWriteSourceCurrent(stateContext),
         );
+      const exactDescendants =
+        wakeOnly || parent?.exactDescendants === true || params.exactDescendants?.(entry) === true;
       const tree: KillTree = {
         get entry() {
           return selectedEntry() ?? entry;
         },
+        exactDescendants,
         isCurrent,
         ownsRun,
         canTraverse,

@@ -609,6 +609,154 @@ it.each<
   },
 );
 
+it("keeps other-turn and legacy helpers running under a session-latest wake-only sibling", async () => {
+  const batchRunIds = ["a", "b"];
+  const now = Date.now();
+  const child = (runId: string, session = runId) =>
+    createSubagentRunRecord({
+      runId,
+      childSessionKey: childKey(session),
+      childSessionIdentity: identity(session),
+      childAgentId: "main",
+      requesterAgentId: "main",
+      expectsCompletionMessage: true,
+    });
+  for (const runId of batchRunIds) {
+    await writeSession(runId);
+    const row = child(runId);
+    row.taskRunId = runId === "a" ? "first" : "sibling";
+    row.execution = { status: "terminal", endedAt: now, outcome: { status: "ok" } };
+    row.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+    await replaceRun(row);
+  }
+  await replaceRun({ ...child("newer", "a"), taskRunId: "next", generation: 2 });
+  const spawnUnder = async (
+    runId: string,
+    parentSession: string,
+    requesterTurnRunId: string | undefined,
+  ) => {
+    await writeSession(runId);
+    const parentIdentity = identity(parentSession);
+    await replaceRun(
+      createSubagentRunRecord({
+        runId,
+        taskRunId: `${runId}-task`,
+        requesterSessionKey: childKey(parentSession),
+        controllerSessionKey: childKey(parentSession),
+        requesterAgentId: "main",
+        requesterTurnRunId,
+        completionRequesterSessionId: parentIdentity.sessionId,
+        completionRequesterLifecycleRevision: parentIdentity.lifecycleRevision,
+        childSessionKey: childKey(runId),
+        childSessionIdentity: identity(runId),
+        childAgentId: "main",
+        expectsCompletionMessage: true,
+      }),
+    );
+  };
+  await spawnUnder("other-turn", "b", "other-turn-run");
+  await spawnUnder("legacy-child", "b", undefined);
+  await spawnUnder("own-child", "b", "b");
+  await spawnUnder("own-grandchild", "own-child", "own-child");
+  await spawnUnder("foreign-grandchild", "own-child", "other-grandchild-turn");
+  const untouchedIds = ["newer", "other-turn", "legacy-child", "foreign-grandchild"] as const;
+  const before = new Map(untouchedIds.map((id) => [id, savedRun(id)]));
+  await abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: controllerSessionKey,
+    agentId: "main",
+    requesterTurnRunId: buildAnnounceIdempotencyKey("requester-settle:main:agent:main:main:a,b"),
+  });
+  const saved = loadSubagentRegistryFromSqlite();
+  for (const id of batchRunIds) {
+    expect(saved.get(id)?.suppressCompletionDelivery, id).toBe(true);
+    expect(saved.get(id)?.requesterSettleWake, id).toBeUndefined();
+  }
+  for (const id of ["own-child", "own-grandchild"] as const) {
+    expect(saved.get(id)?.endedReason, id).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  }
+  for (const id of untouchedIds) {
+    expect(saved.get(id), id).toEqual(before.get(id));
+  }
+});
+
+it("keeps displaced yielded pause-notice roots and their unrelated helpers untouched", async () => {
+  const pausedIdentity = identity("paused");
+  const newerIdentity = identity("newer");
+  await writeChildSession(
+    fixture.stateDir,
+    childKey("b"),
+    newerIdentity.sessionId,
+    newerIdentity.lifecycleRevision,
+  );
+  await replaceRun(
+    createSubagentRunRecord({
+      runId: "b",
+      taskRunId: "paused",
+      childSessionKey: childKey("b"),
+      childSessionIdentity: pausedIdentity,
+      childAgentId: "main",
+      requesterAgentId: "main",
+      pauseReason: "sessions_yield",
+      expectsCompletionMessage: true,
+      requesterSettleWake: {
+        status: "dispatching",
+        attemptCount: 1,
+        batchRunIds: ["b"],
+        pauseNotice: { acknowledgment: "waiting" },
+      },
+    }),
+  );
+  await replaceRun(
+    createSubagentRunRecord({
+      runId: "newer",
+      taskRunId: "next",
+      generation: 2,
+      childSessionKey: childKey("b"),
+      childSessionIdentity: newerIdentity,
+      childAgentId: "main",
+      requesterAgentId: "main",
+      expectsCompletionMessage: true,
+    }),
+  );
+  for (const [runId, requesterTurnRunId] of [
+    ["other-turn", "other-turn-run"],
+    ["legacy-child", undefined],
+  ] as const) {
+    await writeSession(runId);
+    await replaceRun(
+      createSubagentRunRecord({
+        runId,
+        taskRunId: `${runId}-task`,
+        requesterSessionKey: childKey("b"),
+        controllerSessionKey: childKey("b"),
+        requesterAgentId: "main",
+        requesterTurnRunId,
+        completionRequesterSessionId: pausedIdentity.sessionId,
+        completionRequesterLifecycleRevision: pausedIdentity.lifecycleRevision,
+        childSessionKey: childKey(runId),
+        childSessionIdentity: identity(runId),
+        childAgentId: "main",
+        expectsCompletionMessage: true,
+      }),
+    );
+  }
+  const allIds = ["b", "newer", "other-turn", "legacy-child"] as const;
+  const before = new Map(allIds.map((id) => [id, savedRun(id)]));
+  await abortControlledSubagents({
+    cfg: getRuntimeConfig(),
+    sessionKey: controllerSessionKey,
+    agentId: "main",
+    requesterTurnRunId: buildAnnounceIdempotencyKey(
+      "requester-settle:main:agent:main:main:b:pause",
+    ),
+  });
+  const saved = loadSubagentRegistryFromSqlite();
+  for (const id of allIds) {
+    expect(saved.get(id), id).toEqual(before.get(id));
+  }
+});
+
 function historicalCancellation() {
   vi.mocked(resolveContextEngine).mockReset();
   wake.mockImplementation(async (params) => {

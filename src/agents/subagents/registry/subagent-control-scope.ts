@@ -284,11 +284,18 @@ export function captureExecRequestSubagentSelection(params: {
     const requesterRuns = listSubagentRunsForRequester(admittedController.controllerSessionKey, {
       requesterAgentId: admittedController.controllerAgentId,
     });
+    const isPauseNoticeWake = (entry: SubagentRunRecord) =>
+      isSubagentPausedByYield(entry) && Boolean(entry.requesterSettleWake?.pauseNotice);
     const runsById = new Map(
       requesterRuns
         .filter((entry) =>
           isSameSubagentRun(
-            getLatestOwnedSubagentRun(entry.childSessionKey, entry.childAgentId, cfg, entry),
+            getLatestOwnedSubagentRun(
+              entry.childSessionKey,
+              entry.childAgentId,
+              cfg,
+              isPauseNoticeWake(entry) ? undefined : entry,
+            ),
             entry,
           ),
         )
@@ -303,10 +310,7 @@ export function captureExecRequestSubagentSelection(params: {
       for (const entry of controlled) {
         const directTurn = hasRequesterTurn(entry, runId);
         if (directTurn || matchesWake(entry, runId)) {
-          const direct =
-            directTurn ||
-            (isSubagentPausedByYield(entry) && Boolean(entry.requesterSettleWake?.pauseNotice));
-          capture(entry, admittedController, undefined, direct);
+          capture(entry, admittedController, undefined, directTurn || isPauseNoticeWake(entry));
         }
       }
     }

@@ -668,6 +668,7 @@ async function killSelectedSubagentRuns(params: SelectedKill) {
           includeInteractive: params.includeInteractive,
           exactRunSelection: params.exactRunSelection,
           ownsRoot: (entry) => stop.mark.covers(entry),
+          exactDescendants: (entry) => stop.mark.isWakeCovered(entry),
           isWakeOnlyRoot: params.isWakeOnlyRoot,
           suppressTaskDelivery: true,
           deferInertRoots: true,
