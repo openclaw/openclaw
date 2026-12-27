@@ -3934,6 +3934,25 @@ struct ChatViewModelTests {
         #expect(vm.streamingAssistantText == "still writing")
     }
 
+    @Test(arguments: [("Another missed row", "before the gap"), ("before the gap and after it", nil)])
+    @MainActor func `a snapshot without text keeps the reply until history saves it`(
+        missedRow: String, expected: String?) async
+    {
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+            historyPayload(
+                messages: [assistantText(missedRow, at: 2)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.streamingAssistantText == "before the gap")
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.pendingRuns == ["run-a"])
+        #expect(vm.streamingAssistantText == expected)
+    }
+
     @Test @MainActor func `text that streams under the session ID during recovery stays on screen`() async {
         let gapHistory = SessionSubscribeGate()
         let gaps = AsyncCounter()

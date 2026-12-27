@@ -34,10 +34,11 @@ extension OpenClawChatViewModel {
         self.isApplyingRunSnapshot = true
         defer { self.isApplyingRunSnapshot = false }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
-        self.adoptRun(runId: runId, bufferedText: snapshot.text)
+        let text = snapshot.text.isEmpty ? self.unsavedStreamingText(for: runId) : snapshot.text
+        self.adoptRun(runId: runId, bufferedText: text)
         // Reconstruct this snapshot separately, then merge once against newer live telemetry.
         // Buffered text has no agent sequence and must not erase a live retry on reconnect.
-        var startup: ChatRunStartup? = snapshot.text.isEmpty
+        var startup: ChatRunStartup? = text.isEmpty
             ? nil : ChatRunStartup(runID: runId, state: .answering, seq: nil)
         let events = (snapshot.events ?? []).filter { $0.runId == runId }.sorted { ($0.seq ?? -1) < ($1.seq ?? -1) }
         for event in events {
@@ -56,6 +57,19 @@ extension OpenClawChatViewModel {
         for event in events {
             self.handleAgentNarration(event)
         }
+    }
+
+    private func unsavedStreamingText(for runID: String) -> String {
+        guard self.pendingRuns == [runID], self.streamingAssistantRunID == runID,
+              let text = self.streamingAssistantText else { return "" }
+        let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSaved = self.messages.contains { message in
+            guard message.role.lowercased() == "assistant",
+                  !self.streamingPriorMessageIDs.contains(message.id) else { return false }
+            let saved = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !saved.isEmpty && (saved.hasPrefix(live) || live.hasPrefix(saved))
+        }
+        return isSaved ? "" : text
     }
 
     struct RunsHeldAcrossGap {
