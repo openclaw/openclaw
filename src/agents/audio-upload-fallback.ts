@@ -96,6 +96,7 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
 export function projectAudioUploads(
   messages: AgentMessage[],
   transcripts?: ReadonlyMap<string, string>,
+  select: (fact: MediaFact) => boolean = () => true,
 ): AgentMessage[] {
   let projected: AgentMessage[] | undefined;
   for (const [index, message] of messages.entries()) {
@@ -103,14 +104,14 @@ export function projectAudioUploads(
       continue;
     }
     const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
+    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload && select(fact))) {
       continue;
     }
     const content = Array.isArray(message.content)
       ? [...message.content]
       : [{ type: "text" as const, text: message.content }];
     for (const fact of media) {
-      const text = audioUploadText(fact, transcripts);
+      const text = select(fact) ? audioUploadText(fact, transcripts) : undefined;
       if (text) {
         content.push({ type: "text", text });
       }
@@ -118,7 +119,7 @@ export function projectAudioUploads(
     projected ??= messages.slice();
     projected[index] = attachRuntimePromptMediaFacts(
       { ...message, content },
-      media.map(asOrdinaryAudioUpload),
+      media.map((fact) => (select(fact) ? asOrdinaryAudioUpload(fact) : fact)),
     );
   }
   return projected ?? messages;

@@ -233,6 +233,42 @@ describe("embedded provider image handoff", () => {
         nativeAudio: true,
         audioUpload: true,
       } as const;
+      const ogg = {
+        ...upload,
+        url: "media://inbound/note.ogg",
+        contentType: "audio/ogg; codecs=opus",
+      };
+      const mixed = [ogg, { ...upload, url: undefined, path: audioPath }];
+      const fallback = await createFixture({ exerciseTerminalMerges: false });
+      const fallbackSession = fallback.input.prepared.sessionRuntime.agentSession.activeSession;
+      bindStreamLlmRuntime(fallbackSession.agent.streamFn!, defaultLlmRuntime);
+      await prepareEmbeddedAttemptTransport({
+        ...transport,
+        session: fallbackSession,
+        attempt: {
+          ...transport.attempt,
+          config: { ...transport.attempt.config, tools: { media: { audio: { enabled: false } } } },
+          media: mixed,
+        },
+      });
+      await (
+        await fallbackSession.agent.streamFn!(
+          model,
+          {
+            messages: [{ ...message, content: "listen", __openclaw: { media: mixed } }],
+          },
+          {},
+        )
+      ).result();
+      expect(provider?.messages[0]?.content).toContainEqual({
+        type: "text",
+        text: expect.stringContaining(ogg.url),
+      });
+      expect(provider?.messages[0]?.content).toContainEqual({
+        type: "audio",
+        mimeType: "audio/wav",
+        data: audio.toString("base64"),
+      });
       for (const current of [true, false]) {
         const textOnly = await createFixture({ exerciseTerminalMerges: false });
         const plainSession = textOnly.input.prepared.sessionRuntime.agentSession.activeSession;

@@ -144,7 +144,11 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.providers.*.models[].agentRuntime.id":
     'Model agent runtime id: "openclaw", "auto", a registered plugin harness id such as "codex", or a supported CLI backend alias such as "claude-cli".',
   "models.providers.*.models[].mediaInput":
-    "Optional model media capability metadata used by tools to choose conservative image compression defaults.",
+    "Optional image limits and audio format support for this model.",
+  "models.providers.*.models[].mediaInput.audio":
+    "Audio input formats accepted by this model's endpoint.",
+  "models.providers.*.models[].mediaInput.audio.ogg":
+    "Off by default. Enable only for openai-responses models with audio input that accept Ogg data URLs. Eligible original recordings go to the reply provider instead of automatic transcription.",
   "models.providers.*.models[].mediaInput.image":
     "Optional image input limits for this model, such as maximum side length, maximum pixels, and preferred compression side.",
   "models.providers.*.models[].mediaInput.image.maxBytes":

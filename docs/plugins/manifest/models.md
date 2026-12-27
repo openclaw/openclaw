@@ -149,12 +149,14 @@ Manifests do not author recommendations: `recommendedModels` is ignored. See the
 | `inference`                 | `object`                                                       | [Task-specific inference metadata](#task-specific-inference-metadata).      |
 | `upstreamModel`             | `string`                                                       | `provider/model` ref of the same upstream model in another bundled catalog. |
 | `family`                    | `string`                                                       | [Model family](#model-family); overrides the provider `family`.             |
-| `mediaInput`                | `object`                                                       | Per-modality input config. `image` is the only modality.                    |
+| `mediaInput`                | `object`                                                       | Image limits and audio format support.                                      |
 | `status`                    | `"available"` \| `"preview"` \| `"deprecated"` \| `"disabled"` | Listing status. Suppress only when the row must not appear at all.          |
 | `statusReason`              | `string`                                                       | Reason shown with a non-available status.                                   |
 | `replaces`                  | `string[]`                                                     | Older model ids this model supersedes.                                      |
 | `replacedBy`                | `string`                                                       | Replacement model id for deprecated rows.                                   |
 | `tags`                      | `string[]`                                                     | Stable tags used by pickers and filters.                                    |
+
+For an `openai-responses` endpoint that accepts Ogg data URLs, include `audio` in the model's `input` and set `mediaInput.audio.ogg` to `true`. This sends eligible original recordings to the reply provider instead of automatically transcribing them. Leave this option off (the default) for endpoints that accept only WAV or MP3.
 
 Set `upstreamModel` only when another bundled catalog names the same model differently, so that flags such as `compat.codeMode` stay consistent. Vendor prefixes and casing are already ignored. See [Code mode](/tools/code-mode/configuration#models-shipped-by-more-than-one-provider).
 

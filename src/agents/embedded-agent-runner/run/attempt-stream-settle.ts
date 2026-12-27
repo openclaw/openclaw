@@ -7,11 +7,13 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import type { MediaFact } from "../../../media/media-facts.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -570,13 +572,18 @@ export async function prepareEmbeddedAttemptTransport(input: {
     privateOutcomes,
   );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
-  const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
-  if (audio === "recording") {
+  const supportsOgg =
+    attempt.model.api === "openai-responses" && attempt.model.mediaInput?.audio?.ogg === true;
+  const needsFallback = (fact: MediaFact) =>
+    !supportsNativeAudio || (!supportsOgg && normalizeMimeType(fact.contentType) === "audio/ogg");
+  const audio = supportsNativeAudio && supportsOgg ? undefined : promptAudioInput(attempt);
+  if (!supportsNativeAudio && audio === "recording") {
     const message = "Choose a model that accepts audio input to send this recording.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
-  const audioUploadTranscripts = audio
-    ? await transcribeAudioUploads(audio, {
+  const uploads = audio === "recording" ? undefined : audio?.filter(needsFallback);
+  const audioUploadTranscripts = uploads?.length
+    ? await transcribeAudioUploads(uploads, {
         userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
         config: attempt.config,
         modelSelectionLocked: attempt.modelSelectionLocked,
@@ -596,9 +603,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => {
-      const projected = supportsNativeAudio
-        ? messages
-        : projectAudioUploads(messages, audioUploadTranscripts);
+      const projected =
+        supportsNativeAudio && supportsOgg
+          ? messages
+          : projectAudioUploads(messages, audioUploadTranscripts, needsFallback);
       if (!attempt.sessionForkRequest?.cachedReply) {
         return projected;
       }
@@ -624,8 +632,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
-        supportsOgg:
-          attempt.model.api === "openai-responses" && attempt.model.mediaInput?.audio?.ogg === true,
+        supportsOgg,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
