@@ -1197,7 +1197,8 @@ it("saves independent lessons and retries rejected corrections atomically", asyn
   const bodies = await Promise.all(
     margins.map(async ({ id }: { id: string }) => (await s.detail(id)).body),
   );
-  expect(bodies.toSorted()).toEqual(["Use medium margins.", "Use narrow margins."]);
+  expect(bodies).toHaveLength(2);
+  expect(bodies).toEqual(expect.arrayContaining(["Use medium margins.", "Use narrow margins."]));
   await expect(replay).rejects.toThrow("Saved lesson1.");
   await c.unchanged(s.claim);
   expect(await c.plan()).toMatchObject({ pending: [c.sessionKey], covered: [] });
