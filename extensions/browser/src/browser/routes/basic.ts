@@ -7,7 +7,12 @@ import { getCachedChromeGraphicsDiagnostics } from "../chrome.graphics.js";
 import { resolveManagedBrowserHeadlessMode } from "../config.js";
 import { buildBrowserDoctorReport } from "../doctor.js";
 import { listBrowserEngines, resolveBrowserEngine } from "../engines/registry.js";
-import { BROWSER_ERROR_REASONS, BrowserError, toBrowserErrorResponse } from "../errors.js";
+import {
+  BROWSER_ERROR_REASONS,
+  BrowserError,
+  BrowserTabNotFoundError,
+  toBrowserErrorResponse,
+} from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { createBrowserProfilesService } from "../profiles-service.js";
@@ -259,29 +264,37 @@ async function runBrowserLiveProbe(
     if (isProfileRestartRequiredError(err)) {
       throw err;
     }
-    const refusal = toBrowserErrorResponse(err);
-    if (
-      refusal &&
-      "reason" in refusal &&
-      refusal.reason === BROWSER_ERROR_REASONS.navigationBlocked
-    ) {
-      return {
-        id: "live-snapshot",
-        label: "Live snapshot",
-        status: "fail" as const,
-        summary: refusal.message,
-        fixHint:
-          "Switch the browser to a page that browser policy allows, then retry with openclaw browser doctor --deep.",
-      };
-    }
     return {
       id: "live-snapshot",
       label: "Live snapshot",
       status: "fail" as const,
       summary: String(err),
       fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      ...(capabilities.usesChromeMcp && describeChromeMcpLiveFailure(err, profileCtx.profile.name)),
     };
   }
+}
+
+function describeChromeMcpLiveFailure(err: unknown, profileName: string) {
+  const command = `openclaw browser --browser-profile ${profileName}`;
+  const retry = `then retry with ${command} doctor --deep.`;
+  const refusal = toBrowserErrorResponse(err);
+  if (
+    refusal &&
+    "reason" in refusal &&
+    refusal.reason === BROWSER_ERROR_REASONS.navigationBlocked
+  ) {
+    return {
+      summary: refusal.message,
+      fixHint: `Open a page that browser policy allows in the current tab, or select an allowed tab with ${command} focus <tab>, ${retry}`,
+    };
+  }
+  if (err instanceof BrowserTabNotFoundError) {
+    return {
+      fixHint: `List the open tabs with ${command} tabs, select one with ${command} focus <tab>, ${retry}`,
+    };
+  }
+  return { fixHint: `Run ${command} start, ${retry}` };
 }
 
 export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: BrowserRouteContext) {

@@ -260,7 +260,8 @@ describe("basic browser routes", () => {
       expected: {
         status: "fail",
         summary: "browser navigation blocked by policy",
-        fixHint: expect.stringContaining("page that browser policy allows"),
+        fixHint:
+          "Open a page that browser policy allows in the current tab, or select an allowed tab with openclaw browser --browser-profile chrome-live focus <tab>, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
       },
     },
     {
@@ -271,7 +272,20 @@ describe("basic browser routes", () => {
       expected: {
         status: "fail",
         summary: expect.stringContaining("tab not found"),
-        fixHint: expect.stringContaining("openclaw browser start"),
+        fixHint:
+          "List the open tabs with openclaw browser --browser-profile chrome-live tabs, select one with openclaw browser --browser-profile chrome-live focus <tab>, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
+      },
+    },
+    {
+      page: "an allowed page whose snapshot fails",
+      url: "about:blank",
+      snapshotError: new Error("snapshot failed"),
+      snapshots: 1,
+      expected: {
+        status: "fail",
+        summary: "Error: snapshot failed",
+        fixHint:
+          "Run openclaw browser --browser-profile chrome-live start, then retry with openclaw browser --browser-profile chrome-live doctor --deep.",
       },
     },
   ])("deep doctor applies the page policy to $page", async (row) => {
@@ -297,6 +311,28 @@ describe("basic browser routes", () => {
       Array.from({ length: row.snapshots }, () => [
         expect.objectContaining({ assertCurrentUrlAllowed: expect.any(Function) }),
       ]),
+    );
+  });
+
+  it("deep doctor keeps the live check's hint for a managed profile", async () => {
+    const state = makeState();
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => {
+          throw new BrowserTabNotFoundError();
+        },
+      }),
+      route: "/doctor",
+      query: { deep: "true" },
+    });
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({
+        id: "live-snapshot",
+        status: "fail",
+        fixHint: "Run openclaw browser start, then retry with openclaw browser doctor --deep.",
+      }),
     );
   });
 

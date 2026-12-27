@@ -405,10 +405,15 @@ describe("browser manage output", () => {
     {
       chrome: "open with its last tab gone",
       before: doctorReport("cold"),
-      live: () => doctorReport("attached", { status: "fail", summary: "tab not found" }),
+      live: () =>
+        doctorReport("attached", {
+          status: "fail",
+          summary: "tab not found",
+          fixHint: "Select an open tab.",
+        }),
       running: true,
       requests: [passive, deep],
-      failures: [{ name: "live-snapshot", detail: "tab not found" }],
+      failures: [{ name: "live-snapshot", detail: "tab not found; Select an open tab." }],
     },
     {
       chrome: "open behind a Gateway that reports no live check",
