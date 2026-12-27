@@ -1,5 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionLinkTarget } from "../../components/markdown-session-links.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { sessionRowAttention } from "../../lib/session-attention.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -23,14 +25,11 @@ import {
   type SubagentRoster,
 } from "./chat-spawned-subagent.ts";
 
+registerEnglishCatalog(registerChatToolLabelsEnglish);
+
 export type ChatSubagentWait = {
   startedAt: number;
   runId?: string;
-  runningCount: number;
-  sessionCount?: number;
-  sessions: readonly ChatHandoffSession[];
-  pausedOnly?: true;
-  pausedNote?: true;
 };
 
 export type ChatHandoffSession = {
@@ -204,22 +203,57 @@ export function directChildren(
 
 type SubagentSession = SubagentRoster & { selectedSession: GatewaySessionRow | undefined };
 
-function unfinishedChildren(input: SubagentSession) {
+export type UnfinishedSubagent = {
+  key: string;
+  status: "running" | "waiting" | "queued" | "paused";
+};
+
+export function unfinishedSubagents(input: SubagentSession) {
   const session = input.selectedSession;
-  if (!session || session.archived || session.hasActiveSubagentRun !== true) {
-    return [];
+  const rows: UnfinishedSubagent[] = [];
+  if (!session || session.archived) {
+    return rows;
   }
-  return directChildren(session, input).filter(
-    (row) => (row.status === "queued" || isUnfinishedSubagent(row)) && !isYieldedChild(row),
+  for (const row of directChildren(session, input)) {
+    const { key } = row;
+    if (isDashboardSessionKey(key) || !isSubagentsPanelSession(row)) {
+      continue;
+    }
+    if (row.status === "queued") {
+      rows.push({ key, status: "queued" });
+    } else if (isYieldedChild(row) && !row.waitingForBackgroundProcess) {
+      rows.push({ key, status: "paused" });
+    } else if (
+      session.hasActiveSubagentRun === true &&
+      (isUnfinishedSubagent(row) || row.waitingForBackgroundProcess)
+    ) {
+      rows.push({ key, status: unfinishedStatus(row) });
+    }
+  }
+  return rows;
+}
+
+export function subagentCountLabel(count: number) {
+  return t(
+    count === 1 ? "chat.toolCards.activity.subagentsOne" : "chat.toolCards.activity.subagentsMany",
+    { count: String(count) },
   );
 }
 
-function isWorkingSubagent(row: GatewaySessionRow) {
-  return row.status !== "queued" && !isDashboardSessionKey(row.key);
-}
-
-export function countRunningSubagents(input: SubagentSession): number {
-  return unfinishedChildren(input).filter(isWorkingSubagent).length;
+function subagentLine(rows: UnfinishedSubagent[]) {
+  if (!rows.length) {
+    return undefined;
+  }
+  const groups = Object.groupBy(rows, (row) => row.status);
+  if (groups.running?.length === rows.length) {
+    return t(rows.length === 1 ? "chat.subagentsRunningOne" : "chat.subagentsRunning", {
+      count: String(rows.length),
+    });
+  }
+  const states = (["running", "waiting", "queued", "paused"] as const)
+    .filter((state) => groups[state])
+    .map((state) => t(`chat.subagentStates.${state}`, { count: String(groups[state]!.length) }));
+  return t("chat.subagentSummary", { states: states.join(" · ") });
 }
 
 function byLaunch(a: GatewaySessionRow, b: GatewaySessionRow) {
@@ -229,7 +263,7 @@ function byLaunch(a: GatewaySessionRow, b: GatewaySessionRow) {
   );
 }
 
-function unfinishedStatus(row: GatewaySessionRow): ChatSubagentActivity["status"] {
+function unfinishedStatus(row: GatewaySessionRow) {
   return row.status === "queued" ? "queued" : isSessionRunStateActive(row) ? "running" : "waiting";
 }
 
@@ -284,11 +318,6 @@ export function projectSubagentStatus(
   searchFiltering: boolean,
 ) {
   const session = input.selectedSession;
-  const hydrated = input.subagentSessionsHydrated && !input.subagentSessionsPending;
-  const yielded =
-    hydrated && session && !session.archived
-      ? directChildren(session, input).filter(isYieldedChild)
-      : [];
   const parentIdle =
     session?.yieldWaitReasons?.includes("children") &&
     !session.archived &&
@@ -314,60 +343,17 @@ export function projectSubagentStatus(
     yieldedAt <= waitStartedAt
       ? pending?.runId
       : undefined;
-  const unfinished = unfinishedChildren(input);
-  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
-  const running = children.length;
-  const working = children.filter(isWorkingSubagent).length;
-  const pausedOnly =
-    hydrated && unfinished.length === 0 && yielded.length > 0 && yielded.every(isPausedChild);
-  const pausedNote = pausedOnly && !handoffRunId;
-  const wait: ChatSubagentWait | null =
-    waitStartedAt !== null
-      ? {
-          startedAt: waitStartedAt,
-          ...(handoffRunId ? { runId: handoffRunId } : {}),
-          runningCount: hydrated ? running : 0,
-          ...(hydrated && unfinished.length > running
-            ? { sessionCount: unfinished.length - running }
-            : {}),
-          ...(pausedOnly ? { pausedOnly } : {}),
-          ...(pausedNote ? { pausedNote } : {}),
-          sessions:
-            hydrated && session
-              ? pausedNote
-                ? listHandoffSessions(yielded, { from: 0 })
-                : listHandoffSessions(directChildren(session, input), {
-                    from: yieldedAt ?? waitStartedAt,
-                  })
-              : [],
-        }
-      : null;
-  const listed =
-    (wait !== null || working > 0) &&
-    unfinished.every((row) => isDashboardSessionKey(row.key) || isSubagentsPanelSession(row));
+  const line = subagentLine(unfinishedSubagents(input));
+  const wait = waitStartedAt === null ? null : { startedAt: waitStartedAt, runId: handoffRunId };
   return {
     wait,
     placedWait:
       !searchFiltering && wait?.runId
         ? { startedAt: wait.startedAt, runId: wait.runId }
         : undefined,
-    running: working,
-    listed,
+    line,
     links: handoffSessionLinks(input),
-    statusKey: JSON.stringify(
-      wait
-        ? [
-            wait.startedAt,
-            wait.runId,
-            wait.runningCount,
-            wait.sessionCount,
-            wait.sessions,
-            listed,
-            wait.pausedOnly,
-            wait.pausedNote,
-          ]
-        : [working, listed],
-    ),
+    statusKey: JSON.stringify([wait, line]),
     rowsKey: `${input.subagentSessionsHydrated && !input.subagentSessionsPending ? "complete" : "partial"}\n${spawnedSubagentsRenderKey(input.subagentSessions)}\n${handoffFactsKey(input.subagentSessions)}`,
   };
 }

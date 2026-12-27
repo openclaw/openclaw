@@ -292,34 +292,58 @@ it("keeps saved step status in the progress pill during later work", () => {
   }
 });
 
+it("shimmers only while a counted subagent is running or waiting", () => {
+  const view = mountPills({});
+  const onOpen = vi.fn();
+  for (const [status, shimmer] of [
+    ["paused", false],
+    ["running", true],
+    ["queued", false],
+    ["waiting", true],
+  ] as const) {
+    view.update({ subagents: { rows: [{ key: "agent:main:subagent:review", status }], onOpen } });
+    expect(Boolean(view.button("1 subagent").querySelector(".text-shimmer")), status).toBe(shimmer);
+  }
+});
+
+it("shows the swarm artwork only from ten working subagents on", () => {
+  const view = mountPills({});
+  const onOpen = vi.fn();
+  for (const [working, artwork] of [
+    [1, false],
+    [9, false],
+    [10, true],
+  ] as const) {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      key: "agent:main:subagent:" + index,
+      status: index < working ? ("running" as const) : ("queued" as const),
+    }));
+    view.update({ subagents: { rows, onOpen } });
+    const button = view.button("10 subagents");
+    expect(Boolean(button.querySelector(".activity-pill__flow")), String(working)).toBe(artwork);
+  }
+});
+
 it("retains the goal action while approval hides subagent activity, then restores it", () => {
   const onGoal = vi.fn();
   const onSubagents = vi.fn();
   const view = mountPills({
     goal: { value: goal, onOpen: onGoal },
     subagents: {
-      activities: [
-        {
-          session: { key: "agent:main:subagent:review", kind: "direct" },
-          key: "agent:main:subagent:review",
-          label: "Review the release",
-          status: "running",
-          listed: true,
-        },
-      ],
+      rows: [{ key: "agent:main:subagent:review", status: "running" }],
       onOpen: onSubagents,
     },
   });
-  expect(view.button("1 working")).toBeTruthy();
+  expect(view.button("1 subagent")).toBeTruthy();
   view.update({ approvalPending: true });
-  expect(view.queryByRole("button", { name: "1 working" })).toBeNull();
+  expect(view.queryByRole("button", { name: "1 subagent" })).toBeNull();
   const goalButton = view.button("Goal active: Verify the release");
   goalButton.click();
   expect(onGoal).toHaveBeenCalledExactlyOnceWith(goalButton);
   expect(onSubagents).not.toHaveBeenCalled();
 
   view.update({ approvalPending: false });
-  const subagentButton = view.button("1 working");
+  const subagentButton = view.button("1 subagent");
   subagentButton.click();
   expect(onSubagents).toHaveBeenCalledExactlyOnceWith(subagentButton);
 });

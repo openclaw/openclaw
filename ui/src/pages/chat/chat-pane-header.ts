@@ -37,7 +37,7 @@ import type { createChatPaneRails } from "./chat-pane-rails.ts";
 import "./components/chat-header-session-menu.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
-import { countRunningSubagents } from "./chat-subagent-wait.ts";
+import { unfinishedSubagents } from "./chat-subagent-wait.ts";
 import type { ChatDetails, ChatDetailsViewProps } from "./components/chat-details.tsx";
 import type { HeaderPanelAction } from "./components/chat-header-panel-actions.tsx";
 import type {
@@ -563,10 +563,10 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       panelMenuActions,
       layoutMenuActions,
       dashboardWidgetMenu: boardWidgetMenu,
-      runningSubagentCount: countRunningSubagents({
+      runningSubagentCount: unfinishedSubagents({
         ...this.projectChildRoster(this.resolveChatReadTarget()),
         selectedSession: row,
-      }),
+      }).length,
       sidebarLayout: currentLayout,
       panelDefinitions,
       onLayoutChange: (layout, options) => this.state?.updateSidebarLayout(layout, options),
