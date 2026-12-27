@@ -148,6 +148,37 @@ it("tracks missing and stale files while keeping lifecycle state outside the inv
   );
 });
 
+it("ignores Finder .DS_Store files while retaining other unexpected files", async () => {
+  await writeFiles([
+    "dist/current.js",
+    "dist/.DS_Store",
+    "dist/nested/.DS_Store",
+    "dist/nested/index.js",
+    "dist/unexpected.js",
+  ]);
+
+  await expect(collect()).resolves.toEqual([
+    "dist/current.js",
+    "dist/nested/index.js",
+    "dist/unexpected.js",
+  ]);
+  await expect(
+    collectPackageDistInventory(packageRoot, { includePackageExcludedFiles: true }),
+  ).resolves.toEqual(["dist/current.js", "dist/nested/index.js", "dist/unexpected.js"]);
+  await expect(content()).resolves.toEqual([
+    expect.objectContaining({ path: "dist/current.js" }),
+    expect.objectContaining({ path: "dist/nested/index.js" }),
+    expect.objectContaining({ path: "dist/unexpected.js" }),
+  ]);
+});
+
+it("still rejects a symlinked .DS_Store entry", async () => {
+  await writeFiles(["dist/current.js", "outside"]);
+  await fs.symlink(at("outside"), at("dist/.DS_Store"));
+
+  await expect(collect()).rejects.toThrow("Unsafe package dist path: dist/.DS_Store");
+});
+
 it("omits build and dependency artifacts while retaining packaged runtime files", async () => {
   await writeFiles(`
     dist/extensions/qa-channel/runtime-api.js dist/extensions/qa-lab/runtime-api.js

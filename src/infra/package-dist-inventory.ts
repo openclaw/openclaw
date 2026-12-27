@@ -168,6 +168,9 @@ function isPackagedDistPath(relativePath: string, rules: PackageDistExclusionRul
   if (!relativePath.startsWith("dist/")) {
     return false;
   }
+  if (relativePath.endsWith("/.DS_Store")) {
+    return false;
+  }
   if (rules.includePackageExcludedFiles) {
     return (
       relativePath !== PACKAGE_DIST_INVENTORY_RELATIVE_PATH &&
