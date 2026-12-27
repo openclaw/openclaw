@@ -597,13 +597,10 @@ function safeFsSafeDiagnostic(error: unknown): string | undefined {
   if (!(error instanceof FsSafeError)) {
     return undefined;
   }
-  if (error.code === "too-large") {
-    return error.message;
+  if (/[\\/]/u.test(error.message)) {
+    return undefined;
   }
-  if (error.code === "invalid-path" && !/[\\/]/u.test(error.message)) {
-    return error.message;
-  }
-  return undefined;
+  return error.message;
 }
 
 function toSandboxMutationError(error: unknown, action: string, containerPath: string): Error {

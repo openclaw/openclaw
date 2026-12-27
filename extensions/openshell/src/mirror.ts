@@ -40,14 +40,24 @@ function mirrorAliasFold(name: string): string {
   return name.normalize("NFC").replace(MIRROR_ALIAS_FOLD_IGNORED, "").toUpperCase();
 }
 
-function mirrorAliasCaseObservation(existingDirectory: string, name: string): boolean {
+async function mirrorAliasCaseObservation(
+  existingDirectory: string,
+  name: string,
+): Promise<boolean> {
   const observed = probePathCaseInsensitiveSync(path.join(existingDirectory, name), {
     allowTemporaryProbe: false,
   });
-  if (observed === undefined) {
-    throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
+  if (observed !== undefined) {
+    return observed;
   }
-  return observed;
+  try {
+    if ((await fs.readdir(existingDirectory)).length === 0) {
+      return process.platform === "darwin" || process.platform === "win32";
+    }
+  } catch {
+    // Unreadable destination directories remain an inconclusive observation.
+  }
+  throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
 }
 
 function hasKnownMirrorIdentity(
@@ -224,7 +234,7 @@ async function matchesMirrorExcludedComponent(
       if (mirrorAliasFold(excluded) !== foldedName) {
         continue;
       }
-      if (mirrorAliasCaseObservation(existingDirectory, name)) {
+      if (await mirrorAliasCaseObservation(existingDirectory, name)) {
         throw new Error(MIRROR_ALIAS_LOOKUP_INCONCLUSIVE);
       }
     }

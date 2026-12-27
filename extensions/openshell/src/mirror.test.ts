@@ -622,16 +622,11 @@ describe("mirror path exclusions", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
+  it.runIf(process.platform === "linux")(
     "uses destination lookup evidence for missing alias-like names",
     async () => {
       await writeFiles(source, { "visible.txt": "visible" });
-      let excluded: boolean | "ambiguous";
-      try {
-        excluded = await isMirrorHostOnlyPath(source, ["hookſ"], 0, true);
-      } catch {
-        excluded = "ambiguous";
-      }
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
       await fs.mkdir(path.join(source, "hookſ"));
       const candidate = await fs.lstat(path.join(source, "hookſ"));
       const protectedEntry = await fs.lstat(path.join(source, "hooks")).catch(() => undefined);
@@ -640,9 +635,24 @@ describe("mirror path exclusions", () => {
         candidate.dev === protectedEntry.dev &&
         candidate.ino === protectedEntry.ino,
       );
-      if (excluded !== "ambiguous") {
-        expect(excluded).toBe(aliases);
-      }
+      expect(aliases).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "allows a distinct missing literal name in an empty case-sensitive directory",
+    async () => {
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).resolves.toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reports ambiguity when the destination has no usable case sample",
+    async () => {
+      await writeFiles(source, { é: "non-ascii" });
+      await expect(isMirrorHostOnlyPath(source, ["hookſ"], 0, true)).rejects.toThrow(
+        /creation alias lookup was inconclusive/u,
+      );
     },
   );
 
