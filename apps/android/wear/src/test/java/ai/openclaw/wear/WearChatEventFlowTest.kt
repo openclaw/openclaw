@@ -48,11 +48,15 @@ import androidx.lifecycle.ViewModelProvider
 import com.google.android.gms.wearable.CapabilityInfo
 import com.google.android.gms.wearable.Node
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -528,6 +532,33 @@ class WearChatEventFlowTest {
 
   @Test
   fun ambiguousPhonesRediscoverTheOriginalChatWithoutReportingPhoneLoss() = assertPendingLiveRevoked(failedRefresh = false, ambiguous = true)
+
+  @Test
+  fun earlierStatusTimeoutDuringLiveStartRestoresRetryInsteadOfPhoneLoss() =
+    withFlow { flow ->
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      val original = checkNotNull(flow.state.selectedSession)
+      val reads = flow.historyRequests
+      val client = flow.vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture = WearTalkTestFixture(app, client) { awaitCancellation() }
+      fixture.rpcReply.complete(Unit)
+      runTest {
+        flow.statusGate = CompletableDeferred()
+        val status = async(start = CoroutineStart.UNDISPATCHED) { runCatching { app.gatewayRepository.status() }.exceptionOrNull() }
+        flow.statusGate = null
+        flow.vm.startRealtimeTalk()
+        flow.idle()
+        assertTrue(flow.state.talkBusy)
+        assertEquals("timeout", (status.await() as WearProxyException).code)
+      }
+      flow.idle()
+      assertTrue(fixture.rpcEntered.isCompleted)
+      assertFalse(client.isCapturing.value)
+      assertFalse(flow.state.talkBusy)
+      assertTrue(flow.historyRequests > reads)
+      assertEquals(original, flow.state.selectedSession)
+      assertEquals(app.getString(R.string.try_again), flow.state.realtimeTalk.statusText)
+    }
 
   private fun assertPendingLiveRevoked(
     failedRefresh: Boolean,

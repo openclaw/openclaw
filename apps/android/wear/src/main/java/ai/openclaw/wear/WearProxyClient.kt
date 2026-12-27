@@ -76,8 +76,14 @@ internal class WearProxyException(
 internal data class WearPhoneChange(
   val nodeId: String?,
   val unansweredTalkStart: String? = null,
-  val ambiguous: Boolean = false,
-)
+  val cause: Cause = if (unansweredTalkStart == null) Cause.Availability else Cause.Timeout,
+) {
+  enum class Cause { Availability, Uncertain, Timeout }
+
+  companion object {
+    val Uncertain = WearPhoneChange(null, cause = Cause.Uncertain)
+  }
+}
 
 internal class WearProxyClient(
   private val nodeResolver: WearNodeResolver,
@@ -143,7 +149,7 @@ internal class WearProxyClient(
             )
           } catch (error: Throwable) {
             if (error is CancellationException) currentCoroutineContext().ensureActive()
-            invalidatePreferredPhone(attemptedPhone, unansweredTalkStart = null)
+            invalidatePreferredPhone(attemptedPhone, WearPhoneChange(null))
             throw WearProxyException("phone_unavailable", "Paired phone is unavailable")
           }
           val envelope = response.await()
@@ -173,7 +179,7 @@ internal class WearProxyClient(
 
     // MessageClient success only proves the request was queued. A silent phone
     // must be rediscovered just like a node that rejected the send outright.
-    invalidatePreferredPhone(attemptedPreferredPhone, talkStart)
+    invalidatePreferredPhone(attemptedPreferredPhone, WearPhoneChange(null, talkStart, WearPhoneChange.Cause.Timeout))
     throw WearProxyException("timeout", "Paired phone did not respond")
   }
 
@@ -248,7 +254,7 @@ internal class WearProxyClient(
         registeredPhone = nodeId?.let { PreferredPhoneRegistration(it, preferredPhoneGeneration) }
         changed
       }
-    if (changed) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(nodeId, ambiguous = ambiguous))
+    if (changed) mutablePreferredPhoneChanges.tryEmit(if (ambiguous) WearPhoneChange.Uncertain else WearPhoneChange(nodeId))
   }
 
   private suspend fun resolvePreferredPhone(): PreferredPhoneRegistration {
@@ -277,7 +283,7 @@ internal class WearProxyClient(
 
   private fun invalidatePreferredPhone(
     registration: PreferredPhoneRegistration?,
-    unansweredTalkStart: String?,
+    change: WearPhoneChange,
   ) {
     if (registration == null) return
     val invalidated =
@@ -292,7 +298,7 @@ internal class WearProxyClient(
           false
         }
       }
-    if (invalidated) mutablePreferredPhoneChanges.tryEmit(WearPhoneChange(null, unansweredTalkStart))
+    if (invalidated) mutablePreferredPhoneChanges.tryEmit(change)
   }
 
   private fun confirmPreferredPhoneResponse(registration: PreferredPhoneRegistration?) {

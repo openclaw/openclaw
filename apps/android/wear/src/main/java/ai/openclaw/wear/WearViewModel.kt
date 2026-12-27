@@ -1547,7 +1547,7 @@ internal class WearViewModel(
           }
           if (requestedSession == null && err is WearProxyException && err.code == "phone_changed") {
             loadJob = null
-            reloadForPreferredPhone(nodeId = null)
+            reloadForPreferredPhone(WearPhoneChange.Uncertain)
             return@launch
           }
           cancelPendingRealtimeTalkStart()
@@ -1675,7 +1675,7 @@ internal class WearViewModel(
             loadJob = null
           }
           if (currentLoad && err is WearProxyException && err.code == "phone_changed") {
-            reloadForPreferredPhone(nodeId = null)
+            reloadForPreferredPhone(WearPhoneChange.Uncertain)
             return@launch
           }
           if (currentLoad && err is WearProxyException && err.code == "gateway_changed") {
@@ -1905,15 +1905,15 @@ internal class WearViewModel(
   ) = reloadForPreferredPhone(WearPhoneChange(nodeId, unansweredTalkStart))
 
   private fun reloadForPreferredPhone(change: WearPhoneChange) {
-    val (nodeId, unansweredTalkStart, ambiguous) = change
+    val (nodeId, unansweredTalkStart, cause) = change
     val starting = talkAttemptId.takeIf { talkStartJob?.isActive == true }
     val recovery =
       if (nodeId == null && starting != null && (unansweredTalkStart == null || unansweredTalkStart == starting)) {
         val message =
-          when {
-            ambiguous -> R.string.try_again
-            unansweredTalkStart != null -> R.string.live_start_timeout
-            else -> R.string.phone_unavailable
+          when (cause) {
+            WearPhoneChange.Cause.Availability -> R.string.phone_unavailable
+            WearPhoneChange.Cause.Uncertain -> R.string.try_again
+            WearPhoneChange.Cause.Timeout -> if (unansweredTalkStart == starting) R.string.live_start_timeout else R.string.try_again
           }
         mutableState.value.realtimeTalk.startFailure(starting, app.getString(message))
       } else {
@@ -2160,7 +2160,7 @@ internal class WearViewModel(
                 err.code == "phone_changed" &&
                 requestGeneration == agentPulseRequestGeneration
               ) {
-                reloadForPreferredPhone(nodeId = null)
+                reloadForPreferredPhone(WearPhoneChange.Uncertain)
                 return@launch
               }
               mutableState.update { state ->
