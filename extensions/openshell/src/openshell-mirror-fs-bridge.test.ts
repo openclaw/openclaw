@@ -337,6 +337,12 @@ it("does not authorize a final guest symlink as a directory", async () => {
   await expect(resolveGuestPolicyPath("symlink")).resolves.toBeNull();
 });
 
+it.each([
+  [44, "No such file or directory"],
+  [45, "Permission denied"],
+] as const)("reports guest status %i", async (code, message) => {
+  await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
+});
 it("reports a missing guest directory separately from mount escapes", async () => {
   await expect(resolveGuestPolicyPath("", 1)).rejects.toThrow(
     /^Cannot resolve sandbox directory for reading: subdir$/,

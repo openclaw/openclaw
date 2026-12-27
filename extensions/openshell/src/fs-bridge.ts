@@ -59,11 +59,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 if [ -L "$1" ]; then
   printf symlink
 else
-  if [ ! -e "$1" ]; then exit 44; fi
+  if [ ! -e "$1" ]; then
+    parent=\${1%/*}
+    while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=\${parent%/*}; done
+    if [ -x "\${parent:-/}" ]; then exit 44; fi
+    exit 45
+  fi
+  if [ ! -d "$1" ]; then printf symlink; exit 0; fi
   if [ ! -r "$1" ] || [ ! -x "$1" ]; then exit 45; fi
   readlink -n -f -- "$1"
 fi`,
-      args: [target.containerPath],
+      args: [path.posix.resolve(target.containerPath)],
       signal: params.signal,
       allowFailure: true,
     });

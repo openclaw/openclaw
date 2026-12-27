@@ -119,7 +119,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string | null> {
+  ): Promise<string | { policyPath: string; pinnedPath: string } | null> {
     return this.pathGuard.resolveDirectoryReadPolicyPath(
       this.resolveResolvedPath(params),
       params.signal,

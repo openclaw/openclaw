@@ -66,6 +66,8 @@ describe("sandbox effective filesystem mounts", () => {
           path.join(workspace, "real", "child\n"),
         );
         await expect(resolve("alias/")).resolves.toBeNull();
+        await promisify(execFile)("mkfifo", [path.join(workspace, "pipe")]);
+        await expect(resolve("pipe")).resolves.toBeNull();
         await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
         await expect(resolve("outside/private")).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
@@ -86,7 +88,10 @@ describe("sandbox effective filesystem mounts", () => {
         });
         const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "requested" });
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
-        await expect(resolve()).resolves.toBe("/workspace/real");
+        await expect(resolve()).resolves.toEqual({
+          policyPath: "/workspace/real",
+          pinnedPath: "/workspace/host-alias",
+        });
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
         await expect(resolve()).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,

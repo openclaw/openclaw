@@ -205,13 +205,14 @@ export class SandboxFsPathGuard {
   async resolveDirectoryReadPolicyPath(
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
-  ): Promise<string | null> {
+  ): Promise<string | { policyPath: string; pinnedPath: string } | null> {
     const script = [
       'if [ -L "$1" ]; then printf link',
       'elif [ ! -e "$1" ]; then',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
       '  if [ -x "${parent:-/}" ]; then printf missing; else printf denied; fi',
+      'elif [ ! -d "$1" ]; then printf link',
       'elif [ ! -r "$1" ]; then printf denied',
       'elif cd -P "$1" 2>/dev/null; then pwd -P 2>/dev/null || printf denied',
       "else printf denied",
@@ -236,11 +237,12 @@ export class SandboxFsPathGuard {
       throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
-    return this.policyPathForCanonicalHostIdentity(
+    const policyPath = this.policyPathForCanonicalHostIdentity(
       { ...target, containerPath: resolved.containerPath },
       await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
       target.containerPath,
     );
+    return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
   }
 
   private policyPathForCanonicalHostIdentity(
