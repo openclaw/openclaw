@@ -489,9 +489,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
+      const taskNotification =
+        isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
+      const taskEcho = interim && taskNotification && params.isDeliveredTaskEcho?.(nextText);
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
-        nextText,
+        taskEcho ? "" : nextText,
         !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
           : candidate,
@@ -525,8 +528,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : undefined;
       const completedInterim = interim && completedText;
       const diagnosticUsage = usageObserver.diagnosticUsage();
-      const taskNotification =
-        isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
       const settled: CliOutput = {
         ...result,
         ...(output?.taskNotificationParts && {

@@ -336,6 +336,62 @@ describe("CLI message send evidence", () => {
     return { context, tracking, send, interrupt };
   }
 
+  it.each([true, false])(
+    "checks interim task echoes before live delivery and history (notification %s)",
+    (notification) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(createSteerRecorder());
+      send("Done.", true);
+      const live: string[] = [];
+      const parser = createClaudeParser({
+        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+        onCompletedReply: (text) => live.push(text),
+      });
+      const result = { type: "result", subtype: "success", session_id: "native" };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "native" },
+          {
+            ...result,
+            result: "Done.",
+            openclaw_interim_result: true,
+            ...(notification
+              ? { origin: { kind: "task-notification" }, openclaw_current_input_task: true }
+              : {}),
+          },
+          { ...result, result: "NO_REPLY" },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect.soft(live).toEqual(notification ? [] : ["Done."]);
+      expect(rows.text).toBe(notification ? "" : "Done.");
+    },
+  );
+
+  it("keeps intervening native text in order without claiming coverage across it", () => {
+    const replies = ["Status:", "Checking.", "Ready.", "NO_REPLY"].map((text, i) => ({
+      text,
+      cliSessionId: "session",
+      externalId: String(i),
+      timestamp: i,
+    }));
+    const rows = resolveCliAssistantRows({
+      output: { text: "NO_REPLY", answerNativeIds: { 0: ["0", "1", "2"] } },
+      nativeFallbackParts: ["**Status:** Ready.", ""],
+      nativeReplies: replies,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual(replies);
+  });
   it("ends the turn after the only user answer despite a system update", async () => {
     const { tracking, send, interrupt } = startSteeredTurn();
     tracking.onInputSubmitted();

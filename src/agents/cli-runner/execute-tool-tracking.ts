@@ -107,6 +107,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools,
     () => cliLoopbackCorrelationOverflowed,
   );
+  const deliveredSourceTexts = new Set<string>();
   const messagingToolSentTexts = new Set<string>();
   const messagingToolSentMediaUrls = new Set<string>();
   const messagingToolSentTargets = new Map<string, MessagingToolSend>();
@@ -258,6 +259,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
     const finalSourceReply = deliveredCurrentSourceReply && sourceReplyFinal === true;
+    if (finalSourceReply && !progress) {
+      const delivered = sourceReplyPayload?.text ?? content.text;
+      if (delivered) {
+        appendUniqueCliMessagingEvidence(deliveredSourceTexts, [delivered.trim()]);
+      }
+    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
         finalSourceReply && userInputs <= 1
@@ -678,6 +685,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
       yieldTurnEnd.beginInput();
     },
+    isDeliveredTaskEcho: (text: string) => deliveredSourceTexts.has(text.trim()),
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,

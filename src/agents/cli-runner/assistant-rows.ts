@@ -116,9 +116,16 @@ function mergeInterimAnswers(
             (end < text.length && !text.startsWith("\n\n", end)),
         ));
     const separate =
-      preserveNativeWrites || matches.some(({ reply }) => reply.requiresSeparateWrite);
-    const rendered =
-      keepWhole && separate ? markdownToIR(text, { tableMode: "block" }).text : undefined;
+      preserveNativeWrites ||
+      matches.some(
+        ({ reply, position }, i) =>
+          reply.requiresSeparateWrite ||
+          (i > 0 && matches[i - 1]?.position !== position - 1) ||
+          reply.messageId !== last?.reply.messageId ||
+          reply.cliSessionId !== last?.reply.cliSessionId,
+      );
+    const ir = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
+    const rendered = ir?.text;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
       const rawGap = text.slice(offset, end);
@@ -159,8 +166,17 @@ function mergeInterimAnswers(
         offset = text.length;
         continue;
       }
-      addUncovered(match.start, match.reply.text.trim());
-      rows.push(match.reply);
+      const fragment = match.reply.text.trim();
+      addUncovered(match.start, fragment);
+      const link = ir?.links.find(
+        ({ start, end }) => end === visibleOffset && start === end - fragment.length,
+      );
+      const linked = link && `[${fragment}](${link.href})`;
+      rows.push(
+        linked && text.startsWith(linked, match.start - 1)
+          ? { ...match.reply, text: linked }
+          : match.reply,
+      );
       offset = match.end;
     }
     addUncovered(text.length);
