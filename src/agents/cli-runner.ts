@@ -926,6 +926,6 @@ async function runPreparedCliAgentOwned(
     diagnosticLifecycle?.publishResultContent(result);
     return result;
   } catch (error) {
-    throw resolveCliRunError(error, context);
+    throw resolveCliRunError(error, cliFailoverContext);
   }
 }

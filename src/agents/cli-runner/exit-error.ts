@@ -1,6 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isAbortError } from "../../infra/abort-signal.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
@@ -9,13 +9,13 @@ import { extractCliErrorMessage } from "../cli-output.js";
 import {
   coerceToFailoverError,
   FailoverError,
+  getFailoverHttpStatus,
   isFailoverError,
   resolveFailoverReasonFromError,
   resolveFailoverStatus,
 } from "../failover-error.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { readCliExitUsage, withCliExitUsage } from "./exit-usage.js";
-import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
   resumeAtArg?: string;
@@ -58,14 +58,20 @@ export function createCliFailoverError(
   });
 }
 
-export function resolveCliRunError(error: unknown, context: PreparedCliRunContext): unknown {
-  const { params } = context;
-  const failover = coerceToFailoverError(error, {
-    provider: params.provider,
-    model: context.modelId,
-    sessionId: params.sessionId,
-    lane: params.lane,
-  });
+export function resolveCliRunError(
+  error: unknown,
+  context: CliExitFailoverErrorParams["context"],
+): unknown {
+  const failover =
+    hasErrnoCode(error, "EPIPE") &&
+    !isFailoverError(error) &&
+    getFailoverHttpStatus(error) === undefined
+      ? createCliFailoverError("The CLI pipe closed during a write (EPIPE).", "unknown", context, {
+          code: "EPIPE",
+          cause: error,
+          rawError: formatErrorMessage(error),
+        })
+      : coerceToFailoverError(error, context);
   return failover && failover !== error
     ? withCliExitUsage(failover, readCliExitUsage(error))
     : (failover ?? error);
