@@ -759,4 +759,34 @@ describe("resolveRequesterToolPolicies", () => {
     expectCurrentPolicy(mismatched);
     expectCurrentSource(mismatchedCompletionOwner);
   });
+
+  it("restores a sessions_create parent's stored inherited tool policy on completion handoff", async () => {
+    const parent = "agent:main:dashboard:created-parent";
+    const child = "agent:main:subagent:created-parent-child";
+    await writeSession(parent, {
+      sessionId: "created-parent-session",
+      spawnedBy: requester,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["read", "exec"],
+      inheritedToolDeny: ["write"],
+    });
+    await writeChild(child, {
+      spawnedBy: parent,
+      spawnDepth: 1,
+      subagentRole: "leaf",
+      subagentControlScope: "none",
+      inheritedToolAllow: ["read"],
+    });
+
+    const result = await resolvePolicy({
+      sessionKey: parent,
+      ...completionHandoffFacts(child, parent),
+    });
+
+    expectInherited(result, "completion-handoff", { allow: ["read"] });
+    expect(result.sessionInheritedToolPolicy).toEqual({
+      allow: ["read", "exec"],
+      deny: ["write"],
+    });
+  });
 });
