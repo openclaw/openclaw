@@ -13,6 +13,7 @@ import {
 } from "./mutation-lineage.js";
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
 import { resolveApiKeyForProfile } from "./oauth.js";
+import { resolveAuthProfileOrder } from "./order.js";
 import { reloadSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { loadPersistedAuthProfileStore as loadPersisted } from "./persisted.js";
 import {
@@ -698,24 +699,27 @@ describe("auth profile store updates", () => {
   it("narrows provider removal to selected profiles", () =>
     withProfileState(async ({ agentDir }) => {
       fs.mkdirSync(agentDir, { recursive: true });
+      const order = ["openrouter:oauth", "openrouter:other", "openrouter:api-key"];
       const initialStore: RuntimeAuthProfileStore = makeStore(
         {
           "openrouter:oauth": oauth("oauth-access", "oauth-refresh", undefined, "openrouter"),
+          "openrouter:other": oauth("other-access", "other-refresh", undefined, "openrouter"),
           "openrouter:api-key": apiKey("openrouter", "api-key"),
         },
         {
-          order: { openrouter: ["openrouter:oauth", "openrouter:api-key"] },
+          order: { openrouter: order },
+          confirmedOrder: { openrouter: JSON.stringify(order) },
           lastGood: { openrouter: "openrouter:oauth" },
           usageStats: {
             "openrouter:oauth": { lastUsed: 1 },
             "openrouter:api-key": { lastUsed: 2 },
           },
-          runtimePersistedProfileIds: ["openrouter:oauth", "openrouter:api-key"],
-          runtimeLocalProfileIds: ["openrouter:oauth", "openrouter:api-key"],
-          runtimeExternalProfileIds: ["openrouter:oauth", "openrouter:api-key"],
+          runtimePersistedProfileIds: order,
+          runtimeLocalProfileIds: order,
+          runtimeExternalProfileIds: order,
         },
       );
-      saveAuthProfileStore(initialStore, agentDir);
+      saveAuthProfileStore(initialStore, agentDir, { filterExternalAuthProfiles: false });
 
       const removedStore: RuntimeAuthProfileStore | null = await removeProviderAuthProfilesWithLock(
         { agentDir, provider: "openrouter", profileIds: ["openrouter:oauth"] },
@@ -723,7 +727,8 @@ describe("auth profile store updates", () => {
 
       expect(loadRuntime(agentDir)).toMatchObject({
         profiles: { "openrouter:api-key": expect.any(Object) },
-        order: { openrouter: ["openrouter:api-key"] },
+        order: { openrouter: ["openrouter:other", "openrouter:api-key"] },
+        confirmedOrder: { openrouter: JSON.stringify(["openrouter:other", "openrouter:api-key"]) },
         usageStats: { "openrouter:api-key": { lastUsed: 2 } },
       });
       expect(loadRuntime(agentDir).profiles["openrouter:oauth"]).toBeUndefined();
@@ -892,6 +897,34 @@ describe("auth profile store updates", () => {
 });
 
 describe("setAuthProfileOrder", () => {
+  it("holds an old mixed order until it is saved once, including across reloads", () =>
+    withProfileState(async ({ agentDir }) => {
+      const key = "openai:manual";
+      const plan = "openai:plan";
+      const order = [key, plan];
+      saveProfiles(
+        { [key]: apiKey("openai", "key"), [plan]: oauth("access", "refresh") },
+        agentDir,
+        {
+          order: { openai: order },
+          generatedOrder: { openai: JSON.stringify(order) },
+        },
+      );
+      const read = () =>
+        resolveAuthProfileOrder({
+          store: loadPersisted(agentDir)!,
+          cfg: { auth: { order: { openai: order } } },
+          provider: "openai",
+          forModel: "gpt-5.5",
+        });
+      expect(read()).toEqual([plan]);
+      expect(loadPersisted(agentDir)?.order?.openai).toEqual(order);
+      await setAuthProfileOrder({ agentDir, provider: "openai", order });
+      expect(read()).toEqual(order);
+      await setAuthProfileOrder({ agentDir, provider: "openai", order: null });
+      expect(read()).toEqual([plan]);
+    }));
+
   it("canonicalizes every alias-equivalent provider state mutation", () =>
     withProfileState(async ({ agentDir }) => {
       fs.mkdirSync(agentDir, { recursive: true });

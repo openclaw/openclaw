@@ -868,7 +868,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()?.activitySummary).toMatchObject(summary(2));
   });
 
-  it.each(["config", "catalog", "session override"] as const)(
+  it.each(["config", "catalog", "session override", "legacy automatic account"] as const)(
     "finishes an in-flight recap after a %s change and uses the current route next",
     async (change) => {
       cfg.agents!.defaults!.model = "test/chat";
@@ -886,6 +886,11 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         expected = "test/replacement";
       } else if (change === "catalog") {
         notifyPreparedModelRuntimePublication({ phase: "catalog-published" });
+      } else if (change === "legacy automatic account") {
+        await patchSessionEntryCore(scope, () => ({
+          authProfileOverride: "test:alternate",
+          authProfileOverrideCompactionCount: 0,
+        }));
       } else {
         await patchSessionEntryCore(scope, () => ({ authProfileOverride: "test:alternate" }));
         expected = "test/small@test:alternate";

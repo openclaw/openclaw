@@ -2,7 +2,10 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveProviderEnvAuthEvidence } from "../model-auth-env.js";
+import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
   type ProviderAuthAliasLookupParams,
   resolveProviderIdForAuth,
@@ -17,7 +20,7 @@ import { isAgentKeyProfileId } from "./identity.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
+import type { AuthProfileCredential, AuthProfileStore, RuntimeAuthProfileStore } from "./types.js";
 import {
   clearExpiredCooldowns,
   isProfileInCooldown,
@@ -142,10 +145,11 @@ export function resolveAuthProfileEligibility(params: {
 
 type ResolveAuthProfileOrderParams = {
   cfg?: OpenClawConfig;
-  store: AuthProfileStore;
+  store: RuntimeAuthProfileStore;
   provider: string;
   authAliasLookupParams?: ProviderAuthAliasLookupParams;
   preferredProfile?: string;
+  inheritedProfile?: string;
   forModel?: string;
   cooldownScope?: "all-models";
   readinessMode?: "execution" | "read-only";
@@ -156,6 +160,8 @@ export type AuthProfileOrderResolution = {
   profileIds: string[];
   hasExplicitOrder: boolean;
   unavailableReason?: "expired";
+  subscriptionProfileId?: string;
+  pendingKeyOrder?: string[];
 };
 
 export function prependAuthProfilePin(
@@ -173,7 +179,7 @@ export function prependAuthProfilePin(
 function resolveAuthProfileCandidateOrder(
   params: Pick<
     ResolveAuthProfileOrderParams,
-    "cfg" | "store" | "provider" | "authAliasLookupParams"
+    "cfg" | "store" | "provider" | "authAliasLookupParams" | "forModel" | "inheritedProfile"
   >,
 ) {
   const { cfg, store, provider } = params;
@@ -204,10 +210,94 @@ function resolveAuthProfileCandidateOrder(
     !baseOrder.some((profileId) =>
       isConfiguredAwsSdkAuthProfileForProvider({ ...params, profileId }),
     );
+  const candidates = repairedFallbackToStoreProfiles ? storeProfiles : baseOrder;
+  const automatic = !explicitOrder || repairedFallbackToStoreProfiles;
+  let profileIds = candidates;
+  let subscriptionProfileId: string | undefined;
+  let pendingKeyOrder: string[] | undefined;
+  if (params.forModel !== undefined) {
+    const keyMode = resolveMergedModelProviderConfig(cfg, provider)?.auth === "api-key";
+    const isSignIn = (profileId: string) => {
+      const credential = store.profiles[profileId];
+      return (
+        (credential?.type === "oauth" || credential?.type === "token") &&
+        isSetupCredentialAccessible({ profileId, credential }) &&
+        (credential.type !== "oauth" ||
+          !credential.authFlow ||
+          resolveProviderModelAuthPolicy({
+            provider,
+            mode: credential.type,
+            authFlow: credential.authFlow,
+          }).authRequirement !== null)
+      );
+    };
+    let signIns = keyMode ? [] : candidates.filter(isSignIn);
+    if (
+      !keyMode &&
+      explicitOrder &&
+      !automatic &&
+      candidates.some((id) => store.profiles[id]?.type === "api_key")
+    ) {
+      const orders = explicitOrderFromStore ? store.confirmedOrder : store.generatedOrder;
+      const recorded =
+        findNormalizedProviderValue(orders, providerAuthKey) ??
+        findNormalizedProviderValue(orders, providerKey);
+      const matches = recorded === JSON.stringify(explicitOrder);
+      const mixed =
+        signIns.length > 0 ||
+        candidates.some((id) => {
+          const mode = !store.profiles[id] && cfg?.auth?.profiles?.[id]?.mode;
+          return mode === "oauth" || mode === "token";
+        });
+      if (explicitOrderFromStore ? !matches && mixed : matches) {
+        pendingKeyOrder = explicitOrder;
+      }
+    }
+    const local = store.runtimeLocalProfileIds;
+    const agentKeysOnly = candidates.every((id) => isAgentKeyProfileId(id) && local?.includes(id));
+    if ((automatic && !agentKeysOnly) || pendingKeyOrder) {
+      if (!keyMode && !signIns.length) {
+        signIns = storeProfiles.filter(isSignIn);
+      }
+      if (pendingKeyOrder && !signIns.length) {
+        signIns = pendingKeyOrder.filter((id) => !store.profiles[id]);
+      }
+      const ownKeys =
+        !signIns.length && local?.length && storeProfiles.some((id) => !local.includes(id))
+          ? storeProfiles.filter(
+              (id) =>
+                local.includes(id) &&
+                store.profiles[id]?.type === "api_key" &&
+                isSetupCredentialAccessible({ profileId: id, credential: store.profiles[id] }),
+            )
+          : [];
+      if (ownKeys.length) {
+        profileIds = ownKeys;
+      } else if (
+        signIns.length ||
+        (!keyMode &&
+          candidates.some((id) => store.profiles[id]?.type === "api_key") &&
+          resolveProviderEnvAuthEvidence(providerAuthKey, params.authAliasLookupParams?.env, {
+            config: cfg,
+            workspaceDir: params.authAliasLookupParams?.workspaceDir,
+          })?.mode === "oauth")
+      ) {
+        const pin = params.inheritedProfile;
+        profileIds =
+          automatic && pin && storeProfiles.includes(pin) && store.profiles[pin]?.type === "api_key"
+            ? [pin, ...signIns]
+            : signIns;
+      }
+    }
+    subscriptionProfileId = signIns[0];
+  }
   return {
-    baseOrder: repairedFallbackToStoreProfiles ? storeProfiles : baseOrder,
+    baseOrder: profileIds,
     explicitOrder,
+    hasExplicitOrder: explicitOrder !== undefined && !pendingKeyOrder,
     repairedFallbackToStoreProfiles,
+    subscriptionProfileId,
+    pendingKeyOrder,
   };
 }
 
@@ -219,10 +309,16 @@ export function resolveAuthProfileOrderWithMetadata(
   if (params.readinessMode !== "read-only") {
     clearExpiredCooldowns(store, now);
   }
-  const { baseOrder, explicitOrder, repairedFallbackToStoreProfiles } =
-    resolveAuthProfileCandidateOrder(params);
+  const {
+    baseOrder,
+    explicitOrder,
+    hasExplicitOrder,
+    repairedFallbackToStoreProfiles,
+    subscriptionProfileId,
+    pendingKeyOrder,
+  } = resolveAuthProfileCandidateOrder(params);
   if (baseOrder.length === 0) {
-    return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
+    return { profileIds: [], hasExplicitOrder };
   }
 
   let allProfilesExpired = true;
@@ -271,7 +367,9 @@ export function resolveAuthProfileOrderWithMetadata(
   return prependAuthProfilePin(
     {
       profileIds: ordered,
-      hasExplicitOrder: explicitOrder !== undefined,
+      hasExplicitOrder,
+      ...(subscriptionProfileId ? { subscriptionProfileId } : {}),
+      ...(pendingKeyOrder ? { pendingKeyOrder } : {}),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
     },
     preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,

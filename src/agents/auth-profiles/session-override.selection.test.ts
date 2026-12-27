@@ -33,7 +33,7 @@ function withProfiles(run: (state: OpenClawTestState) => Promise<void>) {
         [SECONDARY]: createApiKeyCredential("openai", "sk-secondary"),
         [OAUTH_PROFILE_ID]: createOAuthRefreshCredential(),
       },
-      order: { openai: [PRIMARY, SECONDARY, OAUTH_PROFILE_ID] },
+      order: { openai: [PRIMARY, SECONDARY] },
     };
     await run(state);
   });

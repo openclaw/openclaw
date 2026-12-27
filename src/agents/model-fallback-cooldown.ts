@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-list.js";
+import { signInAgainMessage } from "./auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   shouldAllowCooldownProbeForReason,
@@ -248,10 +249,20 @@ function resolveCooldownDecision(params: {
   const { shouldProbe } = params;
   const isPersistentAuthIssue = inferredReason === "auth" || inferredReason === "auth_permanent";
   if (isPersistentAuthIssue) {
+    const [profileId] = params.profileIds;
+    const singleSignIn =
+      params.profileIds.length === 1 &&
+      resolveSubscriptionAuthModeForProfiles({
+        store: params.authStore,
+        profileIds: params.profileIds,
+      });
     return {
       type: "skip",
       reason: inferredReason,
-      error: `Provider ${params.candidate.provider} has ${inferredReason} issue (skipping all models)`,
+      error:
+        singleSignIn && profileId
+          ? signInAgainMessage(profileId, params.candidate.provider)
+          : `Provider ${params.candidate.provider} has ${inferredReason} issue (skipping all models)`,
     };
   }
 

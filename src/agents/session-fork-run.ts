@@ -202,8 +202,9 @@ export function resolveSessionForkModel(params: {
 }) {
   const sessionModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
   const turnModel = params.turnModel ?? sessionModel;
+  const authProfileIdSource = resolveCollapsedSessionAuthPinSource(params.entry);
   const pinnedCliBackend =
-    resolveCollapsedSessionAuthPinSource(params.entry) === "user" &&
+    authProfileIdSource === "user" &&
     turnModel &&
     resolveBundledCliBackendAuthPolicy(turnModel.provider)?.strictSelectedProfile
       ? resolveRuntimeCliBackends("metadata").find((backend) => backend.id === turnModel.provider)
@@ -221,7 +222,7 @@ export function resolveSessionForkModel(params: {
     turnModel,
     model: turnModel && {
       ...turnModel,
-      ...(sessionProfile ? { authProfileId: sessionProfile } : {}),
+      ...(sessionProfile ? { authProfileId: sessionProfile, authProfileIdSource } : {}),
     },
   };
 }

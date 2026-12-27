@@ -532,7 +532,9 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       mockLockedUpdatesForStore(store);
       const config: OpenClawConfig = {
         models: {
-          providers: { openai: { apiKey: "configured-platform-key", baseUrl: "", models: [] } },
+          providers: {
+            openai: { auth: "api-key", apiKey: "configured-platform-key", baseUrl: "", models: [] },
+          },
         },
       };
       const params = {

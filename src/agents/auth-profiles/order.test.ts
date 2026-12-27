@@ -57,6 +57,7 @@ import {
   resolveAuthProfileOrder,
   resolveAuthProfileOrderWithMetadata,
 } from "./order.js";
+import { mergeAuthProfileStores } from "./persisted.js";
 import { markAuthProfileSuccess } from "./profiles.js";
 
 function storeWith(
@@ -71,6 +72,91 @@ describe("resolveAuthProfileOrder", () => {
     clearPluginMetadataLifecycleCaches();
     pluginMetadataMocks.getCurrentPluginMetadataSnapshot.mockClear();
     pluginMetadataMocks.loadPluginMetadataSnapshot.mockClear();
+  });
+
+  it("honors the same mixed order when set in config", () => {
+    const key = "openai:manual";
+    const plan = "openai:plan";
+    const store = storeWith({ [key]: createApiKeyCredential("openai", "key"), [plan]: oauth() });
+    const order = [key, plan];
+    const request = {
+      store,
+      provider: "openai",
+      forModel: "gpt-5.5",
+      cfg: { auth: { order: { openai: order } } },
+    };
+    expect(resolveAuthProfileOrder(request)).toEqual(order);
+    const shared = {
+      ...store,
+      order: { openai: order },
+      confirmedOrder: { openai: JSON.stringify(order) },
+    };
+    const local = storeWith(
+      { [key]: createApiKeyCredential("openai", "own") },
+      { order: shared.order },
+    );
+    const merged = mergeAuthProfileStores(shared, local);
+    expect(resolveAuthProfileOrder({ ...request, store: merged })).toEqual([plan]);
+    store.generatedOrder = { openai: JSON.stringify(order) };
+    expect(resolveAuthProfileOrder(request)).toEqual([plan]);
+    delete store.profiles[plan];
+    expect(resolveAuthProfileOrder(request)).toEqual([]);
+    expect(
+      resolveAuthProfileOrder({
+        ...request,
+        store: { ...store, order: { openai: order } },
+        cfg: { auth: { profiles: { [plan]: { provider: "openai", mode: "oauth" } } } },
+      }),
+    ).toEqual([]);
+    store.profiles["openai:new"] = oauth();
+    expect(resolveAuthProfileOrder(request)).toEqual(["openai:new"]);
+    store.profiles[plan] = oauth();
+    order.reverse();
+    expect(resolveAuthProfileOrder(request)).toEqual(order);
+  });
+
+  it("keeps a listed sign-in ahead of other stored sign-ins", () => {
+    const store = storeWith({ "openai:work": oauth(), "openai:personal": oauth() });
+    expect(
+      resolveAuthProfileOrder({
+        provider: "openai",
+        forModel: "gpt-5.5",
+        store,
+        cfg: { auth: { profiles: { "openai:work": { provider: "openai", mode: "oauth" } } } },
+      }),
+    ).toEqual(["openai:work"]);
+  });
+
+  it("keeps an agent's key after use instead of rotating to an unused shared key", () => {
+    const store = {
+      ...storeWith({
+        "openai:shared": createApiKeyCredential("openai", "shared"),
+        "openai:work": createApiKeyCredential("openai", "work"),
+      }),
+      runtimeLocalProfileIds: ["openai:work"],
+      usageStats: { "openai:work": { lastUsed: 1 } },
+    };
+    const request = { store, provider: "openai", forModel: "gpt-5.5" };
+    expect(resolveAuthProfileOrder(request)).toEqual(["openai:work"]);
+    const cfg: OpenClawConfig = {
+      models: { providers: { openai: { auth: "api-key", baseUrl: "", models: [] } } },
+    };
+    expect(resolveAuthProfileOrder({ ...request, cfg })).toEqual(["openai:work"]);
+  });
+
+  it("keeps a newly saved agent key ahead of unlisted accounts after use", () => {
+    const key = "openai:agent-key-92ab9c12-0ea3-4797-90e0-c3abc1234def";
+    const store = {
+      ...storeWith({
+        "openai:plan": oauth(),
+        "openai:old": createApiKeyCredential("openai", "old"),
+        [key]: createApiKeyCredential("openai", "new"),
+      }),
+      runtimeLocalProfileIds: ["openai:old", key],
+      usageStats: { [key]: { lastUsed: 1 } },
+    };
+    const request = { store, provider: "openai", forModel: "gpt-5.5" };
+    expect(resolveAuthProfileOrder(request)).toEqual([key]);
   });
 
   it("includes pending OAuth refresh only for settlement-aware runtime resolution", () => {

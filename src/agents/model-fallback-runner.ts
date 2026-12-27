@@ -149,6 +149,8 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let confirmation: string | undefined;
+  let onlyProfile: string | undefined;
   let requestedModelMemoryNotice: typeof MODEL_MEMORY_FAILURE_NOTICE | undefined;
   let transcriptRejection:
     | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
@@ -286,16 +288,27 @@ async function runWithModelFallbackInternal<T>(
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
+    onlyProfile = undefined;
+    confirmation = undefined;
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const { authSelection, profileIds, unavailableReason, pin } = plan.profilesFor(
-        candidate,
-        authStore,
-        authRuntime,
-      );
+      const { authSelection, profileIds, unavailableReason, pin, pendingKeyOrder } =
+        plan.profilesFor(candidate, authStore, authRuntime);
       eligiblePin = pin;
+      onlyProfile = profileIds.length === 1 ? profileIds[0] : undefined;
+      if (pendingKeyOrder) {
+        const agent = params.agentId;
+        const provider = candidate.provider;
+        const safe = [provider, agent, ...pendingKeyOrder].every(
+          (value) => !value || /^[a-z0-9][a-z0-9:_-]*$/iu.test(value),
+        );
+        confirmation =
+          safe && pendingKeyOrder.every((id) => authStore.profiles[id])
+            ? `openclaw models auth order set --provider ${provider}${agent ? " --agent " + agent : ""} ${pendingKeyOrder.join(" ")}`
+            : "openclaw models auth order set";
+      }
       candidateAuthProfileReason =
         unavailableReason &&
         !eligiblePin &&
@@ -525,7 +538,13 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    const failoverContext = { ...candidateRef, ...runAttribution };
+    const mode = onlyProfile && authStore?.profiles[onlyProfile]?.type;
+    const failoverContext = {
+      ...candidateRef,
+      ...runAttribution,
+      ...(mode === "oauth" || mode === "token" ? { profileId: onlyProfile, authMode: mode } : {}),
+      confirmation,
+    };
     if (err instanceof TranscriptContinuationUnsupportedError) {
       err.cause ??= lastError;
       transcriptRejection ??= { ...candidateRef, error: err };
@@ -695,6 +714,8 @@ async function runWithModelFallbackInternal<T>(
   const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({
     ...scope,
+    onlyProfile,
+    confirmation,
     attempts,
     candidates,
     lastError,

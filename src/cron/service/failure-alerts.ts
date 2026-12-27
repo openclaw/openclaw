@@ -32,7 +32,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
+import { cronFailureDetailLines, redactWebhookAccounts } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
@@ -663,12 +663,13 @@ function buildFailureAlertPayload(params: {
           timeZone: resolveUserTimezone(params.userTimezone),
         })
       : undefined;
+  const detail = params.error?.trim() || "unknown reason";
   const detailLines =
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
-          `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          `${detailLabel}: ${truncateUtf16Safe(redactWebhookAccounts(detail), 200)}`,
         ]
       : params.localProviderUnavailable
         ? [

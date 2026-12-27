@@ -182,3 +182,17 @@ export function cronFailureDetailLines(
   }
   return [`Cause: ${label} ${SCRIPT_FAILURE_COPY[failureNotificationDetail.code]}`];
 }
+
+export function redactWebhookAccounts(text: string): string {
+  return text
+    .replace(
+      /No credentials found for profile "[^"\r\n]*"/gu,
+      "The selected account is unavailable",
+    )
+    .replace(/(?:Selected auth|Auth) profile "[^"\r\n]*"/gu, "The selected account")
+    .replace(/`openclaw models auth order set [^`\r\n]*`?/gu, "`openclaw models auth order set`")
+    .replace(
+      /(sign in to |limit on |can't use )(?:[a-z0-9]|\\?-)+\\?:(?:[a-z0-9]|\\?[_-])+/giu,
+      "$1your account",
+    );
+}

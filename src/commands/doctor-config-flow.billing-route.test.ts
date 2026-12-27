@@ -99,6 +99,7 @@ it("does not compare Decision selectors through conversational billing routes", 
     expect(await collectModelBillingRouteMigrationWarnings({ before, after })).toEqual([]);
     const withChatSelection = (config: OpenClawConfig, model: string): OpenClawConfig => ({
       ...config,
+      auth: { order: { openai: ["openai:chatgpt-default", "openai:default"] } },
       agents: {
         ...config.agents,
         entries: { main: { ...config.agents?.entries?.main, model } },

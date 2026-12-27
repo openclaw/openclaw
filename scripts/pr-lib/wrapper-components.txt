@@ -3184,6 +3184,7 @@ src/agents/auth-profiles/persisted-store.ts
 src/agents/auth-profiles/profile-ids.ts
 src/agents/auth-profiles/profile-usage-stats.ts
 src/agents/auth-profiles/runtime-scope.ts
+src/agents/auth-profiles/selection-error.ts
 src/agents/auth-profiles/state-normalization.ts
 src/agents/auth-profiles/usage-state.ts
 src/config/sessions/session-accessor.sqlite-reclamation-publication.ts

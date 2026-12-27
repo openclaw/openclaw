@@ -595,6 +595,7 @@ export function describeFailoverError(err: unknown): {
 }
 
 type FailoverErrorContext = {
+  confirmation?: string;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   rateLimitRetriesExhausted?: number;
   provider?: string;
@@ -623,6 +624,8 @@ export function coerceToFailoverError(
     const status = normalizeFailoverStatus(err.status, err.code);
     if (
       !Object.is(status, err.status) ||
+      (context?.profileId && !err.profileId) ||
+      (context?.confirmation && !err.confirmation) ||
       (context?.authMode && !err.authMode) ||
       (context?.timeout && !err.timeout) ||
       context?.rateLimitAccounts ||
@@ -635,7 +638,8 @@ export function coerceToFailoverError(
           reason: err.reason,
           provider: err.provider,
           model: err.model,
-          profileId: err.profileId,
+          profileId: err.profileId ?? context?.profileId,
+          confirmation: err.confirmation ?? context?.confirmation,
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
@@ -690,6 +694,7 @@ export function coerceToFailoverError(
         provider: context?.provider ?? signal.provider,
         model: context?.model,
         profileId: context?.profileId,
+        confirmation: context?.confirmation,
         authMode: context?.authMode,
         sessionId: context?.sessionId,
         lane: context?.lane,

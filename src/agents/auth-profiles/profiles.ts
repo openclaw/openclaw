@@ -100,11 +100,19 @@ export async function setAuthProfileOrder(params: {
     agentDir: params.agentDir,
     sharedStoreWrite: params.sharedStoreWrite,
     ...(order ? { saveOptions: { preserveOrderProfileIds: order } } : {}),
-    updater: (store) => {
+    updater: (store, _owner, shared) => {
       if (!order && listProviderAuthStateEntries(store.order, providerKey).length === 0) {
         return false;
       }
       store.order = replaceProviderAuthState(store.order, providerKey, order);
+      const modes = order?.map((id) => (store.profiles[id] ?? shared?.profiles[id])?.type);
+      const mixed =
+        modes?.includes("api_key") && modes.some((mode) => mode === "oauth" || mode === "token");
+      store.confirmedOrder = replaceProviderAuthState(
+        store.confirmedOrder,
+        providerKey,
+        mixed ? JSON.stringify(order) : undefined,
+      );
       return true;
     },
   });
@@ -199,8 +207,18 @@ function removeProfileReferences(
   provider?: string,
 ): boolean {
   const next = { ...removeRuntimeExternalProfileReferences({ store, profileIds }) };
+  for (const [key, confirmed] of Object.entries(store.confirmedOrder ?? {})) {
+    if (confirmed === JSON.stringify(store.order?.[key])) {
+      next.confirmedOrder = replaceProviderAuthState(
+        next.confirmedOrder,
+        key,
+        JSON.stringify(next.order?.[key]),
+      );
+    }
+  }
   if (provider !== undefined && next.order) {
     next.order = replaceProviderAuthState(next.order, provider);
+    next.confirmedOrder = replaceProviderAuthState(next.confirmedOrder, provider);
   }
   if (provider !== undefined && next.lastGood) {
     next.lastGood = replaceProviderAuthState(next.lastGood, provider);

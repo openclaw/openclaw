@@ -120,11 +120,16 @@ export function prepareAuthProfileStateMutation(params: {
       ...store,
       profiles: selectionProfiles,
       order: state?.order,
+      generatedOrder: state?.generatedOrder,
+      confirmedOrder: state?.confirmedOrder,
       usageStats: state?.usageStats,
     });
   const selectionChanged =
     stateChanged && !isDeepStrictEqual(metadata(previousState), metadata(statePayload));
   const availabilityOnly =
-    stateChanged && isDeepStrictEqual(previousState?.order, statePayload?.order);
+    stateChanged &&
+    isDeepStrictEqual(previousState.order, statePayload?.order) &&
+    isDeepStrictEqual(previousState.generatedOrder, statePayload?.generatedOrder) &&
+    isDeepStrictEqual(previousState.confirmedOrder, statePayload?.confirmedOrder);
   return { statePayload, stateChanged, selectionChanged, availabilityOnly };
 }

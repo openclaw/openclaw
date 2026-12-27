@@ -34,6 +34,16 @@ export function coerceAuthProfileState(raw: unknown): AuthProfileState {
       const ids = Array.isArray(value) ? normalizeTrimmedStringList(value) : [];
       return ids.length > 0 ? ids : undefined;
     }),
+    generatedOrder: normalizeAuthProfileEntries(
+      raw.generatedOrder,
+      normalizeProviderId,
+      normalizeOptionalString,
+    ),
+    confirmedOrder: normalizeAuthProfileEntries(
+      raw.confirmedOrder,
+      normalizeProviderId,
+      normalizeOptionalString,
+    ),
     lastGood: normalizeAuthProfileEntries(
       raw.lastGood,
       normalizeProviderId,

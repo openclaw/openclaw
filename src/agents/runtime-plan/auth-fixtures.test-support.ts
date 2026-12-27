@@ -71,7 +71,8 @@ export const subscriptionPlan = (overrides: Partial<Plan> = {}): Plan => ({
 export const authStore = (profiles: Store["profiles"], order?: Store["order"]): Store => ({
   version: 1,
   profiles,
-  ...(order ? { order } : {}),
+  order,
+  confirmedOrder: order?.openai ? { openai: JSON.stringify(order.openai) } : undefined,
 });
 export const oneProfile = (id: string, credential: Store["profiles"][string]) => ({
   [id]: credential,

@@ -427,9 +427,24 @@ describe("session auth-profile rotation", () => {
       expect(sessionEntry.authProfileOverrideCompactionCount).toBe(1);
     }));
 
+  it("does not pin a newly listed key for recaps before the first model is recorded", () =>
+    withAuthState(async (state) => {
+      const agentDir = await prepareMixedAuth(state);
+      const sessionEntry: SessionEntry = { sessionId: "s1", updatedAt: 1 };
+      await resolveSession({
+        agentDir,
+        sessionEntry,
+        isNewSession: true,
+        modelId: MODEL,
+        cfg: { auth: { profiles: { [API_PRIMARY]: { provider: "openai", mode: "api_key" } } } },
+      });
+      expect(sessionEntry.authProfileOverride).toBe(OAUTH);
+    }));
+
   it("keeps a healthy automatic profile across compaction when auth order is implicit", () =>
     withAuthState(async (state) => {
       const agentDir = await prepareMixedAuth(state);
+      delete authStoreMocks.state.store.profiles[OAUTH];
       const sessionEntry = automaticSession({
         model: MODEL,
         authProfileOverride: API_PRIMARY,
@@ -446,7 +461,9 @@ describe("session auth-profile rotation", () => {
   it("rotates a cooled multi-route OpenAI session within its physical route", () =>
     withAuthState(async (state) => {
       const agentDir = await prepareMixedAuth(state);
-      authStoreMocks.state.store.order = { openai: [OAUTH, API_PRIMARY, API_BACKUP] };
+      const order = [OAUTH, API_PRIMARY, API_BACKUP];
+      authStoreMocks.state.store.order = { openai: order };
+      authStoreMocks.state.store.confirmedOrder = { openai: JSON.stringify(order) };
       configureProviderRoutes(["api-key", "subscription"]);
       authStoreMocks.state.store.usageStats = {
         [API_PRIMARY]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
