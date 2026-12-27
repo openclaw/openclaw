@@ -62,6 +62,42 @@ describe("prepareAgentRunTerminalReply", () => {
     });
   });
 
+  it.each([
+    "<|thought|>\n<channel|>NO_REPLY",
+    "<|channel>NO_REPLY",
+    "<channel|>NO_REPLY<turn|>",
+    "<｜end｜>NO_REPLY",
+    "<think>quiet</think>\n<channel|>NO_REPLY",
+    "<final><channel|>NO_REPLY</final>",
+    "<|thought|>\n\n  <channel|>NO_REPLY",
+    "<|thought|>\n    <channel|>NO_REPLY",
+  ])("keeps model-framed silent reply %j silent", (rawText) => {
+    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
+      text: "",
+      terminalReply: { disposition: "silent" },
+    });
+  });
+
+  it.each([
+    "`<channel|>NO_REPLY`",
+    "    <channel|>NO_REPLY",
+    "\t<channel|>NO_REPLY",
+    "```\n<channel|>NO_REPLY\n```",
+    "<|thought|>\n\n    <channel|>NO_REPLY",
+    "<|thought|>\n\n\t<channel|>NO_REPLY",
+    "<|thought|>\n\n    NO_REPLY",
+    "<channel|>NO_REPLY\n\n    <turn|>",
+    "Here:\n\n    NO_REPLY",
+    "<example|>NO_REPLY",
+    "<channel|>NO_REPLY is a token",
+    "<channel|>Here is your answer",
+  ])("keeps literal or visible framed text %j visible", (rawText) => {
+    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
+      text: rawText,
+      terminalReply: { disposition: "visible", text: rawText.trim() },
+    });
+  });
+
   it.each(["NO_REPLY", "no_reply", "No_Reply"])("keeps a whole-reply %s silent", (token) => {
     expect(prepareAgentRunTerminalReply({ rawText: ` \t${token}\n\n` })).toEqual({
       text: "",
