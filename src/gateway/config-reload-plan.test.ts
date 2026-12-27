@@ -161,7 +161,7 @@ describe("Gateway core reload policy", () => {
   });
 
   it.each(["memory-core", "none"])(
-    "reloads the selected memory index service for provider changes (memory slot: %s)",
+    "reloads the selected index for provider or DM isolation changes (memory slot: %s)",
     async (memorySlot) => {
       const { default: memory } = await loadBundledPluginFacade<{
         default: OpenClawPluginDefinition;
@@ -174,6 +174,9 @@ describe("Gateway core reload policy", () => {
         createTestPluginApi({
           id: "memory-core",
           config: { plugins: { slots: { memory: memorySlot } } },
+          registerReload(registration) {
+            registry.reloads.push({ pluginId: "memory-core", source: "test", registration });
+          },
           registerService(service) {
             registry.services.push({
               pluginId: "memory-core",
@@ -192,6 +195,8 @@ describe("Gateway core reload policy", () => {
         "models.providers.ollama.headers",
         "models.providers.ollama",
         "models.providers",
+        "session.dmScope",
+        "bindings",
       ]) {
         const plan = buildGatewayReloadPlan([path]);
         expect(plan.restartGateway, path).toBe(false);

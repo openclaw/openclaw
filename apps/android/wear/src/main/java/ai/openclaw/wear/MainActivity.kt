@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     if (screenshotScene == null) {
       (application as WearApplication).onActivityStarted()
+      viewModel.refreshAfterReturning()
     }
   }
 
