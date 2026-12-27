@@ -162,13 +162,15 @@ export class SandboxFsPathGuard {
       resolveIdentity: options?.identity,
       signal: options?.signal,
     });
+    return this.mapCanonicalEndpoint(canonicalPath, options?.identity);
+  }
+
+  private mapCanonicalEndpoint(canonicalPath: string, containerOnlyAsUnmapped?: boolean) {
     const mount = resolveSandboxFsMount(
       this.mountsByContainer,
       canonicalPath,
       this.containerOnlyMounts,
-      {
-        containerOnlyAsUnmapped: options?.identity,
-      },
+      { containerOnlyAsUnmapped },
     );
     const relative = mount
       ? path.posix.relative(mount.containerRoot, canonicalPath).split("/")
@@ -200,9 +202,51 @@ export class SandboxFsPathGuard {
     );
   }
 
+  async resolveDirectoryReadPolicyPath(
+    target: SandboxResolvedFsPath,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const script = [
+      'if [ -L "$1" ]; then printf link',
+      'elif [ ! -e "$1" ]; then',
+      "  parent=${1%/*}",
+      '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
+      '  if [ -x "${parent:-/}" ]; then printf missing; else printf denied; fi',
+      'elif [ ! -r "$1" ]; then printf denied',
+      'elif cd -P "$1" 2>/dev/null; then pwd -P 2>/dev/null || printf denied',
+      "else printf denied",
+      "fi",
+    ].join("\n");
+    const result = await this.runCommand(script, {
+      args: [path.posix.resolve(target.containerPath)],
+      signal,
+    });
+    const physical = result.stdout.toString("utf8").replace(/\n$/, "");
+    if (physical === "link") {
+      return null;
+    }
+    if (physical === "missing") {
+      throw new Error("No such file or directory");
+    }
+    if (!physical.startsWith("/")) {
+      throw new Error("Permission denied");
+    }
+    const resolved = this.mapCanonicalEndpoint(normalizeContainerPathCore(physical), true);
+    if (!resolved.canonicalHostPath) {
+      throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+    }
+    assertNotOpenClawIdKey(resolved.canonicalHostPath);
+    return this.policyPathForCanonicalHostIdentity(
+      { ...target, containerPath: resolved.containerPath },
+      await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
+      target.containerPath,
+    );
+  }
+
   private policyPathForCanonicalHostIdentity(
     target: SandboxResolvedFsPath,
     observedPath: string,
+    displayPath = target.containerPath,
   ): string {
     const canonicalHostPath = normalizeSandboxHostPath(observedPath);
     const requestedMount = this.resolveMountByContainerPath(target.containerPath);
@@ -213,7 +257,7 @@ export class SandboxFsPathGuard {
             .toSorted((a, b) => b.canonicalHostRoot.length - a.canonicalHostRoot.length)
             .find((mount) => isPathInside(mount.canonicalHostRoot, canonicalHostPath));
     if (!selected) {
-      throw new Error(`Sandbox path escapes allowed mounts: ${target.containerPath}`);
+      throw new Error(`Sandbox path escapes allowed mounts: ${displayPath}`);
     }
     const relativeHost = path.relative(selected.canonicalHostRoot, canonicalHostPath);
     return normalizeContainerPathCore(

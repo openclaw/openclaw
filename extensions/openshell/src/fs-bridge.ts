@@ -59,13 +59,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 if [ -L "$1" ]; then
   printf symlink
 else
-  test -e "$1"
+  if [ ! -e "$1" ]; then exit 44; fi
+  if [ ! -r "$1" ] || [ ! -x "$1" ]; then exit 45; fi
   readlink -n -f -- "$1"
 fi`,
       args: [target.containerPath],
       signal: params.signal,
       allowFailure: true,
     });
+    if (result.code === 44 || result.code === 45) {
+      throw new Error(result.code === 44 ? "No such file or directory" : "Permission denied");
+    }
     const canonical = result.stdout.toString("utf8");
     if (result.code === 0 && canonical === "symlink") {
       return null;

@@ -107,6 +107,54 @@ async function createFixture(remote = false, overrides?: Parameters<typeof creat
   };
 }
 
+describe.runIf(process.platform !== "win32")("remote directory read targets", () => {
+  it("maps parent aliases to the exposed destination and pins its physical directory", async () => {
+    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
+    const physical = path.join(await fs.realpath(root), "physical");
+    const logical = path.join(root, "agent");
+    await fs.mkdir(path.join(physical, "docs"), { recursive: true });
+    await fs.symlink(physical, logical);
+    await fs.symlink(logical, at("alias"));
+    const { runtime } = createLocalRemoteRuntime({
+      remoteWorkspaceDir: remoteDir,
+      remoteAgentWorkspaceDir: logical,
+    });
+    const resolve = (workspaceAccess: "ro" | "none") =>
+      createWorkspaceBridge(workspaceDir, runtime, {
+        agentWorkspaceDir: path.join(root, "local-agent"),
+        workspaceAccess,
+      }).resolveDirectoryReadPolicyPath!({ filePath: "alias/docs" });
+    await expect(resolve("ro")).resolves.toEqual({
+      policyPath: path.join(logical, "docs"),
+      pinnedPath: path.join(physical, "docs"),
+    });
+    await expect(resolve("none")).rejects.toThrow(/escapes allowed mounts/);
+  });
+
+  it("does not include physical paths in remote permission failures", async () => {
+    const { runtime, bridge, remoteDir } = await createFixture(true);
+    runtime.runRemoteShellScript = async () => ({
+      code: 1,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(`stat: ${remoteDir}: Permission denied`),
+    });
+    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "private" })).rejects.toThrow(
+      /^Permission denied$/,
+    );
+  });
+
+  it("rejects a final symlink with trailing slashes and redacts missing paths", async () => {
+    const { bridge, at } = await createFixture(true);
+    await fs.symlink(".", at("alias"));
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: at("alias") + "///" }),
+    ).resolves.toBeNull();
+    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "missing" })).rejects.toThrow(
+      /^No such file or directory$/,
+    );
+  });
+});
+
 describe("remote pinned read sources", () => {
   it.runIf(process.platform !== "win32")(
     "protects OpenClaw ID keys through remote directory aliases",

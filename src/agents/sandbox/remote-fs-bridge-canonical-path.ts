@@ -3,7 +3,7 @@ import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
 } from "./backend-handle.types.js";
-import { relativePathEscapesContainerRoot } from "./path-utils.js";
+import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import { normalizeContainerPath } from "./remote-fs-bridge-paths.js";
 
 export type RemoteCanonicalPath = {
@@ -65,4 +65,68 @@ export async function resolveRemoteCanonicalPath(params: {
         ? params.mountRootPath
         : normalizeContainerPath(path.posix.join(params.mountRootPath, relative)),
   };
+}
+
+export async function resolveRemoteDirectoryReadTarget(params: {
+  containerPath: string;
+  roots: string[];
+  signal?: AbortSignal;
+  runRemoteShellScript(command: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
+}): Promise<{ policyPath: string; pinnedPath: string } | null> {
+  const result = await params.runRemoteShellScript({
+    script: [
+      "set -eu",
+      "export LC_ALL=C",
+      'if [ -L "$1" ]; then printf link; exit 0; fi',
+      'if ! status=$(stat -c "%F" -- "$1" 2>&1); then',
+      '  case "$status" in',
+      '    *"No such file or directory") printf missing ;;',
+      "    *) printf denied ;;",
+      "  esac",
+      "  exit 0",
+      "fi",
+      'if [ "$status" = directory ] && { [ ! -r "$1" ] || [ ! -x "$1" ]; }; then',
+      "  printf denied; exit 0",
+      "fi",
+      'for entry in "$@"; do',
+      '  canonical=$(readlink -n -f -- "$entry" && printf .) || canonical=""',
+      '  printf "%s\\0" "${canonical%.}"',
+      "done",
+    ].join("\n"),
+    args: [params.containerPath.replace(/\/+$/u, "") || "/", ...params.roots],
+    signal: params.signal,
+    allowFailure: true,
+  });
+  const output = result.stdout.toString("utf8");
+  if (result.code === 0 && output === "link") {
+    return null;
+  }
+  if (result.code === 0 && output === "missing") {
+    throw new Error("No such file or directory");
+  }
+  const [pinnedPath, ...physicalRoots] = output.split("\0");
+  if (
+    result.code !== 0 ||
+    !pinnedPath?.startsWith("/") ||
+    physicalRoots.length !== params.roots.length + 1
+  ) {
+    throw new Error("Permission denied");
+  }
+  let bestRoot = "";
+  let policyPath: string | undefined;
+  for (const [index, root] of params.roots.entries()) {
+    const physical = physicalRoots[index];
+    if (
+      physical?.startsWith("/") &&
+      physical.length > bestRoot.length &&
+      isPathInsideContainerRoot(physical, pinnedPath)
+    ) {
+      bestRoot = physical;
+      policyPath = path.posix.join(root, path.posix.relative(physical, pinnedPath));
+    }
+  }
+  if (!policyPath) {
+    throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+  }
+  return { policyPath, pinnedPath };
 }

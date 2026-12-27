@@ -239,6 +239,50 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(writeFile).toHaveBeenCalledTimes(1);
   });
 
+  it("passes the admitted file identity to content and metadata operations", async () => {
+    const readFile = vi.fn(async () => Buffer.from("ok"));
+    const stat = vi.fn(async () => fileStat(2));
+    const expectedPolicyPath = "/workspace/physical.txt";
+    const socket = await connect({
+      readFile,
+      stat,
+      resolveReadPolicyPath: async () => expectedPolicyPath,
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    for (const [method, params] of [
+      ["open", { handleId: "read" }],
+      ["readFile", {}],
+      ["getMetadata", {}],
+    ] as const) {
+      readFile.mockClear();
+      stat.mockClear();
+      await fileRpc(socket, method, "allowed.txt", { ...params, sandbox });
+      const binding = expect.objectContaining({ expectedPolicyPath });
+      if (method !== "getMetadata") {
+        expect(readFile).toHaveBeenCalledWith(binding);
+      }
+      if (method !== "readFile") {
+        expect(stat).toHaveBeenCalledWith(binding);
+      }
+    }
+  });
+
+  it.each(["No such file or directory", "Permission denied"])(
+    "reports %s without exposing guest paths",
+    async (reason) => {
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => {
+          throw new Error(reason + ": /secret/guest");
+        },
+      });
+      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+      await expect(fileRpc(socket, "readDirectory", "missing", { sandbox })).rejects.toMatchObject({
+        code: -32603,
+        message: reason + "; cannot list directories: /workspace/missing",
+      });
+    },
+  );
+
   it("denies a bridge-resolved read path before content or metadata leaves", async () => {
     const readFile = vi.fn(async () => Buffer.from("blocked"));
     const stat = vi.fn(async () => ({ type: "file" as const, size: 7, mtimeMs: 1 }));

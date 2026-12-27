@@ -42,6 +42,62 @@ describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
   it.runIf(process.platform !== "win32")(
+    "authorizes mounted directories with shell builtins and rejects links and mount escapes",
+    async () => {
+      await withTempDir("openclaw-directory-policy-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        await fs.mkdir(path.join(workspace, "real", "child\n"), { recursive: true });
+        await fs.symlink("real", path.join(workspace, "alias"));
+        await fs.symlink("..", path.join(workspace, "outside"));
+        await fs.mkdir(path.join(root, "private"));
+        const bridge = createSandboxFsBridge({
+          sandbox: { ...mountedSandbox(workspace), containerWorkdir: workspace },
+        });
+        mockedExecDockerRaw.mockImplementation(async (args) => {
+          const { stdout } = await promisify(execFile)(
+            "/bin/sh",
+            ["-c", getDockerScript(args), "directory-test", getDockerArg(args, 1)],
+            { env: { PATH: "" } },
+          );
+          return dockerExecResult(stdout);
+        });
+        const resolve = (filePath: string) => bridge.resolveDirectoryReadPolicyPath!({ filePath });
+        await expect(resolve("alias/child\n")).resolves.toBe(
+          path.join(workspace, "real", "child\n"),
+        );
+        await expect(resolve("alias/")).resolves.toBeNull();
+        await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
+        await expect(resolve("outside/private")).rejects.toThrow(
+          /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
+        );
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "maps physical directories through host identity and rejects masked mounts",
+    async () => {
+      await withTempDir("openclaw-directory-identity-", async (workspace) => {
+        await fs.mkdir(path.join(workspace, "real"));
+        await fs.symlink("real", path.join(workspace, "host-alias"));
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace),
+          containerOnlyMounts: ["/workspace/masked"],
+        });
+        const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "requested" });
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
+        await expect(resolve()).resolves.toBe("/workspace/real");
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/masked/private\n"));
+        await expect(resolve()).rejects.toThrow(
+          /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
+        );
+        mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("denied"));
+        await expect(resolve()).rejects.toThrow(/^Permission denied$/);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "filters OpenClaw ID keys in the mounted directory reached by an alias",
     async () => {
       await withTempDir("openclaw-id-mount-", async (root) => {

@@ -29,6 +29,7 @@ import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-b
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import {
   resolveRemoteCanonicalPath,
+  resolveRemoteDirectoryReadTarget,
   type RemoteCanonicalPath,
 } from "./remote-fs-bridge-canonical-path.js";
 import {
@@ -110,26 +111,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
   ): Promise<{ policyPath: string; pinnedPath: string } | null> {
     const target = this.resolveTarget(params);
-    const link = await this.runtime.runRemoteShellScript({
-      script: 'if [ -L "$1" ]; then printf link; fi',
-      args: [target.containerPath],
-      signal: params.signal,
-    });
-    if (link.stdout.toString("utf8") === "link") {
-      return null;
-    }
-    const { logicalPath, canonicalPath } = await this.resolveCanonicalPath({
+    return await resolveRemoteDirectoryReadTarget({
       containerPath: target.containerPath,
-      mountRootPath: target.mountRootPath,
-      action: "authorize directory reads",
+      roots: this.pathMappings.map((mount) => mount.containerRoot),
       signal: params.signal,
+      runRemoteShellScript: (command) => this.runtime.runRemoteShellScript(command),
     });
-    if (!resolveRemoteMountByContainerPath(this.getMounts(), logicalPath)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${target.containerPath}`,
-      );
-    }
-    return { policyPath: logicalPath, pinnedPath: canonicalPath };
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

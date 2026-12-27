@@ -84,13 +84,24 @@ async function authorizePhysicalReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   filePath: string,
   signal?: AbortSignal,
-): Promise<{ pinnedPath?: string } | null> {
+): Promise<{ expectedPolicyPath?: string }> {
   if (!policy || policy.unrestricted || !fsBridge.resolveReadPolicyPath) {
     return {};
   }
-  const pinnedPath = await fsBridge.resolveReadPolicyPath({ filePath, signal });
-  assertResolvedFsSandboxAccess(policy, [{ path: pinnedPath, access: "read" }]);
-  return { pinnedPath };
+  const expectedPolicyPath = await fsBridge.resolveReadPolicyPath({ filePath, signal });
+  assertResolvedFsSandboxAccess(policy, [{ path: expectedPolicyPath, access: "read" }]);
+  return { expectedPolicyPath };
+}
+
+function directoryFailure(message: string, filePath: string): Error {
+  const reason =
+    [
+      "Sandbox path escapes allowed mounts",
+      "No such file or directory",
+      "Permission denied",
+      "Sandbox directory changed after authorization",
+    ].find((label) => message.includes(label)) ?? "Sandbox path could not be resolved";
+  return new Error(`${reason}; cannot list directories: ${filePath}`);
 }
 
 async function authorizeDirectoryReadPath(
@@ -109,11 +120,7 @@ async function authorizeDirectoryReadPath(
       signal,
     });
   } catch (error) {
-    const reason =
-      error instanceof Error && /escapes allowed mounts/u.test(error.message)
-        ? "Sandbox path escapes allowed mounts"
-        : "Sandbox path could not be resolved";
-    throw new Error(`${reason}; cannot list directories: ${filePath}`, { cause: error });
+    throw directoryFailure(error instanceof Error ? error.message : "", filePath);
   }
   if (target === null) {
     return null;
@@ -147,8 +154,9 @@ export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
   "set -eu",
   'if [ -L "$1" ]; then exit 0; fi',
   'if [ -f "$1" ] || [ -p "$1" ] || [ -b "$1" ] || [ -c "$1" ] || [ -S "$1" ]; then exit 0; fi',
-  'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Cannot enter sandbox directory"; exit 1; }',
-  "opened=$(env pwd -P && printf x) || exit 1",
+  'if [ ! -e "$1" ]; then echo >&2 "No such file or directory"; exit 1; fi',
+  'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Permission denied"; exit 1; }',
+  "opened=$(pwd -P && printf x) || exit 1",
   "opened=${opened%??}",
   'if [ "$opened" != "$2" ]; then',
   '  opened_lower=$(printf "%s" "$opened" | tr "[:upper:]" "[:lower:]")',
@@ -582,17 +590,20 @@ export class CodexSandboxExecSession {
     if (!resolved) {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
+    const guestPath = resolved.containerPath.replace(/\/+$/u, "") || "/";
     const result = await this.execServer.backend.runShellCommand({
       script:
         pinnedPath === undefined
           ? SANDBOX_FIND_DIRECTORY_SCRIPT
           : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-      args:
-        pinnedPath === undefined ? [resolved.containerPath] : [resolved.containerPath, pinnedPath],
+      args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
       allowFailure: true,
     });
     if (result.code !== 0) {
       const stderr = result.stderr.toString("utf8").trim();
+      if (pinnedPath !== undefined) {
+        throw directoryFailure(stderr, filePath);
+      }
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
     return parseDirectoryListing(result.stdout);
