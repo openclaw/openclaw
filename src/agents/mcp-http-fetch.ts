@@ -10,19 +10,11 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import { beginMcpHttpRequest } from "./mcp-http-request-progress.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
-
-const requestProgress = Symbol("mcpHttpRequestProgress");
-type RequestProgress = { started?: boolean; receivedResponse?: boolean };
-type McpRequestInit = RequestInit & { [requestProgress]?: RequestProgress };
-
-export function trackMcpHttpRequest(init: RequestInit) {
-  const progress: RequestProgress = {};
-  return { init: { ...init, [requestProgress]: progress }, progress };
-}
 
 type McpHttpFetchParams = {
   sslVerify?: boolean;
@@ -120,11 +112,8 @@ function buildMcpHttpFetchWithRedirectPolicy(
     return { mode: "direct", connect: customConnect };
   };
 
-  return async (url, init?: McpRequestInit) => {
-    const progress = init?.[requestProgress];
-    if (progress) {
-      progress.started ??= false;
-    }
+  return async (url, init) => {
+    const progress = beginMcpHttpRequest(init);
     const request = resolveFetchRequest(url, init);
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {
