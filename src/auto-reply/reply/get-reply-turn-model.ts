@@ -6,9 +6,11 @@ import { resolveModelRefFromString, type ModelAliasIndex } from "../../agents/mo
 import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
+import type { GroupKeyResolution, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import type { MsgContext } from "../templating.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { ReplySessionPreprocessingState } from "./session-init.types.js";
 import { resolveReplyStoredModelSelection } from "./stored-model-override.js";
 
@@ -22,67 +24,126 @@ export function resolveActiveMediaModel(
     : undefined;
 }
 
-/**
- * The channel or session override model for an Ogg upload. Media understanding runs before session
- * initialization so spoken commands are read in time; it cannot wait for the final model choice.
- * A later change to a model without Ogg is still covered by the per-attempt upload fallback.
- */
-export async function resolveOggReplyModel(params: {
+type ReplyOverrideModelParams = {
   cfg: OpenClawConfig;
   agentId: string;
   ctx: MsgContext;
-  session: ReplySessionPreprocessingState | undefined;
+  groupResolution: GroupKeyResolution | undefined;
+  sessionEntry: SessionEntry;
+  sessionStore: Record<string, SessionEntry>;
+  loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
+  sessionKey: string;
   defaultProvider: string;
   defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
   model: string | undefined;
   hasResolvedTurnModelOverride: boolean;
-  catalog: readonly ModelCatalogEntry[] | undefined;
-}): Promise<ActiveMediaModel | undefined> {
-  const { cfg, agentId, ctx, session, defaultProvider, defaultModel, aliasIndex } = params;
-  if (!session || !ctx.media?.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg")) {
-    return undefined;
-  }
-  const { sessionKey, storePath } = session;
-  const sessionEntry = session.sessionEntry ?? { sessionId: "", updatedAt: 0 };
+  producingRunModel?: { provider: string; model: string };
+};
+
+/**
+ * Channel, stored session, and producing-run precedence over the turn model. Read-only, so the Ogg
+ * check before session initialization and the reply selection after it apply the same rules.
+ */
+export async function resolveReplyOverrideModel(params: ReplyOverrideModelParams) {
+  const { cfg, ctx, sessionEntry, sessionKey, defaultProvider, defaultModel } = params;
+  const { hasResolvedTurnModelOverride, producingRunModel } = params;
   const locked = isModelSelectionLocked(sessionEntry);
-  if (params.hasResolvedTurnModelOverride) {
-    return locked
-      ? resolveActiveMediaModel(defaultProvider, defaultModel, params.catalog)
-      : resolveActiveMediaModel(params.provider, params.model, params.catalog);
-  }
-  const override =
-    cfg.channels?.modelByChannel && !locked
-      ? resolveSessionChannelModelOverride({
-          cfg,
-          sessionEntry,
-          sessionKey,
-          ctx,
-          groupResolution: resolveGroupSessionKey(ctx) ?? undefined,
-        })
-      : null;
-  const channel = override
-    ? resolveModelRefFromString({ cfg, agentId, raw: override.model, defaultProvider, aliasIndex })
+  const channelOverride = cfg.channels?.modelByChannel
+    ? resolveSessionChannelModelOverride({
+        cfg,
+        sessionEntry,
+        sessionKey,
+        ctx,
+        groupResolution: params.groupResolution,
+      })
     : null;
+  const channelRef =
+    channelOverride && !hasResolvedTurnModelOverride && !locked
+      ? resolveModelRefFromString({
+          cfg,
+          agentId: params.agentId,
+          raw: channelOverride.model,
+          defaultProvider,
+          aliasIndex: params.aliasIndex,
+        })?.ref
+      : undefined;
+  const primaryProvider = channelRef?.provider ?? defaultProvider;
+  const primaryModel = channelRef?.model ?? defaultModel;
   const stored = await resolveReplyStoredModelSelection({
     sessionEntry,
-    sessionStore: {},
-    loadSessionEntry: (key) => loadSessionEntryReadOnly({ agentId, storePath, sessionKey: key }),
+    sessionStore: params.sessionStore,
+    loadSessionEntry: params.loadSessionEntry,
     sessionKey,
     parentSessionKey:
       sessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
     defaultProvider,
     defaultModel,
-    primaryProvider: channel?.ref.provider ?? defaultProvider,
-    primaryModel: channel?.ref.model ?? defaultModel,
+    primaryProvider,
+    primaryModel,
     sessionModelSelectionLocked: locked,
-    hasResolvedTurnModelOverride: false,
+    hasResolvedTurnModelOverride,
   });
-  const ref = stored.modelOverride ??
-    (stored.hasEffectiveStoredModelOverride ? undefined : channel?.ref) ?? {
-      provider: params.provider,
-      model: params.model,
-    };
-  return resolveActiveMediaModel(ref.provider, ref.model, params.catalog);
+  const unpinned = !hasResolvedTurnModelOverride && !stored.hasEffectiveStoredModelOverride;
+  const fallback = unpinned ? (channelRef ?? (locked ? undefined : producingRunModel)) : undefined;
+  const selected = stored.modelOverride ??
+    fallback ?? { provider: params.provider, model: params.model };
+  return {
+    provider: selected.provider,
+    model: selected.model,
+    primaryProvider,
+    primaryModel,
+    autoFallbackPrimaryProbe: stored.autoFallbackPrimaryProbe,
+  };
+}
+
+/**
+ * The override model an Ogg upload is checked against. Media understanding runs before session
+ * initialization so spoken commands are read in time. Returns null, which keeps transcription, when
+ * the reply model is chosen later: scheduled runs and a due retry of the primary model.
+ * Other late changes to a model without Ogg use the per-attempt upload fallback.
+ */
+export async function resolveOggReplyModel(
+  params: Omit<
+    ReplyOverrideModelParams,
+    | "groupResolution"
+    | "sessionEntry"
+    | "sessionStore"
+    | "loadSessionEntry"
+    | "sessionKey"
+    | "producingRunModel"
+  > & {
+    session: ReplySessionPreprocessingState | undefined;
+    catalog: readonly ModelCatalogEntry[] | undefined;
+    opts:
+      | Pick<InternalGetReplyOptions, "scheduledAutomation" | "internalEventExecution">
+      | undefined;
+  },
+): Promise<ActiveMediaModel | null | undefined> {
+  const { session, catalog, opts, ...selection } = params;
+  const { agentId, ctx } = selection;
+  if (!session || !ctx.media?.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg")) {
+    return undefined;
+  }
+  const sessionEntry = session.sessionEntry ?? { sessionId: "", updatedAt: 0 };
+  // A locked session also discards a turn override after initialization.
+  const discardsTurn =
+    selection.hasResolvedTurnModelOverride && isModelSelectionLocked(sessionEntry);
+  if (opts?.scheduledAutomation || discardsTurn) {
+    return null;
+  }
+  const { sessionKey, storePath } = session;
+  const reply = await resolveReplyOverrideModel({
+    ...selection,
+    groupResolution: resolveGroupSessionKey(ctx) ?? undefined,
+    sessionEntry,
+    sessionStore: {},
+    loadSessionEntry: (key) => loadSessionEntryReadOnly({ agentId, storePath, sessionKey: key }),
+    sessionKey,
+    producingRunModel: opts?.internalEventExecution?.producingRunModel,
+  });
+  return reply.autoFallbackPrimaryProbe
+    ? null
+    : resolveActiveMediaModel(reply.provider, reply.model, catalog);
 }

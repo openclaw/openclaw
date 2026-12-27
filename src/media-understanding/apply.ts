@@ -57,8 +57,8 @@ export async function applyMediaUnderstanding(params: {
   workspaceDir?: string;
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
-  /** Model that writes the reply, when overrides make it differ from `activeModel`. */
-  replyModel?: ActiveMediaModel;
+  /** Reply model when overrides change it; null when not yet known, which keeps transcription. */
+  replyModel?: ActiveMediaModel | null;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
@@ -90,7 +90,7 @@ export async function applyMediaUnderstanding(params: {
   };
   const media = normalizeMediaFacts(ctx.media);
   const audio = cfg.tools?.media?.audio;
-  const reply = params.replyModel ?? params.activeModel;
+  const reply = params.replyModel === undefined ? params.activeModel : params.replyModel;
   if (
     reply?.model &&
     params.processingMode !== "files-only" &&

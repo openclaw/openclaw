@@ -22,11 +22,16 @@ const mocks = vi.hoisted(() => ({
   initSessionState: vi.fn(),
   resolveReplyDirectives: vi.fn(),
   resolveReplySessionPreprocessingState: vi.fn(),
+  resolveScheduledSessionModelSelection: vi.fn(),
   transcribeAudio: vi.fn(),
 }));
 
 registerGetReplyBaselineBypass();
 registerGetReplyRuntimeOverrides(mocks);
+
+vi.mock("./session-event-model-selection.js", () => ({
+  resolveScheduledSessionModelSelection: mocks.resolveScheduledSessionModelSelection,
+}));
 
 vi.mock("../../agents/model-auth.js", async () => {
   const { createAvailableModelAuthMockModule } =
@@ -94,7 +99,15 @@ beforeEach(() => {
 type Case = {
   initial: Ref;
   reply: Ref;
-  via: "session" | "parent" | "channel" | "new-channel" | "default";
+  via:
+    | "session"
+    | "parent"
+    | "channel"
+    | "new-channel"
+    | "default"
+    | "producing-run"
+    | "scheduled"
+    | "primary-probe";
   file?: "note.ogg" | "note.wav";
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
@@ -121,7 +134,32 @@ async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio 
             modelOverrideSource: "user" as const,
           }
         : {}),
+      ...(via === "primary-probe"
+        ? {
+            providerOverride: reply.provider,
+            modelOverride: reply.model,
+            modelOverrideSource: "auto" as const,
+            modelOverrideFallbackOriginProvider: initial.provider,
+            modelOverrideFallbackOriginModel: initial.model,
+          }
+        : {}),
     };
+    mocks.resolveScheduledSessionModelSelection.mockResolvedValue({
+      ...reply,
+      modelSource: "automation",
+    });
+    const options: Parameters<typeof getReplyFromConfig>[1] =
+      via === "producing-run"
+        ? {
+            internalEventExecution: {
+              producingRunModel: reply,
+              onStarted: vi.fn(),
+              onTerminal: vi.fn(),
+            },
+          }
+        : via === "scheduled"
+          ? { scheduledAutomation: {} as never }
+          : undefined;
     const parentSessionKey = "agent:main:telegram:parent";
     const storePath = `${state.root}/sessions.json`;
     if (via === "parent") {
@@ -180,7 +218,7 @@ async function atDirectiveEntry({ initial, reply, via, file = "note.ogg", audio 
         ? { channels: { modelByChannel: { telegram: { "*": `${reply.provider}/voice` } } } }
         : {}),
     };
-    await getReplyFromConfig(ctx, undefined, withFastReplyConfig(cfg));
+    await getReplyFromConfig(ctx, options, withFastReplyConfig(cfg));
     expect(seen?.model).toBe(`${reply.provider}/${reply.model}`);
     return {
       sttCalls: mocks.transcribeAudio.mock.calls.length,
@@ -226,4 +264,17 @@ it.each([
   expect(
     await atDirectiveEntry({ initial: oggRoute, reply: oggRoute, via: "default", file }),
   ).toEqual(expected);
+});
+
+describe("Ogg upload with a model chosen outside channel and session overrides", () => {
+  it.each([
+    { via: "producing-run" as const, initial: oggRoute, reply: wavRoute, expected: transcribed },
+    { via: "producing-run" as const, initial: wavRoute, reply: oggRoute, expected: original },
+    { via: "scheduled" as const, initial: oggRoute, reply: wavRoute, expected: transcribed },
+    { via: "scheduled" as const, initial: wavRoute, reply: oggRoute, expected: transcribed },
+    // The session holds the Ogg fallback, but the non-Ogg primary is about to be retried.
+    { via: "primary-probe" as const, initial: wavRoute, reply: oggRoute, expected: transcribed },
+  ])("$via: $initial.provider to $reply.provider", async ({ expected, ...input }) => {
+    expect(await atDirectiveEntry(input)).toEqual(expected);
+  });
 });
