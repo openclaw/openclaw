@@ -108,7 +108,12 @@ async function observe(f: ReadFixture, params: Record<string, unknown> = {}, int
   return value;
 }
 
-function seed(worktree: Awaited<ReturnType<typeof bind>>, key = sessionKey) {
+function seed(
+  worktree: Awaited<ReturnType<typeof bind>>,
+  key = sessionKey,
+  origin?: { agentId: string; sessionKey: string; sessionId: string; lifecycleRevision: null },
+) {
+  const sourceId = origin ? randomUUID() : sessionId;
   ensureGitHubPublicationSchema(openOpenClawStateDatabase().db);
   const requestId = randomUUID();
   const request = { sessionKey: key, agentId: "main", idempotencyKey: requestId, draft: false };
@@ -116,10 +121,16 @@ function seed(worktree: Awaited<ReturnType<typeof bind>>, key = sessionKey) {
     insertGitHubPublicationRequest(db, {
       request,
       requestId,
-      requestDigest: digestGitHubPublicationRequest({ ...request, sessionId }),
-      sessionId,
+      requestDigest: digestGitHubPublicationRequest({ ...request, sessionId: sourceId }),
+      sessionId: sourceId,
       lifecycleRevision: null,
-      requester: { version: 1, actor: { kind: "system" }, scopes: ["operator.admin"], grant: null },
+      requester: {
+        version: 1,
+        actor: { kind: "system" },
+        scopes: ["operator.admin"],
+        grant: null,
+        ...(origin ? { origin } : {}),
+      },
       assertCurrent() {},
       now: 1000,
       worktree,
@@ -157,9 +168,51 @@ async function cold() {
   await closeStateDatabaseForTest();
 }
 
-it("observes an unbound source without requiring a different bound session", async () => {
+it("suggests checkout publication unless an unbound session has a pending or unknown request", async () => {
   await fixture(async (f) => {
-    expect((await tool(f, { action: "readiness" })).details).toMatchObject(unbound);
+    const initial = await tool(f, { action: "readiness" });
+    expect(initial.details).toMatchObject({
+      ...unbound,
+      next: expect.stringContaining("workspacePath"),
+    });
+    const worktree = await bind();
+    const row = seed(worktree, "agent:main:child", {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      lifecycleRevision: null,
+    });
+    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { worktree: undefined });
+    for (const [requestId, request] of [
+      [row.request_id, { kind: "observed", receipt: { status: "requested" } }],
+      [randomUUID(), { kind: "unknown", reason: "not-observable" }],
+    ] as const) {
+      const result = await tool(f, { action: "readiness", requestId });
+      expect(result.details).toMatchObject({
+        custody: unbound.custody,
+        request,
+        remedies: expect.arrayContaining([{ kind: "observe_request", requestId }]),
+      });
+      expect(result.details).not.toHaveProperty("next");
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining("never resubmit") }),
+      );
+    }
+    createGitHubPublicationExecutionStoreFixture("unbound-fixture").complete(
+      claimGitHubPublicationExecutionFixture(row.request_id, "unbound-fixture"),
+      {
+        requestId: row.request_id,
+        status: "failed",
+        code: "unavailable",
+        message: "Private failure detail",
+        nextAction: "Private recovery action",
+      },
+    );
+    const failed = await tool(f, { action: "readiness", requestId: row.request_id });
+    expect(failed.details).toMatchObject({
+      request: { kind: "observed", receipt: { status: "failed" } },
+      next: expect.stringContaining("workspacePath"),
+    });
   });
 });
 it("registers a separate source-qualified read for broad and internal operators", async () => {
