@@ -1934,7 +1934,9 @@ describe("keep-warm eligibility", () => {
         mockForkPin();
         const maintenanceRequest = vi
           .spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest")
-          .mockImplementation(async (request) => request as never);
+          .mockImplementation(async (request) =>
+            "persists" in row ? undefined : (request as never),
+          );
         const scheduled = vi
           .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
           .mockImplementation(() => {});
@@ -2237,7 +2239,7 @@ describe("keep-warm eligibility", () => {
           if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
-            expect(scheduled).toHaveBeenCalledTimes(1);
+            expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);
             expect(maintenanceRequest.mock.calls[0]?.[0]).toMatchObject({
               compactionPending: true,
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
@@ -2364,7 +2366,7 @@ describe("keep-warm eligibility", () => {
           reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
         ).toEqual([]);
         if ("persists" in row) {
-          // The held summary is stored once its notes settle, so a Gateway restart holds it again.
+          // Notes that could not be prepared stay due; the summary is stored once they settle.
           expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined();
           await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");

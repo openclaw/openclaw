@@ -90,11 +90,7 @@ import {
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
-import {
-  persistIdleSummary,
-  restoreHeldIdleSummary,
-  settleIdleSummaryNotes,
-} from "./prompt-cache-idle-summary-store.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
@@ -1022,7 +1018,6 @@ async function scheduleIdleMemoryFlush(
   cfg: OpenClawConfig,
   candidate: Candidate,
   entry: SessionEntry,
-  target: SessionTranscriptTargetBinding,
   turn: {
     model: { provider: string; model: string; authProfileId?: string };
     requester: SessionForkRequester;
@@ -1076,8 +1071,6 @@ async function scheduleIdleMemoryFlush(
   });
   if (request) {
     runOutsideAsyncWorkScope(() => scheduleSessionMaintenance(request));
-  } else {
-    await settleIdleSummaryNotes(candidateKey(agentId, sessionKey), target);
   }
 }
 
@@ -1375,7 +1368,7 @@ async function processCandidate(
     if (current === candidate) {
       preparation.hold(idle);
       if (summarize && state.held.get(key, target) === idle) {
-        await scheduleIdleMemoryFlush(cfg, candidate, entry, target, {
+        await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,
           personalProfile,
