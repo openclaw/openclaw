@@ -1523,6 +1523,20 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
     review.body = oldReview + afterPush(first);
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    const runs = h.state.workflowRuns;
+    h.state.workflowRuns = [];
+    const pushed = {
+      event: "head_ref_force_pushed",
+      actor: bot,
+      created_at: RECENT,
+      commit_id: HEAD,
+    };
+    h.state.timeline.splice(1, 0, pushed);
+    assert.equal((await scan(deadline - 1)).reason, "unknown-maintainer-handoff");
+    pushed.commit_id = current;
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    h.state.timeline.splice(1, 1);
+    h.state.workflowRuns = runs;
     h.state.timeline.push(
       statusEvent(DECISION, "2026-09-02T00:00:00Z", "unlabeled"),
       statusEvent(DECISION, "2026-09-03T00:00:00Z"),
@@ -1966,6 +1980,22 @@ describe("Barnacle maintainer handoffs", () => {
       priority: "remind",
     });
     assert.deepEqual(await scan(due + DAY), queue);
+    const typed = review.body;
+    const cleanup = h.state.timeline.pop();
+    h.state.pr.labels.push(DECISION);
+    review.body = typed
+      .replace("verdict:needs-changes", "verdict:needs-human")
+      .replace("state:needs-changes", "state:blocked")
+      .replace(
+        `handoff_reviewed_at=${reviewed} -->`,
+        `handoff_reviewed_at=${reviewed} hold=blocked findings=0 -->`,
+      );
+    assert.deepEqual(await scan(due + DAY), queue);
+    review.body = review.body.replace(` handback=${proofKind} handoff_reviewed_at=${reviewed}`, "");
+    assert.deepEqual(await scan(due + DAY), []);
+    review.body = typed;
+    h.state.pr.labels.pop();
+    h.state.timeline.push(cleanup);
     h.state.timeline[0].actor = human;
     assert.deepEqual(await scan(due + DAY), []);
     h.state.timeline[0].created_at = firstProof;

@@ -562,33 +562,35 @@ function matchesHandoff(marker, status) {
     : marker.state === "blocked" && (marker.ownership === status || marker.ownership === "legacy");
 }
 
-function restoredHeadRelease(snapshot, witnesses, after, removed = Infinity) {
+function headTransitionAt(snapshot, witnesses, after, through = Infinity) {
   const replaced = latestForcePush(snapshot);
   const pushed = time(replaced?.created_at);
+  if (pushed > after && pushed <= through && replaced.commit_id === snapshot.pr.head.sha) {
+    return pushed;
+  }
+  return witnesses.find(
+    ({ source, at }) =>
+      source.startsWith("workflow-run:") && at >= pushed && at > after && at <= through,
+  )?.at;
+}
+
+function restoredHeadRelease(snapshot, witnesses, after, removed = Infinity) {
+  const pushed = time(latestForcePush(snapshot)?.created_at);
   if (pushed <= after || pushed > removed) {
     return null;
   }
-  const restored =
-    replaced.commit_id === snapshot.pr.head.sha
-      ? pushed
-      : witnesses.find(
-          ({ source, at }) => source.startsWith("workflow-run:") && at >= pushed && at <= removed,
-        )?.at;
+  const restored = headTransitionAt(snapshot, witnesses, after, removed);
   return restored ? { released: restored } : UNKNOWN_HANDOFF;
 }
 
 function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = Infinity) {
-  const pushed = time(latestForcePush(snapshot)?.created_at);
-  const pushes = witnesses.filter(
-    ({ source, at }) => source.startsWith("workflow-run:") && at >= pushed,
-  );
   if (marker.head !== snapshot.pr.head.sha) {
-    const witness = pushes.find(({ at }) => at > Math.max(applied, marker.at));
+    const witness = headTransitionAt(snapshot, witnesses, Math.max(applied, marker.at));
     return matchesHandoff(marker, status) &&
       marker.at <= removed &&
       reviewInInterval(snapshot, status, marker.at, applied) &&
       witness
-      ? { released: witness.at }
+      ? { released: witness }
       : UNKNOWN_HANDOFF;
   }
   if (
@@ -609,10 +611,13 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses, removed = 
     return UNKNOWN_HANDOFF;
   }
   const firstReview = marker.reviews.at(-1)?.at ?? marker.at;
-  const witness = pushes.find(
-    ({ at }) => at > Math.max(applied, marker.priorHeadAt) && at <= firstReview,
+  const witness = headTransitionAt(
+    snapshot,
+    witnesses,
+    Math.max(applied, marker.priorHeadAt),
+    firstReview,
   );
-  return witness ? { released: witness.at } : UNKNOWN_HANDOFF;
+  return witness ? { released: witness } : UNKNOWN_HANDOFF;
 }
 
 function assignedInInterval(snapshot, marker, status, applied, removed = Infinity) {
@@ -823,7 +828,7 @@ function reminderStart(snapshot, ci, handoff) {
 }
 
 function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
-  if (!handoff.task && (!handoff.released || handoff.released < approvalStart)) {
+  if (!handoff.task && (handoff.released ? handoff.released < approvalStart : !marker?.handback)) {
     return approvalStart;
   }
   if (!marker || marker.head !== snapshot.pr.head.sha) {
@@ -852,6 +857,9 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     );
     const since = time(applied?.created_at);
     const outgoing = typedOutgoing(historical, marker, active[0], since, approvalStart);
+    if (!handoff.task && !handoff.released && !outgoing) {
+      return approvalStart;
+    }
     const reviewed = outgoing
       ? marker.prior
       : marker.reviews.find((review) => review.ready && review.at <= approvalStart)?.at;
