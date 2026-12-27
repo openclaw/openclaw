@@ -115,6 +115,10 @@ it("joins both system-agent target indexes before completion and restores them a
 
     expect(await listAccountTargets()).toMatchObject([identity]);
     expect(await resolveTarget()).toEqual(resolution);
+    const { assertNotIMessageApprovalPrompt } = await import("./approval-prompt-guard.js");
+    await expect(
+      assertNotIMessageApprovalPrompt("react", { messageId: identity.messageId }),
+    ).rejects.toThrow(/cannot target an approval prompt/);
     const deleted = vi.fn();
     const deletion = unregisterTarget(identity).then(deleted);
     expect(await listAccountTargets()).toEqual([]);

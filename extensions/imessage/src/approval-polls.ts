@@ -11,6 +11,7 @@ import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getIMessageApprovalApprovers, imessageApprovalAuth } from "./approval-auth.js";
 import type { IMessageApprovalGatewayRuntime } from "./approval-gateway-types.js";
+import { protectIMessageApprovalPrompt } from "./approval-prompt-guard.js";
 import {
   buildIMessageApprovalConversationKeyForInbound,
   enumerateApprovalTargetKeys,
@@ -174,12 +175,18 @@ async function registerIMessageApprovalPollTarget(params: {
     approvalKind: params.approvalKind,
     optionDecisions: params.optionDecisions,
   };
-  await Promise.all(
-    keys.flatMap((key) => [
+  await Promise.all([
+    protectIMessageApprovalPrompt({
+      messageId: params.pollGuid,
+      optionIds: params.optionDecisions.map(([optionId]) => optionId),
+      approvalId,
+      ttlMs,
+    }),
+    ...keys.flatMap((key) => [
       pollTargets.register(key, target, { ttlMs }),
       pollTombstones.register(key, { approvalId }, { ttlMs: TOMBSTONE_TTL_MS }),
     ]),
-  );
+  ]);
   return true;
 }
 
