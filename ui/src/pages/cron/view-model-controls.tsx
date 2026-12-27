@@ -89,6 +89,7 @@ export function CronModelControls(
         const inherited = resolveChatThinkingSelectState({
           catalog: metadata().catalog,
           defaults: draft.thinkingDefaults,
+          resolvedDefaults: draft.thinkingDefaultsResolved,
           session: draft.thinkingSession,
           sessionKey: SESSION_KEY,
           sessionsResult: null,

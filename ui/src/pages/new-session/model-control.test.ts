@@ -1297,12 +1297,36 @@ it("shows the recovered effort slider over a startup fallback roster", async () 
   expect(changed).not.toHaveBeenCalled();
 });
 
-it("keeps every level the recovered slider offers through the next load", async () => {
-  const { control, changed, slider, context, agent } = setupRecovered({});
-  await waitForFast(() => expect(slider()).not.toBe("default,ultra"));
-  const offered = slider()!.split(",");
-  expect(offered.length).toBeGreaterThan(1);
-  for (const level of offered) {
+it.each([
+  { roster: "a placeholder roster", agent: startupRoster, stops: "low,medium,high,ultra" },
+  {
+    roster: "an inherited roster of another runtime",
+    agent: { ...startupRoster, agentRuntime: { id: "codex", source: "implicit" as const } },
+    stops: "default,ultra",
+  },
+  {
+    roster: "a roster sharing only placeholders and Ultra",
+    agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off"]) },
+    stops: "default,ultra",
+  },
+])("keeps every level offered over $roster through the next load", async ({ agent, stops }) => {
+  const offCatalog = {
+    ...recoveredSol,
+    thinkingLevels: [
+      ...levels(["off"]).map((level) => Object.assign(level, { fallback: true as const })),
+      ...recoveredSol.thinkingLevels,
+    ],
+  };
+  const { control, changed, slider, context } = setupRecovered({}, [offCatalog], agent);
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  await waitForFast(() =>
+    expect(
+      control.renderProps({ context, agent, agentId: "main", sending: false }).modelCatalog,
+    ).toHaveLength(1),
+  );
+  flush();
+  expect(slider()).toBe(stops);
+  for (const level of stops.split(",").filter((stop) => stop !== "default")) {
     const props = control.renderProps({ context, agent, agentId: "main", sending: false });
     props.onThinkingSelect?.(level, props.sessionKey);
     control.load(context, "main", true, { agent, preference: { thinkingLevel: level } });

@@ -170,6 +170,7 @@ export function resolveDraftModelControls(params: {
       ),
       thinkingDefault: thinkingProfile?.thinkingDefault,
     },
+    thinkingDefaultsResolved: true,
     thinkingSession: resolveDraftThinkingTarget(selectedTarget, undefined, selection),
   };
 }

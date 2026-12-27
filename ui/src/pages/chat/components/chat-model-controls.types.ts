@@ -57,6 +57,7 @@ export type ChatModelControlsProps = {
   stream: string | null;
   contextWindowTarget?: ChatContextWindowTarget;
   thinkingDefaults?: SessionsListResult["defaults"];
+  thinkingDefaultsResolved?: boolean;
   thinkingSession?: ChatThinkingTarget;
   onFastModeSelect?: (value: ChatFastModeSelectValue, sessionKey: string) => unknown;
   onContextWindowSelect?: (value: string, sessionKey: string) => unknown;

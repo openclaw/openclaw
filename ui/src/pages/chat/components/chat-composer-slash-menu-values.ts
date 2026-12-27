@@ -34,6 +34,7 @@ export function createSlashMenuCurrentValues(readModel: Accessor<SlashMenuModel 
       catalog: catalog(),
       session,
       defaults: model.thinkingDefaults,
+      resolvedDefaults: model.thinkingDefaultsResolved,
       sessionKey: model.sessionKey,
       sessionsResult: model.sessionsResult,
     }).selection;
