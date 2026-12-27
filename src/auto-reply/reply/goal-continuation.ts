@@ -576,7 +576,9 @@ async function continueGoal(
     if (
       input.progressCardRefresh ||
       isWaitingForegroundDirectTurn(input) ||
-      (!input.claim?.operation && !commandInputs.has(input) && input.taskTurnKind !== "direct")
+      ((!input.claim?.operation || input.claim.pendingReplyTakeovers) &&
+        !commandInputs.has(input) &&
+        input.taskTurnKind !== "direct")
     ) {
       (queuedInputs ??= []).push(input);
     }

@@ -404,32 +404,55 @@ describe("Goal queue custody", () => {
     },
   );
 
-  it("resumes after withdrawing a later input claimed during the first deletion", async () => {
-    const f = fixture();
-    const starter = f.reserveInput();
-    f.params.base.controllerInput = starter;
-    const first = f.reserveInput();
-    first.custody.rpcAccepted = true;
-    expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
-      false,
-    );
-    f.operation.complete();
-    retireSessionControllerInput(starter);
-    await starter.settlement.promise;
-    const later = f.reserveInput();
-    later.custody.rpcAccepted = true;
-    expect(holdSessionControllerSourceWithdrawal(first).commit("rpc")).toBe(true);
-    const claim = await claimSessionControllerTask(later, () => {}, "queued_followup");
-    await resumeGoalAfterWithdrawal(f.params.sessionKey, first);
-    expect(enqueueFollowupRun).not.toHaveBeenCalled();
-    expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
-    releaseSessionControllerClaim(claim);
-    await claim.settlement.promise;
-    expect(later.phase).toBe("waiting");
-    expect(holdSessionControllerSourceWithdrawal(later).commit("rpc")).toBe(true);
-    await resumeGoalAfterWithdrawal(f.params.sessionKey, later);
-    expect(enqueueFollowupRun).toHaveBeenCalledOnce();
-  });
+  it.each(["before", "after"] as const)(
+    "resumes after withdrawing a later input observed %s operation installation",
+    async (when) => {
+      const f = fixture();
+      const starter = f.reserveInput();
+      f.params.base.controllerInput = starter;
+      const first = f.reserveInput();
+      first.custody.rpcAccepted = true;
+      expect(await withSessionControllerSource(starter, () => enqueueTurnSuccessor(f.params))).toBe(
+        false,
+      );
+      f.operation.complete();
+      retireSessionControllerInput(starter);
+      await starter.settlement.promise;
+      const later =
+        when === "before"
+          ? f.reserveInput()
+          : submitSessionControllerInput(
+              f.params.queueKey,
+              { ...f.params.base, controllerInput: undefined },
+              f.params.settings,
+              { storePath: f.params.storePath },
+            );
+      later.custody.rpcAccepted = true;
+      expect(holdSessionControllerSourceWithdrawal(first).commit("rpc")).toBe(true);
+      const claim = await claimSessionControllerTask(later, () => {}, "queued_followup");
+      const operation =
+        when === "after"
+          ? createReplyOperation({
+              sessionKey: f.params.sessionKey,
+              sessionId: identity.sessionId,
+              turnKind: "queued_followup",
+              resetTriggered: false,
+              mailboxClaim: claim,
+            })
+          : undefined;
+      await resumeGoalAfterWithdrawal(f.params.sessionKey, first);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      operation?.fail("run_failed", new Error("Preparation unavailable"));
+      operation?.complete();
+      expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+      releaseSessionControllerClaim(claim);
+      await claim.settlement.promise;
+      expect(later.phase).toBe("waiting");
+      expect(holdSessionControllerSourceWithdrawal(later).commit("rpc")).toBe(true);
+      await resumeGoalAfterWithdrawal(f.params.sessionKey, later);
+      expect(enqueueFollowupRun).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(["foreground", "upkeep"] as const)(
     "handles withdrawal after a failed direct %s turn without an RPC input",
