@@ -13,16 +13,13 @@ import {
   isNonValidationStatus,
   isPublicProviderFailureCode,
   parseApiErrorInfo,
-  readDiagnostic,
+  FAILOVER_DETAIL_KEYS,
   stripRetryTiming,
+  visitRetryDetails,
   type ApiRejection,
 } from "../../shared/assistant-error-format.js";
 import { readStoredRequestFailureId } from "../../shared/provider-run-failure-shape.js";
-import {
-  ATTEMPT_DETAIL_KEYS,
-  classifyFailoverReasonFromCode,
-  FAILOVER_DETAIL_KEYS,
-} from "../failover/classification-rules.js";
+import { classifyFailoverReasonFromCode } from "../failover/classification-rules.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
   isAuthErrorMessage,
@@ -589,58 +586,12 @@ function withoutRepeatedPreview(detail: string, raw: string) {
 }
 
 function selectedAttemptText(attempt: Record<string, unknown>): string {
-  // Read only the retained JSON. Field selection stops at a depth limit,
-  // but a quota or wait below it still applies. Walk the last attempt at
-  // each hop without recursion or reopening status and effort selection.
   const parts: string[] = [];
-  const pending: unknown[] = [attempt];
-  const selected = new Set<unknown>([attempt]);
-  const seen = new Set<object>();
-  while (pending.length) {
-    const value = pending.pop();
-    if (typeof value === "string") {
-      const text = value.trim();
-      // A serialized proxy response may include an HTTP status or SDK prefix.
-      // Read its selected attempts just as we would for an object.
-      const nested =
-        text.includes('"attempts"') &&
-        readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text);
-      if (nested) {
-        pending.push(nested);
-      } else {
-        parts.push(withoutRejectedInput(text, "selected"));
-      }
-      continue;
-    }
-    const record = Array.isArray(value) ? value : asOptionalRecord(value);
-    if (!record || seen.has(record)) {
-      continue;
-    }
-    seen.add(record);
-    if (Array.isArray(record)) {
-      // Diagnostic lists are cumulative. Only attempts supersede earlier entries.
-      for (let i = record.length - 1; i >= 0; i--) {
-        pending.push(record[i]);
-      }
-      continue;
-    }
-    const attempts = asOptionalRecord(record.error)?.attempts ?? record.attempts;
-    if (Array.isArray(attempts)) {
-      const last = attempts.at(-1);
-      selected.add(last);
-      pending.push(last);
-      // A selected attempt keeps its own wait alongside a nested history.
-      // A wrapper contributes only its last attempt, never its headline.
-      if (!selected.has(record)) {
-        continue;
-      }
-    }
-    for (const key of ATTEMPT_DETAIL_KEYS) {
-      if (record[key] != null) {
-        pending.push(record[key]);
-      }
-    }
-  }
+  visitRetryDetails(attempt, {
+    text(value) {
+      parts.push(withoutRejectedInput(value, "selected"));
+    },
+  });
   return parts.join("\n");
 }
 
@@ -676,6 +627,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
   }
   const raw = input.message;
   const message = raw && clean(raw);
+  const inlineAttempt = rejection?.attempt;
   const candidates =
     raw && message !== raw
       ? input.details?.map((detail) => withoutRepeatedPreview(detail, raw)).filter(Boolean)
@@ -706,7 +658,22 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
       }
     }
   }
-  return { signal, rejectedInput: rejection.kind, retryMessage: selected ?? signal.message };
+  // A thrown service error can state its wait separately from the body.
+  // Keep that independent floor only for a matching server failure. A
+  // selected 429 still replaces the proxy's headline and its quota.
+  const headlineStatus = message ? extractErrorHttpStatus(message)?.code : undefined;
+  const keepHeadline =
+    selected !== undefined &&
+    !inlineAttempt &&
+    message &&
+    rejection.status !== undefined &&
+    rejection.status >= 500 &&
+    (headlineStatus === undefined || headlineStatus === rejection.status);
+  return {
+    signal,
+    rejectedInput: rejection.kind,
+    retryMessage: keepHeadline ? `${message}\n${selected}` : (selected ?? signal.message),
+  };
 }
 
 export function readValidationContent(

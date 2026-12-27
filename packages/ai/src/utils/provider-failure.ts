@@ -107,6 +107,114 @@ export function stripRetryTiming(candidate: string): string {
   return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
 }
 
+export function ownDataValue(value: unknown, key: string): unknown {
+  return value && typeof value === "object"
+    ? Object.getOwnPropertyDescriptor(value, key)?.value
+    : undefined;
+}
+
+// Extraction and rejection filtering must traverse the same diagnostic fields.
+export const FAILOVER_DETAIL_KEYS: readonly string[] = [
+  "message",
+  "param",
+  "code",
+  "type",
+  "error",
+  "detail",
+  "body",
+];
+const ATTEMPT_DETAIL_KEYS = [
+  "details",
+  ...FAILOVER_DETAIL_KEYS,
+  "errorBody",
+  "response",
+].toReversed();
+const RESPONSE_DETAIL_KEYS = ["data", "body"];
+
+// Only an HTTP response gives "data" a diagnostic meaning. Arbitrary
+// request metadata must never contribute a quota or delay.
+export function retryDetailKeys(response: boolean) {
+  return response ? RESPONSE_DETAIL_KEYS : ATTEMPT_DETAIL_KEYS;
+}
+
+type RetryDetailReader =
+  | { text(value: string): void }
+  | { record(value: object, encoded: boolean): void; maxRecords: number; maxItems: number };
+
+// Both retry prose and structured delays belong to the same selected
+// path. Field selection has a depth limit, but the retained JSON can
+// carry an independent wait below it. Walk it without recursion.
+export function visitRetryDetails(root: unknown, reader: RetryDetailReader) {
+  const pending = [{ value: root, selected: true, encoded: false, response: false }];
+  const seen = new Set<object>();
+  for (let item = pending.pop(); item; item = pending.pop()) {
+    const { value, selected, encoded, response } = item;
+    if (typeof value === "string") {
+      const text = value.trim();
+      const marker = "text" in reader ? '"attempts"' : "retryDelay";
+      const body = stripRetryTiming(text);
+      const nested =
+        text.includes(marker) &&
+        readDiagnostic(extractErrorHttpStatus(body, "rejection")?.rest ?? body);
+      if (nested) {
+        pending.push({ value: nested, selected: false, encoded: true, response });
+        if ("text" in reader && body !== text) {
+          reader.text(text.slice(body.length));
+        }
+      } else if ("text" in reader) {
+        reader.text(text);
+      }
+      continue;
+    }
+    if (
+      !value ||
+      typeof value !== "object" ||
+      seen.has(value) ||
+      ("record" in reader && seen.size >= reader.maxRecords)
+    ) {
+      continue;
+    }
+    seen.add(value);
+    if (Array.isArray(value)) {
+      // Details accumulate. Only attempt lists supersede earlier entries.
+      const size = "record" in reader ? Math.min(value.length, reader.maxItems) : value.length;
+      for (let i = size - 1; i >= 0; i--) {
+        pending.push({
+          value: ownDataValue(value, String(i)),
+          selected: false,
+          encoded,
+          response: false,
+        });
+      }
+      continue;
+    }
+    const error = ownDataValue(value, "error");
+    const attempts = ownDataValue(error, "attempts") ?? ownDataValue(value, "attempts");
+    if (Array.isArray(attempts)) {
+      pending.push({
+        value: ownDataValue(attempts, String(attempts.length - 1)),
+        selected: true,
+        encoded,
+        response: false,
+      });
+      // A selected attempt keeps its own wait next to its nested history.
+      // A proxy wrapper only contributes its last attempt.
+      if (!selected) {
+        continue;
+      }
+    }
+    if ("record" in reader) {
+      reader.record(value, encoded);
+    }
+    for (const key of retryDetailKeys(response)) {
+      const child = key === "error" ? error : ownDataValue(value, key);
+      if (child != null) {
+        pending.push({ value: child, selected: false, encoded, response: key === "response" });
+      }
+    }
+  }
+}
+
 type ErrorDetailPurpose = "display" | "rejection";
 
 type RejectedAttempt = (

@@ -145,6 +145,21 @@ describe("provider error retry authority", () => {
     expect(googleDelay(JSON.stringify({ attempts: [discarded, null] }))).toBeUndefined();
   });
 
+  it("keeps delays on selected attempts but skips intervening proxy headlines", () => {
+    const details = [{ retryDelay: "12s" }];
+    const attempts = [
+      { status: 422, details: [{ retryDelay: "75s" }] },
+      { status: 429, message: "Too many requests" },
+    ];
+    const delay = (attempt: object) => googleDelay(JSON.stringify({ attempts: [attempt] }));
+    expect(delay({ status: 429, details, attempts })).toBe(12);
+    expect(delay({ status: 429, details, error: { attempts } })).toBe(12);
+    expect(delay({ status: 429, details: { details, attempts } })).toBeUndefined();
+    expect(delay({ response: { statusCode: 429, body: { details } } })).toBe(12);
+    expect(delay({ status: 429, data: { details } })).toBeUndefined();
+    expect(googleDelay({ attempts: [{ status: 429, details, attempts }] })).toBeUndefined();
+  });
+
   it("reads RetryInfo in any key order without invoking getters", () => {
     const retryInfo = (retryDelay: unknown) => ({
       error: { details: [{ retryDelay, "@type": "type.googleapis.com/google.rpc.RetryInfo" }] },

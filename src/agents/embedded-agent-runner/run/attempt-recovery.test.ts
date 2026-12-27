@@ -969,6 +969,8 @@ describe("recoverEmbeddedRunAttempt", () => {
     "own-error",
     "child-error",
     "own-list",
+    "response-body",
+    "response-data",
   ]) {
     it.each([daily, "Retry in 75 seconds.", quotedWait])(
       `keeps the selected quota and wait (${placement}, %s)`,
@@ -978,7 +980,13 @@ describe("recoverEmbeddedRunAttempt", () => {
           message,
           details: { message: "Too many requests." },
         };
-        if (placement === "array") {
+        if (placement === "response-body" || placement === "response-data") {
+          const payload =
+            placement === "response-body"
+              ? { body: { message } }
+              : { data: JSON.stringify({ message }) };
+          attempt = { response: { statusCode: 429, ...payload } };
+        } else if (placement === "array") {
           attempt = { status: 429, details: [{ message }] };
         } else if (placement === "deep") {
           // Five proxy attempts exceed the field reader's four-hop limit.
@@ -1213,6 +1221,23 @@ describe("recoverEmbeddedRunAttempt", () => {
         diagnostics: [],
       },
       true,
+    ]),
+    ...[0, 12].map((seconds): [number, TransportDropScenario] => [
+      seconds ? 12_000 : 10_000,
+      promptError(
+        Object.assign(new Error("503 Service unavailable. Retry in 10 seconds."), {
+          status: 503,
+          body: JSON.stringify({
+            attempts: [
+              { status: 422, details: { message: "Unknown parameter: mode" } },
+              {
+                status: 503,
+                details: { message: seconds ? "Retry in 12 seconds." : "Service unavailable." },
+              },
+            ],
+          }),
+        }),
+      ),
     ]),
     [8500, promptError(providerError(new Headers(retryHeaders("8500"))))],
     [

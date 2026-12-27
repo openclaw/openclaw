@@ -176,9 +176,15 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
-function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
+function retryTextSeconds(
+  message: string | undefined,
+  nowMs: number,
+  diagnostic: string | undefined,
+): number | undefined {
+  // The prose projection omits structured fields. Decode the original
+  // envelope using the same attempt selection as the text reader.
   return maxDefined(
-    parseGoogleRetryDelaySeconds(message),
+    parseGoogleRetryDelaySeconds(diagnostic),
     proseRetrySeconds(message, nowMs),
     claudeResetSeconds(message, nowMs),
   );
@@ -194,7 +200,7 @@ export function resolveRetryAfterMs(
   const seconds =
     maxDefined(
       headers?.explicitSeconds,
-      retryTextSeconds(resolveRetryMessage(message, errorBody), nowMs),
+      retryTextSeconds(resolveRetryMessage(message, errorBody), nowMs, message),
       parseGoogleRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
@@ -259,7 +265,7 @@ export function classifyRateLimitWindow(
   }
   const raw = resolveRetryMessage(reported)?.trim() ?? "";
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
-  const retryAfterSeconds = retryTextSeconds(raw, nowMs);
+  const retryAfterSeconds = retryTextSeconds(raw, nowMs, reported);
 
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS

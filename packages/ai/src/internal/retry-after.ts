@@ -1,8 +1,4 @@
-import {
-  extractErrorHttpStatus,
-  readDiagnostic,
-  stripRetryTiming,
-} from "../utils/provider-failure.js";
+import { ownDataValue, visitRetryDetails } from "../utils/provider-failure.js";
 
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
@@ -34,12 +30,6 @@ type HttpDateInstant = {
   timestampMs: number;
   leapSecond: boolean;
 };
-
-function ownDataValue(value: unknown, key: string): unknown {
-  return value && typeof value === "object"
-    ? Object.getOwnPropertyDescriptor(value, key)?.value
-    : undefined;
-}
 
 const QUOTA_RESET_HEADERS = [
   ...["tokens", "requests", "project-tokens"].map((dimension) => ({
@@ -304,47 +294,14 @@ function googleDetailDelaySeconds(detail: unknown, encoded = false): number | un
 const MAX_GOOGLE_DIAGNOSTICS = 64;
 
 function diagnosticRetryDelaySeconds(value: unknown): number | undefined {
-  const seen = new Set<object>();
   let floor: number | undefined;
-
-  function visit(input: unknown, encoded = false) {
-    if (typeof input === "string") {
-      if (!input.includes("retryDelay")) {
-        return;
-      }
-      const text = stripRetryTiming(input.trim());
-      visit(readDiagnostic(extractErrorHttpStatus(text, "rejection")?.rest ?? text), true);
-      return;
-    }
-    if (
-      !input ||
-      typeof input !== "object" ||
-      seen.has(input) ||
-      seen.size >= MAX_GOOGLE_DIAGNOSTICS
-    ) {
-      return;
-    }
-    seen.add(input);
-    if (Array.isArray(input)) {
-      for (let index = 0; index < Math.min(input.length, MAX_GOOGLE_ERROR_DETAILS); index++) {
-        visit(ownDataValue(input, String(index)), encoded);
-      }
-      return;
-    }
-    const error = ownDataValue(input, "error");
-    const attempts = ownDataValue(error, "attempts") ?? ownDataValue(input, "attempts");
-    if (Array.isArray(attempts)) {
-      visit(ownDataValue(attempts, String(attempts.length - 1)), encoded);
-      return;
-    }
-    floor = maxDefined(floor, googleDetailDelaySeconds(input, encoded));
-    visit(error, encoded);
-    for (const key of ["details", "detail", "message", "errorBody", "body"]) {
-      visit(ownDataValue(input, key), encoded);
-    }
-  }
-
-  visit(value);
+  visitRetryDetails(value, {
+    maxRecords: MAX_GOOGLE_DIAGNOSTICS,
+    maxItems: MAX_GOOGLE_ERROR_DETAILS,
+    record(detail, encoded) {
+      floor = maxDefined(floor, googleDetailDelaySeconds(detail, encoded));
+    },
+  });
   return floor;
 }
 

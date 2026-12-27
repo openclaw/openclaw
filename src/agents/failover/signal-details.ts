@@ -5,8 +5,8 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { FAILOVER_DETAIL_KEYS, retryDetailKeys } from "../../shared/assistant-error-format.js";
 import { withoutRejectedInput } from "../embedded-agent-helpers/thinking-rejection.js";
-import { ATTEMPT_DETAIL_KEYS, FAILOVER_DETAIL_KEYS } from "./classification-rules.js";
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
 const MAX_FAILOVER_DETAIL_CHARS = 1_000;
@@ -58,7 +58,7 @@ function ownValue(record: object, key: PropertyKey): unknown {
 
 // Walk only diagnostic fields in the bounded preview. A key budget can
 // shorten any nested list while leaving valid JSON and a plausible last item.
-function retainCompleteAttempts(source: unknown, preview: unknown): boolean {
+function retainCompleteAttempts(source: unknown, preview: unknown, response = false): boolean {
   if (!source || typeof source !== "object") {
     return true;
   }
@@ -89,8 +89,8 @@ function retainCompleteAttempts(source: unknown, preview: unknown): boolean {
       return false;
     }
   }
-  for (const key of ATTEMPT_DETAIL_KEYS) {
-    if (!retainCompleteAttempts(ownValue(source, key), record[key])) {
+  for (const key of retryDetailKeys(response)) {
+    if (!retainCompleteAttempts(ownValue(source, key), record[key], key === "response")) {
       return false;
     }
   }
