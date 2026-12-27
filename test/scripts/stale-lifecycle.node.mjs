@@ -1281,6 +1281,8 @@ describe("Barnacle maintainer handoffs", () => {
       entry.label = { name: READY };
     }
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    review.body = unbound;
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     assert.deepEqual(h.writes, []);
   });
 
@@ -1543,6 +1545,14 @@ describe("Barnacle maintainer handoffs", () => {
       pull_requests: [{ number: 10 }],
     });
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    Object.assign(h.run, {
+      created_at: "2026-10-14T11:00:00Z",
+      status: "queued",
+      conclusion: null,
+    });
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    h.run.status = "action_required";
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
     assert.deepEqual(h.reads, []);
     assert.deepEqual(h.writes, []);
   });

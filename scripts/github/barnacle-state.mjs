@@ -520,9 +520,14 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
     return unknown;
   }
   if (!uniqueSource && !run.pull_requests?.length) {
-    const confirmed = matching.find((candidate) => candidate.pull_requests?.length);
-    return confirmed && required(confirmed)
-      ? { task: "authorize CI", since: time(confirmed.created_at), needsSourceCheck: true }
+    const confirmed = ciHandoff({
+      pr,
+      workflowRuns: matching.filter((candidate) => candidate.pull_requests?.length),
+      uniqueSource: true,
+      unexecuted,
+    });
+    return confirmed.task || (!required(run) && (confirmed.released || confirmed.forkRun))
+      ? { ...confirmed, needsSourceCheck: true }
       : { ...unknown, needsSourceCheck: true };
   }
   if (required(run)) {

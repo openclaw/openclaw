@@ -560,6 +560,19 @@ function newHeadRelease(snapshot, marker, status, applied, witnesses) {
   return witness ? { released: witness.at } : UNKNOWN_HANDOFF;
 }
 
+function assignedInInterval(snapshot, marker, status, applied, removed = Infinity) {
+  return (
+    typedOutgoing(snapshot, marker, status, applied, removed) ||
+    (status === READY_FOR_MAINTAINER &&
+      marker.reviews.some(
+        (review) =>
+          review.ready &&
+          review.at <= removed &&
+          reviewInInterval(snapshot, status, review.at, applied),
+      ))
+  );
+}
+
 function clearedPrHandoff(snapshot, removed, witnesses) {
   if (!removed) {
     return {};
@@ -602,25 +615,7 @@ function clearedPrHandoff(snapshot, removed, witnesses) {
     return {};
   }
   const verified = matchesHandoff(marker, status) && marker.at <= removed;
-  const history = marker.reviews;
-  const published = history.find((review) => review.at <= applied);
-  const confirmedReturn =
-    typedOutgoing(snapshot, marker, status, applied, removed) ||
-    (status === READY_FOR_MAINTAINER &&
-      marker.state === "needs-changes" &&
-      marker.at >= applied &&
-      marker.at <= removed &&
-      assignedBySweeper(snapshot, status, applied) &&
-      published?.ready);
-  const previouslyReady =
-    status === READY_FOR_MAINTAINER &&
-    history.some(
-      (review) =>
-        review.ready &&
-        review.at <= removed &&
-        reviewInInterval(snapshot, status, review.at, applied),
-    );
-  if (verified || confirmedReturn || previouslyReady) {
+  if (verified || assignedInInterval(snapshot, marker, status, applied, removed)) {
     return { released: contributorReturn(snapshot, marker, applied, removed) };
   }
   return UNKNOWN_HANDOFF;
@@ -659,11 +654,7 @@ function labelHandoff(snapshot, witnesses) {
   if (push) {
     return push;
   }
-  if (
-    marker.state === "needs-changes" &&
-    status !== READY_FOR_MAINTAINER &&
-    !typedOutgoing(snapshot, marker, status, since)
-  ) {
+  if (marker.state === "needs-changes" && !assignedInInterval(snapshot, marker, status, since)) {
     return unknown;
   }
   const returned = AUTHOR_STATUSES.filter((name) => labels.includes(name));
