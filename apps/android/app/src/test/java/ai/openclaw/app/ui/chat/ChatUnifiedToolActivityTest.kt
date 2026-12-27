@@ -240,6 +240,30 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf("output", "parallel-output"), sameTurn.tools.map { it.activity.result })
   }
 
+  @Test fun ownerlessInvocationDoesNotMixParallelCommandsAndResults() {
+    val invocation = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))), 1)
+
+    fun exec(
+      run: String,
+      start: Long,
+    ) = second.copy(
+      runId = run,
+      startedAtMs = start,
+      args = Json.parseToJsonElement("""{"command":"printf $run"}""").jsonObject,
+      result = run,
+      isComplete = true,
+    )
+    val one = exec("one", 2)
+    val two = exec("two", 3)
+    val group = timeline(listOf(user, invocation), listOf(two, one), runs = 2).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+
+    assertEquals(
+      listOf(null to null, "printf one" to "one", "printf two" to "two"),
+      group.tools.map { completedCommandText(it.activity) to it.activity.result },
+    )
+    assertEquals(listOf(null, one, two), group.tools.map { group.liveTools[it.identity] })
+  }
+
   @Test fun terminalBeforeHistoryKeepsTheRowWithoutClaimingItIsRunning() {
     val bridge = LiveToolActivityBridge()
     val before = bridge.update("turn", listOf(first))

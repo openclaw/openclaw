@@ -1178,6 +1178,40 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun oneShotToolResultWaitsForTheSubscribedHistoryIdentity() =
+    runTest {
+      for ((event, sessionId) in listOf("agent" to "session-1", "session.tool" to null, "agent" to "other-session")) {
+        val gateway = ScriptedGateway(json)
+        gateway.respondWith("sessions.messages.subscribe", "{}")
+        val controller = if (event == "session.tool") loadController(gateway) else newController(gateway)
+        val history = CompletableDeferred<String>()
+        gateway.respond("chat.history") { history.await() }
+        gateway.respondWith("sessions.list", """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-1","hasActiveRun":true,"activeRunIds":["remote"]}]}""")
+        if (event == "session.tool") {
+          controller.onDisconnected("offline")
+          controller.onGatewayConnected()
+        } else {
+          controller.load("main")
+        }
+        runCurrent()
+        assertTrue(controller.historyLoading.value)
+        val subscribed = gateway.calls.indexOfLast { it.method == "sessions.messages.subscribe" }
+        assertEquals(if (event == "session.tool") 2 else 1, gateway.callCount("sessions.messages.subscribe"))
+        assertTrue(gateway.calls.indexOfLast { it.method == "chat.history" } > subscribed)
+        val fields = json.parseToJsonElement(remoteResult).jsonObject
+        val payload = if (sessionId == null) remoteResult else JsonObject(fields + ("sessionId" to JsonPrimitive(sessionId))).toString()
+        controller.handleGatewayEvent(event, payload)
+        if (event == "agent") controller.handleGatewayEvent("sessions.changed", remoteActive)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        history.complete(historyResponse("session-1", emptyList(), hasActiveRun = true, activeRunIds = listOf("remote")))
+        runCurrent()
+        assertFalse(controller.historyLoading.value)
+        if (sessionId == "other-session") assertTrue(controller.toolActivities.value.isEmpty()) else assertRemoteResult(controller)
+      }
+    }
+
+  @Test
   fun unconfirmedToolsCannotOutliveTheirRunOrSelection() =
     runTest {
       for (kind in listOf("chat-final", "lifecycle-end", "session-end", "disconnect")) {

@@ -523,6 +523,12 @@ class ChatController internal constructor(
     val runId: String,
   )
 
+  private data class UnconfirmedTool(
+    val call: ChatPendingToolCall,
+    val scope: ChatCacheScope,
+    val sessionId: String?,
+  )
+
   internal data class StreamingAssistant(
     val owner: ChatRunOwner?,
     val text: String,
@@ -623,7 +629,7 @@ class ChatController internal constructor(
   internal val refreshingReplies = refreshingRepliesState.asStateFlow()
 
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
-  private val toolsAwaitingRun = linkedMapOf<Pair<ChatRunOwner, String>, ChatPendingToolCall>()
+  private val toolsAwaitingRun = linkedMapOf<Pair<ChatRunOwner, String>, UnconfirmedTool>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
   private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
@@ -3721,11 +3727,13 @@ class ChatController internal constructor(
             (session?.hasActiveRun == false || owner.runId !in liveAdvertisedRunIds)
         }
       val settledTools =
-        toolsAwaitingRun.entries.removeAll { (key, call) ->
+        toolsAwaitingRun.entries.removeAll { (key, staged) ->
           val run = key.first
-          if (run.owner != currentChatComposerRoutingOwner() || !matchesToolWindow(run.owner, session) || telemetry[run.runId]?.terminal == true) return@removeAll true
-          if (!session.advertisesRun(run.runId)) return@removeAll false
-          turnToolCallsById[key] = call
+          if (run.owner != currentChatComposerRoutingOwner() || staged.scope != currentCacheScope() || telemetry[run.runId]?.terminal == true) return@removeAll true
+          if (awaitingToolHistory()) return@removeAll false
+          if (!matchesToolWindow(run.owner, session) || (staged.sessionId != null && staged.sessionId != _sessionId.value)) return@removeAll true
+          if (!session.advertisesRun(run.runId) && run.runId !in liveLocalRunIds) return@removeAll false
+          turnToolCallsById[key] = staged.call
           true
         }
       if (retiredTools || settledTools) publishPendingToolCalls()
@@ -5153,7 +5161,7 @@ class ChatController internal constructor(
                     completedNewestItemId =
                       if (completionSettled) history.messages.lastOrNull()?.recapAnchorId else previousAnchor?.completedNewestItemId,
                   )
-                if (_sessionId.value != history.sessionId) toolsAwaitingRun.clear()
+                if (_sessionId.value != null && _sessionId.value != history.sessionId) toolsAwaitingRun.clear()
                 _sessionId.value = history.sessionId
                 history.sessionId?.let { sessionId ->
                   lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(requestCacheScope?.gatewayId, requestAgentId)]
@@ -7536,6 +7544,8 @@ class ChatController internal constructor(
 
   private fun ChatSessionEntry?.advertisesRun(runId: String): Boolean = this != null && hasActiveRun != false && runId in activeRunIds.orEmpty()
 
+  private fun awaitingToolHistory(): Boolean = historyWindow == null && _historyLoading.value
+
   private fun matchesToolWindow(
     owner: ChatComposerOwner,
     session: ChatSessionEntry?,
@@ -7550,8 +7560,10 @@ class ChatController internal constructor(
     val owner = run.owner
     if (owner.gatewayStableId == null || payload.nonBlankString("sessionKey") != owner.sessionKey) return false
     if (payload.nonBlankString("agentId")?.let { it != owner.agentId } == true) return false
+    val local = isLocallyOwnedRun(run.runId)
+    if (!local && awaitingToolHistory()) return true
     if (payload.nonBlankString("sessionId")?.let { it != _sessionId.value } == true) return false
-    return isLocallyOwnedRun(run.runId) || matchesToolWindow(owner, currentSelectedSession())
+    return local || matchesToolWindow(owner, currentSelectedSession())
   }
 
   private fun handleAgentEvent(
@@ -7653,8 +7665,10 @@ class ChatController internal constructor(
           val remote = runId != null && !isLocallyOwnedRun(runId)
           if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
           val key = owner to toolCallId
-          val awaiting = if (remote && owner != null && !currentSelectedSession().advertisesRun(owner.runId)) owner to toolCallId else null
-          val existing = if (awaiting != null) toolsAwaitingRun[awaiting] else turnToolCallsById[key]
+          val awaiting = if (remote && owner != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(owner.runId))) owner to toolCallId else null
+          val sessionId = payload.nonBlankString("sessionId") ?: _sessionId.value
+          val staged = awaiting?.let(toolsAwaitingRun::get)?.takeIf { it.scope == currentCacheScope() && (it.sessionId == null || sessionId == null || it.sessionId == sessionId) }
+          val existing = if (awaiting != null) staged?.call else turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")
           val args = data["args"].asObjectOrNull()
@@ -7696,7 +7710,12 @@ class ChatController internal constructor(
             }
           if (awaiting != null) {
             val display = unwrapToolCallForDisplay(updated.name, updated.args)
-            toolsAwaitingRun[awaiting] = updated.copy(name = display.name, args = toolPresentationArguments(display.args))
+            toolsAwaitingRun[awaiting] =
+              UnconfirmedTool(
+                updated.copy(name = display.name, args = toolPresentationArguments(display.args)),
+                currentCacheScope() ?: return,
+                sessionId ?: staged?.sessionId,
+              )
             if (toolsAwaitingRun.size > MAX_UNCONFIRMED_TOOL_CALLS) toolsAwaitingRun.remove(toolsAwaitingRun.keys.first())
             return
           }

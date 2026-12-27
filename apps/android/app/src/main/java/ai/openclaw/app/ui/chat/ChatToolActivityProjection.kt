@@ -58,15 +58,20 @@ internal fun PreparedChatHistory.projectToolActivity(
       }
   }
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
+
+  fun ChatPendingToolCall.historyScope() = runId?.let(toolScopesByRun::get) ?: toolScope
+  val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
-    val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
+    val scope = call.historyScope()
+    val uniqueClaim = claimCounts == null || claimCounts[scope to call.toolCallId] == 1
+    val qualifiedKey = "${call.runId.orEmpty()}:${call.toolCallId}"
     val matches =
       durable.filter { it.toolScope == scope }.flatMap { group ->
         group.tools.mapNotNull { entry ->
           val tool = entry.activity
           entry.identity.takeIf {
             tool.toolCallId == call.toolCallId &&
-              (call.runId == null || it.first.startsWith(":") || it.first.startsWith("${call.runId}:"))
+              (it.first == qualifiedKey || (uniqueClaim && (call.runId == null || it.first == ":${call.toolCallId}")))
           }
         }
       }
