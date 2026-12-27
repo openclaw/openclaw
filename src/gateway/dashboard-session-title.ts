@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
@@ -381,20 +381,16 @@ async function generateDashboardSessionTitle(params: {
   if (!title && retryAfter) {
     const remaining =
       deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
+    const reply = retryAfter.then(() => true);
     const ready =
       remaining === undefined
-        ? await retryAfter.then(() => true)
+        ? await racePromiseWithAbortSignal(reply, params.abortSignal, (signal) => signal.reason)
         : remaining > 0 &&
-          (await raceWithTimeout(
-            retryAfter.then(() => true),
-            remaining,
-            () => false,
-            {
-              signal: params.abortSignal,
-              onAbort: () => false,
-              ref: false,
-            },
-          ));
+          (await raceWithTimeout(reply, remaining, () => false, {
+            signal: params.abortSignal,
+            onAbort: () => false,
+            ref: false,
+          }));
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
     if (ready) {

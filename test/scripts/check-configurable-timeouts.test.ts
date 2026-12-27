@@ -60,6 +60,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
   );
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(
+    "src/overridden.ts",
+    "const defaults = { timeoutMs: 1000 }; request({ ...defaults, timeoutMs: cfg.timeoutMs ?? defaults.timeoutMs });",
+  );
+  write("src/spread.ts", "const options = { timeoutMs: 5000 }; request({ ...options, signal });");
   write("src/fixed-options.ts", "const options = { timeoutMs: 1200 }; request(options);");
   write(
     "src/local-options.ts",
@@ -87,5 +92,6 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/extra.ts:3 fixed socket.setTimeout: 8000",
     "src/fixed-options.ts:1 fixed timeoutMs: 1200",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
+    "src/spread.ts:1 fixed timeoutMs: 5000",
   ]);
 });

@@ -813,6 +813,40 @@ describe("worktree title source lifecycle", () => {
     },
   );
 
+  it("stops waiting for the opening reply when the title owner closes", async () => {
+    vi.useFakeTimers();
+    const context = new AsyncLocalStorage<string>();
+    const owner = new AsyncWorkScope();
+    const first = pendingLabel(true);
+    const reply = createDeferredCore();
+    const failure = new Error("Title owner closed");
+    const request = owner.run(() =>
+      maybeGenerateSessionTitle({
+        ...sourceTitleParams("retry"),
+        withSource: sourceStages(context).withSource,
+        retryAfter: reply.promise,
+      }),
+    );
+    const settled = request.catch((error: unknown) => error);
+    try {
+      await awaitGeneration(first.started, request);
+      first.reject(new Error("Endpoint busy"));
+      await vi.advanceTimersByTimeAsync(0);
+      owner.beginClose(failure);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(Promise.race([settled, Promise.resolve("still waiting")])).resolves.toBe(
+        failure,
+      );
+      expect(mocks.generate).toHaveBeenCalledOnce();
+      expect(mocks.patch).not.toHaveBeenCalled();
+    } finally {
+      reply.resolve();
+      await settled;
+      await owner.drain();
+      context.disable();
+    }
+  });
+
   it("keeps duplicate cancellation separate from the original title owner", async () => {
     const context = new AsyncLocalStorage<string>();
     const owner = new AsyncWorkScope();
