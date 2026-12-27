@@ -1102,40 +1102,96 @@ class ChatControllerStreamReplayTest {
       }
     }
 
+  private fun TestScope.loadSubscribedController(): ChatController {
+    val gateway = ScriptedGateway(json)
+    gateway.respondWith("sessions.messages.subscribe", "{}")
+    val controller = loadController(gateway)
+    val subscription = gateway.calls.single { it.method == "sessions.messages.subscribe" }
+    assertEquals(JsonPrimitive("main"), json.parseToJsonElement(requireNotNull(subscription.paramsJson)).jsonObject["key"])
+    return controller
+  }
+
+  private val remoteActive = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}"""
+  private val remoteResult = """{"sessionKey":"main","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call","args":{"command":"check report"},"isError":true,"result":"refused"}}"""
+
+  private fun assertRemoteResult(controller: ChatController) {
+    assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+    assertEquals(1, controller.toolActivities.value.size)
+    val tool = controller.toolActivities.value.single()
+    assertEquals("remote", tool.runId)
+    assertEquals(JsonPrimitive("check report"), tool.args?.get("command"))
+    assertEquals("refused", tool.result)
+    assertEquals(true, tool.isError)
+    assertTrue(tool.isComplete)
+    assertEquals(0, controller.pendingRunCount.value)
+    assertTrue(controller.pendingToolCalls.value.isEmpty())
+  }
+
   @Test
   fun subscribedToolResultsRequireTheActiveRunOfTheSelectedSessionWithoutALocalSend() =
     runTest {
-      val controller = loadController(ScriptedGateway(json))
-      val active = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":true,"activeRunIds":["remote"]}}"""
-      val result = """{"sessionKey":"main","agentId":"main","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call","args":{"command":"check report"},"isError":true,"result":"refused"}}"""
-      controller.handleGatewayEvent("session.tool", result)
-      assertTrue(controller.toolActivities.value.isEmpty())
-      controller.handleGatewayEvent("sessions.changed", active)
-      assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
-      controller.handleGatewayEvent("agent", result)
-      assertTrue(controller.toolActivities.value.isEmpty())
-      val fields = json.parseToJsonElement(result).jsonObject
-      for ((field, value) in listOf("runId" to "other", "sessionKey" to "elsewhere", "agentId" to "other", "sessionId" to "retired", "sessionKey" to null, "runId" to null)) {
-        val invalid = if (value == null) fields - field else fields + (field to JsonPrimitive(value))
-        controller.handleGatewayEvent("session.tool", JsonObject(invalid).toString())
-        assertTrue(field, controller.toolActivities.value.isEmpty())
+      val fields = json.parseToJsonElement(remoteResult).jsonObject
+      for (event in listOf("agent", "session.tool")) {
+        val controller = loadSubscribedController()
+
+        fun rejectForeignResults() {
+          for ((field, value) in listOf("runId" to "other", "sessionKey" to "elsewhere", "agentId" to "other", "sessionId" to "retired", "sessionKey" to null, "runId" to null)) {
+            val invalid = if (value == null) fields - field else fields + (field to JsonPrimitive(value))
+            controller.handleGatewayEvent(event, JsonObject(invalid).toString())
+            assertTrue("$event: $field", controller.toolActivities.value.isEmpty())
+          }
+        }
+
+        rejectForeignResults()
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+        assertEquals("remote", controller.selectedActiveRunPresentation.value.runId)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        rejectForeignResults()
+
+        val result = if (event == "agent") JsonObject(fields + ("sessionId" to JsonPrimitive("session-1"))).toString() else remoteResult
+        controller.handleGatewayEvent(event, result)
+        assertRemoteResult(controller)
+        controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+        controller.handleGatewayEvent(event, remoteResult)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        controller.onDisconnected("offline")
+        controller.handleGatewayEvent(event, remoteResult)
+        assertTrue(controller.toolActivities.value.isEmpty())
       }
+    }
 
-      controller.handleGatewayEvent("session.tool", result)
-      val tool = controller.toolActivities.value.single()
-      assertEquals("remote", tool.runId)
-      assertEquals(JsonPrimitive("check report"), tool.args?.get("command"))
-      assertEquals("refused", tool.result)
-      assertTrue(tool.isComplete)
-      assertEquals(0, controller.pendingRunCount.value)
-      assertTrue(controller.pendingToolCalls.value.isEmpty())
+  @Test
+  fun subscribedToolResultWaitsForTheActiveRunWithoutRedelivery() =
+    runTest {
+      for (event in listOf("session.tool", "agent")) {
+        val controller = loadSubscribedController()
+        if (event == "session.tool") {
+          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"main","agentId":"main","hasActiveRun":false,"activeRunIds":[]}}""")
+        }
+        controller.handleGatewayEvent(event, remoteResult)
+        assertTrue(controller.toolActivities.value.isEmpty())
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        assertEquals(0, controller.selectedActiveRunPresentation.value.count)
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+        assertRemoteResult(controller)
+      }
+    }
 
-      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
-      controller.handleGatewayEvent("session.tool", result)
-      assertTrue(controller.toolActivities.value.isEmpty())
-      controller.onDisconnected("offline")
-      controller.handleGatewayEvent("session.tool", result)
-      assertTrue(controller.toolActivities.value.isEmpty())
+  @Test
+  fun unconfirmedToolsCannotOutliveTheirRunOrSelection() =
+    runTest {
+      for (kind in listOf("chat-final", "lifecycle-end", "session-end", "disconnect")) {
+        withPendingRunReplay {
+          tool("remote", "early", "result", "session.tool")
+          if (kind == "disconnect") {
+            controller.onDisconnected("offline")
+          } else {
+            terminal("remote", kind)
+          }
+          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+          assertTrue(kind, controller.toolActivities.value.isEmpty())
+        }
+      }
     }
 
   @Test

@@ -2977,6 +2977,7 @@ private fun ToolActivityItem(
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
+  val command = if (kind == CompletedToolKind.Command) completedCommandText(tool) else null
   val preview =
     tool.detail
       ?.lineSequence()
@@ -2984,7 +2985,7 @@ private fun ToolActivityItem(
       ?.trim()
   val summary =
     if (kind == CompletedToolKind.Command) {
-      completedCommandText(tool) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      command ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3031,7 +3032,7 @@ private fun ToolActivityItem(
           modifier = Modifier.weight(1f),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          if (kind == CompletedToolKind.Command) {
+          if (command != null) {
             Text(
               text = nativeString("\$"),
               modifier = Modifier.alignByBaseline().padding(end = 2.dp),
