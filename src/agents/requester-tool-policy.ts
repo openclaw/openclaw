@@ -268,17 +268,11 @@ function resolveDelegatedPolicy(
       completionPolicy,
       extended ? targetFloor?.allow : undefined,
     );
-    const targetSessionPolicy =
-      targetExecutionPolicy ??
-      ordinary ??
-      (envelope
-        ? resolveInheritedToolPolicyForSession(config, params.sessionKey, { store: subagentStore })
-        : undefined);
     return envelope
       ? {
           delegated: true,
           source: "completion-handoff",
-          sessionPolicy: targetSessionPolicy,
+          sessionPolicy: targetExecutionPolicy ?? ordinary,
           policy: completionDeny.length ? { ...effective, deny: completionDeny } : effective,
           ...(targetEnvelope?.delegatedToolPolicy
             ? {
