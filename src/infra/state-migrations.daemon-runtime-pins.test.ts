@@ -317,7 +317,7 @@ describe("daemon runtime pin owner migration", () => {
 
     expect(result.changes).toEqual([]);
     expect(result.warnings).toEqual([
-      expect.stringContaining("control/services.sqlite is damaged. Stop the Gateway"),
+      expect.stringContaining("control/services.sqlite is damaged. Before you stop the Gateway"),
     ]);
     expect(fs.readFileSync(storePath)).toEqual(damaged);
   });
