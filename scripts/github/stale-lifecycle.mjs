@@ -423,6 +423,7 @@ function latestForcePush(snapshot) {
 
 function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
   const pushed = time(latestForcePush(snapshot)?.created_at);
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
   let first = marker.at <= end && marker.state !== "needs-changes" ? marker.at : 0;
   const reviews = marker.reviews.filter((review) => review.at > pushed);
   const outgoing =
@@ -434,7 +435,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     const start = Math.max(since, marker.assignmentStart);
     const returned = Math.max(
       snapshot.changeRequestedAt > Math.min(marker.at, end) ? snapshot.changeRequestedAt : 0,
-      labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
+      authorAt,
       marker.handback === status ? marker.prior : 0,
     );
     if (
@@ -458,7 +459,7 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
       (outgoing || marker.ownership === status) &&
       assignedBySweeper(snapshot, status, since) &&
       (snapshot.changeRequestedAt ?? 0) <= since &&
-      labelTime(snapshot, AUTHOR_STATUSES, "labeled") <= since
+      authorAt <= since
     ) {
       for (const review of reviews) {
         if (outgoing && review.at > marker.prior) {
@@ -477,11 +478,16 @@ function currentHeadWait(snapshot, marker, since, status, end = Infinity) {
     }
     return first ? Math.max(since, first) : end;
   }
+  const returned = Math.max(authorAt, snapshot.changeRequestedAt ?? 0);
   for (const review of reviews) {
     if (review.at > end) {
       continue;
     }
-    if (!review.ready || !reviewInInterval(snapshot, status, review.at, since)) {
+    if (
+      review.at <= returned ||
+      !review.ready ||
+      !reviewInInterval(snapshot, status, review.at, since)
+    ) {
       break;
     }
     first = review.at;

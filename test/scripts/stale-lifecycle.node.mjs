@@ -1341,6 +1341,14 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(await scan(due), []);
     assert.equal((await scan(Date.parse(confirmed) + 7 * DAY))[0]?.since, confirmed);
     h.state.timeline.pop();
+    const author = "status: ⏳ waiting on author";
+    h.state.timeline.push(
+      statusEvent(author, "2026-10-02T00:00:00Z"),
+      statusEvent(author, "2026-10-03T00:00:00Z", "unlabeled"),
+    );
+    assert.deepEqual(await scan(due), []);
+    assert.equal((await scan(Date.parse(confirmed) + 7 * DAY))[0]?.since, confirmed);
+    h.state.timeline.splice(-2);
     h.state.timeline.unshift(statusEvent(READY, "2026-10-01T10:00:30Z", "unlabeled"));
     assert.deepEqual(await scan(due), []);
     h.state.timeline.shift();
