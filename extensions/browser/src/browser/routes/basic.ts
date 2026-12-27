@@ -8,13 +8,19 @@ import { resolveManagedBrowserHeadlessMode } from "../config.js";
 import { buildBrowserDoctorReport } from "../doctor.js";
 import { listBrowserEngines, resolveBrowserEngine } from "../engines/registry.js";
 import { BrowserError } from "../errors.js";
+import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { createBrowserProfilesService } from "../profiles-service.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileRestartRequiredError } from "../server-context.lifecycle.js";
 import { parseSystemProfileDomains } from "../system-profile-domains.js";
 import { dismissSystemProfileImportPrompt } from "../system-profile-import-state.js";
-import { handleRouteError, readBody, resolveProfileContext } from "./agent.shared.js";
+import {
+  browserNavigationPolicyForProfile,
+  handleRouteError,
+  readBody,
+  resolveProfileContext,
+} from "./agent.shared.js";
 import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";
 import { jsonError, runProfileRouteOperation, toBoolean, toStringOrEmpty } from "./utils.js";
 
@@ -197,16 +203,28 @@ async function buildBrowserStatus(
   };
 }
 
-async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSignal) {
+async function runBrowserLiveProbe(
+  ctx: BrowserRouteContext,
+  profileCtx: ProfileContext,
+  signal: AbortSignal,
+) {
   const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
   try {
     const tab = await profileCtx.ensureTabAvailable(undefined, { signal });
     if (capabilities.usesChromeMcp) {
+      const policy = browserNavigationPolicyForProfile(ctx, profileCtx);
+      const assertCurrentUrlAllowed =
+        policy.ssrfPolicy || policy.browserProxyMode
+          ? (url: string, operationSignal = signal) =>
+              assertBrowserNavigationResultAllowed({ url, signal: operationSignal, ...policy })
+          : undefined;
+      await assertCurrentUrlAllowed?.(tab.url);
       await probeChromeMcpSnapshot({
         profileName: profileCtx.profile.name,
         profile: profileCtx.profile,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
       });
       return {
         id: "live-snapshot",
@@ -297,7 +315,7 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
             const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
             const attachProbe =
               live && capabilities.usesChromeMcp
-                ? await runBrowserLiveProbe(profileCtx, signal)
+                ? await runBrowserLiveProbe(ctx, profileCtx, signal)
                 : undefined;
             const status = await buildBrowserStatus(ctx, profileCtx, signal, live);
             if (route === "/") {
@@ -321,7 +339,9 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
                 status.transport === "extension" ? identity?.extensionVersion : undefined,
             });
             if (live) {
-              report.checks.push(attachProbe ?? (await runBrowserLiveProbe(profileCtx, signal)));
+              report.checks.push(
+                attachProbe ?? (await runBrowserLiveProbe(ctx, profileCtx, signal)),
+              );
               report.ok = report.checks.every((check) => check.status !== "fail");
             }
             return report;

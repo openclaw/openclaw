@@ -165,7 +165,6 @@ async function runBrowserDoctor(
     return { ok: false, checks };
   }
 
-  // A cold existing-session profile gets one attach attempt: the Gateway's live report.
   let liveSnapshot: BrowserDoctorCheck | undefined;
   let liveReported = false;
   if (deep && findAttachFailure(report)) {
@@ -184,6 +183,7 @@ async function runBrowserDoctor(
       liveSnapshot = { name: "live-snapshot", ok: false, detail: String(error) };
     }
   }
+  const liveUnfinished = liveSnapshot !== undefined && !liveReported;
 
   const status = report.status;
   checks.push({
@@ -207,10 +207,9 @@ async function runBrowserDoctor(
       : undefined;
   const attachFailure = findAttachFailure(report);
   const attached = status.running && !attachFailure;
-  const attachHint =
-    liveSnapshot && !liveReported
-      ? "The live check did not finish. Answer the browser's remote debugging prompt if it is showing, then run this again."
-      : attachFailure?.fixHint;
+  const attachHint = liveUnfinished
+    ? "The live check did not finish. Answer the browser's remote debugging prompt if it is showing, then run this again."
+    : attachFailure?.fixHint;
   checks.push({
     name: "browser",
     ok: attached,
@@ -241,19 +240,21 @@ async function runBrowserDoctor(
     });
   }
 
-  await probe("profiles", async () => {
-    const profiles = await fetchBrowserManagement<{ profiles: ProfileStatus[] }>(
-      command,
-      parent,
-      "/profiles",
-    );
-    return {
-      ok: true,
-      detail: `${profiles.profiles?.length ?? 0} configured`,
-    };
-  });
+  if (!liveUnfinished) {
+    await probe("profiles", async () => {
+      const profiles = await fetchBrowserManagement<{ profiles: ProfileStatus[] }>(
+        command,
+        parent,
+        "/profiles",
+      );
+      return {
+        ok: true,
+        detail: `${profiles.profiles?.length ?? 0} configured`,
+      };
+    });
+  }
 
-  if (attached) {
+  if (attached && !liveSnapshot) {
     await probe("tabs", async () => {
       const result = await fetchBrowserManagement<{ running: boolean; tabs: BrowserTab[] }>(
         command,

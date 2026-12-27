@@ -26,6 +26,7 @@ vi.mock("../cdp.helpers.js", async (importOriginal) => ({
 }));
 
 const { ProfileRestartRequiredError } = await import("../server-context.lifecycle.js");
+const { probeChromeMcpSnapshot } = await import("../chrome-mcp.js");
 const { registerBrowserBasicRoutes } = await import("./basic.js");
 
 type Reachability = (
@@ -242,6 +243,30 @@ describe("basic browser routes", () => {
         expect.objectContaining({ id: "live-snapshot", status }),
       ]),
     });
+  });
+
+  it.each([
+    ["an allowed page", "about:blank", "pass"],
+    ["a page the browser policy blocks", "http://127.0.0.1:3000/", "fail"],
+  ])("deep doctor applies the page policy to %s", async (_name, url, status) => {
+    vi.mocked(probeChromeMcpSnapshot).mockClear();
+    const state = existingState();
+    Object.assign(state.resolved, { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } });
+    const report = await callRoute({
+      state,
+      forProfile: () => ({
+        ...state.forProfile(),
+        ensureTabAvailable: async () => ({ targetId: "7", url }),
+      }),
+      route: "/doctor",
+      query: { profile: "chrome-live", deep: "true" },
+    });
+    expect(report.checks).toContainEqual(expect.objectContaining({ id: "live-snapshot", status }));
+    expect(vi.mocked(probeChromeMcpSnapshot).mock.calls).toEqual(
+      status === "pass"
+        ? [[expect.objectContaining({ assertCurrentUrlAllowed: expect.any(Function) })]]
+        : [],
+    );
   });
 
   it.each([

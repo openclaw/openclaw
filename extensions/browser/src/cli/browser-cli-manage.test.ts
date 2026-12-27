@@ -329,7 +329,6 @@ describe("browser manage output", () => {
     name: "browser",
     detail: expect.stringMatching(/^Not attached; The live check did not finish\. Answer/),
   };
-  // "helper" is Chrome MCP's own process running before Chrome has listed its pages.
   const doctorReport = (
     state: "cold" | "helper" | "attached",
     live?: { status: string; summary?: string },
@@ -366,7 +365,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached", { status: "pass" }),
       running: true,
-      requests: [passive, deep, profiles, tabs],
+      requests: [passive, deep, profiles],
       failures: [],
     },
     {
@@ -386,7 +385,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached", { status: "fail", summary: "tab not found" }),
       running: true,
-      requests: [passive, deep, profiles, tabs],
+      requests: [passive, deep, profiles],
       failures: [{ name: "live-snapshot", detail: "tab not found" }],
     },
     {
@@ -394,7 +393,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: () => doctorReport("attached"),
       running: true,
-      requests: [passive, deep, profiles, tabs],
+      requests: [passive, deep, profiles],
       failures: [{ name: "live-snapshot" }],
     },
     {
@@ -402,7 +401,7 @@ describe("browser manage output", () => {
       before: doctorReport("cold"),
       live: timedOut,
       running: false,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
     },
     {
@@ -410,7 +409,7 @@ describe("browser manage output", () => {
       before: doctorReport("helper"),
       live: timedOut,
       running: true,
-      requests: [passive, deep, profiles],
+      requests: [passive, deep],
       failures: [unfinished, { name: "live-snapshot", detail: "Error: browser request timed out" }],
     },
     {
