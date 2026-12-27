@@ -78,8 +78,22 @@ export type ConfigPatchOptions = {
   canDispatch?: () => boolean;
   onValidationRejected?: () => void;
   reportStartRefusal?: () => boolean;
+};
+
+export type ConfigPatchLifecycle = {
+  onDispatched?: () => void;
   isSuperseded?: () => boolean;
 };
+
+const configPatchLifecycles = new WeakMap<ConfigPatchOptions, ConfigPatchLifecycle>();
+
+export function attachConfigPatchLifecycle<T extends ConfigPatchOptions>(
+  options: T,
+  lifecycle: ConfigPatchLifecycle,
+): T {
+  configPatchLifecycles.set(options, lifecycle);
+  return options;
+}
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
 type ConfigPatchBuilder = (config: Readonly<Record<string, unknown>>) => ConfigPatchBuildResult;
@@ -666,7 +680,9 @@ export async function patchConfig(
   state.configAutoSaveStatus = "saving";
   state.lastError = null;
   state.chatError = null;
+  const lifecycle = configPatchLifecycles.get(options);
   try {
+    lifecycle?.onDispatched?.();
     const ack = await client.request<ConfigPatchAck>("config.patch", {
       baseHash,
       raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
@@ -739,7 +755,7 @@ export async function patchConfig(
         !hasPublicationOutcome &&
         state.configRecoveryError === null &&
         outcome.status !== "conflict" &&
-        options.isSuperseded?.()
+        lifecycle?.isSuperseded?.()
       ) {
         if (outcome.status === "rejected") {
           options.onValidationRejected?.();

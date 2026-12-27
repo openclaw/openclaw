@@ -197,7 +197,6 @@ type ModelProviderConfigMutation = {
   raw: Record<string, unknown>;
   note: string;
   replacePaths?: string[];
-  isSuperseded?: () => boolean;
 };
 
 export function applyDefaultsPatches(
@@ -290,7 +289,6 @@ export function runModelProviderDefaultsMutation(
   owner: Omit<ModelProviderConfigMutationOwner, "runtimeConfig" | "isCurrentClient"> & {
     defaults: DefaultsDraft;
     busy: boolean;
-    isSuperseded?: () => boolean;
   },
 ): Promise<boolean | null> {
   const scope = gateway.capture();
@@ -310,10 +308,7 @@ export function runModelProviderDefaultsMutation(
       setBusy: owner.setBusy,
       setMessage: owner.setMessage,
     },
-    {
-      ...buildModelProviderDefaultsMutation(owner.defaults),
-      ...(owner.isSuperseded ? { isSuperseded: owner.isSuperseded } : {}),
-    },
+    buildModelProviderDefaultsMutation(owner.defaults),
   );
 }
 
@@ -383,12 +378,11 @@ export async function runModelProviderConfigMutation(
       raw: params.raw,
       note: params.note,
       ...(params.replacePaths ? { replacePaths: params.replacePaths } : {}),
-      ...(params.isSuperseded ? { isSuperseded: params.isSuperseded } : {}),
     });
     if (!owner.isCurrentClient()) {
       return null;
     }
-    if (!patched && !runtimeConfig.state.lastError && !params.isSuperseded?.()) {
+    if (!patched && !runtimeConfig.state.lastError) {
       return null;
     }
     if (!patched && owner.isCurrentAgent()) {
