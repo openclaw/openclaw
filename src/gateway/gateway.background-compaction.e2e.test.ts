@@ -38,6 +38,8 @@ const requests: RequestKind[] = [];
 const answers: string[] = [];
 const held: Array<() => void> = [];
 let measured = 1_000;
+let contextWindow = WINDOW;
+let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
 let summaries: "hold" | "write" | "fail" | "too long" | "unusable" = "hold";
@@ -90,6 +92,7 @@ const chat = createChatFixture("background-compaction", {
       ...config.agents,
       defaults: {
         ...config.agents?.defaults,
+        ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
         models: { [model.modelRef]: { params: { cacheRetention: retention, transport: "sse" } } },
       },
     },
@@ -117,7 +120,7 @@ const chat = createChatFixture("background-compaction", {
               api: "anthropic-messages",
               reasoning: false,
               input: ["text"],
-              contextWindow: WINDOW,
+              contextWindow,
               maxTokens: 4_096,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             },
@@ -216,6 +219,8 @@ beforeEach(async () => {
   outputTokens = 20;
   cached = true;
   plugins = undefined;
+  contextWindow = WINDOW;
+  timeoutSeconds = undefined;
   retention = "short";
   requests.length = 0;
   answers.length = 0;
@@ -241,13 +246,17 @@ afterEach(async () => {
   });
   await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
   chats.clear();
+  if (vi.isFakeTimers()) {
+    vi.useRealTimers();
+    await stop();
+  }
 }, 120_000);
 afterAll(stop, 120_000);
 
 /** Cases without plugins share one Gateway; memory notes need their own workspace. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins ?? "none"}/${retention}`;
+  const wanted = `${retention}/${contextWindow}/${timeoutSeconds}`;
   if (plugins || running !== wanted) {
     await stop();
     await chat.start();
@@ -735,10 +744,9 @@ it("summarizes in front of a waiting request when the rewrite queues behind anot
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
-it("uses an idle summary that a new message arrived beside", async () => {
-  await start("memory");
-  const key = "agent:main:idle-overlap";
-  await fill(key, BELOW_EARLY_MARK);
+/** Leaves an idle summary at the provider and an early one that waits for it. */
+const overlapIdleSummary = async (key: string) => {
+  await fill(key, 250_000);
   const candidate = await vi.waitFor(() => {
     const found = promptCacheKeepWarmState.candidates.get(`main\0${key}`);
     expect(found).toBeDefined();
@@ -766,27 +774,59 @@ it("uses an idle summary that a new message arrived beside", async () => {
   }));
   const signal = AbortSignal.timeout(120_000);
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
-  try {
-    promptCacheKeepWarmState.candidates.set(`main\0${key}`, { ...candidate, dueAtMs: 0 });
-    const idle = runPromptCacheKeepWarm(signal);
-    await until(() => expect(held).toHaveLength(1));
-    await send(key, "Asked during the idle summary", ABOVE_EARLY_MARK);
-    await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
-    held.shift()?.();
-    await idle;
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    expect(requests.toSorted()).toEqual(["answer", "answer", "notes", "summary"]);
-    expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
-    await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
-    requests.length = 0;
-    await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["answer"]);
-    expect(answers.at(-1)).toContain("Asked during the idle summary");
-    expect(compactions(key)).toBe(1);
-  } finally {
-    vi.useRealTimers();
-    await stop();
-  }
+  promptCacheKeepWarmState.candidates.set(`main\0${key}`, { ...candidate, dueAtMs: 0 });
+  const idle = runPromptCacheKeepWarm(signal);
+  await until(() => expect(held).toHaveLength(1));
+  await send(key, "Asked during the idle summary", 300_000);
+  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
+  return idle;
+};
+
+it("uses an idle summary that a new message arrived beside", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-overlap";
+  const idle = await overlapIdleSummary(key);
+  held.shift()?.();
+  await idle;
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  expect(requests.toSorted()).toEqual(["answer", "answer", "notes", "summary"]);
+  expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+  await send(key, "Asked with the summary ready", 345_000);
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["answer"]);
+  expect(answers.at(-1)).toContain("Asked during the idle summary");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("stops an idle summary that an early one waits for when the chat starts over", async () => {
+  contextWindow = 400_000;
+  await start();
+  const key = "agent:main:idle-overlap-reset";
+  const idle = await overlapIdleSummary(key);
+  await chat.client.request("sessions.reset", { key });
+  await idle;
+  await settled();
+  expect(held).toHaveLength(1);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+}, 180_000);
+
+it("gives up a silent summary for its own chat only", async () => {
+  timeoutSeconds = 2;
+  await start();
+  const key = "agent:main:silent";
+  await fill(key, ABOVE_TRIGGER);
+  await until(() => expect(held).toHaveLength(1));
+  await settled();
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
+  summaries = "write";
+  requests.length = 0;
+  await send(key, "Asked at the trigger", 5_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(compactions(key)).toBe(1);
 }, 180_000);
 
 it("saves notes again when the ready summary no longer matches the history", async () => {

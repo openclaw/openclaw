@@ -53,6 +53,7 @@ export type EarlySummary = {
 type RunningIdleSummary = {
   sent?: SummaryRequest;
   early?: EarlySummary;
+  cancel: () => void;
   done: Promise<void>;
 };
 

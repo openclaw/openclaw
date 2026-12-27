@@ -713,6 +713,8 @@ type SlotOutcome =
       cancelled: boolean;
       /** The provider was contacted, so its other requests pause after the failure. */
       sent?: boolean;
+      /** The model stopped sending output, or kept writing past the ceiling. */
+      stalled?: true;
       /**
        * The full source refused the summary: the session's requests use a view of another
        * model's history, or the history window leaves out messages its cut would replace.
@@ -883,6 +885,8 @@ async function summarizeIdleSession(params: {
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
   let expiresAt = params.expiresAt;
+  const stallMs = resolveCompactionTimeoutMs(cfg);
+  let deadlineAt: number | undefined;
   const result = await runCheckpointCompaction({
     preparation,
     source: {
@@ -911,8 +915,20 @@ async function summarizeIdleSession(params: {
       }
       let sentAt = Date.now();
       params.onAttempt?.(false);
+      const stall = new AbortController();
+      let stallTimer: NodeJS.Timeout | undefined;
+      const noteProgress = () => {
+        deadlineAt ??= compactionDeadlineAt(stallMs);
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(
+          () => stall.abort(new Error("The background summary timed out")),
+          Math.max(0, Math.min(stallMs, deadlineAt - Date.now())),
+        );
+        stallTimer.unref();
+      };
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();
+        noteProgress();
         params.onAttempt?.(true);
       });
       const outcome = await runSessionFork(
@@ -926,18 +942,21 @@ async function summarizeIdleSession(params: {
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
-          // The run's own watchdog stops a silent model; this only bounds one that keeps writing.
           timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
           sourceTarget: params.target,
-          abortSignal: requestSignal,
+          abortSignal: AbortSignal.any([requestSignal, stall.signal]),
           assertCallerCurrent: guard.assertCallerCurrent,
           onExecutionPhase: guard.onExecutionPhase,
+          onModelProgress: noteProgress,
         },
         async (settled) => settled,
-      );
+      ).finally(() => clearTimeout(stallTimer));
       if (!outcome.ok) {
-        failure ??= guard.failure(outcome);
+        failure ??=
+          stall.signal.aborted && !requestSignal.aborted
+            ? { ok: false, error: stall.signal.reason, cancelled: false, sent: true, stalled: true }
+            : guard.failure(outcome);
         throw outcome.error;
       }
       endedAt = Date.now();
@@ -1278,7 +1297,7 @@ async function processCandidate(
         compaction: summarize,
         series,
         expiresAt,
-        signal,
+        signal: writing ? AbortSignal.any([signal, writing.signal]) : signal,
         onAttempt: (sent) => writing?.onAttempt(sent ? source.entryId : undefined),
       })
     : await ping();
@@ -1446,10 +1465,15 @@ const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandid
 
 function trackIdleSummary(key: string) {
   const { promise: done, resolve } = Promise.withResolvers<void>();
-  const summary: NonNullable<ReturnType<typeof state.idleSummaries.get>> = { done };
+  const cancelled = new AbortController();
+  const summary: NonNullable<ReturnType<typeof state.idleSummaries.get>> = {
+    cancel: () => cancelled.abort(),
+    done,
+  };
   state.idleSummaries.set(key, summary);
   return {
     summary,
+    signal: cancelled.signal,
     onAttempt: (throughEntryId: string | undefined) => {
       trackSummaryRequest(summary, throughEntryId);
       if (summary.early) {
@@ -1523,7 +1547,10 @@ async function writeEarlySummary(
   if (!outcome.ok) {
     if (!outcome.cancelled) {
       const retryAt = Date.now() + PROVIDER_BACKOFF_MS;
-      if (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error))) {
+      if (
+        outcome.stalled ||
+        (outcome.sent && isLikelyContextOverflowError(formatErrorMessage(outcome.error)))
+      ) {
         state.earlyPausedUntil.set(earlyPauseKey(session), retryAt);
       } else if (outcome.sent) {
         state.providerBackoffUntil.set(series.route.provider, retryAt);
@@ -1678,6 +1705,7 @@ export async function startEarlySummary(
         .then((current) => {
           if (current?.entry.lifecycleRevision !== session.entry.lifecycleRevision) {
             cancelled.abort();
+            idleSummary?.cancel();
           }
         })
         .catch(() => {});
