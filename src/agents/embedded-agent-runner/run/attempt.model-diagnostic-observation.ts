@@ -247,6 +247,19 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
   }
 }
 
+function isRedactedThinkingEvent(chunk: Record<string, unknown>): boolean {
+  const partial = chunk.partial;
+  if (
+    !isRecord(partial) ||
+    !Array.isArray(partial.content) ||
+    typeof chunk.contentIndex !== "number"
+  ) {
+    return false;
+  }
+  const block: unknown = partial.content[chunk.contentIndex];
+  return isRecord(block) && block.type === "thinking" && block.redacted === true;
+}
+
 function observeOutputMessageContent(
   state: ModelCallObservationState,
   chunk: unknown,
@@ -261,7 +274,7 @@ function observeOutputMessageContent(
     if (
       state.timeToFirstTokenMs === undefined &&
       state.timeToFirstTokenUpperBoundMs === undefined &&
-      (((type === "thinking_end" || type === "text_end") &&
+      (((type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
         typeof chunk.content === "string" &&
         chunk.content.trim().length > 0) ||
         (type === "toolcall_end" && isNormalizedToolCall(chunk.toolCall)))
@@ -363,6 +376,7 @@ function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | unde
       (item) =>
         isRecord(item) &&
         item.type === "thinking" &&
+        item.redacted !== true &&
         typeof item.thinking === "string" &&
         item.thinking.trim().length > 0,
     )
@@ -414,8 +428,8 @@ export function createModelObserver(params: {
         !output ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
-          typeof chunk.delta === "string" &&
-          !chunk.delta.trim()) ||
+          (isRedactedThinkingEvent(chunk) ||
+            (typeof chunk.delta === "string" && !chunk.delta.trim()))) ||
         state.terminalEventEmitted ||
         state.timeToFirstTokenMs !== undefined ||
         state.timeToFirstTokenUpperBoundMs !== undefined

@@ -704,6 +704,53 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each(["live answer", "result only", "redacted delta", "unredacted text"] as const)(
+    "times generated output rather than reasoning placeholders: %s",
+    async (mode) => {
+      let now = 1_800_000_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const thinking = "[Reasoning redacted]";
+      const partial = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "thinking", thinking, redacted: mode !== "unredacted text" }],
+      });
+      const events = await collect(async () => {
+        const source = createAssistantMessageEventStream();
+        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+        now += 20;
+        if (mode === "result only") {
+          source.end(partial);
+          await stream.result();
+          return;
+        }
+        if (mode === "redacted delta") {
+          source.push({ type: "thinking_delta", contentIndex: 0, delta: thinking, partial });
+        }
+        source.push({ type: "thinking_end", contentIndex: 0, content: thinking, partial });
+        now += 40;
+        if (mode === "live answer") {
+          source.push({ type: "text_delta", contentIndex: 1, delta: "answer" });
+        }
+        now += 10;
+        source.push({ type: "done", reason: "stop", message: partial });
+        await drain(stream);
+        await stream.result();
+      });
+      expect(events[1]?.type).toBe("model.call.completed");
+      if (mode === "live answer") {
+        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 10 });
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      }
+      if (mode === "unredacted text") {
+        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 20);
+      } else {
+        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      }
+    },
+  );
+
   it.each(["thinking_end", "text_end", "toolcall_end"] as const)(
     "bounds a first %s snapshot before live text",
     async (type) => {
