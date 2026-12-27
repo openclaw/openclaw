@@ -1,7 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isStringOption } from "../../utils/string-readers.js";
+import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import type {
   AuthProfileFailureReason,
   AuthProfileStore,
@@ -417,11 +419,19 @@ function resolveRateLimitAccountResets(
   }
   let earliest: RateLimitAccountReset | undefined;
   let latest: RateLimitAccountReset | undefined;
-  for (const [index, id] of ids.toSorted((a, b) => a.localeCompare(b)).entries()) {
+  const lookup = { config: getRuntimeConfigSnapshot() ?? undefined, storedCredential: true };
+  const provider = resolveProviderIdForAuth(store.profiles[ids[0] ?? ""]?.provider ?? "", lookup);
+  const accountIds = Object.entries(store.profiles)
+    .filter(([, profile]) => resolveProviderIdForAuth(profile.provider, lookup) === provider)
+    .map(([id]) => id)
+    .toSorted((a, b) => a.localeCompare(b));
+  for (const id of ids.toSorted((a, b) => a.localeCompare(b))) {
+    const account = accountIds.indexOf(id) + 1;
     const usage = readAuthProfileUsageStats(store, id);
     const stats = usage && selectModelCooldown(usage, model);
     const at = stats?.cooldownUntil;
     if (
+      !account ||
       !stats ||
       !at ||
       at <= now ||
@@ -434,7 +444,7 @@ function resolveRateLimitAccountResets(
     ) {
       return undefined;
     }
-    const reset = { account: index + 1, at };
+    const reset = { account, at };
     earliest = !earliest || at < earliest.at ? reset : earliest;
     latest = !latest || at > latest.at ? reset : latest;
   }
