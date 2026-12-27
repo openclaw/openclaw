@@ -608,6 +608,7 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
+    private var reconnectHomeAgentID: String?
     private var gatewayAgentRoster: [AgentSummary]?
     private var gatewayAgentRosterLoadFailed = false
     private(set) var isRetryingGatewayAgentRoster = false
@@ -4050,7 +4051,7 @@ extension NodeAppModel {
         return true
     }
 
-    private var newChatUnavailableMessage: String {
+    var newChatUnavailableMessage: String {
         if !self.isOperatorGatewayConnected {
             return String(localized: "Gateway disconnected. Reconnect and try again.")
         }
@@ -4176,7 +4177,9 @@ extension NodeAppModel {
     var activeAgentID: String? {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        guard let agents = self.selectableGatewayAgents else { return selected ?? canonicalDefault }
+        guard let agents = self.selectableGatewayAgents else {
+            return self.reconnectHomeAgentID ?? selected ?? canonicalDefault
+        }
         return agents.first { $0.id == selected }?.id
             ?? agents.first { $0.id == canonicalDefault }?.id
             ?? agents.first?.id
@@ -4562,6 +4565,7 @@ extension NodeAppModel {
             self.chatSessionRoutingGatewayKey = nil
         }
         self.gatewayAccentColorHex = nil
+        self.reconnectHomeAgentID = preservingFocusedChatSession ? self.activeAgentID : nil
         self.gatewayAgentRoster = nil
         self.gatewayAgentRosterLoadFailed = false
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -5916,7 +5920,13 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         self.pendingDesktopCommand = nil
-        // Keep cached routing for existing chats, but require this socket's selectable roster.
+        // Preserve Home's route, never the previous socket's permission to start a draft.
+        if self.gatewayAgentRoster != nil {
+            self.reconnectHomeAgentID = self.activeAgentID
+        }
+        if let current, let profile = self.sidebarProfileID, profile != current.profileID {
+            self.reconnectHomeAgentID = nil
+        }
         self.gatewayAgentRoster = nil
         self.gatewayAgentRosterLoadFailed = false
         self.isRetryingGatewayAgentRoster = false

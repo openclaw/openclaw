@@ -294,13 +294,18 @@ struct ChatSessionRoutingRestoreTests {
 
         if !recoversWithEmptyRoster {
             app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+            app.selectedAgentId = nil
             app.applyGatewayAgentRoster([AgentSummary(id: "agent-b", name: "Bravo")])
+            #expect(app.chatSessionKey == "agent:agent-b:main")
             #expect(app.canStartNewChat)
             app.apply(.dropped, to: .operator, route: nil)
             #expect(app.gatewayDefaultAgentId == "agent-a")
         }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(app.selectableGatewayAgents == nil)
+        if !recoversWithEmptyRoster {
+            #expect(app.chatSessionKey == "agent:agent-b:main")
+        }
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(!app.canStartNewChat)
         #expect(!app.requestNewChat())
@@ -310,6 +315,9 @@ struct ChatSessionRoutingRestoreTests {
 
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.showsGatewayAgentRosterRetry)
+        if !recoversWithEmptyRoster {
+            #expect(app.chatSessionKey == "agent:agent-b:main")
+        }
         #expect(!app.canStartNewChat)
         #expect(!app.requestNewChat())
         #expect(app.toasts.current?.toast.text ==
