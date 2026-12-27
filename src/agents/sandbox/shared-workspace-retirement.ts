@@ -279,6 +279,38 @@ export async function retireLegacySharedSandboxes(
   };
   const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
   assertCurrent();
+  const runtimes: Runtime[] = [
+    ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
+    ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
+  ];
+  const backendFor = (runtime: Runtime) =>
+    runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
+  const inventoryFailure = (
+    backend: EngineId,
+    owners: Iterable<Runtime>,
+    cause: unknown,
+  ): never => {
+    assertCurrent();
+    const names = Array.from(owners)
+      .filter(
+        (runtime) =>
+          backendFor(runtime) === backend &&
+          runtime.entry.sessionKey === "shared" &&
+          !runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX),
+      )
+      .map((runtime) => runtime.entry.containerName);
+    if (!names.length) {
+      throw cause;
+    }
+    const original =
+      backend === "docker"
+        ? "Docker daemon"
+        : "Podman connection, account, and storage configuration";
+    throw new Error(
+      `Could not check registered shared sandboxes (${names.join(", ")}). Restore the original ${original} and retry. ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  };
   const engines = new Map<string, Engine>();
   const add = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) => {
     const key = JSON.stringify([engine.id, target.key]);
@@ -307,19 +339,19 @@ export async function retireLegacySharedSandboxes(
     return add(current.engine, current.target);
   };
   for (const engine of configured) {
-    if (engine === "docker") {
-      await currentDocker();
-    } else {
-      const { target } = await resolvePodmanSandboxRuntimeInfo();
-      add(bindPodmanSandboxEngine(target), target);
+    try {
+      if (engine === "docker") {
+        await currentDocker();
+      } else {
+        const { target } = await resolvePodmanSandboxRuntimeInfo();
+        add(bindPodmanSandboxEngine(target), target);
+      }
+    } catch (error) {
+      inventoryFailure(engine, runtimes, error);
     }
   }
-  const runtimes: Runtime[] = [
-    ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
-    ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
-  ];
   for (const runtime of runtimes) {
-    const backend = runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
+    const backend = backendFor(runtime);
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }
@@ -348,10 +380,17 @@ export async function retireLegacySharedSandboxes(
   }
   for (const selected of engines.values()) {
     assertCurrent();
-    if (selected.engine.id === "docker") {
-      await validateEngine(selected, signal);
-    }
-    let listed = await listShared(selected, signal);
+    const readInventory = async () => {
+      try {
+        if (selected.engine.id === "docker") {
+          await validateEngine(selected, signal);
+        }
+        return await listShared(selected, signal);
+      } catch (error) {
+        return inventoryFailure(selected.engine.id, selected.owners.values(), error);
+      }
+    };
+    let listed = await readInventory();
     for (const { id, name, current } of listed) {
       const owner = selected.owners.get(name);
       if (current || !owner) {
@@ -369,7 +408,7 @@ export async function retireLegacySharedSandboxes(
       if (selected.engine.id === "docker") {
         const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
         await recoverSandboxPersistentExecOrphans(containers.entries);
-        listed = await listShared(selected, signal);
+        listed = await readInventory();
       }
       const unknown = listed.find(({ name, current }) => !current && !selected.owners.has(name));
       if (unknown) {
@@ -385,7 +424,7 @@ export async function retireLegacySharedSandboxes(
       const state = await containerState(selected.engine, owner.entry.containerName, {
         strict: true,
         signal: deadline(signal),
-      });
+      }).catch((error: unknown) => inventoryFailure(selected.engine.id, [owner], error));
       if (
         state.exists ||
         (!owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) &&

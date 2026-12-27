@@ -269,6 +269,47 @@ it("requires recovery when the original registered shared Podman runtime is miss
   expect(await fs.readdir(root)).toEqual([]);
 });
 
+it.each([
+  ["docker", "configured"],
+  ["docker", "previous"],
+  ["podman", "previous"],
+] as const)(
+  "names the registered runtime when its %s engine (%s) cannot be reached",
+  async (backend, selection) => {
+    const previous =
+      selection === "configured"
+        ? target
+        : {
+            key: backend === "docker" ? "docker:previous" : "socket:previous",
+            globalArgs: [backend === "docker" ? "--host" : "--url", "unix:///tmp/previous.sock"],
+          };
+    await updateRegistry({ ...legacy(), backendId: backend, backendTarget: previous });
+    running = false;
+    restart = "no";
+    let reachable = false;
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
+        if (!reachable) {
+          throw new Error("connection refused");
+        }
+        if (backend === "docker" && selection === "previous" && args[0] === "info") {
+          return result("previous");
+        }
+      } else if (args[0] === "ps") {
+        return result();
+      }
+      return original(engine, args, options);
+    });
+    await expect(prepare()).rejects.toThrow(
+      /old-shared.*original (?:Docker|Podman).*connection refused/u,
+    );
+    expect(await fs.readdir(root)).toEqual([]);
+    reachable = true;
+    await expect(prepare()).resolves.toBeDefined();
+  },
+);
+
 it.each([false, true])(
   "checks a previous Podman target without changing its runtime (running=%s)",
   async (isRunning) => {
