@@ -351,6 +351,7 @@ export async function repairNodeStartupConfig(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (
     snapshot.sourceConfig.gateway?.mode === "local" ||
+    containsConfigIncludeDirective(snapshot.parsed) ||
     resolveIsConfigReadOnly() ||
     configRepairMountRefusal(snapshot.path) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })

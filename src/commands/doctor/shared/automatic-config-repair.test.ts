@@ -31,6 +31,7 @@ import { planLegacyConfigWithPluginContracts } from "../legacy-config-repair.js"
 import {
   commitAutomaticConfigRepair,
   planAutomaticConfigRepair,
+  repairNodeStartupConfig,
   resolveLegacyConfigSnapshotForBackup,
 } from "./automatic-config-repair.js";
 
@@ -500,8 +501,20 @@ describe("automatic config repair", () => {
     },
     {
       name: "refuses when an included value would replace the repaired one",
-      config: { session: { $include: "./included.json", idleMinutes: 45 } },
-      included: { idleMinutes: 90 },
+      config: idleConfig({ $include: "./included.json" }),
+      included: { session: { idleMinutes: 90 } },
+      repaired: false,
+    },
+    {
+      name: "refuses a repair that shrinks the main file below the writer's limit",
+      config: {
+        gateway: { mode: "local" },
+        agents: {
+          defaults: { compaction: { postCompactionSections: Array(80).fill("Synthetic") } },
+        },
+        env: { $include: "./included.json" },
+      },
+      included: { vars: { SYNTHETIC_KEY: "synthetic-secret" } },
       repaired: false,
     },
     {
@@ -560,6 +573,8 @@ describe("automatic config repair", () => {
       await fs.writeFile(includedPath, includedRaw);
       const snapshot = await readFixture(configPath);
       expect(snapshot.valid).toBe(false);
+      expect(await repairNodeStartupConfig(snapshot)).toBeNull();
+      expect(await fs.readFile(configPath, "utf8")).toBe(raw);
 
       const plan = await planAutomaticConfigRepair(snapshot);
       const contracts = await readPluginDoctorContracts({
