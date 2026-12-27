@@ -2,6 +2,7 @@ package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearConnectionFailure
 import ai.openclaw.wear.shared.WearEventType
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -14,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -466,7 +468,7 @@ internal class WearViewModel(
 ) : AndroidViewModel(application) {
   private class NotificationOpen(
     val session: WearSession,
-    val draft: String?,
+    val inputId: String?,
   )
 
   private val mutableDrafts = MutableStateFlow(savedState.get<ArrayList<Pair<WearDraftTarget, WearComposerDraft>>>("composerDraftSnapshot").orEmpty().toMap())
@@ -629,11 +631,11 @@ internal class WearViewModel(
     sessionKey: String,
     phoneNodeId: String,
     gatewayRoute: String,
-    draft: String? = null,
+    inputId: String? = null,
   ) {
     endRealtimeTalkForNavigation()
     val session = WearSession(sessionKey, null, null, false, phoneNodeId, gatewayRoute = gatewayRoute)
-    pendingNotificationSession = NotificationOpen(session, draft)
+    pendingNotificationSession = NotificationOpen(session, inputId)
     loadSessions()
   }
 
@@ -1505,6 +1507,15 @@ internal class WearViewModel(
               session.gatewayRoute,
               inputRunId = current.pendingReply?.runId.takeIf { WearProxyCapability.ChatHistoryInputReceipt in current.proxyCapabilities },
             )
+          val inputId = pendingNotificationSession?.inputId
+          val reply =
+            inputId?.let { id ->
+              val record =
+                app.processScope.async {
+                  app.notificationReplies.resolveDraft(id, transcript.phoneNodeId, session.key, session.gatewayRoute, remove = false)
+                }
+              record.await()?.text
+            }
           val currentSession = mutableState.value.selectedSession ?: return@launch
           if (
             !wearTranscriptRequestIsCurrent(session, currentSession, transcript.phoneNodeId) ||
@@ -1524,8 +1535,13 @@ internal class WearViewModel(
             }
           }
           if (transcript.sessionKey == session.key) {
-            val reply = pendingNotificationSession?.draft
-            if (target != null && reply != null) editDraft(target, combinedDraft(target, reply) ?: reply)
+            if (target != null && inputId != null && reply != null) {
+              val text = combinedDraft(target, reply) ?: reply
+              if (text.codePointCount(0, text.length) <= WearProtocol.MAX_MESSAGE_CHARS) {
+                editDraft(target, text)
+                app.processScope.launch { WearReplyNotifier(app).dismissDraft(inputId, target) }
+              }
+            }
             app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }
           }
           val retiredSend = sendAttemptTracker.reconcileTerminalHistory(transcript)
