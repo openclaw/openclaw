@@ -825,6 +825,15 @@ describe("Barnacle maintainer handoffs", () => {
       );
       assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
     }
+    const edited = h.state.comments.at(-1);
+    edited.created_at = firstProof;
+    edited.body =
+      reviewHistory(firstProof, "needs real behavior proof before merge.") + edited.body;
+    h.state.edits.push({ nodeId: edited.node_id, editedAt: RECENT, editor: edited.user });
+    assert.equal((await scan(due - 1)).eligibleAt, new Date(due).toISOString());
+    edited.updated_at = new Date(NOW + 2 * DAY).toISOString();
+    assert.equal((await scan(due)).reason, "unknown-maintainer-handoff");
+    edited.updated_at = RECENT;
     assert.equal((await scan(due)).action, "warn");
     h.state.comments.push(comment(2, noticeBody(h.state.pr), new Date(due).toISOString()));
     assert.equal((await scan(due + 7 * DAY - 1)).reason, "warning-grace");
@@ -2092,6 +2101,22 @@ describe("Barnacle maintainer handoffs", () => {
     };
     return { ...h, run, job, reads };
   }
+
+  it("ages ordinary same-repository CI on a reused branch without attributing approval", async () => {
+    const h = forkRun("2026-07-02T00:05:00Z");
+    h.state.pr.base.repo.id = h.state.pr.head.repo.id;
+    h.run.run_attempt = 1;
+    h.options.github.rest.pulls.list = async () => ({
+      data: [h.state.pr, { ...h.state.pr, number: 11, state: "closed" }],
+    });
+    const scan = async () => (await runStaleLifecycle(h.options)).decisions[0];
+    assert.equal((await scan()).action, "close");
+    h.run.conclusion = "action_required";
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    h.run.pull_requests = [{ number: 10 }];
+    assert.equal((await scan()).task, "authorize CI");
+    assert.deepEqual(h.reads, []);
+  });
 
   it("does not attribute unassociated runs to a shared fork head across base branches", async () => {
     const h = forkRun("2026-07-02T00:05:00Z");

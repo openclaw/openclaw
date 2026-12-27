@@ -296,12 +296,14 @@ function reviewMarker(snapshot) {
     ...assignment,
     reviews: history.reviews,
     previousHeadAt: history.previousHeadAt ?? assignment.priorHeadAt,
-    originalAt: warningWasEdited(snapshot, latest) ? 0 : time(latest.created_at),
+    publishedAt: time(latest.updated_at),
+    original:
+      !warningWasEdited(snapshot, latest) &&
+      !latest.body.includes("<!-- clawsweeper-review-history "),
     state: state[1],
     head: state[3],
     decision: Boolean(state[4]),
     at: time(version.reviewed),
-    body: latest.body,
   };
 }
 
@@ -736,10 +738,10 @@ function removedInterval(snapshot, { event, status, applied }, witnesses, marker
   }
   if (
     marker.ownership === "unassigned" &&
-    marker.originalAt &&
-    marker.originalAt <= applied &&
-    marker.at <= applied &&
-    !marker.body.includes("<!-- clawsweeper-review-history ")
+    marker.publishedAt &&
+    (marker.original
+      ? Math.max(marker.publishedAt, marker.at) <= applied
+      : marker.handback && Math.max(marker.at, marker.publishedAt) < applied)
   ) {
     return {};
   }

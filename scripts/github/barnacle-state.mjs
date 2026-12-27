@@ -515,6 +515,9 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
   const matching = candidates
     .filter((run) => sourceMatches(pr, run))
     .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id);
+  if (pr.base?.repo?.id && pr.base.repo.id === pr.head.repo?.id && !matching.some(required)) {
+    return {};
+  }
   const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
   if (index < 0) {
     return {};
