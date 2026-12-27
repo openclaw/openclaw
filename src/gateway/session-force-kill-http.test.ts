@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayAuthResult, ResolvedGatewayAuth } from "./auth.js";
 
@@ -21,7 +21,18 @@ vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: authMock }));
 vi.mock("./session-force-kill.js", () => ({
   forceKillSession: forceKillMock,
   SessionForceKillReadError: class extends Error {},
+  SessionForceKillAccessLostError: class extends Error {},
 }));
+const authorizeRequestMock = vi.hoisted(() => ({ override: undefined as unknown }));
+vi.mock("./http-utils.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./http-utils.js")>();
+  return {
+    ...actual,
+    authorizeGatewayHttpRequestOrReply: async (
+      ...args: Parameters<typeof actual.authorizeGatewayHttpRequestOrReply>
+    ) => authorizeRequestMock.override ?? actual.authorizeGatewayHttpRequestOrReply(...args),
+  };
+});
 
 const { handleSessionForceKillHttpRequest } = await import("./session-force-kill-http.js");
 const { forceKillTestContext } = await import("./session-force-kill.test-support.js");
@@ -127,4 +138,26 @@ it("reports a session that is not running", async () => {
   const response = await post({ "x-openclaw-scopes": "operator.admin" });
 
   expect(response.status).toBe(404);
+});
+
+it("stops nothing when the caller's admin access ends during the session read", async () => {
+  authorizeRequestMock.override = {
+    authMethod: "trusted-proxy",
+    trustDeclaredOperatorScopes: true,
+    hasCurrentClientAuthority: () => false,
+  };
+  onTestFinished(() => {
+    authorizeRequestMock.override = undefined;
+  });
+  const stopped = vi.fn();
+  forceKillMock.mockImplementationOnce(async (params: { assertCurrent?: () => void }) => {
+    params.assertCurrent?.();
+    stopped();
+    return { receipt: { found: true }, cleanup: Promise.resolve() };
+  });
+
+  const response = await post({ "x-openclaw-scopes": "operator.admin" });
+
+  expect(response.status).toBe(403);
+  expect(stopped).not.toHaveBeenCalled();
 });

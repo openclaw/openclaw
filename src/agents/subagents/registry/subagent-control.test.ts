@@ -122,6 +122,7 @@ import {
   getSubagentRunByChildSessionKey as latestRun,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { collectSessionSubagentTree } from "./subagent-session-tree.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useSubagentControlFixture({ reuseStateDir: true });
@@ -2514,6 +2515,31 @@ describe("killSubagentRunAdmin", () => {
     await cleanup;
 
     expect(replacement.abortSignal.aborted).toBe(false);
+  });
+
+  it("force-kill reaches nested subagents only through a recorded parent", async () => {
+    const owner = runOwner("agent:main:force-kill-nested-parent");
+    const child = await addRun(runFixture("force-kill-nested-child", owner));
+    const recorded = await addRun(
+      runFixture("force-kill-nested-recorded", {
+        ...runOwner(child.childSessionKey),
+        requesterTurnRunId: child.runId,
+      }),
+    );
+    const unrecorded = await addRun(
+      runFixture("force-kill-nested-unrecorded", runOwner(child.childSessionKey)),
+    );
+
+    const tree = collectSessionSubagentTree({
+      key: owner.controllerSessionKey,
+      agentId: "main",
+      storePaths: [child.controllerStorePath ?? child.requesterStorePath ?? ""],
+    });
+
+    expect(tree.live.map((entry) => entry.runId)).toEqual(
+      expect.arrayContaining([child.runId, recorded.runId]),
+    );
+    expect(tree.live.map((entry) => entry.runId)).not.toContain(unrecorded.runId);
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {
