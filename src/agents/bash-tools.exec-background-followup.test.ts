@@ -32,7 +32,10 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import * as gatewayRpc from "../gateway/call.js";
+import { registerPluginSubagentRunFromGateway } from "../gateway/server-methods/agent-subagent-registration.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
@@ -93,6 +96,10 @@ import {
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunByChildSessionKey,
+  resetSubagentRegistryForTests,
+} from "./subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -811,6 +818,72 @@ function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
+
+test.for([
+  {
+    sessionKey: "agent:main:main",
+    result: "stops only a later requester-bound task and wakes the chat once",
+    hidden: false,
+  },
+  { sessionKey: "agent:main:subagent:worker", result: "stops the worker command", hidden: true },
+])("$result after a requesterless plugin turn", async ({ sessionKey, hidden }, { signal }) => {
+  await seedOrigin(sessionKey);
+  const entry = expectDefined(loadSessionEntry({ agentId: "main", sessionKey }), "plugin session");
+  const release = path.join(state.workspaceDir, `release-plugin-${entry.sessionId}`);
+  async function runTurn(runId: string, requesterSessionKey?: string) {
+    vi.spyOn(gatewayRpc, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
+    await registerPluginSubagentRunFromGateway({
+      runId,
+      childAgentId: "main",
+      childSessionKey: sessionKey,
+      agentDir: state.agentDir(),
+      workspaceDir: state.workspaceDir,
+      task: "start a command",
+      pluginId: "workboard",
+      requester: requesterSessionKey ? { sessionKey: requesterSessionKey, origin: {} } : undefined,
+      assertCurrent: () => entry,
+    });
+    const exec = backgroundExec(sessionKey, { agentId: "main", sessionId: entry.sessionId, runId });
+    const started = runningSession((await exec(runId, waitForRelease(release))).details);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      sessionId: entry.sessionId,
+      stream: "lifecycle",
+      data: { phase: "end" },
+    });
+    return started;
+  }
+  try {
+    const started = await runTurn("plugin-wake");
+    await vi.waitFor(async () => {
+      expect((await getSubagentRunByChildSessionKey(sessionKey))?.cleanupCompletedAt).toBeDefined();
+    }, WAKE_WAIT);
+    const task = hidden ? started : await runTurn("plugin-task", "agent:main:parent");
+    await vi.waitFor(
+      () => expect(getFinishedSession(task.sessionId)?.exitReason).toBe("manual-cancel"),
+      WAKE_WAIT,
+    );
+    expect(receipts).toHaveLength(0);
+    if (hidden) {
+      return;
+    }
+    expect(started.followUp).toContain("Its exit wakes this conversation");
+    expect(getFinishedSession(started.sessionId)?.exitReason).toBeUndefined();
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await completion(signal);
+    expect(receipts).toHaveLength(1);
+    expect(model).toHaveBeenCalledOnce();
+    const [params] = expectDefined(model.mock.calls[0], "completion turn");
+    expect(params.sessionKey).toBe(sessionKey);
+    expect(params.prompt).toContain("WAITER_DONE");
+  } finally {
+    await fs.writeFile(release, "release");
+    await waitForExecScope(sessionKey);
+    await resetSubagentRegistryForTests({ persist: false });
+  }
+});
 
 test.for(["launch", "later wait"])(
   "Stop leaves a background service running without waking its %s request",
