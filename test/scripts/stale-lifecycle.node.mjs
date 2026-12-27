@@ -709,7 +709,17 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
     assert.equal((await scan(deadline)).reason, "warning-grace");
     assert.equal((await scan(deadline + 7 * DAY)).action, "close");
+    h.state.comments[h.state.comments.length - 1] = handOff(
+      snapshot(),
+      READY,
+      new Date(NOW).toISOString(),
+    ).comments.at(-1);
+    assert.equal((await scan(deadline - 1)).eligibleAt, new Date(deadline).toISOString());
+    assert.equal((await scan(deadline)).reason, "warning-grace");
+    assert.equal((await scan(deadline + 7 * DAY)).action, "close");
     h.state.timeline[2].actor = bot;
+    assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
+    h.state.comments[h.state.comments.length - 1] = passed;
     assert.equal((await scan(deadline)).reason, "unknown-maintainer-handoff");
     h.state.timeline[2].actor = human;
     h.state.comments[h.state.comments.length - 1] = unrelated;
@@ -2221,6 +2231,34 @@ describe("Barnacle maintainer handoffs", () => {
     assert.deepEqual(h.writes, []);
   });
 
+  it("starts a new CI reminder interval when a force push restores a SHA", async () => {
+    const h = forkRun(RECENT);
+    h.run.conclusion = "action_required";
+    const recent = { ...blockedCi(), id: 901, created_at: RECENT };
+    h.state.workflowRuns.push(recent);
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).maintainerQueue;
+    assert.equal((await scan(NOW))[0]?.priority, "escalate");
+    h.state.timeline.push(
+      {
+        event: "head_ref_force_pushed",
+        actor: bot,
+        commit_id: "b".repeat(40),
+        created_at: WARNING,
+      },
+      { event: "head_ref_force_pushed", actor: bot, commit_id: HEAD, created_at: firstProof },
+    );
+    assert.deepEqual(await scan(NOW), []);
+    const start = Date.parse(RECENT);
+    assert.partialDeepStrictEqual((await scan(start + 7 * DAY))[0], {
+      since: new Date(start).toISOString(),
+      priority: "remind",
+      task: "authorize CI",
+    });
+    h.state.workflowRuns.pop();
+    assert.deepEqual(await scan(start + 7 * DAY), []);
+  });
+
   it("joins verified overlapping CI approvals without a review assignment", async () => {
     const h = forkRun(RECENT);
     h.run.created_at = new Date(NOW - 12 * DAY).toISOString();
@@ -2602,6 +2640,22 @@ describe("Barnacle maintainer handoffs", () => {
     });
     assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
     assert.deepEqual(h.writes, []);
+  });
+
+  it("dates execution from the job when only a cancelled step started", async () => {
+    const h = forkRun(RECENT);
+    Object.assign(h.run, { run_attempt: 1, conclusion: "cancelled" });
+    h.job.conclusion = "cancelled";
+    const step = h.job.steps[0];
+    step.conclusion = "cancelled";
+    const scan = async (at) =>
+      (await runStaleLifecycle({ ...h.options, now: () => at })).decisions[0];
+    assert.equal((await scan(NOW)).eligibleAt, "2026-10-21T10:00:00.000Z");
+    assert.equal((await scan(Date.parse(RECENT) + 7 * DAY)).action, "warn");
+    step.started_at = OLD;
+    assert.equal((await scan(NOW)).reason, "unknown-ci-authorization");
+    step.started_at = null;
+    assert.equal((await scan(NOW)).action, "close");
   });
 
   it("ages a verified pre-execution cancellation without dropping an earlier approval release", async () => {

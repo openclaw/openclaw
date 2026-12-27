@@ -484,12 +484,16 @@ function singleSkip(run) {
   return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
 }
 
-export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }) {
+export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false, unexecuted }) {
   if (!pr.head) {
     return {};
   }
   const required = (run) =>
     run.status === "action_required" || run.conclusion === "action_required";
+  const restored = timeline.findLast(
+    (event) => event.event === "head_ref_force_pushed" && event.commit_id === pr.head.sha,
+  );
+  const currentSince = Math.max(time(pr.created_at), time(restored?.created_at));
   const candidates = (workflowRuns ?? []).filter(
     (run) =>
       run.event === "pull_request" &&
@@ -500,7 +504,7 @@ export function ciHandoff({ pr, workflowRuns, uniqueSource = false, unexecuted }
         !pr.head.repo?.id ||
         run.head_repository.id === pr.head.repo.id) &&
       (!run.head_branch || !pr.head.ref || run.head_branch === pr.head.ref) &&
-      (!time(run.created_at) || time(run.created_at) >= time(pr.created_at)),
+      (!time(run.created_at) || time(run.created_at) >= currentSince),
   );
   const unknown = { protection: "unknown-ci-authorization" };
   if (
@@ -593,12 +597,12 @@ async function uniqueCiSource(io, pr) {
   return matching.length === 1 && matching[0].number === pr.number;
 }
 
-async function observedCiHandoff(io, pr, workflowRuns, verifiedSource) {
+async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
   const unexecuted = new Set();
   let uniqueSource = verifiedSource;
   const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
   for (;;) {
-    const ci = ciHandoff({ pr, workflowRuns, uniqueSource, unexecuted });
+    const ci = ciHandoff({ pr, workflowRuns, timeline, uniqueSource, unexecuted });
     if (ci.needsSourceCheck && uniqueSource === undefined) {
       uniqueSource = await uniqueCiSource(io, pr);
       continue;
@@ -709,8 +713,9 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
           job.steps?.some(
             (step) =>
               step.status === "completed" &&
-              ["success", "failure"].includes(step.conclusion) &&
-              time(step.started_at) >= time(job.started_at),
+              ["success", "failure", "cancelled"].includes(step.conclusion) &&
+              time(step.started_at) >= time(job.started_at) &&
+              time(step.started_at) <= Date.now(),
           ),
       )
       .map((job) => time(job.started_at));
@@ -913,7 +918,9 @@ export async function snapshotOf(
     )
       ? await uniqueCiSource(io, pr)
       : undefined;
-  const ci = inspectChecks ? await observedCiHandoff(io, pr, workflowRuns, uniqueSource) : {};
+  const ci = inspectChecks
+    ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
+    : {};
   const changeRequests = checkReview ? await outstandingChangeRequests(io, pr, reviews) : [];
   const { data: observed } = await get();
   const unstable =
