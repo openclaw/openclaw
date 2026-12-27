@@ -4,7 +4,9 @@ import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import {
+  getPublishFileExclusiveFailureDetails,
   isHardlinkFallbackError,
+  publishFileExclusive,
   syncDirectoryBestEffortSync,
 } from "../../infra/directory-durability.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -185,10 +187,9 @@ export function writeTranscriptArchive(params: {
     if (fs.existsSync(archivePath)) {
       continue;
     }
-    const tempPath = `${archivePath}.${randomUUID()}.tmp`;
     try {
-      writeDurableFileExclusive(tempPath, encoded.bytes);
-      fs.renameSync(tempPath, archivePath);
+      using staged = stageArchive(archivePath, encoded.bytes);
+      fs.renameSync(staged.sourcePath, archivePath);
       syncDirectoryBestEffortSync(params.archiveDirectory);
       if (readSessionArchiveContentSync(archivePath, expectedBytes) !== params.content) {
         fs.rmSync(archivePath, { force: true });
@@ -196,7 +197,6 @@ export function writeTranscriptArchive(params: {
       }
       return archivePath;
     } catch (error) {
-      fs.rmSync(tempPath, { force: true });
       if (hasErrnoCode(error, "EEXIST")) {
         continue;
       }
@@ -206,31 +206,54 @@ export function writeTranscriptArchive(params: {
   throw new Error(`Could not create SQLite transcript archive for ${params.sessionId}`);
 }
 
-function writeDurableFileExclusive(filePath: string, content: Buffer): void {
-  const fd = fs.openSync(filePath, "wx", 0o600);
+function stageArchive(targetPath: string, bytes: Uint8Array) {
+  const sourcePath = `${targetPath}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(sourcePath, "wx", 0o600);
+  let identity: fs.BigIntStats | undefined;
+  const cleanup = () => {
+    // A no-replace rename consumes the staging name. Only unlink our own file.
+    // Windows can report unknown (zero) IDs under contention.
+    const current = fs.lstatSync(sourcePath, { bigint: true, throwIfNoEntry: false });
+    if (
+      current?.isFile() &&
+      identity &&
+      identity.dev === current.dev &&
+      identity.ino === current.ino &&
+      (process.platform !== "win32" || (current.dev !== 0n && current.ino !== 0n))
+    ) {
+      fs.unlinkSync(sourcePath);
+    }
+    trackSqliteArchiveTemporaryFile(sourcePath, false);
+  };
   try {
     try {
-      fs.writeFileSync(fd, content);
+      // Only a successful exclusive open gives the parent a name it may clean up.
+      trackSqliteArchiveTemporaryFile(sourcePath, true);
+      identity = fs.fstatSync(fd, { bigint: true });
+      fs.writeFileSync(fd, bytes);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
   } catch (error) {
-    fs.rmSync(filePath, { force: true });
+    cleanup();
     throw error;
   }
+  return { sourcePath, targetPath, expectedSourceIdentity: identity, [Symbol.dispose]: cleanup };
 }
 
 export function hashSessionArchiveBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function publishEncodedSessionTranscriptArchive(params: {
+type EncodedArchive = {
   archiveDirectory: string;
   archiveName: string;
   bytes: Uint8Array;
   sha256: string;
-}): string {
+};
+
+function preparePublication(params: EncodedArchive) {
   const archiveDirectory = path.resolve(params.archiveDirectory);
   const archivePath = path.resolve(archiveDirectory, params.archiveName);
   if (
@@ -244,42 +267,68 @@ export function publishEncodedSessionTranscriptArchive(params: {
     if (hashSessionArchiveBytes(fs.readFileSync(archivePath)) !== params.sha256) {
       throw new Error(`SQLite transcript archive collision for ${params.archiveName}`);
     }
-    return archivePath;
+    return { archivePath };
   }
+  return { archivePath, staged: stageArchive(archivePath, params.bytes) };
+}
 
-  const tempPath = `${archivePath}.${randomUUID()}.tmp`;
-  trackSqliteArchiveTemporaryFile(tempPath, true);
-  writeDurableFileExclusive(tempPath, Buffer.from(params.bytes));
+function publishLink(staged: ReturnType<typeof stageArchive>) {
   try {
-    fs.linkSync(tempPath, archivePath);
+    fs.linkSync(staged.sourcePath, staged.targetPath);
   } catch (error) {
-    if (isHardlinkFallbackError(error)) {
-      // link(2) publishes the fsynced staging inode and fails if the name exists.
-      // rename(2) replaces an archive created after the existence check, so a
-      // refused hard link copies exclusively and leaves EEXIST for the hash check.
-      try {
-        fs.copyFileSync(tempPath, archivePath, fs.constants.COPYFILE_EXCL);
-        const published = fs.openSync(archivePath, "r+");
-        try {
-          fs.fsyncSync(published);
-        } finally {
-          fs.closeSync(published);
-        }
-      } catch (copyError) {
-        if (!hasErrnoCode(copyError, "EEXIST")) {
-          throw copyError;
-        }
-      }
-    } else if (!hasErrnoCode(error, "EEXIST")) {
+    if (!hasErrnoCode(error, "EEXIST")) {
       throw error;
     }
-  } finally {
-    fs.rmSync(tempPath, { force: true });
-    trackSqliteArchiveTemporaryFile(tempPath, false);
   }
-  syncDirectoryBestEffortSync(archiveDirectory);
+}
+
+function verifyPublication(params: EncodedArchive, archivePath: string): string {
+  syncDirectoryBestEffortSync(path.dirname(archivePath));
   if (hashSessionArchiveBytes(fs.readFileSync(archivePath)) !== params.sha256) {
     throw new Error(`SQLite transcript archive verification failed for ${params.archiveName}`);
   }
   return archivePath;
+}
+
+// Cold-storage publication can run inside a synchronous SQLite snapshot or transaction.
+export function publishEncodedSessionTranscriptArchive(params: EncodedArchive): string {
+  const { archivePath, staged } = preparePublication(params);
+  if (!staged) {
+    return archivePath;
+  }
+  {
+    using temp = staged;
+    publishLink(temp);
+  }
+  return verifyPublication(params, archivePath);
+}
+
+export async function publishRegisteredTranscriptArchive(params: EncodedArchive): Promise<string> {
+  const { archivePath, staged } = preparePublication(params);
+  if (!staged) {
+    return archivePath;
+  }
+  {
+    using temp = staged;
+    try {
+      publishLink(temp);
+    } catch (error) {
+      if (!isHardlinkFallbackError(error)) {
+        throw error;
+      }
+      // Android app storage can deny links. A copy exposes partial bytes on a crash,
+      // and plain rename overwrites an archive published by another worker.
+      try {
+        await publishFileExclusive({ ...temp, strategy: "rename-noreplace" });
+      } catch (failure) {
+        if (
+          getPublishFileExclusiveFailureDetails(failure)?.targetCreated ||
+          !(hasErrnoCode(failure, "EEXIST") || hasErrnoCode(failure, "already-exists"))
+        ) {
+          throw failure;
+        }
+      }
+    }
+  }
+  return verifyPublication(params, archivePath);
 }

@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { withWorkerPreload } from "../../../test/helpers/runtime-preload.js";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
+import * as workerCpu from "../../infra/worker-cpu.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
@@ -75,7 +78,7 @@ const removeArchived = (onLifecycleCommitted?: () => void) =>
     onLifecycleCommitted,
   });
 
-async function failUnrelatedArchiveExport() {
+async function seedArchive() {
   const scope = {
     sessionId: archivedSessionId,
     sessionKey: archivedSessionKey,
@@ -86,6 +89,11 @@ async function failUnrelatedArchiveExport() {
     updatedAt: freshEntry.updatedAt,
   });
   await replaceTranscriptEvents(scope, [archivedEvent]);
+  return scope;
+}
+
+async function failUnrelatedArchiveExport() {
+  const scope = await seedArchive();
   await expect(
     removeArchived(() => {
       fs.writeFileSync(path.join(fixture.sessionsDir(), readArchive().archive_name), "collision");
@@ -98,6 +106,85 @@ async function failUnrelatedArchiveExport() {
   });
   return path.join(fixture.sessionsDir(), readArchive().archive_name);
 }
+
+const denyArchiveLink = `
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import { workerData } from "node:worker_threads";
+const { archiveDirectory, gate } = workerData.denyArchiveLink;
+const state = new Int32Array(gate);
+const link = fs.linkSync;
+fs.linkSync = (source, target) => {
+  if (path.dirname(target) === archiveDirectory && source.startsWith(target + ".") &&
+      source.endsWith(".tmp") && Atomics.load(state, 0) > 0) {
+    Atomics.add(state, 0, 1);
+    throw Object.assign(new Error("archive link refused"), { code: "EACCES" });
+  }
+  return link(source, target);
+};
+syncBuiltinESMExports();
+`;
+
+it("acknowledges a worker export after link refusal and accepts the next inbound turn", async () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const archiveDirectory = fixture.sessionsDir();
+    const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const createWorker = workerCpu.createCpuTrackedWorker;
+    const spawn = vi
+      .spyOn(workerCpu, "createCpuTrackedWorker")
+      .mockImplementation((url, options, requestClass) => {
+        const data = options?.workerData;
+        if (
+          data?.type !== "sqlite-transcript-archive-v2" ||
+          data.operation !== "archive-session" ||
+          data.env?.OPENCLAW_STATE_DIR !== state.stateDir
+        ) {
+          return createWorker(url, options, requestClass);
+        }
+        return createWorker(
+          url,
+          withWorkerPreload(options, denyArchiveLink, {
+            denyArchiveLink: { archiveDirectory, gate: gate.buffer },
+          }),
+          requestClass,
+        );
+      });
+    try {
+      const scope = await seedArchive();
+      await removeArchived(() => {
+        Atomics.store(gate, 0, 1);
+      });
+      expect(Atomics.load(gate, 0)).toBe(2);
+      expect(loadSessionEntry(scope)).toBeUndefined();
+      const published = readArchive();
+      expect(published).toMatchObject({
+        publish_attempts: 1,
+        published_at: expect.any(Number),
+        last_publish_error: null,
+      });
+      expect(readSessionArchiveText(path.join(archiveDirectory, published.archive_name))).toBe(
+        `${JSON.stringify(archivedEvent)}\n`,
+      );
+      expect(
+        fs.readdirSync(archiveDirectory).filter((name) => name.startsWith(published.archive_name)),
+      ).toEqual([published.archive_name]);
+
+      const fresh = freshScope();
+      const reply = await initSessionState({
+        cfg: { session: { store: fresh.storePath } },
+        commandAuthorized: true,
+        ctx: finalizeInboundContext({ Body: "hello", SessionKey: fresh.sessionKey }),
+      });
+      expect(reply.isNewSession).toBe(true);
+      expect(loadSessionEntry(fresh)?.sessionId).toBe(reply.sessionId);
+      expect(readArchive()).toEqual(published);
+      expect(Atomics.load(gate, 0)).toBe(2);
+    } finally {
+      Atomics.store(gate, 0, 0);
+      spawn.mockRestore();
+    }
+  }));
 
 it("starts and continues a session without retrying another session's failed export", async () => {
   const collisionPath = await failUnrelatedArchiveExport();

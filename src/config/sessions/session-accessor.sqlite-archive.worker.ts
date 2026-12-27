@@ -37,7 +37,7 @@ import {
   hashSessionArchiveBytes,
   trackSqliteArchiveTemporaryFile,
   MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES,
-  publishEncodedSessionTranscriptArchive,
+  publishRegisteredTranscriptArchive,
   resolveSqliteTranscriptArchivePath,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
@@ -338,10 +338,10 @@ async function* materializeTranscriptArchiveBatch(
   }
 }
 
-export function publishTranscriptArchiveInWorker(
+export async function publishTranscriptArchiveInWorker(
   plan: TranscriptArchivePublishPlan,
   env?: NodeJS.ProcessEnv,
-): TranscriptArchivePublishResult {
+): Promise<TranscriptArchivePublishResult> {
   try {
     const opened = withFreshOpenClawAgentDatabaseReadOnly(
       (database) => {
@@ -370,7 +370,7 @@ export function publishTranscriptArchiveInWorker(
       throw new Error(`Canonical SQLite transcript archive is corrupt for ${plan.sessionId}`);
     }
     return {
-      archivedPath: publishEncodedSessionTranscriptArchive({
+      archivedPath: await publishRegisteredTranscriptArchive({
         archiveDirectory: plan.archiveDirectory,
         archiveName: opened.value.archive_name,
         bytes: opened.value.archive_blob,
@@ -386,6 +386,18 @@ export function publishTranscriptArchiveInWorker(
       sessionId: plan.sessionId,
     };
   }
+}
+
+async function publishTranscriptArchiveBatch(
+  plans: readonly TranscriptArchivePublishPlan[],
+  env?: NodeJS.ProcessEnv,
+): Promise<TranscriptArchivePublishResult[]> {
+  // Keep each canonical blob scoped to one publication, including fallback I/O.
+  const results: TranscriptArchivePublishResult[] = [];
+  for (const plan of plans) {
+    results.push(await publishTranscriptArchiveInWorker(plan, env));
+  }
+  return results;
 }
 
 async function prepareColdBatch(
@@ -449,7 +461,7 @@ async function runArchiveSessionRequest(
   } else if (request.operation === "publish") {
     response = {
       type: "published",
-      results: request.plans.map((plan) => publishTranscriptArchiveInWorker(plan, env)),
+      results: await publishTranscriptArchiveBatch(request.plans, env),
     };
   } else if (request.operation === "read-page") {
     const { readTranscriptArchivePageInWorker } =
@@ -574,7 +586,7 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
     } else if (operation === "publish") {
       // SAFETY: the paired archive owner constructs this private typed boot payload.
       const data = workerData as Extract<SqliteArchiveOneShotWorkerData, { operation: "publish" }>;
-      const results = data.plans.map((plan) => publishTranscriptArchiveInWorker(plan));
+      const results = await publishTranscriptArchiveBatch(data.plans);
       port.postMessage(
         { type: "published", results } satisfies TranscriptArchivePublishWorkerMessage,
         [],
