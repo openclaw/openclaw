@@ -12,11 +12,13 @@ import { normalizeMxcPathForComparison } from "./path-comparison.js";
 type Candidate = Parameters<NonNullable<SandboxBackendHandle["attestInstalledSkill"]>>[0];
 type Identity = { dev: bigint; ino: bigint };
 type ProtectedInstallation = { digest: string; directory: string; identities: Identity[] };
-type InstallationInspection = ProtectedInstallation | "policy-conflict" | null;
+type InstallationInspection = ProtectedInstallation | "policy-conflict" | "changed-copy" | null;
 export type MxcFilesystemPolicy = { readonlyPaths: string[]; readwritePaths: string[] };
 
 const MAX_INSTALLATION_ENTRIES = 10_000;
 const MAX_INSTALLATION_BYTES = 128 * 1024 * 1024;
+const CHANGED_INSTALLATION_RECOVERY =
+  "MXC protected skill installation changed. When the sandbox is idle, restore the trusted source if needed and move the generated skills directory out of the sandbox workspace. Start a new turn to synchronize skills again.";
 
 function inside(root: string, file: string) {
   return isPathInside(normalizeMxcPathForComparison(root), normalizeMxcPathForComparison(file));
@@ -113,9 +115,11 @@ async function inspectInstallation(
     return null;
   }
   const digest = await digestPrivateInstallation(source);
-  return digest && digest === (await digestPrivateInstallation(directory))
-    ? { digest, directory, identities: ids }
-    : null;
+  const copyDigest = digest && (await digestPrivateInstallation(directory));
+  if (!digest || !copyDigest) {
+    return null;
+  }
+  return digest === copyDigest ? { digest, directory, identities: ids } : "changed-copy";
 }
 
 export function createMxcInstalledSkillAttestation(
@@ -166,7 +170,13 @@ export function createMxcInstalledSkillAttestation(
       } catch {
         return null;
       }
-      if (!installation || installation === "policy-conflict") {
+      if (installation === "changed-copy") {
+        const name = path.basename(path.dirname(candidate.materializedFile));
+        console.warn(
+          `[mxc] Withholding installed skill ${JSON.stringify(name)}. ${CHANGED_INSTALLATION_RECOVERY}`,
+        );
+      }
+      if (!installation || typeof installation === "string") {
         return null;
       }
       const expected = installation;
@@ -192,7 +202,9 @@ export function createMxcInstalledSkillAttestation(
             );
           }
           if (
-            current?.directory === expected.directory &&
+            current &&
+            typeof current !== "string" &&
+            current.directory === expected.directory &&
             current.digest === expected.digest &&
             current.identities.every((identity, index) => {
               const original = expected.identities[index];
@@ -201,10 +213,7 @@ export function createMxcInstalledSkillAttestation(
           ) {
             return;
           }
-          throw new Error(
-            "MXC protected skill installation changed. When the sandbox is idle, restore the trusted source if needed and move the generated skills directory out of the sandbox workspace. Start a new turn to synchronize skills again.",
-            { cause },
-          );
+          throw new Error(CHANGED_INSTALLATION_RECOVERY, { cause });
         },
       };
     },

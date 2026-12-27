@@ -2,10 +2,11 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { tempWorkspace } from "openclaw/plugin-sdk/temp-path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createMxcInstalledSkillAttestation } from "../src/installed-skills.js";
 
 it("binds the synchronized source and rechecks the actual command grants", async () => {
+  using warning = vi.spyOn(console, "warn").mockImplementation(() => {});
   await using temp = await tempWorkspace({ rootDir: tmpdir(), prefix: "mxc-skill-attestation-" });
   const workspace = path.join(temp.dir, "sandbox");
   const agent = path.join(temp.dir, "agent");
@@ -44,6 +45,7 @@ it("binds the synchronized source and rechecks the actual command grants", async
   ).toBeNull();
   const installation = await binding.attest(candidate);
   expect(installation).not.toBeNull();
+  expect(warning).not.toHaveBeenCalled();
   const command = { argv: [], env: {}, stdinMode: "pipe-closed" as const, finalizeToken: {} };
   await expect(installation!.assertCommand(command)).rejects.toThrow(
     "no matching filesystem policy",
@@ -62,6 +64,14 @@ it("binds the synchronized source and rechecks the actual command grants", async
   await fs.writeFile(copyHelper, "modified bytes");
   await expect(check([workspace], [])).rejects.toThrow("installation changed");
   expect(await binding.attest(candidate)).toBeNull();
+  expect(warning).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining(
+      '[mxc] Withholding installed skill "fixture". MXC protected skill installation changed.',
+    ),
+  );
+  expect(warning.mock.calls[0]?.[0]).toContain(
+    "move the generated skills directory out of the sandbox workspace",
+  );
   await fs.copyFile(sourceHelper, copyHelper);
   await expect(check([workspace], [])).resolves.toBeUndefined();
   await fs.rename(materializedFile, path.join(copy, "previous.md"));

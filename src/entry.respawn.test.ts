@@ -207,7 +207,7 @@ it("records status after the respawn child closes", async () => {
     detached: process.platform !== "win32" && !(process.stdin.isTTY || process.stdout.isTTY),
     windowsHide: !(process.stdin.isTTY || process.stdout.isTTY),
   });
-  expect(vi.mocked(attachChildProcessBridge).mock.calls[0]).toEqual([child, expect.any(Function)]);
+  expect(attachChildProcessBridge).toHaveBeenCalledWith(child, expect.any(Function), undefined);
 
   child.emit("exit", 7, null);
   expect(process.exitCode).toBe(0);
