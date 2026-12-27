@@ -178,9 +178,11 @@ The browser opens view-only. Choose **Take control** to use the keyboard and poi
 - A browser that matches the settings but lacks the viewer or the mounts that Desktop expects is not
   replaced by itself. Desktop then gives the command that removes only that container, from the Docker
   daemon that the Gateway uses.
-- Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. With a
-  remote `DOCKER_HOST` or Docker context, or when Docker does not answer, Desktop shows the reason
-  instead of the browser.
+- Desktop reaches the browser only when the Gateway uses Docker through a local Unix socket. When the
+  local Docker does not answer, or a remote `DOCKER_HOST` or Docker context has a running browser,
+  Desktop shows the reason instead of the browser.
+- When a remote Docker does not answer, Desktop does not offer the browser. It shows Host Desktop, or
+  its setup steps when Host Desktop is off, and the reason is in the Gateway log.
 - A Gateway in a bridge-networked container cannot reach the browser's viewer, so Desktop shows an
   error instead of the browser. Run the Gateway on the Docker host, or give its container host
   networking.
