@@ -302,7 +302,10 @@ function enqueueTranscriptSuccessor(
     run = {
       ...run,
       internalEventExecution: undefined,
-      sessionEventOrigin: sourceEvent.deliver === false ? { deliver: false } : {},
+      sessionEventOrigin: {
+        deliver: sourceEvent.deliver,
+        toolPolicyCeilingOrigin: sourceEvent.toolPolicyCeilingOrigin,
+      },
     };
     if (transferCommandOwnerAuthorityToSuccessor(run) === "removed") {
       run.senderIsOwner = false;

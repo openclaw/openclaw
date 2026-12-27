@@ -366,6 +366,18 @@ describe("Goal queue custody", () => {
     { source: "a user turn", event: undefined },
     { source: "a background completion", event: {} },
     { source: "a silent completion", event: { deliver: false } },
+    {
+      source: "a turn resumed away from its direct chat",
+      event: {
+        toolPolicyCeilingOrigin: {
+          sessionKey: "agent:main:goal",
+          messageProvider: "telegram",
+          chatType: "direct",
+          conversationId: "2222",
+          senderId: "2222",
+        },
+      },
+    },
   ] as const)("binds channel-turn authority only for successors of $source", async ({ event }) => {
     const f = fixture();
     const { base } = f.params;

@@ -183,6 +183,8 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
         requesterOrigin: captureInboundRequesterOrigin(ctx),
+        toolPolicyCeilingOrigin:
+          state.params.replyOptions?.internalEventExecution?.toolPolicyCeilingOrigin,
       });
     }
     return await normalizeReplyMediaPaths(payload);

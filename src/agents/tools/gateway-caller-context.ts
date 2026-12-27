@@ -72,6 +72,7 @@ type GatewayToolCallerIdentity = {
   runtimePolicySessionKey?: string;
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   sessionEventToolsAllow?: ToolGrant<readonly string[]>;
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
@@ -144,6 +145,7 @@ export type GatewayToolOperatorSelection = Readonly<{
 type AdmittedGatewayToolCallerParams = {
   admittedRunContext: AdmittedRunContext;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   receiptAuthority?: SessionSourceAssertion;
   receiptAdmission?: GatewayToolCallerReceiptAdmission;
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
@@ -189,6 +191,9 @@ export function createAdmittedGatewayToolCallerIdentity(
     userTurnEntryId: params.userTurnEntryId,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
+    ...(params.toolPolicyCeilingOrigin
+      ? { toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin }
+      : {}),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
     ...(operatorAuthority ? { operatorAuthority } : {}),
@@ -504,6 +509,7 @@ export async function withGatewayToolCallerIdentity<T>(
       userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
+      toolPolicyCeilingOrigin: inheritedValue("toolPolicyCeilingOrigin"),
       sessionEventDelivery:
         inheritedOwner?.sessionEventDelivery === false || identity.sessionEventDelivery === false
           ? false

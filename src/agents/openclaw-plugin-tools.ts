@@ -228,16 +228,16 @@ function createPluginToolDelivery(params: {
     return authorization;
   };
   const resolveMediaAccess = () => {
-    const caller = getGatewayToolCallerIdentity();
+    const identity = getGatewayToolCallerIdentity();
+    const caller =
+      identity?.agentId === agentId && identity.sessionKey === sessionKey ? identity : undefined;
     return resolveAgentScopedOutboundMediaAccess({
       cfg: bindingConfig,
       agentId,
       workspaceDir: params.context.workspaceDir,
       sessionKey,
-      requesterOrigin:
-        caller?.agentId === agentId && caller.sessionKey === sessionKey
-          ? caller.requesterOrigin
-          : undefined,
+      requesterOrigin: caller?.requesterOrigin,
+      toolPolicyCeilingOrigin: caller?.toolPolicyCeilingOrigin,
       accountId: bindingAuthorization.requesterAccountId ?? route.accountId,
       requesterSenderId: bindingAuthorization.requesterSenderId,
       requesterSenderName: bindingAuthorization.requesterSenderName,

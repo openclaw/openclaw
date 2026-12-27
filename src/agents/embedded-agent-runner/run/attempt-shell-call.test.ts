@@ -10,6 +10,7 @@ import {
   createTestAdmittedRunContext,
   createTestOperatorAuthority,
 } from "../../admitted-run-context.test-support.js";
+import type { RequesterOrigin } from "../../requester-origin.js";
 import { createShellCallAdmission } from "./attempt-shell-call.js";
 
 const mailbox = vi.hoisted(() => ({ sources: [] as unknown[] }));
@@ -36,7 +37,13 @@ afterEach(() => {
 const route = { originatingChannel: "telegram", originatingTo: "123" };
 const userTurn = { ...route, originatingReplyToId: "10", run: {} };
 const restartTurn = (
-  execution: { deliver?: false; restartRequester?: { replyToId?: string } } | undefined,
+  execution:
+    | {
+        deliver?: false;
+        restartRequester?: { replyToId?: string };
+        toolPolicyCeilingOrigin?: RequesterOrigin;
+      }
+    | undefined,
   sourceTool = "restart",
 ) => ({
   ...route,
@@ -114,7 +121,10 @@ it.each([
   }),
 );
 
-it("saves what a direct requester's message said for a turn resumed after a crash", () =>
+it.each([
+  { name: "a direct turn", resumed: false },
+  { name: "a direct turn already resumed in another chat", resumed: true },
+])("saves what the requester's message said for a turn resumed after a crash: $name", (row) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const sender = { channelId: "telegram", accountId: "default", senderId: "2222" };
     admitted.authority = createTestOperatorAuthority({
@@ -129,12 +139,27 @@ it("saves what a direct requester's message said for a turn resumed after a cras
       senderId: "2222",
       senderAliases: ["uuid:1"],
       senderName: "Requester",
-    };
-    const saved = await captureNotice([{ ...userTurn, run: { requesterOrigin } }]);
+    } as const;
+    const resumed = restartTurn({
+      restartRequester: {},
+      toolPolicyCeilingOrigin: requesterOrigin,
+    });
+    const saved = await captureNotice([
+      row.resumed
+        ? {
+            ...resumed,
+            run: {
+              ...resumed.run,
+              requesterOrigin: { sessionKey: "agent:main:main", chatType: "group", groupId: "ops" },
+            },
+          }
+        : { ...userTurn, run: { requesterOrigin } },
+    ]);
     expect(saved?.operatorSource).toEqual({
       kind: "channel-owner",
       sender,
       senderAliases: ["uuid:1"],
       conversationId: "2222",
     });
-  }));
+  }),
+);

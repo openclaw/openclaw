@@ -630,6 +630,7 @@ function* createMessageToolSteps(
                   agentId: resolvedAgentId,
                   workspaceMediaAccess: sandboxWorkspaceMediaAccess,
                   requesterOrigin: getGatewayToolCallerIdentity()?.requesterOrigin,
+                  toolPolicyCeilingOrigin: getGatewayToolCallerIdentity()?.toolPolicyCeilingOrigin,
                   sandboxRoot: options?.sandboxRoot,
                   sandboxContainerWorkdir: options?.sandboxContainerWorkdir,
                   sourceReplyDeliveryMode: sourceReplySinkDeliveryMode,

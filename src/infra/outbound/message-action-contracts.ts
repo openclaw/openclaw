@@ -84,6 +84,7 @@ export type MessageActionInput = Pick<
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
@@ -146,6 +147,7 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
     requesterSenderUsername: input.requesterSenderUsername,
     requesterSenderE164: input.requesterSenderE164,
     requesterOrigin: input.requesterOrigin,
+    toolPolicyCeilingOrigin: input.toolPolicyCeilingOrigin,
   };
 }
 

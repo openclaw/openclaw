@@ -480,23 +480,23 @@ export function buildSessionEventContext(params: {
   return ctx;
 }
 
-/**
- * The direct chat a resumed turn's requester wrote from, when the turn lands in another chat that
- * shares its session. Both chats' tool rules then apply, and either can deny.
- */
 export function resolveRestartToolPolicyCeiling(
-  ctx: Pick<MsgContext, "ChatId" | "ChatType" | "SessionKey">,
+  ctx: Pick<MsgContext, "AccountId" | "ChatId" | "ChatType" | "Provider" | "SessionKey">,
   options: Pick<SessionEventOptions, "source" | "restartRequesterFacts">,
   target: SessionEventTarget,
 ): RequesterOrigin | undefined {
-  const facts = options.source === "restart" ? options.restartRequesterFacts : undefined;
+  const facts = options.restartRequesterFacts;
   const authority = readSessionEventTargetOperatorAuthority(target);
   const sender = authority?.channelOwner ?? authority?.channelRecoverySource?.sender;
+  if (options.source !== "restart" || !sender || isSubagentSessionKey(ctx.SessionKey)) {
+    return undefined;
+  }
+  const sameAccount =
+    ctx.Provider === sender.channelId &&
+    normalizeAccountId(ctx.AccountId) === normalizeAccountId(sender.accountId);
   if (
-    !facts?.conversationId ||
-    !sender ||
-    isSubagentSessionKey(ctx.SessionKey) ||
-    (ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId)
+    sameAccount &&
+    (!facts?.conversationId || (ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId))
   ) {
     return undefined;
   }
@@ -504,9 +504,9 @@ export function resolveRestartToolPolicyCeiling(
     sessionKey: ctx.SessionKey,
     messageProvider: sender.channelId,
     agentAccountId: sender.accountId,
-    chatType: "direct",
-    conversationId: facts.conversationId,
+    chatType: facts?.conversationId ? "direct" : undefined,
+    conversationId: facts?.conversationId,
     senderId: sender.senderId,
-    senderAliases: facts.senderAliases,
+    senderAliases: facts?.senderAliases,
   });
 }

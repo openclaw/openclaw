@@ -476,6 +476,54 @@ describe("resolveRequesterToolPolicies", () => {
     expect(cappedGroup.groupPolicy).toEqual({ deny: ["read", "exec"] });
   });
 
+  it.each([
+    {
+      name: "their global rule",
+      sessionKey: "agent:main:main",
+      tools: { toolsBySender: { "channel:telegram:3333": { deny: ["write"] } } },
+      expected: { senderPolicy: { deny: ["read", "write"] }, groupPolicy: undefined },
+    },
+    {
+      name: "their global allowance",
+      sessionKey: "agent:main:main",
+      tools: { toolsBySender: { "channel:telegram:3333": {} } },
+      expected: { senderPolicy: { deny: ["read"] }, groupPolicy: undefined },
+    },
+    {
+      name: "their rule in the group on their account",
+      sessionKey: "agent:main:telegram:group:dev",
+      tools: { toolsBySender: { "channel:telegram:3333": {} } },
+      channels: {
+        telegram: {
+          groups: { dev: { toolsBySender: { "id:3333": { deny: ["write"] } } } },
+        },
+      },
+      expected: { senderPolicy: { deny: ["read"] }, groupPolicy: { deny: ["write"] } },
+    },
+  ])(
+    "adds a saved requester's limits when a turn runs on another account: $name",
+    async ({ sessionKey, tools, channels, expected }) => {
+      const cfg = config({
+        channels,
+        tools: { toolsBySender: { "*": { deny: ["read"] }, ...tools.toolsBySender } },
+      });
+      const result = await resolvePolicy({
+        config: cfg,
+        sessionKey,
+        requesterOrigin: { sessionKey, messageProvider: "telegram", accountId: "work" },
+        toolPolicyCeilingOrigin: {
+          sessionKey,
+          messageProvider: "telegram",
+          accountId: "default",
+          senderId: "3333",
+        },
+      });
+
+      expect(result.senderPolicy).toEqual(expected.senderPolicy);
+      expect(result.groupPolicy).toEqual(expected.groupPolicy);
+    },
+  );
+
   it("treats an empty allowlist as no limit when a requesting group caps a run", async () => {
     const cfg = config({
       channels: {

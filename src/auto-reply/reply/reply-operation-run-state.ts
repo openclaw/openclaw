@@ -1,4 +1,5 @@
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type {
   FollowupRun,
   ReplyOperation,
@@ -35,6 +36,16 @@ export function resolveReplySessionEventDelivery(
     resolveReplyOperationRunState(options)?.sessionEventDelivery === false
     ? false
     : undefined;
+}
+
+export function resolveReplyToolPolicyCeilingOrigin(run: {
+  internalEventExecution?: Pick<SessionEventExecution, "toolPolicyCeilingOrigin">;
+  sessionEventOrigin?: { toolPolicyCeilingOrigin?: RequesterOrigin };
+}): RequesterOrigin | undefined {
+  return (
+    run.internalEventExecution?.toolPolicyCeilingOrigin ??
+    run.sessionEventOrigin?.toolPolicyCeilingOrigin
+  );
 }
 
 export function recordReplyOperationAgentTurn(

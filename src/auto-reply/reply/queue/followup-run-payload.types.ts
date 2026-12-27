@@ -125,7 +125,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     scheduledAutomation?: ScheduledSessionAutomation;
     bootstrapContextMode?: GetReplyOptions["bootstrapContextMode"];
     internalEventExecution?: SessionEventExecution;
-    sessionEventOrigin?: { deliver?: false };
+    sessionEventOrigin?: Pick<SessionEventExecution, "deliver" | "toolPolicyCeilingOrigin">;
     agentId: string;
     agentDir: string;
     runtimePolicySessionKey?: string;

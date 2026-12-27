@@ -1,4 +1,5 @@
 import type { FollowupRun } from "./queue/types.js";
+import { resolveReplyToolPolicyCeilingOrigin } from "./reply-operation-run-state.js";
 
 export function buildReplyMediaContextParams(
   { run, originatingAccountId }: FollowupRun,
@@ -14,6 +15,7 @@ export function buildReplyMediaContextParams(
     messageProvider: run.messageProvider,
     accountId: originatingAccountId ?? run.agentAccountId,
     requesterOrigin: run.requesterOrigin,
+    toolPolicyCeilingOrigin: resolveReplyToolPolicyCeilingOrigin(run),
     requesterSenderId: run.senderId,
     requesterSenderName: run.senderName,
     requesterSenderUsername: run.senderUsername,

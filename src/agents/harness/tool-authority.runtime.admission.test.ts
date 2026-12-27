@@ -110,6 +110,9 @@ describe("host-prepared embedded tool authority", () => {
               senderId: "original-sender",
             }
           : undefined,
+        toolPolicyCeilingOrigin: inherited
+          ? { sessionKey: "agent:main:original", chatType: "direct", senderId: "original-sender" }
+          : undefined,
         sandboxSessionKey: "",
         senderName: "Current Sender",
         senderE164: null,
@@ -149,6 +152,7 @@ describe("host-prepared embedded tool authority", () => {
             expect(caller?.requesterOrigin?.senderId).toBe(
               inherited ? "original-sender" : params.senderId,
             );
+            expect(caller?.toolPolicyCeilingOrigin).toEqual(params.toolPolicyCeilingOrigin);
             expect(caller?.receiptAuthority).toBeTypeOf("function");
             caller?.receiptAuthority?.();
           },

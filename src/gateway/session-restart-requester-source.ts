@@ -1,4 +1,6 @@
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { resolveReplyToolPolicyCeilingOrigin } from "../auto-reply/reply/reply-operation-run-state.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   getSessionControllerEntryForOperation,
@@ -45,6 +47,10 @@ export function withChannelRequesterFacts(
   }
 }
 
+export function readTurnRequesterOrigin(run: FollowupRun["run"]): RequesterOrigin | undefined {
+  return resolveReplyToolPolicyCeilingOrigin(run) ?? run.requesterOrigin;
+}
+
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {
@@ -74,14 +80,13 @@ export function captureSessionRestartOperatorSource(
       const active = isCurrentSessionControllerOperation(operation)
         ? getSessionControllerEntryForOperation(operation).mailbox?.claim
         : undefined;
-      const event =
+      const run =
         active?.operation === operation && active.sources.length === 1
-          ? active.sources[0]?.run.internalEventExecution
+          ? active.sources[0]?.run
           : undefined;
-      // A turn that already resumed in another chat still belongs to its direct chat.
       return capture(
         requester.operatorAuthority,
-        event?.toolPolicyCeilingOrigin ?? requester.requesterOrigin,
+        (run && resolveReplyToolPolicyCeilingOrigin(run)) ?? requester.requesterOrigin,
       );
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
@@ -95,7 +100,7 @@ export function captureSessionRestartOperatorSource(
         : sources.length === 0 && claim.inputs.length === 1
           ? claim.inputs[0]?.sourceAdapter?.admittedOperatorAuthority
           : undefined,
-      sources.length === 1 ? sources[0]?.run.requesterOrigin : undefined,
+      sources.length === 1 && sources[0] ? readTurnRequesterOrigin(sources[0].run) : undefined,
     );
   } catch {
     return { kind: "unavailable", reason: "no-source" };

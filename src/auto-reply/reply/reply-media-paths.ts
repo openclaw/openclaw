@@ -144,6 +144,7 @@ type ReplyMediaSourcePreparationParams = {
   messageProvider?: string;
   accountId?: string;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -268,6 +269,7 @@ export function createReplyMediaSourcePreparer(
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
       requesterOrigin: params.requesterOrigin,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     });
     const localMediaMaxBytes = params.localMediaMaxBytes;
     const persistPromise = (async () => {

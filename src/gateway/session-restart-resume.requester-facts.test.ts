@@ -30,6 +30,7 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { splitChannelRequesterFacts } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
@@ -98,6 +99,10 @@ type Row = {
   crashed?: true;
   // A group shares the direct session and took over its route, so the turn resumes in the group.
   sharedGroup?: true;
+  // The shared session's route moved to another account of the same channel.
+  otherAccount?: true;
+  // The restart record names the sender but no chat, as one saved before chat IDs were.
+  withoutChatId?: true;
   outcome: "ran" | "gated";
 };
 
@@ -124,7 +129,7 @@ async function runRequesterTurn(
   const target = {
     agentId: "main",
     sessionKey:
-      row.movedRoute || row.sharedGroup
+      row.movedRoute || row.sharedGroup || row.otherAccount
         ? "agent:main:main"
         : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
@@ -240,6 +245,26 @@ async function runRequesterTurn(
           patch: {
             chatType: "group",
             delivery: externalDelivery({ ...route, to: GROUP }, "group"),
+          },
+        });
+      }
+      if (row.otherAccount) {
+        const saved = expectDefined(
+          (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+          "restart marker",
+        );
+        await applySessionEntryOperation(target, {
+          kind: "fields",
+          patch: {
+            delivery: externalDelivery({ ...route, accountId: "work" }),
+            resumeAfterRestart: row.withoutChatId
+              ? {
+                  ...saved,
+                  operatorSource: splitChannelRequesterFacts(
+                    expectDefined(saved.operatorSource, "requester source"),
+                  ).requester,
+                }
+              : saved,
           },
         });
       }
@@ -432,6 +457,48 @@ it.for<Row>([
       ran: row.outcome === "ran",
       warn: 0,
       savedChat: TELEGRAM_SENDER,
+    });
+  },
+);
+
+const signalDeny = (address: string) => ({
+  [`channel:signal:${address}`]: { deny: ["exec"] },
+});
+it.for<Row>([
+  {
+    label: "denied by the saved sender's alias",
+    channel: "signal",
+    toolsBySender: signalDeny(SIGNAL_UUID),
+    outcome: "gated",
+  },
+  {
+    label: "denied by the saved sender, without a saved chat",
+    channel: "signal",
+    toolsBySender: signalDeny(SIGNAL_SENDER),
+    withoutChatId: true,
+    outcome: "gated",
+  },
+  {
+    label: "denied for unknown senders on the other account",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER),
+    outcome: "gated",
+  },
+  {
+    label: "denied for somebody else only",
+    channel: "signal",
+    toolsBySender: signalDeny("+15550000000"),
+    outcome: "ran",
+  },
+])(
+  "applies the saved sender's tool rules to a direct turn resumed on another account: $label",
+  async (row, context) => {
+    expect(await runRequesterTurn({ ...row, otherAccount: true }, "resumed", context)).toEqual({
+      to: `signal:${SIGNAL_SENDER}`,
+      offered: true,
+      outcome: row.outcome,
+      ran: row.outcome === "ran",
+      warn: 0,
     });
   },
 );

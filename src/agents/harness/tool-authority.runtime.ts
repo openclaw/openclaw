@@ -51,6 +51,7 @@ type ToolAuthorityAttempt = Pick<
       "model" | "runtimePolicySessionKey" | "elevatedLevel" | "traceAuthorized"
     >
   | "modelId"
+  | "toolPolicyCeilingOrigin"
   | "sandboxSessionKey"
   | "messageChannel"
   | "disableTools"
@@ -326,6 +327,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
         }),
         watchdogAttempt,
         requesterOrigin,
+        toolPolicyCeilingOrigin: attempt.toolPolicyCeilingOrigin,
         receiptAuthority: assertReplyActive,
         embeddedRunToolAuthorityBinding: (registration) => {
           const { handle } = registration;

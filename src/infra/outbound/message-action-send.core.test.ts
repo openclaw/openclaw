@@ -129,7 +129,7 @@ describe("runMessageAction core send routing", () => {
     registerTestChatPlugin({ deliveryMode: "gateway", sendText: vi.fn() });
     const request = vi.fn().mockResolvedValue({ messageId: "sent" });
     const sessionKey = "agent:main:main";
-    const send = (senderId: string) =>
+    const send = (senderId: string, savedSenderId?: string) =>
       runMessageAction({
         cfg: {
           agents: { entries: { main: { workspace } } },
@@ -138,6 +138,9 @@ describe("runMessageAction core send routing", () => {
         sessionKey,
         agentId: "main",
         requesterOrigin: { sessionKey, messageProvider: "testchat", chatType: "direct", senderId },
+        toolPolicyCeilingOrigin: savedSenderId
+          ? { sessionKey, messageProvider: "testchat", senderId: savedSenderId }
+          : undefined,
         params: { media: "report.txt" },
         gateway: {
           clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
@@ -147,6 +150,7 @@ describe("runMessageAction core send routing", () => {
       });
 
     await expect(send("limited")).rejects.toMatchObject({ code: "path-not-allowed" });
+    await expect(send("allowed", "limited")).rejects.toMatchObject({ code: "path-not-allowed" });
     expect(request).not.toHaveBeenCalled();
 
     const result = await send("allowed");

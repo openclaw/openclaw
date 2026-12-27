@@ -344,18 +344,58 @@ export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const policy = resolveConversationToolPolicy(params);
-  const ceiling = params.toolPolicyCeilingOrigin;
+  const ceiling = resolveCeilingRequester(params);
   return ceiling
     ? intersectToolPolicies(
         policy,
-        resolveConversationToolPolicy({
+        resolveConversationToolPolicy({ config: params.config, requesterOrigin: ceiling }),
+      )
+    : policy;
+}
+
+export function resolveRequesterSenderToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  const requester = params.requesterOrigin ?? params;
+  const senderPolicyMode = params.senderPolicyMode ?? "always";
+  const policy =
+    senderPolicyMode === "always" ||
+    (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId))
+      ? resolveSenderToolPolicy({
           config: params.config,
-          // A direct chat's own rules name its only sender. A group's never lend their grants here.
-          requesterOrigin:
-            ceiling.chatType === "direct" ? ceiling : { ...ceiling, ...NO_REQUESTER_SENDER },
+          agentId: params.agentId,
+          sessionKey: requester.sessionKey,
+          messageProvider: requester.messageProvider,
+          senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
+          senderName: requester.senderName,
+          senderUsername: requester.senderUsername,
+          senderE164: requester.senderE164,
+        })
+      : undefined;
+  const ceiling = resolveCeilingRequester(params);
+  return ceiling?.senderId
+    ? intersectToolPolicies(
+        policy,
+        resolveSenderToolPolicy({
+          config: params.config,
+          agentId: params.agentId,
+          messageProvider: ceiling.messageProvider,
+          senderId: ceiling.senderId,
+          senderAliases: ceiling.senderAliases,
+          senderName: ceiling.senderName,
+          senderUsername: ceiling.senderUsername,
+          senderE164: ceiling.senderE164,
         }),
       )
     : policy;
+}
+
+function resolveCeilingRequester(params: RequesterToolPolicyParams): RequesterOrigin | undefined {
+  const ceiling = params.toolPolicyCeilingOrigin;
+  return ceiling?.chatType === "group" || ceiling?.chatType === "channel"
+    ? { ...ceiling, ...NO_REQUESTER_SENDER }
+    : ceiling;
 }
 
 function resolveConversationToolPolicy(
@@ -482,31 +522,15 @@ export function resolveRequesterToolPolicies(
   const resolveCurrentRequesterPolicy =
     !delegatedPolicy.delegated ||
     (delegatedPolicy.source === "persisted-child" && params.requesterOrigin !== undefined);
-  const requester = params.requesterOrigin ?? params;
-  const senderPolicyMode = params.senderPolicyMode ?? "always";
-  const shouldResolveSenderPolicy =
-    senderPolicyMode === "always" ||
-    (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
   const groupPolicy = resolveCurrentRequesterPolicy
     ? resolveRequesterConversationToolPolicy({
         ...params,
         conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
       })
     : undefined;
-  const senderPolicy =
-    resolveCurrentRequesterPolicy && shouldResolveSenderPolicy
-      ? resolveSenderToolPolicy({
-          config: params.config,
-          agentId: params.agentId,
-          sessionKey: requester.sessionKey,
-          messageProvider: requester.messageProvider,
-          senderId: requester.senderId,
-          senderAliases: requester.senderAliases,
-          senderName: requester.senderName,
-          senderUsername: requester.senderUsername,
-          senderE164: requester.senderE164,
-        })
-      : undefined;
+  const senderPolicy = resolveCurrentRequesterPolicy
+    ? resolveRequesterSenderToolPolicy(params)
+    : undefined;
   if (delegatedPolicy.delegated) {
     return {
       delegated: true,

@@ -327,6 +327,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   sessionKey: requestContext.sessionKey,
                   sessionEventModel: requestContext.requesterModel,
                   requesterOrigin: requestContext.requesterOrigin,
+                  toolPolicyCeilingOrigin: requestContext.toolPolicyCeilingOrigin,
                   turnSourceChannel: requestContext.messageProvider,
                   turnSourceLocal:
                     !requestContext.messageProvider &&

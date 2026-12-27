@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { buildReplyMediaContextParams } from "./agent-runner-media-context.js";
+import type { FollowupRun } from "./queue/types.js";
 import { createReplyMediaContext } from "./reply-media-paths.js";
 import { createMockFollowupRun } from "./test-helpers.js";
 
@@ -17,8 +18,12 @@ afterEach(async () => {
   await state?.cleanup();
 });
 
-async function normalizeMainSessionReplyMedia(runtimePolicySessionKey?: string) {
+async function normalizeMainSessionReplyMedia(
+  run: Partial<FollowupRun["run"]> = {},
+  tools?: OpenClawConfig["tools"],
+) {
   const config: OpenClawConfig = {
+    tools,
     agents: {
       defaults: {
         sandbox: {
@@ -35,10 +40,10 @@ async function normalizeMainSessionReplyMedia(runtimePolicySessionKey?: string) 
   const followupRun = createMockFollowupRun({
     run: {
       sessionKey: "agent:main:main",
-      runtimePolicySessionKey,
       messageProvider: "telegram",
       workspaceDir: state.workspaceDir,
       config,
+      ...run,
     },
   });
   return await createReplyMediaContext(
@@ -54,7 +59,34 @@ it("stages host media for an unsandboxed main-session run", async () => {
 });
 
 it("keeps host media from a sandboxed direct chat that shares the main session", async () => {
-  const payload = await normalizeMainSessionReplyMedia("agent:main:telegram:default:direct:900");
+  const payload = await normalizeMainSessionReplyMedia({
+    runtimePolicySessionKey: "agent:main:telegram:default:direct:900",
+  });
+
+  expect(payload.mediaUrls ?? []).toEqual([]);
+  expect(getReplyPayloadMetadata(payload)?.assistantMediaFailures).toHaveLength(1);
+});
+
+const toolPolicyCeilingOrigin = {
+  sessionKey: "agent:main:main",
+  messageProvider: "telegram",
+  chatType: "direct",
+  conversationId: "2222",
+  senderId: "2222",
+} as const;
+
+it.each([
+  {
+    name: "resumed turn",
+    run: {
+      internalEventExecution: { toolPolicyCeilingOrigin, onStarted: vi.fn(), onTerminal: vi.fn() },
+    },
+  },
+  { name: "follow-up of a resumed turn", run: { sessionEventOrigin: { toolPolicyCeilingOrigin } } },
+])("keeps host media the original sender may not read from a $name's reply", async ({ run }) => {
+  const payload = await normalizeMainSessionReplyMedia(run, {
+    toolsBySender: { "id:2222": { deny: ["read"] } },
+  });
 
   expect(payload.mediaUrls ?? []).toEqual([]);
   expect(getReplyPayloadMetadata(payload)?.assistantMediaFailures).toHaveLength(1);

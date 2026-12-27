@@ -676,6 +676,24 @@ describe("message tool secret scoping", () => {
     expect(delegated?.gateway).toMatchObject({ timeoutMs: expect.any(Number) });
   });
 
+  it("sends under the tool limits of the chat a resumed turn came from", async () => {
+    mockSendResult();
+    const toolPolicyCeilingOrigin = {
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      chatType: "direct",
+      conversationId: "2222",
+      senderId: "2222",
+    } as const;
+
+    const input = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:main", toolPolicyCeilingOrigin },
+      () => executeSend({ action: { target: "telegram:123", message: "hi" } }),
+    );
+
+    expect(input?.toolPolicyCeilingOrigin).toEqual(toolPolicyCeilingOrigin);
+  });
+
   it("reads steered inbound audio when the message action runs", async () => {
     mockSendResult();
     let hasCurrentInboundAudio = false;

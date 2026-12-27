@@ -24,6 +24,7 @@ import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
+import { resolveReplyToolPolicyCeilingOrigin } from "./reply-operation-run-state.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   hasUnansweredExecRequestUserReply,
@@ -263,7 +264,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     mcpRequesterProfileId: run.mcpRequesterProfileId,
     conversationToolPolicy: run.conversationToolPolicy,
     requesterOrigin: run.requesterOrigin,
-    toolPolicyCeilingOrigin: run.internalEventExecution?.toolPolicyCeilingOrigin,
+    toolPolicyCeilingOrigin: resolveReplyToolPolicyCeilingOrigin(run),
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
     ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),

@@ -20,6 +20,11 @@ const channelPluginMocks = vi.hoisted(() => ({
           groups?: {
             resolveToolPolicy?: (params: unknown) => { deny?: string[]; allow?: string[] };
           };
+          security?: {
+            resolveDirectToolPolicy?: (params: {
+              conversationId?: string | null;
+            }) => { deny?: string[] } | undefined;
+          };
         }
       | undefined
   >(() => undefined),
@@ -177,6 +182,49 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     expect(result.readFile).toBeUndefined();
     expect(result.localRoots).not.toContain("/Users/peter/Pictures");
   });
+
+  it.each([
+    { name: "the direct chat's rule", directDeny: "2222", toolsBySender: undefined },
+    {
+      name: "the saved sender's rule",
+      directDeny: undefined,
+      toolsBySender: { "id:2222": { deny: ["read"] } },
+    },
+    { name: "no rule", directDeny: undefined, toolsBySender: undefined, allowed: true },
+  ])(
+    "limits host reads by the chat a resumed turn came from: $name",
+    ({ directDeny, toolsBySender, allowed = false }) => {
+      channelPluginMocks.getLoadedChannelPlugin.mockReturnValue({
+        security: {
+          resolveDirectToolPolicy: ({ conversationId }) =>
+            conversationId === directDeny ? { deny: ["read"] } : undefined,
+        },
+      });
+      const sessionKey = "agent:main:main";
+      const result = resolveAgentScopedOutboundMediaAccess({
+        cfg: { tools: { allow: ["read"], toolsBySender } },
+        agentId: "main",
+        sessionKey,
+        mediaSources: ["/Users/peter/Pictures/photo.png"],
+        requesterOrigin: {
+          sessionKey,
+          messageProvider: "requestchat",
+          chatType: "group",
+          groupId: "ops",
+        },
+        toolPolicyCeilingOrigin: {
+          sessionKey,
+          messageProvider: "requestchat",
+          chatType: "direct",
+          conversationId: "2222",
+          senderId: "2222",
+        },
+      });
+
+      expect(result.readFile !== undefined).toBe(allowed);
+      expect(result.localRoots?.includes("/Users/peter/Pictures")).toBe(allowed);
+    },
+  );
 
   it.each([
     {

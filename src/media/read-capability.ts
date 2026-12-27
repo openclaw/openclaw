@@ -3,9 +3,11 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { resolvePathFromInput } from "../agents/path-policy.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
-import { resolveRequesterConversationToolPolicy } from "../agents/requester-tool-policy.js";
+import {
+  resolveRequesterConversationToolPolicy,
+  resolveRequesterSenderToolPolicy,
+} from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
-import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { captureAgentWorkspaceOutboundMedia } from "../agents/workspace-access.js";
@@ -34,6 +36,7 @@ type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -132,6 +135,7 @@ function resolveAgentScopedMediaAccess(
     config: params.cfg,
     agentId: params.agentId,
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,
     accountId: params.accountId,
@@ -142,19 +146,8 @@ function resolveAgentScopedMediaAccess(
     senderUsername: params.requesterSenderUsername,
     senderE164: params.requesterSenderE164,
   };
-  const requester = params.requesterOrigin ?? requesterPolicyParams;
   const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
-  const senderPolicy = resolveSenderToolPolicy({
-    config: params.cfg,
-    agentId: params.agentId,
-    sessionKey: requester.sessionKey,
-    messageProvider: requester.messageProvider ?? undefined,
-    senderId: requester.senderId,
-    senderAliases: params.requesterOrigin?.senderAliases,
-    senderName: requester.senderName,
-    senderUsername: requester.senderUsername,
-    senderE164: requester.senderE164,
-  });
+  const senderPolicy = resolveRequesterSenderToolPolicy(requesterPolicyParams);
   const { globalPolicy, agentPolicy } = resolveEffectiveToolPolicy({
     config: params.cfg,
     agentId: params.agentId,
