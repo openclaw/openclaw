@@ -1091,15 +1091,24 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       ? last
       : -1;
   }
+  let exceptions: State[] | undefined;
   function collectRequestObjects(node: ts.Node, breaks?: State[]): boolean {
     if (breaks && ts.isTryStatement(node) && node.finallyBlock) {
       const pending: State[] = [];
       const entered = state;
       state = new Map(entered);
+      const outerExceptions = exceptions;
+      const failures: State[] = [];
+      if (node.catchClause) {
+        exceptions = failures;
+      }
       const normal = collectRequestObjects(node.tryBlock, pending);
+      exceptions = outerExceptions;
       const afterTry = state;
       if (node.catchClause) {
-        state = new Map(entered);
+        state = failures.length
+          ? failures.reduce((left, right) => joinWrites(entered, left, right))
+          : new Map(entered);
       }
       const recovered = node.catchClause && collectRequestObjects(node.catchClause.block, pending);
       const fallthrough =
@@ -1179,7 +1188,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
       return true;
     }
     const outer = ts.isFunctionLikeDeclaration(node) ? state : undefined;
+    const previousExceptions = exceptions;
     if (outer) {
+      exceptions = undefined;
       state = new Map(outer);
     }
     node.forEachChild((child) => {
@@ -1187,6 +1198,16 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
     });
     if (outer) {
       state = outer;
+      exceptions = previousExceptions;
+    }
+    if (
+      exceptions &&
+      (ts.isCallExpression(node) ||
+        ts.isNewExpression(node) ||
+        ts.isAwaitExpression(node) ||
+        ts.isThrowStatement(node))
+    ) {
+      exceptions.push(new Map(state));
     }
     if (state.size && ts.isIdentifier(node)) {
       const object = resolveObjectInitializer(node);
