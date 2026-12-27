@@ -138,10 +138,36 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
+  private resolveCopySourceTarget(params: { filePath: string; cwd?: string }): ResolvedMountPath {
+    const target = this.resolveTarget(params);
+    const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
+    if (publishedRoot) {
+      const publishedTarget = this.publishedTargetFor(target, publishedRoot);
+      if (publishedTarget) {
+        return publishedTarget;
+      }
+    }
+    return target;
+  }
+
+  private mirrorCopySourceProbeError(containerPath: string, error: unknown): Error {
+    const permissionDenied = hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM");
+    const notFound = hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR");
+    const reason = permissionDenied
+      ? "permission denied"
+      : notFound
+        ? "file not found"
+        : "filesystem error";
+    return new Error(
+      `Sandbox copy source probe failed (${reason}): cannot stat ${containerPath}. Select a readable source or ask the operator to check mirror permissions.`,
+      { cause: error },
+    );
+  }
+
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
-    const target = this.resolveTarget(params);
+    const target = this.resolveCopySourceTarget(params);
     const containerMounts = this.containerMounts();
     const policyRoots = await this.expandMirrorPolicyMounts(containerMounts);
     const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
@@ -394,9 +420,19 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ? path.resolve(listingHostRoot, ...relativeDir.split("/"))
         : listingHostRoot;
     try {
-      const hostDirectoryExists =
-        (await lstatIfExists(directoryPath, "ENOENT"))?.isDirectory() === true;
       const hasNestedPublishedRoot = this.hasNestedPublishedRoot(target.containerPath);
+      let hostDirectoryExists = false;
+      try {
+        hostDirectoryExists =
+          (await lstatIfExists(directoryPath, "ENOENT"))?.isDirectory() === true;
+      } catch (error) {
+        if (
+          !hasNestedPublishedRoot ||
+          !(hasNodeErrorCode(error, "ENOTDIR") || hasNodeErrorCode(error, "ENOENT"))
+        ) {
+          throw error;
+        }
+      }
       if (!hostDirectoryExists && !hasNestedPublishedRoot) {
         throw new Error(
           `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
@@ -434,16 +470,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
     }
     try {
-      let readTarget = target;
-      if (params.expectedPolicyPath !== undefined) {
-        const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-        if (publishedRoot) {
-          const publishedTarget = this.publishedTargetFor(target, publishedRoot);
-          if (publishedTarget) {
-            readTarget = publishedTarget;
-          }
-        }
-      }
+      const readTarget =
+        params.expectedPolicyPath !== undefined ? this.resolveCopySourceTarget(params) : target;
       const root = await fsRoot(readTarget.mountHostRoot);
       return (
         await root.read(relativeToRoot(readTarget, readTarget.hostPath), {
@@ -585,9 +613,18 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async statCopySource(
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
-    const target = this.resolveTarget(params);
+    const target = this.resolveCopySourceTarget(params);
     if (this.hasNestedPublishedRoot(target.containerPath)) {
-      const hostStats = await lstatIfExists(target.hostPath, "ENOENT");
+      let hostStats: Awaited<ReturnType<typeof lstatIfExists>>;
+      try {
+        hostStats = await lstatIfExists(target.hostPath, "ENOENT");
+      } catch (error) {
+        if (hasNodeErrorCode(error, "ENOTDIR") || hasNodeErrorCode(error, "ENOENT")) {
+          hostStats = undefined;
+        } else {
+          throw this.mirrorCopySourceProbeError(target.containerPath, error);
+        }
+      }
       if (hostStats?.isDirectory()) {
         await assertLocalPathSafety({
           target,
@@ -601,22 +638,20 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       }
       return { type: "directory", size: 0, mtimeMs: 0 };
     }
-    let effectiveTarget = target;
-    let stats = await lstatIfExists(target.hostPath, "ENOENT");
-    const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-    if (publishedRoot) {
-      const publishedTarget = this.publishedTargetFor(target, publishedRoot);
-      if (!publishedTarget) {
+    let stats: Awaited<ReturnType<typeof lstatIfExists>>;
+    try {
+      stats = await lstatIfExists(target.hostPath, "ENOENT");
+    } catch (error) {
+      if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
         return null;
       }
-      effectiveTarget = publishedTarget;
-      stats = await lstatIfExists(publishedTarget.hostPath, "ENOENT");
+      throw this.mirrorCopySourceProbeError(target.containerPath, error);
     }
     if (!stats) {
       return null;
     }
     await assertLocalPathSafety({
-      target: effectiveTarget,
+      target,
       allowFinalSymlinkForUnlink: false,
     });
     return {

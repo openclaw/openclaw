@@ -397,6 +397,49 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "includes enclosing configured mount aliases for copied sources",
+    async () => {
+      await withTempDir("openclaw-enclosing-mount-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const reports = path.join(workspace, "reports");
+        await fs.mkdir(reports, { recursive: true });
+        await fs.writeFile(path.join(reports, "summary.txt"), "ok");
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              canonicalHostRoot: workspace,
+              containerRoot: "/workspace",
+              writable: true,
+              source: "workspace",
+            },
+            {
+              hostRoot: reports,
+              canonicalHostRoot: reports,
+              containerRoot: "/bind",
+              writable: true,
+              source: "bind",
+            },
+          ],
+          runCommand: async (_script, options) => ({
+            stdout: Buffer.from(`${options?.args?.[0] ?? ""}\n`),
+          }),
+        });
+        await expect(
+          guard.resolveReadPolicyPaths({
+            containerPath: "/bind/summary.txt",
+            hostPath: path.join(reports, "summary.txt"),
+            relativePath: "summary.txt",
+            writable: true,
+          }),
+        ).resolves.toEqual(
+          expect.arrayContaining(["/bind/summary.txt", "/workspace/reports/summary.txt"]),
+        );
+      });
+    },
+  );
+
   it("refuses configured tmpfs and symlink aliases while allowing a deeper bind", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "cache"));

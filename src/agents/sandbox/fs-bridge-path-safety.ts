@@ -266,25 +266,26 @@ export class SandboxFsPathGuard {
         `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
       );
     }
-    const anchorRelative = path.relative(selectedMount.canonicalHostRoot, anchorHostPath);
-    const segments = anchorRelative.split(path.sep).filter(Boolean);
     const prefixIdentities = new Map<string, string>();
     let sourceIdentity: string | undefined;
-    for (let index = 0; index <= segments.length; index += 1) {
-      const prefix = segments.slice(0, index).join(path.sep);
-      const hostPath = prefix
-        ? path.join(selectedMount.canonicalHostRoot, prefix)
-        : selectedMount.canonicalHostRoot;
-      const identity = await this.resolveHostPathIdentity(hostPath, target.containerPath);
+    let currentAncestorPath = anchorHostPath;
+    while (true) {
+      const identity = await this.resolveHostPathIdentity(
+        currentAncestorPath,
+        target.containerPath,
+      );
       if (!identity) {
         throw new Error(
           `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
         );
       }
-      prefixIdentities.set(identity, prefix);
-      if (index === segments.length) {
-        sourceIdentity = identity;
+      prefixIdentities.set(identity, currentAncestorPath);
+      sourceIdentity ??= identity;
+      const parentPath = path.dirname(currentAncestorPath);
+      if (parentPath === currentAncestorPath) {
+        break;
       }
+      currentAncestorPath = parentPath;
     }
     for (const mount of this.mountsByContainer) {
       let mountIdentity: string | null;
@@ -303,11 +304,11 @@ export class SandboxFsPathGuard {
       if (!mountIdentity) {
         continue;
       }
-      const matchedPrefix = prefixIdentities.get(mountIdentity);
-      if (matchedPrefix === undefined) {
+      const matchedAncestorPath = prefixIdentities.get(mountIdentity);
+      if (matchedAncestorPath === undefined) {
         continue;
       }
-      const remainder = path.relative(matchedPrefix || ".", anchorRelative || ".");
+      const remainder = path.relative(matchedAncestorPath, anchorHostPath);
       const anchorPolicyPath = normalizeContainerPathCore(
         remainder === "."
           ? mount.containerRoot
