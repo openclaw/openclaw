@@ -130,13 +130,12 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
     });
   }
   const sessionKey = "agent:main:composer";
-  const compact = await rpcReq(gateway.ws, "chat.metadata", { sessionKey, mode: "composer" });
+  const chat = await rpcReq(gateway.ws, "chat.metadata", { sessionKey, mode: "composer" });
   const currentModel = { id: "gpt-boundary", provider: "openai" };
-  const payload = { currentModel, recording: { supported: false } };
-  expect(compact).toMatchObject({ ok: true, payload });
+  expect(chat.ok && chat.payload).toMatchObject({ currentModel, recording: { supported: false } });
   const full = await rpcReq(gateway.ws, "models.list", { sessionKey, view: "configured" });
   expect(full.payload?.models).toContainEqual(expect.objectContaining({ id: "alternate" }));
-  const body = JSON.stringify(compact.payload);
+  const body = JSON.stringify(chat.payload);
   expect(body).not.toMatch(/alternate|"(models|accountSelection|commands)":/);
   expect(body.length).toBeLessThan(JSON.stringify(full.payload).length);
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");

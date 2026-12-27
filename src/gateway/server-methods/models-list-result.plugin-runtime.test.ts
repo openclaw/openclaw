@@ -455,17 +455,15 @@ describe("models.list plugin metadata handoff", () => {
         const cfg = { agents: { entries: { main: { models: claudeModels() } } } };
         const context = createModelsListTestContext({ cfg, catalog: [] });
         context.readPreparedModelsList = async () => result;
-        const id = "claude-opus-5";
-        const selected = async (model = id, unsupportedChat?: true) => {
+        const selected = async (model = "claude-opus-5", unsupportedChat?: true) => {
           const turnModel = { provider: "claude-cli", model, unsupportedChat };
           const scope = { agentId: "main", sessionKey: "agent:main:composer", turnModel };
           return (await prepareComposer({ context, client: null }, scope, vi.fn()))(cfg);
         };
-        const currentModel = { provider: "anthropic", id, agentRuntime: { id: "claude-cli" } };
-        expect(await selected()).toMatchObject({ currentModel });
+        expect(await selected()).toMatchObject({ currentModel: result.models[0] });
         const absent = { currentModel: null, recording: { supported: false } };
         expect(await selected("missing")).toMatchObject(absent);
-        expect(await selected(id, true)).toMatchObject(absent);
+        expect(await selected(undefined, true)).toMatchObject(absent);
         delete result.models[0]?.agentRuntime;
         expect(await selected()).toMatchObject(absent);
       }

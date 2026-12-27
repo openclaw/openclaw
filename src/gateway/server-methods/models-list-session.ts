@@ -2,10 +2,12 @@ import type { ChatComposerMetadataResult } from "../../../packages/gateway-proto
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot as publishedOwner } from "../../agents/prepared-model-catalog.js";
 import * as runtime from "../../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
+import { resolveProviderModelCatalogId as catalogId } from "../../plugins/provider-model-routes.js";
 import {
   prepareOperatorModelPolicyPresentation,
   prepareOperatorModelPresentation,
@@ -67,8 +69,12 @@ export async function prepareSessionModelsList({
           assertCurrent,
         })
       : undefined;
+  const { modelRef: ref, auth } = runtimeOwnership ?? {};
+  const model = ref && (catalogId({ provider: ref.provider, modelId: ref.model }) ?? ref.model);
+  const match = ref && model && findSelectedCatalogEntry({ catalog: result.models, ...ref, model });
+  const turnModel = match ? { provider: match.provider, model: match.id } : ref;
+  const owner = runtimeOwnership && { ...runtimeOwnership, modelRef: turnModel };
   return (currentConfig: OpenClawConfig) => {
-    const { modelRef: turnModel, auth } = runtimeOwnership ?? {};
     const owned = !scope?.turnModel?.unsupportedChat && (auth === "native" || turnModel);
     const projected =
       params.view !== "provider-config"
@@ -87,7 +93,7 @@ export async function prepareSessionModelsList({
               scope ?? { agentId },
               result.models,
               currentConfig,
-              runtimeOwnership,
+              owner,
             ),
           }
         : result;
@@ -116,7 +122,7 @@ export async function prepareSessionModelsList({
       const { recording, ...selection } = recordingDecision({
         present: (row) => {
           const target = scope ?? { agentId };
-          const models = projectSessionModelCatalog(target, [row], currentConfig, runtimeOwnership);
+          const models = projectSessionModelCatalog(target, [row], currentConfig, owner);
           return (policy ? policy.catalog({ models }).models : models)[0];
         },
         nativeAuth: auth === "native",

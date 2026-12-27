@@ -511,12 +511,13 @@ it("shares native selection revisions with rows without borrowing host auth", as
     let revision = initial.revision;
     for (const next of [
       { model: "native", auth: "host" },
-      { model: "native", auth: "native", modelRef: { provider: "OpenAI", model: id } },
+      { model: "native", auth: "native", modelRef: { provider: "openai", model: id } },
+      { model: "native", auth: "native", modelRef: { provider: "OpenAI", model: "gpt-5.4-codex" } },
       { model: "native", auth: "native", modelRef: { provider: "openai", model: "gpt-5.6-sol" } },
     ] satisfies AgentHarnessSessionRuntimeOwnership[]) {
       ownership = next;
       const current = await read();
-      if (next.modelRef?.model === id) {
+      if (next.modelRef?.model === "gpt-5.4-codex") {
         const chat = { ...scope, sessionEntry: loadSessionEntry(scope) };
         const blocked = { ...next.modelRef, unsupportedChat: true } as const;
         const preview = async (turnModel?: typeof blocked) =>

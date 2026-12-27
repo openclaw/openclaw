@@ -94,9 +94,7 @@ function providerIdentity(source: ProviderIdentitySource, provider: string, poli
 
 export function catalogReplacementPending(config: OpenClawConfig, agentId: string) {
   const agentDir = resolveEffectiveAgentDir(config, agentId);
-  const pending = pendingOwner({ config, agentId, agentDir });
-  void pending?.catch(() => undefined);
-  return Boolean(pending);
+  return pendingOwner({ config, agentId, agentDir })?.catch(() => undefined) !== undefined;
 }
 
 export function retainPublishedModelsList(
