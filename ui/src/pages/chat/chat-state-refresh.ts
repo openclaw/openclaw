@@ -284,7 +284,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   projectChatFields(binding, ["requiredWorkerInferenceProfileId"]);
   metadataBindings.set(host, binding);
   if (!host.chatModelCatalogInitialized) {
-    host.chatModelCatalogRetired = isModelCatalogRetired(client, scope);
+    host.chatModelCatalogRetired = isModelCatalogRetired(client, scope, "withdrawal");
     host.chatModelCatalogInitialized = hasUnrestrictedModelCatalogSnapshot(client);
   }
   const cached = peekChatMetadata(client, scope);
