@@ -252,6 +252,8 @@ struct RootTabs: View {
             let leadingStrip = isDrawerLayout ? RootSideRail.leadingStripInset(
                 edge: self.verticalToolbarEdge,
                 safeAreaLeading: proxy.safeAreaInsets.leading) : 0
+            let chatTrailingInset = isDrawerLayout && self.selectedSidebarDestination == .chat
+                ? proxy.safeAreaInsets.trailing : 0
             let sidebarWidth = Self.sidebarWidth(
                 containerWidth: proxy.size.width - leadingStrip,
                 isDrawerLayout: isDrawerLayout,
@@ -280,11 +282,9 @@ struct RootTabs: View {
                         reduceMotion: self.reduceMotion,
                         onOpen: { self.yieldSidebar(to: artifactLayout) },
                         onClose: self.restoreSidebar))
-                    .padding(
-                        .trailing,
-                        isDrawerLayout && self.selectedSidebarDestination == .chat
-                            ? -proxy.safeAreaInsets.trailing : 0)
+                    .padding(.trailing, -chatTrailingInset)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
+                    .environment(\.openClawChatDrawerTrailingInset, isDrawerLayout ? chatTrailingInset : nil)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
                         isDrawerLayout: isDrawerLayout,
@@ -316,10 +316,10 @@ struct RootTabs: View {
                     self.yieldSidebar(to: artifactLayout)
                     if fits, self.artifactStage.isPresented { self.restoreSidebar() }
                 }
-                // Single refresh owner: Gateway or agent changes, scene activation,
+                // Single refresh owner: Gateway or agent changes, return from the background,
                 // and the periodic attention refresh all land here.
                 .task(id: self.sidebarRefreshID) {
-                    guard self.scenePhase == .active else { return }
+                    guard !self.appModel.isBackgrounded else { return }
                     repeat {
                         await self.sidebarModel.refresh(appModel: self.appModel)
                         await self.appModel.refreshPendingApprovalInbox()
@@ -328,7 +328,7 @@ struct RootTabs: View {
                     } while !Task.isCancelled
                 }
                 .task(id: "\(self.sidebarRefreshID):events") {
-                    guard self.scenePhase == .active else { return }
+                    guard !self.appModel.isBackgrounded else { return }
                     await self.sidebarModel.observeSessionEvents(appModel: self.appModel)
                 }
                 .background {
@@ -370,7 +370,7 @@ struct RootTabs: View {
         [
             self.appModel.chatViewModelIdentityID,
             String(self.appModel.operatorAuthorityGeneration),
-            self.scenePhase == .active ? "active" : "inactive",
+            self.appModel.isBackgrounded ? "background" : "foreground",
         ].joined(separator: ":")
     }
 
@@ -721,9 +721,8 @@ struct RootTabs: View {
                 guard newValue == .active else { return }
                 self.handleLiveVoiceStartRequest()
                 self.maybeRequestLocalNetworkAccess(reason: "scene_active")
-                Task {
-                    await self.appModel.refreshGatewayOverviewIfConnected()
-                }
+                guard self.appModel.isGatewayOverviewStale else { return }
+                Task { await self.appModel.refreshGatewayOverviewIfConnected() }
             }
             .onDisappear {
                 self.sidebarModel.setSnoozeWakeUpdatesActive(false)

@@ -62,7 +62,9 @@ function safeProbeError(status: AuthProbeStatus): string | undefined {
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
   excluded_by_auth_order:
-    "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  usage_limit_reached:
+    "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
   missing_credential:
     "This credential is missing. Add it or remove the stale configuration, then retry.",
   expired: "This credential has expired. Sign in again or replace it, then retry.",
@@ -137,7 +139,12 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
     .map((result) => result.latencyMs)
     .filter((value): value is number => typeof value === "number")
     .toSorted((left, right) => left - right)[0];
-  const error = safeProbeError(status);
+  const reason = statusResults[0]?.reasonCode;
+  const error =
+    (reason === "excluded_by_auth_order" || reason === "usage_limit_reached") &&
+    results.every((result) => result.reasonCode === reason)
+      ? PROBE_REASON_MESSAGES[reason]
+      : safeProbeError(status);
   return {
     provider,
     status,
