@@ -58,8 +58,8 @@ internal fun createChatReaderStateSaver(
   timeline: () -> ChatTimeline? = { null },
 ) = listSaver<ChatReaderState, Any>(
   save = { state ->
-    val items = state.readingItemKey?.let { timeline()?.items }.orEmpty()
-    val item = items.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
+    val history = state.readingItemKey?.let { timeline() }
+    val item = history?.items?.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
     listOf(
       state.ownerSessionKey != null,
       state.ownerSessionKey.orEmpty(),
@@ -76,7 +76,7 @@ internal fun createChatReaderStateSaver(
       state.readingOffset,
       (state.readingItemVersion ?: item?.let(::chatTimelineItemVersion)).orEmpty(),
       (state.readingItemCanonicalVersion ?: item?.let(::chatTimelineItemCanonicalVersion)).orEmpty(),
-      state.readingWindowSize.takeIf { it > 0 } ?: items.size,
+      state.readingWindowSize.takeIf { it > 0 } ?: history?.historyMessageCount ?: 0,
     )
   },
   restore = { saved ->
@@ -239,7 +239,7 @@ internal fun rememberChatReaderScrollController(
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
   val savedUserVersion = remember(sessionKey) { readerState.latestUserMessageVersion }
-  var lastRestorePageSize by remember(sessionKey) { mutableStateOf(0) }
+  var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
     remember(scope) {
@@ -324,9 +324,9 @@ internal fun rememberChatReaderScrollController(
       val newerRows = savedUserVersion?.let { timeline.indexOfUserMessageVersion(it).coerceIn(0, savedWindow) } ?: 0
       if (
         onRestoreOlderHistory != null && readerState.readingItemVersion != null &&
-        lastRestorePageSize < savedWindow + newerRows && lastRestorePageSize < timeline.items.size
+        lastRestoreMessageCount < savedWindow + newerRows && lastRestoreMessageCount < timeline.historyMessageCount
       ) {
-        lastRestorePageSize = timeline.items.size
+        lastRestoreMessageCount = timeline.historyMessageCount
         onRestoreOlderHistory()
         return@LaunchedEffect
       }
@@ -495,13 +495,7 @@ internal fun ChatReaderState.onTimelineChanged(
         timeline.containsUserMessageVersion(latestUserMessageVersion)
     }
   if (!previousUserStillPresent) {
-    return ChatReaderTransition(
-      state =
-        updated.copy(
-          followTarget = null,
-          hasNewerContent = false,
-        ),
-    )
+    return ChatReaderTransition(state = updated.copy(followTarget = null))
   }
   val hasNewUserTurn =
     timeline.latestUserMessageVersion != null && timeline.latestUserMessageVersion != latestUserMessageVersion

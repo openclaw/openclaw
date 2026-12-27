@@ -79,11 +79,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -317,7 +320,7 @@ class MainViewModel internal constructor(
 
   @Volatile private var foreground = false
 
-  @Volatile private var runtimeStartupQueued = false
+  @Volatile private var runtimeStartup: Job? = null
   private val initialIntentGate = MainActivityInitialIntentGate()
 
   private val _requestedHomeDestination = MutableStateFlow<HomeDestination?>(null)
@@ -382,7 +385,7 @@ class MainViewModel internal constructor(
       // A pending checkpoint is hidden until the durable outbox gives a definitive answer.
       // Database errors leave it parked instead of exposing text that may already be sending.
       viewModelScope.launch {
-        val runtime = runCatching { ensureRuntime() }.getOrNull() ?: return@launch
+        val runtime = awaitRuntimeStartup() ?: return@launch
         recoveredChatComposerSends.forEach { pending ->
           val admitted =
             runCatching { runtime.chat.wasOutboxCommandAdmitted(pending.commandId) }.getOrNull() ?: return@forEach
@@ -489,12 +492,14 @@ class MainViewModel internal constructor(
    * the shell before encrypted prefs, device identity, and gateway setup warm up.
    */
   private fun queueRuntimeStartup() {
-    if (runtimeRef.value != null || runtimeStartupQueued) return
-    runtimeStartupQueued = true
-    viewModelScope.launch(Dispatchers.Default) {
-      runCatching { ensureRuntime() }
-      runtimeStartupQueued = false
-    }
+    if (runtimeRef.value != null || runtimeStartup?.isActive == true) return
+    runtimeStartup = viewModelScope.launch(Dispatchers.Default) { runCatchingCancellable { ensureRuntime() } }
+  }
+
+  private suspend fun awaitRuntimeStartup(): NodeRuntime? {
+    queueRuntimeStartup()
+    runtimeStartup?.join()
+    return runtimeRef.value
   }
 
   internal fun resumeNodeServiceForConnection(): () -> Boolean = NodeForegroundService.resume(context = nodeApp, startNow = prefs.onboardingCompleted.value)
@@ -1867,11 +1872,17 @@ class MainViewModel internal constructor(
     ownerAgentId: String? = null,
   ): Unit = ensureRuntime().switchChatSession(sessionKey, ownerAgentId)
 
-  fun restoreChatSession(
+  suspend fun restoreChatSession(
     gatewayStableId: String,
     sessionKey: String,
     ownerAgentId: String? = null,
-  ): Boolean = ensureRuntime().restoreChatSession(gatewayStableId, sessionKey, ownerAgentId)
+  ) {
+    val runtime = awaitRuntimeStartup() ?: return
+    runtime.restoreChatSession(gatewayStableId, sessionKey, ownerAgentId)
+    combine(chatSessionKey, chatSessionOwnerAgentId, runtime.chat.sessionKey, runtime.chat.sessionOwnerAgentId) { key, agent, selectedKey, selectedAgent ->
+      key != selectedKey || agent != selectedAgent
+    }.takeWhile { selectionPending -> selectionPending }.collect()
+  }
 
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
 

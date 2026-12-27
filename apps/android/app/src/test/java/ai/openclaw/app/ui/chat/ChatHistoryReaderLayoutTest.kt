@@ -131,7 +131,43 @@ class ChatHistoryReaderLayoutTest {
   fun offlineUserBoundaryStillRecognizesNewArrivalsInLiveHistory() = checkOlderPageRestore(firstAvailable = 26, newest = 55, expectedLoads = 2, expectedRow = 20, savedOffline = true)
 
   @Test
+  fun restoredReaderStillOffersJumpWhenTheSavedPromptIsOutsideTheFirstPage() = checkOlderPageRestore(firstAvailable = 31, newest = 60, expectedLoads = 3, expectedRow = 20)
+
+  @Test
   fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, newest = 89, expectedLoads = 1, expectedRow = 89)
+
+  @Test
+  fun restoreContinuesWhenAnOlderPageOnlyExtendsCollapsedWork() {
+    val original = (1..30).map { row(it) }
+    val tail = (26..34).map { row(it) }
+    val work = (21..25).map { row(it).copy(phase = "commentary") }
+    val pages = listOf(work.takeLast(2) + tail, work + tail, original.take(20) + work + tail)
+
+    fun timeline(messages: List<ChatMessage>) = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
+    assertEquals(timeline(pages[0]).items.map(::chatTimelineItemKey), timeline(pages[1]).items.map(::chatTimelineItemKey))
+    var restarted = false
+    var loads by mutableStateOf(0)
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val history = timeline(if (restarted) pages[loads] else original)
+      reader = rememberChatReaderScrollController("gateway|agent|session", history, false, onRestoreOlderHistory = { loads++ })
+      readerScope = rememberCoroutineScope()
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { item ->
+          Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
+        }
+      }
+    }
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(10) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("message:row-20").assertIsDisplayed()
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+
+    assertEquals(2, loads)
+    composeRule.onNodeWithText("message:row-20").assertIsDisplayed()
+  }
 
   private fun checkOlderPageRestore(
     firstAvailable: Int,
@@ -158,7 +194,10 @@ class ChatHistoryReaderLayoutTest {
     composeRule.waitForIdle()
 
     assertEquals(expectedLoads, loads)
-    composeRule.runOnIdle { assertEquals(newest - expectedRow, reader.listState.firstVisibleItemIndex) }
+    composeRule.runOnIdle {
+      assertEquals(newest - expectedRow, reader.listState.firstVisibleItemIndex)
+      assertEquals(expectedRow != newest, reader.showJumpToLatest)
+    }
     composeRule.onNodeWithText("Message $expectedRow").assertIsDisplayed()
   }
 

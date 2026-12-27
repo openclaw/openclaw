@@ -100,6 +100,7 @@ internal enum class SystemDividerKind {
 
 internal data class ChatTimeline(
   val items: List<ChatTimelineItem>,
+  val historyMessageCount: Int,
   val readAnchorIndex: Int?,
   val latestContentIndex: Int?,
   val latestUserMessageId: String?,
@@ -109,6 +110,7 @@ internal data class ChatTimeline(
 
 internal data class PreparedChatHistory(
   val rows: List<ChatTimelineItem>,
+  val historyMessageCount: Int,
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val rawHistoryVersionPrefix: String,
@@ -149,6 +151,7 @@ internal fun prepareChatHistory(
   val latest = messages.lastOrNull()
   return PreparedChatHistory(
     rows = rows,
+    historyMessageCount = messages.size,
     latestUserMessageId = latestUser?.id,
     latestUserMessageVersion = latestUser?.let(::stableMessageVersion),
     rawHistoryVersionPrefix =
@@ -222,6 +225,7 @@ internal fun PreparedChatHistory.buildTimeline(
 
   return ChatTimeline(
     items = items,
+    historyMessageCount = historyMessageCount,
     readAnchorIndex = readAnchorIndex,
     latestContentIndex = latestContentIndex,
     latestUserMessageId = latestUserMessageId.takeIf { latestContentIndex != null },

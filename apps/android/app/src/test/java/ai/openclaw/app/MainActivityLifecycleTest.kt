@@ -1,5 +1,7 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -8,8 +10,12 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +25,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadows.ShadowContentResolver
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -129,6 +140,61 @@ class MainActivityLifecycleTest {
     assertTrue(retainedGate.claim())
     assertFalse(retainedGate.claim())
     assertTrue(MainActivityInitialIntentGate().claim())
+  }
+
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun retainedLaunchStartsRuntimeOffMainBeforeRoutingSharedText() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val startup = Shadow.extract<StartupApplication>(app)
+    val gateway = "retained-gateway"
+    val session = "agent:scout:reading"
+    app.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway, GatewayRegistryEntryKind.DISCOVERED, "Reading"))
+    app.prefs.gatewayRegistry.setActive(gateway)
+    app.prefs.setOnboardingCompleted(true)
+    val model = MainViewModel(app, app.prefs, SavedStateHandle())
+    val models = ViewModelStore().apply { put("reader", model) }
+    var firstReader: Pair<String, String?>? = null
+    try {
+      model.viewModelScope.launch {
+        model.restoreChatSession(gateway, session, "scout")
+        firstReader = model.chatSessionKey.value to model.chatSessionOwnerAgentId.value
+        model.handleShareLaunchIntent(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Reading note"))
+      }
+      assertTrue(waitUntil { app.chatShareDraftQueue.size() == 1 })
+      assertNotSame(Looper.getMainLooper().thread, checkNotNull(startup.firstRuntimeThread))
+      assertEquals(session to "scout", firstReader)
+      val draft =
+        app.chatShareDraftQueue.queued.value
+          .single()
+      assertEquals("Reading note", draft.text)
+      val owner = checkNotNull(app.chatShareDraftQueue.ownerOf(draft.id))
+      assertEquals(gateway, owner.gatewayStableId)
+      assertEquals(session, owner.sessionKey)
+      assertEquals("scout", owner.agentId)
+    } finally {
+      models.clear()
+      app.chatShareDraftQueue.clear()
+      app.peekRuntime()?.let(::closeNodeRuntimeTestFixture)
+      bindNodeRuntimeTestFixture(app, null)
+    }
+  }
+
+  @Implements(NodeApp::class, isInAndroidSdk = false)
+  class StartupApplication : ShadowApplication() {
+    @RealObject private lateinit var app: NodeApp
+
+    @Volatile var firstRuntimeThread: Thread? = null
+    private val testPrefs by lazy { SecurePrefs(app, app.getSharedPreferences("retained-launch", Context.MODE_PRIVATE)) }
+
+    @Implementation
+    protected fun getPrefs(): SecurePrefs = testPrefs
+
+    @Implementation
+    protected fun ensureRuntime(): NodeRuntime {
+      if (firstRuntimeThread == null) firstRuntimeThread = Thread.currentThread()
+      return Shadow.directlyOn<NodeRuntime, NodeApp>(app, NodeApp::class.java, "ensureRuntime")
+    }
   }
 
   @Test
