@@ -99,6 +99,17 @@ struct ChatModelPickerPhoneTests {
         }
     }
 
+    @Test
+    func `a restored chat hides the placeholder model until loading starts`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: OpeningTransport())
+        defer { model.detachTransport() }
+        let message = try JSONDecoder().decode(
+            OpenClawChatMessage.self,
+            from: Data(#"{"role":"assistant","content":[{"type":"text","text":"Ready"}]}"#.utf8))
+        model.showRestoredTranscript([message])
+        #expect(model.isWaitingForComposerModelName)
+    }
+
     @Test(arguments: [OpenClawChatTransportEvent.modelSelectionChanged, .chatMetadataChanged(), .seqGap], [false, true])
     func `a replacement catalog keeps the model pending after startup`(
         _ event: OpenClawChatTransportEvent,

@@ -486,7 +486,7 @@ extension OpenClawChatViewModel {
     #if os(iOS)
     var isWaitingForComposerModelName: Bool {
         if self.isAwaitingModelCatalog { return true }
-        guard self.isLoading else { return false }
+        guard self.isLoading || self.showsLatestRowsOnly else { return false }
         if self.showsSavedModelName { return false }
         let hasModelName = self.selectedModelChoice(for: self.activeSessionEntry()) != nil
         guard self.hasCurrentSessionMetadata || self.historyModelMetadataGeneration == self.sessionMetadataGeneration
