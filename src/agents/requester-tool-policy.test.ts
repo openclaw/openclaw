@@ -277,6 +277,15 @@ describe("resolveRequesterToolPolicies", () => {
       restricted: true,
     },
     {
+      name: "an ask_user deny after the chat moved to an allowlist",
+      owner: true,
+      marker: "restricted-conversation" as const,
+      tools: { allow: ["read", "sessions_spawn"] },
+      deny: ["ask_user"],
+      scope: "turn",
+      restricted: true,
+    },
+    {
       name: "role limits from a restricted chat turn",
       owner: false,
       marker: "restricted-conversation" as const,

@@ -756,6 +756,9 @@ export function resolvePluginHarnessToolPolicies(
     ...resolveGatewayOwnerOnlyToolDenylist(params.senderIsOwner),
     ...resolveOperatorScopedToolDenylist(params.senderIsOwner, undefined),
   ]);
+  const currentSafeDenies = new Set(
+    collectHarnessSafeDeniedToolNames(currentPolicies, safeDenyToolNameSet),
+  );
   const helperLimitsFollowConversation =
     safeDenyToolNameSet !== undefined &&
     policy.requesterPolicySource === "completion-handoff" &&
@@ -769,7 +772,9 @@ export function resolvePluginHarnessToolPolicies(
         (policy.inheritedToolPolicyScope === "conversation" &&
           !currentRestricted &&
           senderRoleDenies.has(name)) ||
-        (name !== "*" && !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]))
+        (name !== "*" &&
+          !isToolAllowedByPolicies(name, [...profilePolicies, ...currentPolicies]) &&
+          (!currentRestricted || !safeDenyToolNameSet.has(name) || currentSafeDenies.has(name)))
       );
     });
   const scopePolicy = helperLimitsFollowConversation
