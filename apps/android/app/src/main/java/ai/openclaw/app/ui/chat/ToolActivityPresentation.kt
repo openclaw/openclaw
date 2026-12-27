@@ -37,29 +37,34 @@ internal fun completedToolDisplayName(name: String): String =
     else -> readableToolName(name)
   }
 
-internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
-  val visible = tools.filter { tool -> tool.activity?.isVisible ?: !tool.activityPrepared }
+internal fun completedToolGroupSummary(
+  tools: List<ChatTimelineTool>,
+  isRunning: (ChatTimelineTool) -> Boolean = { it.activity.activity?.status == "running" },
+): String {
+  val visible = tools.filter { entry -> entry.activity.activity?.isVisible ?: !entry.activity.activityPrepared }
   val items =
     visible
-      .filterNot { tool ->
+      .filterNot { entry ->
+        val tool = entry.activity
         val name = normalizedToolName(tool.name)
         (name == "toolsearch" || name == "tool_search") &&
           (tool.activity?.status == "completed" || (tool.activity == null && !tool.isError))
       }.ifEmpty { visible }
   val (summarized, named) =
-    items.partition { tool ->
+    items.partition { entry ->
+      val tool = entry.activity
       when (completedToolKind(normalizedToolName(tool.name))) {
         CompletedToolKind.Other, CompletedToolKind.Progress -> false
-        else -> tool.activity?.status?.let { it == "completed" || it == "running" } ?: !tool.isError
+        else -> tool.activity?.let { it.status == "completed" || it.status == "running" } ?: !tool.isError
       }
     }
   val groups =
-    summarized.groupBy { completedToolKind(normalizedToolName(it.name)).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
+    summarized.groupBy { completedToolKind(normalizedToolName(it.activity.name)).let { kind -> if (kind == CompletedToolKind.Write) CompletedToolKind.Edit else kind } }
   val actions =
     summaryToolKinds.mapNotNull { kind ->
       val tools = groups[kind] ?: return@mapNotNull null
-      val running = tools.any { it.activity?.status == "running" }
-      val completed = tools.any { it.activity?.status == "completed" }
+      val running = tools.any { it.activity.activity?.status == "running" && isRunning(it) }
+      val completed = tools.any { it.activity.activity?.status == "completed" }
       when (kind) {
         CompletedToolKind.Command -> {
           when {
@@ -108,7 +113,8 @@ internal fun completedToolGroupSummary(tools: List<ChatToolActivity>): String {
     }
   val titles =
     named
-      .map { tool ->
+      .map { entry ->
+        val tool = entry.activity
         val title = tool.activity?.title ?: completedToolDisplayName(tool.name)
         val status = tool.activity?.status
         when {

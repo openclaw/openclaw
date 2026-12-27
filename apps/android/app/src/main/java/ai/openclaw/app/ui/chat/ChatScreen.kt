@@ -2837,18 +2837,15 @@ private fun ToolActivityDisclosure(
   val summaryTools =
     item.tools.groupBy { it.identity }.map { (identity, rows) ->
       val live = item.liveTools[identity]
-      val tool =
-        when (live?.activity?.status) {
-          "failed", "blocked", "skipped" -> rows.first()
-          else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
-        }.activity
-      if (tool.activity?.status == "running" && (identity in item.settledToolKeys || live?.isRunning() == false)) {
-        tool.copy(activity = tool.activity.copy(phase = "end", status = null))
-      } else {
-        tool
+      when (live?.activity?.status) {
+        "failed", "blocked", "skipped" -> rows.first()
+        else -> rows.lastOrNull { it.activity.activityPrepared } ?: rows.last()
       }
     }
-  val summary = completedToolGroupSummary(summaryTools)
+  val summary =
+    completedToolGroupSummary(summaryTools) { tool ->
+      tool.identity !in item.settledToolKeys && item.liveTools[tool.identity]?.isRunning() != false
+    }
   if (summary.isEmpty() && tools.none { completedToolKind(it.name) != CompletedToolKind.Progress && completedToolResultPresentation(it).expandable }) return
   val stableKey = "$sessionKey:${item.disclosureKey}"
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }

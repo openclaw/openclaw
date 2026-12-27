@@ -25,16 +25,16 @@ class ToolActivityPresentationTest {
       listOf(
         tool("process").copy(activity = quiet, activityPrepared = true),
         tool("arbitrary_name").copy(activity = failed, activityPrepared = true),
-        tool("read", isError = true).copy(activity = unknown, activityPrepared = true),
+        tool("read", isError = false).copy(activity = unknown, activityPrepared = true),
         tool("read").copy(activity = skipped, activityPrepared = true),
         tool("ToolSearch").copy(activity = failed.copy(itemId = "lookup", title = "Find tools"), activityPrepared = true),
         tool("write").copy(activity = skipped.copy(itemId = "blocked", title = "Save draft", status = "blocked"), activityPrepared = true),
       )
-    assertEquals("Check process (failed), Outcome unknown, Read draft (skipped), Find tools (failed), Save draft (blocked)", completedToolGroupSummary(tools))
-    assertEquals("Check process (failed)", completedToolGroupSummary(listOf(tools[1], tools[1])))
-    assertEquals("", completedToolGroupSummary(listOf(tools.first())))
-    assertEquals("", completedToolGroupSummary(listOf(tool("exec").copy(activityPrepared = true))))
-    assertEquals("", completedToolGroupSummary(emptyList()))
+    assertEquals("Check process (failed), Outcome unknown, Read draft (skipped), Find tools (failed), Save draft (blocked)", summary(tools))
+    assertEquals("Check process (failed)", summary(listOf(tools[1], tools[1])))
+    assertEquals("", summary(listOf(tools.first())))
+    assertEquals("", summary(listOf(tool("exec").copy(activityPrepared = true))))
+    assertEquals("", summary(emptyList()))
   }
 
   @Test
@@ -54,17 +54,22 @@ class ToolActivityPresentationTest {
               activityPrepared = status != null,
             )
           }
-        assertEquals(expected, completedToolGroupSummary(tools))
+        assertEquals(expected, summary(tools))
       }
     }
     val cached = tool("exec").copy(toolCallId = "cached-command")
     val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
     val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
-    val unsettled = cached.copy(activity = ChatAgentActivity("retired", "tool", "end", "Run command"), activityPrepared = true)
-    assertEquals("Commands", completedToolGroupSummary(listOf(unsettled)))
-    assertEquals("Commands", completedToolGroupSummary(listOf(cached, cached)))
-    assertEquals("Ran commands", completedToolGroupSummary(listOf(cached, completed)))
-    assertEquals("Running commands", completedToolGroupSummary(listOf(completed, cached, running)))
+    for (rawError in listOf(false, true)) {
+      val unknown = cached.copy(toolCallId = "unknown-command", isError = rawError, activity = ChatAgentActivity("unknown", "tool", "end", "Outcome unknown"), activityPrepared = true)
+      assertEquals("Ran commands, Outcome unknown", summary(listOf(completed, unknown)))
+      assertEquals("Outcome unknown", summary(listOf(unknown)))
+    }
+    assertEquals("Commands", summary(listOf(running)) { false })
+    assertEquals("running", running.activity?.status)
+    assertEquals("Commands", summary(listOf(cached, cached)))
+    assertEquals("Ran commands", summary(listOf(cached, completed)))
+    assertEquals("Running commands", summary(listOf(completed, cached, running)))
   }
 
   @Test
@@ -90,7 +95,7 @@ class ToolActivityPresentationTest {
   fun `progress note uses web receipt wording`() {
     val note = tool("progress_card", buildJsonObject { put("markdown", "Still working") })
     assertEquals("Progress note updated", progressReceiptLabel(note))
-    assertEquals("Progress Card", completedToolGroupSummary(listOf(note)))
+    assertEquals("Progress Card", summary(listOf(note)))
   }
 
   @Test
@@ -208,6 +213,11 @@ class ToolActivityPresentationTest {
       }
     }
   }
+
+  private fun summary(
+    tools: List<ChatToolActivity>,
+    isRunning: (ChatTimelineTool) -> Boolean = { it.activity.activity?.status == "running" },
+  ): String = completedToolGroupSummary(tools.mapIndexed { index, tool -> ChatTimelineTool("tool-$index", tool) }, isRunning)
 
   private fun tool(
     name: String,

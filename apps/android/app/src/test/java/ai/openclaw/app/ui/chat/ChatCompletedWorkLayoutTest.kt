@@ -807,6 +807,23 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     group.performClick()
+    for (rawError in listOf(false, true)) {
+      val prefix = "unknown-$rawError"
+      showToolResults(
+        listOf(
+          toolResult("$prefix-completed", "exec", "Command succeeded.", isError = false),
+          toolResult("$prefix-result", "exec", "Retained uncertain output.", isError = rawError),
+        ),
+        activity =
+          Json
+            .parseToJsonElement(
+              """[{"messageId":"$prefix-completed","items":[{"itemId":"tool:done","toolCallId":"$prefix-completed","kind":"tool","phase":"end","title":"Run command","status":"completed"}]},{"messageId":"$prefix-result","items":[{"itemId":"tool:unknown","toolCallId":"$prefix-result","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""",
+            ).jsonArray,
+      )
+      capture("prepared-unknown-$rawError")
+      composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity"))).assert(hasText("Ran commands, Outcome unknown"))
+      composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
+    }
     showToolResults(
       listOf(toolResult("quiet-poll", "process", "Process finished with useful output.", isError = false)),
       activity = Json.parseToJsonElement("""[{"messageId":"quiet-poll","items":[]}]""").jsonArray,
