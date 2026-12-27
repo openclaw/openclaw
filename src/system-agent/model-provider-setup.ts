@@ -199,6 +199,7 @@ function providerSteps(input: string): string {
       binding === undefined &&
       !auth &&
       choices.find((choice) => choice.methodId === "setup-token");
+    const inspect = `Check the account and sign-in method in Settings → Models. On the Gateway host, replace AGENT_ID with the intended agent’s id. Compare \`openclaw models auth order get --provider ${providerId} --agent AGENT_ID\` with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\` before changing a credential. Keep account details out of chat.`;
     if (
       shared ||
       typeof binding === "string" ||
@@ -208,10 +209,10 @@ function providerSteps(input: string): string {
       (account && account.mode !== "api_key" && !token)
     ) {
       const scope = shared ? "Gateway config sets this credential for all agents. " : "";
-      return `${scope}Check the account and sign-in method in Settings → Models. On the Gateway host, view the agent’s profile order with \`openclaw models auth order get --provider ${providerId} --agent AGENT_ID\`. Select Add account on the provider row to see sign-in options. ${REPLACE_KEY}`;
+      return `${scope}${inspect} Select Add account on the provider row to see sign-in options. ${REPLACE_KEY}`;
     }
     if (token) {
-      return `The wizard can create a separate profile for a new sign-in. ${signInSteps([token])} To replace a pasted token, first find its ID on the Gateway host with \`openclaw models auth list --provider ${providerId} --agent AGENT_ID --json\`. Confirm the agent uses that profile before making changes. Have the operator stop the Gateway and wait for it to release the state directory. Use the matching IDs in \`openclaw models auth paste-token --provider ${providerId} --agent AGENT_ID --profile-id PROFILE_ID\`. Then start the Gateway again.`;
+      return `${inspect} For a new sign-in, the wizard can create a separate profile. ${signInSteps([token])}`;
     }
     const path = formatConcreteConfigPath(["models", "providers", stored ?? providerId, "apiKey"]);
     const reference =

@@ -180,10 +180,8 @@ it("offers the saved manual token method without a provider auth setting", async
     expect(message).toContain("Find local models");
     expect(message).toContain("separate profile");
     expect(message).toContain("models auth list --provider anthropic --agent AGENT_ID --json");
-    expect(message).toMatch(/stop the Gateway.*paste-token.*start the Gateway again/u);
-    expect(message).toContain(
-      "models auth paste-token --provider anthropic --agent AGENT_ID --profile-id PROFILE_ID",
-    );
+    expect(message).toContain("models auth order get --provider anthropic --agent AGENT_ID");
+    expect(message).not.toMatch(/stop the Gateway|paste-token/u);
     expect(message).not.toMatch(/paste-api-key|SecretRef|API key|Claude CLI|anthropic:manual/u);
   });
 });
@@ -221,7 +219,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["binding", "config order", "agent order"])(
+it.each(["binding", "config order", "agent order", "agent order without key metadata"])(
   "does not assume a manual token wins over an API key selected by %s",
   async (selection) => {
     await using cache = createPluginCache();
@@ -255,7 +253,7 @@ it.each(["binding", "config order", "agent order"])(
       provider,
       store: {
         version: 1,
-        order: selection === "agent order" ? order : undefined,
+        order: selection.startsWith("agent order") ? order : undefined,
         profiles: {
           [manual]: { type: "token", provider, token: "synthetic-token" },
           [bound]: { type: "api_key", provider, key: "synthetic-bound" },
@@ -267,13 +265,15 @@ it.each(["binding", "config order", "agent order"])(
       setRuntimeConfigSnapshot(cfg, cfg);
       const message = formatModelProviderSetup(provider);
       expect(message).toContain("Settings → Models");
-      expect(message).toContain("Replace");
-      if (selection !== "binding") {
-        expect(message).toContain("models auth order get --provider anthropic --agent AGENT_ID");
+      expect(message).toContain("models auth order get --provider anthropic --agent AGENT_ID");
+      if (selection === "agent order without key metadata") {
+        expect(message).toContain("models auth list --provider anthropic --agent AGENT_ID --json");
+        expect(message).toContain("new sign-in");
+      } else {
+        expect(message).toContain("Replace");
+        expect(message).not.toContain("setup-token");
       }
-      expect(message).not.toMatch(
-        /stop the Gateway|paste-|setup-token|SecretRef|anthropic:|synthetic-/u,
-      );
+      expect(message).not.toMatch(/stop the Gateway|paste-|SecretRef|anthropic:|synthetic-/u);
     });
   },
 );
