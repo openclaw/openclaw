@@ -1335,7 +1335,9 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker) {
         removal &&
         ts.isBlock(scope) &&
         ts.isTryStatement(scope.parent) &&
-        scope.parent.finallyBlock === scope;
+        scope.parent.finallyBlock === scope &&
+        ((scope.parent.pos <= node.pos && scope.parent.end >= node.end) ||
+          (scope.parent.parent === block && (!exit || scope.parent.end <= exit.pos)));
       if (
         functionOwner(registration) !== owner ||
         (suspension !== undefined && registration.pos >= suspension) ||

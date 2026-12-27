@@ -28,6 +28,12 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   const cases = [
     [
       "ts",
+      "fallback-finally",
+      'import net from "node:net";function open(active){const s=net.connect(443);const stop=()=>s.destroy();if(active){s.setTimeout(5000,stop);return s;}try{run()}finally{s.off("timeout",stop);}}',
+      true,
+    ],
+    [
+      "ts",
       "return-cleanup",
       'import net from "node:net";function open(){const s=net.connect(443);const stop=()=>s.destroy();try{s.setTimeout(5000,stop);return s;}finally{s.off("timeout",stop);}}',
       false,
