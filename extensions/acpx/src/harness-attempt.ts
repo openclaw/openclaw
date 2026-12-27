@@ -61,7 +61,7 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
-import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
+import { SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -111,14 +111,26 @@ const ACP_TOOL_NARRATION =
 const LIQUID_ENDRAW = "{% ENDRAW %}";
 const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
 const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
+const isAcpSilentText = (text: string) =>
+  prepareAgentRunTerminalReply({ rawText: plainSilentLine(text) }).terminalReply.disposition ===
+  "silent";
+const FINAL_OPEN = /^\s*<final>/i;
 function mayBecomeAcpSilentText(text: string): boolean {
-  const candidate = plainSilentLine(text).trimStart().toUpperCase();
+  const candidate = plainSilentLine(text)
+    .replace(FINAL_OPEN, "")
+    .replace(/<\/final>\s*$/i, "")
+    .trimStart()
+    .toUpperCase();
+  if ("<FINAL>".startsWith(candidate)) {
+    return true;
+  }
   if (candidate.length <= SILENT_REPLY_TOKEN.length) {
     return SILENT_REPLY_TOKEN.startsWith(candidate);
   }
   const tail = candidate.slice(SILENT_REPLY_TOKEN.length).replace(/^[ \t]+/u, "");
   return (
-    candidate.startsWith(SILENT_REPLY_TOKEN) && (!tail.trim() || LIQUID_ENDRAW.startsWith(tail))
+    candidate.startsWith(SILENT_REPLY_TOKEN) &&
+    (!tail.trim() || LIQUID_ENDRAW.startsWith(tail) || "</FINAL>".startsWith(tail))
   );
 }
 
@@ -189,8 +201,12 @@ const continuesAgyError = (segment: string, next: string) => {
   const chunk = next.trim();
   const splitsCode = before.startsWith(AGY_EXECUTOR_PREFIX) && /[A-Z_]$/.test(segment);
   const silent =
-    isSilentReplyText(plainSilentLine(next)) ||
-    (chunk && !splitsCode && chunk === chunk.toUpperCase() && mayBecomeAcpSilentText(next));
+    isAcpSilentText(next) ||
+    FINAL_OPEN.test(next) ||
+    (/^[A-Z_]/.test(chunk) &&
+      !splitsCode &&
+      chunk === chunk.toUpperCase() &&
+      mayBecomeAcpSilentText(next));
   return (
     !silent &&
     body !== undefined &&
@@ -694,10 +710,10 @@ export async function runAcpHarnessAttempt(params: {
       return joined;
     }
     const visible = joined.slice(0, notice.index).trimEnd();
-    return isSilentReplyText(visible) ? "" : visible;
+    return isAcpSilentText(visible) ? "" : visible;
   };
   const finishSegment = () => {
-    if (isSilentReplyText(plainSilentLine(segmentText))) {
+    if (isAcpSilentText(segmentText)) {
       sawSilentSegment = true;
     } else if (segmentText.trim()) {
       text = joinedText();
@@ -2017,7 +2033,7 @@ export async function runAcpHarnessAttempt(params: {
         preToolFallbackText = "";
       }
       text = reply.slice(0, notice.index).trimEnd();
-      if (isSilentReplyText(plainSilentLine(text))) {
+      if (isAcpSilentText(text)) {
         sawSilentSegment = true;
         text = "";
       }
@@ -2089,7 +2105,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
-      const hostCallStart = loopback?.getToolCallCount?.() ?? 0;
+      const hostCallStart = loopback?.getExecutedToolCallCount?.() ?? 0;
       turn.text = AGY_RETRY_PROMPT;
       turn.requestId = retryRequestId(requestId);
       delete turn.attachments;
@@ -2100,7 +2116,7 @@ export async function runAcpHarnessAttempt(params: {
         prepareAgentRunTerminalReply({ rawText: text.slice(requestTextStart) }).terminalReply
           .disposition === "visible" ||
         toolUpdates.size > requestToolStart ||
-        (loopback?.getToolCallCount?.() ?? 0) > hostCallStart ||
+        (loopback?.getExecutedToolCallCount?.() ?? 0) > hostCallStart ||
         outcome.terminalStatus === "cancelled" ||
         promptStop.signal.aborted;
       // A silent or empty continuation does not settle the error it was sent for.
