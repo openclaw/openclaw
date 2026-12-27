@@ -309,7 +309,8 @@ export function renderChatPrimaryActionsSolid(
   props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
+  const hasComposedContent = () =>
+    Boolean(props.draft.trim() || props.hasAttachments || props.preparingAttachments);
   const sending = () =>
     props.sending &&
     (Boolean(props.suggestionComposer) || props.recalling || !hasComposedContent());
@@ -348,7 +349,11 @@ export function renderChatPrimaryActionsSolid(
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !sending() && !sendDisabledReason();
+    hasComposedContent() &&
+    props.canSend &&
+    !props.recalling &&
+    !sending() &&
+    !sendDisabledReason();
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (
@@ -392,7 +397,7 @@ export function renderChatPrimaryActionsSolid(
           noteSendClick(event);
           props.onSend(event);
         }}
-        disabled={props.recalling || !hasSendableContent()}
+        disabled={!hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)
@@ -453,7 +458,7 @@ export function renderChatPrimaryActionsSolid(
         ) : (
           <SendAction />
         )
-      ) : props.canStop && !hasSendableContent() ? (
+      ) : props.canStop && !hasComposedContent() ? (
         <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
@@ -507,9 +512,9 @@ export function renderChatPrimaryActionsSolid(
       </Show>
       <Show
         when={
-          props.waitingForState &&
           props.canStop &&
-          hasSendableContent() &&
+          hasComposedContent() &&
+          (props.waitingForState || !hasSendableContent()) &&
           !props.voiceActive &&
           !props.readDictation?.()?.active
         }

@@ -13,6 +13,7 @@ import {
 } from "../../../config/deferred-plugin-migration-config.js";
 import { resolveFutureConfigActionBlock } from "../../../config/future-version-guard.js";
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
+import { canRepairMainConfig } from "../../../config/include-write-boundary.js";
 import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
@@ -67,9 +68,7 @@ export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): bool
     !snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-    ) &&
-    (snapshot.includedPaths?.length ?? 0) === 0 &&
-    !containsConfigIncludeDirective(snapshot.parsed)
+    )
   );
 }
 
@@ -167,6 +166,9 @@ async function planConfigRepair(
     !migration.warnings?.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
+    return null;
+  }
+  if (containsConfigIncludeDirective(snapshot.parsed) && !canRepairMainConfig(snapshot, config)) {
     return null;
   }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
@@ -346,6 +348,7 @@ export async function commitAutomaticConfigRepair(
     writeOptions: {
       expectedConfigPath: snapshot.path,
       auditOrigin: "doctor",
+      allowConfigSizeDrop: true,
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       skipOutputLogs: true,
       skipRuntimeSnapshotRefresh: true,
@@ -359,6 +362,7 @@ export async function repairNodeStartupConfig(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (
     snapshot.sourceConfig.gateway?.mode === "local" ||
+    containsConfigIncludeDirective(snapshot.parsed) ||
     resolveIsConfigReadOnly() ||
     configRepairMountRefusal(snapshot.path) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })

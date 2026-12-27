@@ -25,10 +25,15 @@ private struct ChatIdentityButtonStyle: ButtonStyle {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openClawChatDrawerTrailingInset: CGFloat?
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -120,6 +125,7 @@ struct ChatProTab: View {
     @State private var unavailableSessionLinks: Set<OpenClawChatSessionLink> = []
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
     var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
+    var onDesktopVisibilityChange: ((Bool) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
     @State private var changesAvailable: ChatChangesAvailability?
 
@@ -169,6 +175,8 @@ struct ChatProTab: View {
             // return header anchored to the available region instead of centering overflow.
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .padding(.trailing, self.drawerTrailingInset ?? 0)
+        .ignoresSafeArea(.container, edges: self.drawerTrailingInset == nil ? [] : .trailing)
         .fullScreenCover(isPresented: self.$showsVideoCall) {
             TalkCameraControls(
                 manager: self.appModel.talkMode,
@@ -230,6 +238,9 @@ struct ChatProTab: View {
         .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
             // Sidebar navigation keeps this Chat and its editor, but its desktop belongs to the old session.
             self.retireQuestionDesktop()
+        }
+        .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
+            self.onDesktopVisibilityChange?(isVisible)
         }
         .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
             if canPresent { self.presentPendingDesktopIfNeeded() }

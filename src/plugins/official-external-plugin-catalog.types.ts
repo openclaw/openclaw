@@ -103,6 +103,7 @@ export type OfficialExternalPluginCatalogManifest = {
   };
   providers?: readonly OfficialExternalProviderCatalogProvider[];
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
+  keylessWebSearchProviderIds?: readonly string[];
   webSearchProviders?: readonly OfficialExternalWebSearchProvider[];
   install?: PluginPackageInstall & { sourceRef?: string };
   contracts?: PluginManifestContracts;

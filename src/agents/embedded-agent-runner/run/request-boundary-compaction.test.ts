@@ -2252,11 +2252,27 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     { carrier: false, requested: 512, verified: undefined, defer: true, measured: true },
     { carrier: true, requested: 512, verified: 3_000, defer: true, measured: true },
+    {
+      carrier: false,
+      requested: 512,
+      verified: undefined,
+      defer: false,
+      measured: true,
+      clientHistoryTokens: 1_024,
+    },
+    {
+      carrier: false,
+      requested: 2_300,
+      verified: undefined,
+      defer: false,
+      measured: false,
+      clientHistoryTokens: 1_300,
+    },
     { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
     { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
   ])(
-    "uses the requested reply after tools (requested $requested, verified $verified, measured $measured)",
-    async ({ carrier, requested, verified, defer, measured }) => {
+    "reserves the requested reply and client history after tools ($requested, $verified, $measured, $defer)",
+    async ({ carrier, requested, verified, defer, measured, clientHistoryTokens }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -2280,7 +2296,8 @@ describe("warm text compaction at the request boundary", () => {
         return createRequestBoundaryCompaction({
           session: f.session,
           resolveOutputTokens: () => verified,
-          runId: "pr205959-check-" + String(carrier),
+          runId: `tool-retry-${String(carrier)}-${clientHistoryTokens ?? 0}`,
+          clientHistoryTokens,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => true,
@@ -2291,7 +2308,12 @@ describe("warm text compaction at the request boundary", () => {
         })(
           f.session.agent.streamFn,
           { ...model, maxTokens: 4_096 },
-          { messages, systemPrompt: measured ? undefined : "Read a record. ".repeat(1_400) },
+          {
+            messages,
+            systemPrompt: measured
+              ? undefined
+              : "Read a record. ".repeat(clientHistoryTokens ? 1_000 : 1_400),
+          },
           { maxTokens: requested },
           measured
             ? { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 }
