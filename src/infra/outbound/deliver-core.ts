@@ -660,6 +660,7 @@ async function recordConfirmedTranscript(input: {
       signal: params.abortSignal,
       expectedGeneration: threadChanged ? undefined : params.transcriptExpectedGeneration,
       provenance: params.transcriptProvenance,
+      displayOnly: params.transcriptDisplayOnly,
       assertCurrent: params.assertTranscriptCurrent,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       stateDir: params.transcriptStateDir,

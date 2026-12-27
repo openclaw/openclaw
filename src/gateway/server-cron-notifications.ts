@@ -615,6 +615,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
+          displayOnly: params.displayOnly,
           payload,
           inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
             jobId: params.job.id,
