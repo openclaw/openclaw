@@ -18,7 +18,7 @@ import {
   KitDetail,
   PersonDetail,
 } from "./access-details.tsx";
-import { AccessFocusContext } from "./access-focus.ts";
+import { AccessFocusContext, trackFocus } from "./access-focus.ts";
 import { HelpMenu, LostDevice, StolenKit, UnknownDevice } from "./access-help.tsx";
 import type { AccessHost } from "./access-host.ts";
 import { InviteScreen } from "./access-invite.tsx";
@@ -240,14 +240,13 @@ export function MembershipPanel(props: {
   });
 
   /** Moves focus to how an action went, unless the person has moved on since starting it. */
-  const followOutcome = (from: string) => {
-    const focused = document.activeElement;
-    if (explicit() !== from || (focused !== document.body && !detail?.contains(focused))) {
+  const followOutcome = (from: string, mayFocus: () => boolean) => {
+    if (explicit() !== from) {
       return;
     }
     onSettled(() => {
       const message = messages?.querySelector<HTMLElement>('[tabindex="-1"]');
-      if (message) {
+      if (message && mayFocus()) {
         focusProgrammatically(message);
       }
     });
@@ -258,6 +257,7 @@ export function MembershipPanel(props: {
       return undefined;
     }
     active = true;
+    const focusAtEnd = trackFocus();
     setBusy(true);
     setNotice("");
     setError(undefined);
@@ -275,12 +275,13 @@ export function MembershipPanel(props: {
       const value = await action(props.host.bindRequest(), props.inventory);
       result = value;
       if (valid()) {
-        followOutcome(from);
-        options.done?.(value);
+        const mayFocus = focusAtEnd();
+        followOutcome(from, mayFocus);
+        options.done?.(value, mayFocus);
       }
     } catch (failure) {
       if (valid()) {
-        followOutcome(from);
+        followOutcome(from, focusAtEnd());
         setError(peopleError(failure, options.approval ? "approve" : "update", props.host.redact));
         onSettled(() => messages?.scrollIntoView?.({ block: "nearest" }));
       }

@@ -652,7 +652,7 @@ async function onPhone(
     configurable: true,
     value(this: HTMLElement) {
       const open = container.querySelector(".access-page--detail") !== null;
-      return Boolean(this.closest(".access-page__detail")) === open;
+      return this.isConnected && Boolean(this.closest(".access-page__detail")) === open;
     },
   });
   try {
@@ -748,6 +748,7 @@ it.each([
         button(container, step)!.focus();
         button(container, step)!.click();
         flush();
+        await Promise.resolve();
       }
       await waitForSolid(() => expect(view.list).toHaveBeenCalledTimes(2));
       const outcome = () => container.querySelector('.access-page__messages > [tabindex="-1"]');
@@ -763,3 +764,65 @@ it.each([
     }
   }
 });
+
+it.each([false, true])(
+  "leaves the keyboard where the person moved it while a change saves, fails=%s",
+  async (fails) => {
+    const view = setup(false, { member: "other-account" });
+    const { container, inventory, mutate } = view;
+    inventory.members[1]!.devices = [{ peerKey: "spare", label: "Spare", enrolledAtMs: 10000 }];
+    const saving = Promise.withResolvers<unknown>();
+    mutate.mockImplementation(() => saving.promise);
+    document.body.append(container);
+    await waitForSolid(() => expect(button(container, "Turn off recovery kit")).toBeDefined());
+    for (const step of ["Turn off recovery kit", "Turn off"]) {
+      button(container, step)!.focus();
+      button(container, step)!.click();
+      flush();
+      await Promise.resolve();
+    }
+    await waitForSolid(() => expect(mutate).toHaveBeenCalledOnce());
+    const device = container.querySelector<HTMLElement>(
+      '.access-page__detail a[href*="device=spare"]',
+    )!;
+    device.focus();
+    if (fails) {
+      saving.reject(new Error("unavailable"));
+    } else {
+      saving.resolve({ ok: true });
+    }
+    await waitForSolid(() => expect(view.list).toHaveBeenCalledTimes(2));
+    await waitForSolid(() =>
+      expect(container.querySelector('.access-page__messages > [tabindex="-1"]')).not.toBeNull(),
+    );
+    expect(document.activeElement).toBe(device);
+    container.remove();
+  },
+);
+
+it.each([false, true])(
+  "moves the keyboard to a new invite link unless the person has moved on, moved=%s",
+  async (moved) => {
+    const { container, mutate } = setup(false, { view: "invite" });
+    const saving = Promise.withResolvers<unknown>();
+    mutate.mockImplementation(() => saving.promise);
+    document.body.append(container);
+    await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+    const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+    email.value = "new@example.test";
+    email.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    flush();
+    button(container, "Create invite link")!.focus();
+    button(container, "Create invite link")!.click();
+    await waitForSolid(() => expect(mutate).toHaveBeenCalledOnce());
+    const add = container.querySelector<HTMLElement>('.access-page__list a[href*="view=add"]')!;
+    if (moved) {
+      add.focus();
+    }
+    saving.resolve({ inviteId: "inv-new", url: "https://claw.example.test/invite" });
+    const copy = () => container.querySelector('button[aria-label="Copy link"]');
+    await waitForSolid(() => expect(copy()).not.toBeNull());
+    await waitForSolid(() => expect(document.activeElement).toBe(moved ? add : copy()));
+    container.remove();
+  },
+);

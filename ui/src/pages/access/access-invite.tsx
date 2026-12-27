@@ -22,6 +22,7 @@ export function InviteScreen(props: { page: AccessModel }) {
   const [created, setCreated] = createSignal<CreatedInvite>();
   let emailInput: HTMLInputElement | undefined;
   let submit: HTMLButtonElement | undefined;
+  let mayFocusLink = () => true;
   const cancelAdministrator = () => {
     setConfirming(false);
     queueMicrotask(() => submit && focusProgrammatically(submit));
@@ -61,7 +62,8 @@ export function InviteScreen(props: { page: AccessModel }) {
           existing ? { profileId: existing } : undefined,
         ),
       {
-        done: (made) => {
+        done: (made, mayFocus) => {
+          mayFocusLink = mayFocus;
           setCreated(made);
           setCopyState(undefined);
           setConfirming(false);
@@ -225,7 +227,9 @@ export function InviteScreen(props: { page: AccessModel }) {
             </div>
             <div class="access-action">
               <button
-                ref={(element) => queueMicrotask(() => focusProgrammatically(element))}
+                ref={(element) =>
+                  queueMicrotask(() => mayFocusLink() && focusProgrammatically(element))
+                }
                 type="button"
                 class="btn primary access-action__button"
                 aria-label={roleText(copyState() ?? "copyLink")}

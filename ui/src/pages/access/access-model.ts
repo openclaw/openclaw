@@ -37,7 +37,11 @@ export type AccessModel = {
   go: (params: AccessParams, options?: { replace?: boolean }) => void;
   run: <T>(
     action: (gateway: AccessRequest, inventory: Membership) => Promise<T>,
-    options?: { approval?: boolean; done?: (result: T) => void },
+    options?: {
+      approval?: boolean;
+      /** `mayFocus` says whether focus may move to the result once it's shown. */
+      done?: (result: T, mayFocus: () => boolean) => void;
+    },
   ) => Promise<T | undefined>;
   /** Leaves for `leaveTo` only if the person is still where they made the change. */
   apply: (change: MembershipMutation, options: { notice: string; leaveTo?: AccessParams }) => void;
