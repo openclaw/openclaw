@@ -3716,8 +3716,10 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       error: {
         status: 400,
         code: "INVALID_ARGUMENT",
-        message:
-          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+        message: "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Example",
+        cause: {
+          message: "INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+        },
       },
     },
   ])(
@@ -3772,6 +3774,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       message: "PERMISSION_DENIED (code 403): The caller does not have permission.",
     },
     {
+      name: "after a space inside a wrapped HTTP 400",
+      chunks: [
+        "\n⚠ " + wrappedInvalidArgument.replace(/contains an invalid argument\.$/, ""),
+        "contains an invalid argument.",
+      ],
+      message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    },
+    {
       name: "between its lines and before a silent wake-up",
       chunks: [`\n⚠ ${discarded}`, `\n${retriesLine}`, "\n\nNO_REPLY"],
     },
@@ -3814,6 +3824,51 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { name: "a silent wake-up", next: "NO_REPLY", failed: true },
+    { name: "a new answer", next: "The tests pass.", failed: false },
+  ])("keeps a warning before a tool call out of chat with $name", async ({ next, failed }) => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        for (const text of ["Checking.", `\n⚠ ${generationExhausted}`]) {
+          await params.onOutputEvent?.({ type: "text_delta", stream: "output", text });
+        }
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read notes.md",
+          text: "Read notes.md",
+          status: "completed",
+        });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: next });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const result = await runAttempt(
+      makeInput({ onPartialReply, onAgentEvent }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    if (failed) {
+      expect(result.terminal).toMatchObject({
+        kind: "failed",
+        error: { message: expect.stringContaining("Output retries exhausted after 4 attempts") },
+      });
+      expect(result.replayMetadata.replaySafe).toBe(false);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    } else {
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual([next]);
+    }
+    expect(JSON.stringify([onPartialReply.mock.calls, onAgentEvent.mock.calls])).not.toContain("⚠");
+  });
 
   it.each([
     {
