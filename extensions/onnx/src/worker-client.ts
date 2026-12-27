@@ -341,7 +341,7 @@ export function startLocalEmbeddings(
         state = "permission";
       } else if (reason === "model-integrity" || reason === "model-missing") {
         state = "damaged";
-      } else if (reason === "dependency-unavailable") {
+      } else if (reason === "dependency-unavailable" || reason === "runtime") {
         state = "runtime";
       } else {
         state = "failed";

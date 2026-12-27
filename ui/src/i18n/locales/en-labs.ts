@@ -25,6 +25,7 @@ const enLabs = {
       preparing: "Preparing the model…",
       apply: "Select “Apply changes” or restart OpenClaw to start preparing the model.",
       applyOff: "Select “Apply changes” or restart OpenClaw to turn off Local embeddings.",
+      refresh: "Refresh the page, then turn on Local embeddings again.",
       retry: "Couldn’t check ONNX. Try turning on Local embeddings again.",
       runtime: "ONNX couldn’t start. Check the installation requirements.",
       ready: "Model ready.",

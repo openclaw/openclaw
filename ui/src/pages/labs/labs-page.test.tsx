@@ -53,7 +53,11 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown> = {}, request = vi.fn()) {
+async function mountPage(
+  sourceConfig: Record<string, unknown> = {},
+  request = vi.fn(),
+  refresh = { ok: true, error: "" },
+) {
   const runtimeConfig = createRuntimeConfig(sourceConfig);
   const connected = createApplicationGatewaySnapshot({
     client: { request } as unknown as GatewayBrowserClient,
@@ -64,7 +68,7 @@ async function mountPage(sourceConfig: Record<string, unknown> = {}, request = v
     runExternalMutation: async (task: (client: GatewayBrowserClient) => Promise<unknown>) => ({
       ok: true,
       value: await task(connected.client!),
-      refresh: { ok: true },
+      refresh,
     }),
   });
   const router = createRouter({
@@ -213,18 +217,24 @@ describe("LabsPage", () => {
     );
   });
 
-  it("shows the required restart before saving the preference", async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({ plugins: [] })
-      .mockResolvedValueOnce({ plugin: { enabled: true }, restartRequired: true });
-    const { page, runtimeConfig } = await mountPage({}, request);
-    changeToggle(labToggle(page, "Local embeddings"), true);
-    await waitForSolid(() =>
-      expect(page.querySelector('[role="alert"]')?.textContent).toContain("Restart OpenClaw"),
-    );
-    expect(runtimeConfig.patch).not.toHaveBeenCalled();
-  });
+  it.each([
+    [true, "Restart OpenClaw"],
+    [false, "Refresh the page"],
+  ] as const)(
+    "shows the next step after installation (restart required: %s)",
+    async (restartRequired, message) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ plugins: [] })
+        .mockResolvedValueOnce({ plugin: { enabled: true }, restartRequired });
+      const { page, runtimeConfig } = await mountPage({}, request, { ok: false, error: "timeout" });
+      changeToggle(labToggle(page, "Local embeddings"), true);
+      await waitForSolid(() =>
+        expect(page.querySelector('[role="alert"]')?.textContent).toContain(message),
+      );
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+    },
+  );
 
   const statusTimeout = () =>
     new GatewayProtocolRequestTimeoutError({
@@ -277,10 +287,13 @@ describe("LabsPage", () => {
       await waitForSolid(() => expect(page.textContent).toContain("Preparing the model"));
       await vi.advanceTimersByTimeAsync(3000);
       await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
-      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" });
+      runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+      request.mockRejectedValue(statusTimeout());
+      changeToggle(labToggle(page, "Local embeddings"), false);
+      await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
       runtimeConfig.state.configSnapshot = {
         hash: "off",
-        appliedConfigHash: "active",
+        appliedConfigHash: "running",
         sourceConfig: {},
       };
       runtimeConfig.state.configNeedsApply = true;
@@ -291,7 +304,7 @@ describe("LabsPage", () => {
 
       const probe = vi.fn().mockResolvedValue({ state: "off" });
       const reopened = await mountPage({}, probe);
-      reopened.runtimeConfig.state.configSnapshot!.appliedConfigHash = "active";
+      reopened.runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
       reopened.runtimeConfig.state.configNeedsApply = true;
       reopened.runtimeConfig.notify();
       reopened.publish({
@@ -302,7 +315,6 @@ describe("LabsPage", () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(probe).not.toHaveBeenCalled();
 
-      request.mockRejectedValueOnce(statusTimeout()).mockResolvedValue({ state: "preparing" });
       reopened.publish(connected);
       flush();
       await vi.advanceTimersByTimeAsync(1000);

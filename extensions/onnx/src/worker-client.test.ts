@@ -30,7 +30,7 @@ afterAll(() => receipts.close());
 
 type FixtureEvent = { kind: string; pid: number; text?: string };
 
-function fixture(options: { holdInit?: boolean; missingRuntime?: boolean } = {}) {
+function fixture(options: { holdInit?: boolean; embedError?: string } = {}) {
   const dir = tempDirs.make("openclaw-onnx-client-");
   const entry = path.join(dir, "worker.mjs");
   const eventsPath = path.join(dir, "events.jsonl");
@@ -52,8 +52,8 @@ process.on('message', async (request) => {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
     record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
-    if (request.kind === 'embed') process.send(${options.missingRuntime === true}
-      ? { kind: 'error', code: 'dependency-unavailable' }
+    if (request.kind === 'embed') process.send(${Boolean(options.embedError)}
+      ? { kind: 'error', code: ${JSON.stringify(options.embedError)} }
       : { kind: 'vector', vector: Array(384).fill(1) });
     if (request.kind === 'warm') process.send({ kind: 'warmed' });
     return;
@@ -154,24 +154,28 @@ it.skipIf(process.platform === "win32")("reports and preserves broken model link
   await model.stop();
 });
 
-it.each(["ready", "runtime"])("reports %s after the embedding worker exits", async (status) => {
-  const { config, client, events } = fixture({ missingRuntime: status === "runtime" });
-  const download = Promise.withResolvers<void>();
-  const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
-  const model = startLocalEmbeddings(client, config.modelDir, vi.fn());
-  try {
-    expect(model.status()).toBe("preparing");
-    download.resolve();
-    await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });
-    expectDead(events("embed")[0]!.pid);
-    await model.stop();
-    expect(model.status()).toBe("off");
-  } finally {
-    mock.mockRestore();
-    download.resolve();
-    await model.stop();
-  }
-});
+it.each([undefined, "dependency-unavailable", "runtime"])(
+  "reports the worker result after exit (%s)",
+  async (embedError) => {
+    const { config, client, events } = fixture({ embedError });
+    const status = embedError ? "runtime" : "ready";
+    const download = Promise.withResolvers<void>();
+    const mock = vi.spyOn(artifacts, "downloadModel").mockReturnValue(download.promise);
+    const model = startLocalEmbeddings(client, config.modelDir, vi.fn());
+    try {
+      expect(model.status()).toBe("preparing");
+      download.resolve();
+      await vi.waitFor(() => expect(model.status()).toBe(status), { timeout: 10_000 });
+      expectDead(events("embed")[0]!.pid);
+      await model.stop();
+      expect(model.status()).toBe("off");
+    } finally {
+      mock.mockRestore();
+      download.resolve();
+      await model.stop();
+    }
+  },
+);
 
 it.each([false, true])("selects standalone ONNX mode (embedded: %s)", async (embedded) => {
   vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");

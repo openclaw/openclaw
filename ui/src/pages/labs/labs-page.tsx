@@ -45,12 +45,12 @@ registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 class EmbeddingSetupError extends Error {
-  constructor(readonly reason: "unavailable" | "retry" | "restart") {
+  constructor(readonly reason: "unavailable" | "retry" | "restart" | "refresh") {
     super(reason);
   }
 }
 
-const enabledEmbeddingRevision = new WeakMap<GatewayBrowserClient, string>();
+const pendingEmbeddingStop = new WeakMap<GatewayBrowserClient, string>();
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
   const method = "onnx.embeddings.status";
@@ -200,8 +200,11 @@ export function LabsPage() {
             if (result.restartRequired) {
               throw new EmbeddingSetupError("restart");
             }
-            if (refreshError || !result.plugin.enabled) {
+            if (!result.plugin.enabled) {
               throw new EmbeddingSetupError("unavailable");
+            }
+            if (refreshError) {
+              throw new EmbeddingSetupError("refresh");
             }
           }
           const status = await readEmbeddingStatus(client);
@@ -213,6 +216,12 @@ export function LabsPage() {
           }
           if (status === null) {
             throw new EmbeddingSetupError("unavailable");
+          }
+        }
+        if (featureId === "localEmbeddings" && value === false) {
+          const revision = runtimeConfig.state.configSnapshot?.appliedConfigHash;
+          if (revision) {
+            pendingEmbeddingStop.set(scope.client, revision);
           }
         }
         let reported = false;
@@ -285,15 +294,12 @@ export function LabsPage() {
     const { configNeedsApply, configApplyPromptHeld } = config.read().state;
     return configNeedsApply && !configApplyPromptHeld;
   });
-  function EmbeddingStatus(props: { mode: "enabled" | "disabling" | "check" }) {
+  function EmbeddingStatus(props: { mode: "enabled" | "disabling" }) {
     const [serviceState, setServiceState] = createSignal<string>();
     const status = createMemo(() => {
       const state = serviceState();
       if (props.mode !== "enabled") {
-        const awaitingStop = state
-          ? state !== "off" && state !== "unavailable"
-          : props.mode === "disabling";
-        return awaitingStop ? "applyOff" : "description";
+        return state === "off" || state === "unavailable" ? "description" : "applyOff";
       }
       if (!state || state === "off") {
         return state === "off" && needsApply() ? "apply" : "preparing";
@@ -314,14 +320,11 @@ export function LabsPage() {
         return;
       }
       pending = true;
-      const revision = context.runtimeConfig.state.configSnapshot?.appliedConfigHash;
       const response = await readEmbeddingStatus(scope.client);
       pending = false;
       if (page.isCurrent(scope) && response !== undefined) {
-        if (response && response.state !== "off" && revision) {
-          enabledEmbeddingRevision.set(scope.client, revision);
-        } else {
-          enabledEmbeddingRevision.delete(scope.client);
+        if (!response || response.state === "off") {
+          pendingEmbeddingStop.delete(scope.client);
         }
         setServiceState(response?.state ?? "unavailable");
       }
@@ -374,7 +377,7 @@ export function LabsPage() {
         props.feature.id === "localEmbeddings" &&
         (featureState().enabled || (previous && config.read().state.configNeedsApply)),
     );
-    const embeddingMode = createMemo<"saving" | "enabled" | "disabling" | "check" | null>(() => {
+    const embeddingMode = createMemo<"saving" | "enabled" | "disabling" | null>(() => {
       if (props.feature.id !== "localEmbeddings") {
         return null;
       }
@@ -388,12 +391,10 @@ export function LabsPage() {
       if (!needsApply()) {
         return null;
       }
-      if (active) {
-        return "disabling";
-      }
       const revision = config.read().state.configSnapshot?.appliedConfigHash;
-      return revision && page.client && enabledEmbeddingRevision.get(page.client) === revision
-        ? "check"
+      return active ||
+        (revision && page.client && pendingEmbeddingStop.get(page.client) === revision)
+        ? "disabling"
         : null;
     });
     const embeddingStatus = createMemo(() => {
