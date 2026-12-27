@@ -1,5 +1,3 @@
-// On these machines the local gateway daemon is absent by design, but the node service may point at a remote gateway.
-
 import { DEFAULT_GATEWAY_PORT } from "../config/paths.js";
 import type { GatewayServiceLoadState } from "../daemon/service-types.js";
 import { loadNodeHostConfig } from "../node-host/config.js";
@@ -27,7 +25,6 @@ function isNodeServiceActive(node: NodeOnlyServiceLike): boolean {
     return false;
   }
   if (node.externallyManaged === true) {
-    // Externally managed node services can be healthy even without local launchd/systemd loaded state.
     return true;
   }
   if (node.loadState?.status === "loaded") {
@@ -36,7 +33,6 @@ function isNodeServiceActive(node: NodeOnlyServiceLike): boolean {
   return node.runtime?.status === "running" || typeof node.runtime?.pid === "number";
 }
 
-/** Returns node-only gateway context when node is active and the local gateway is intentionally absent. */
 export async function resolveNodeOnlyGatewayInfo(params: {
   daemon: Pick<NodeOnlyServiceLike, "installed">;
   node: NodeOnlyServiceLike;

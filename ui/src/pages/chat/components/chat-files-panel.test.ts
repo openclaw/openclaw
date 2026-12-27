@@ -12,21 +12,20 @@ import "../../../lib/toast-host.tsx";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
+import {
+  pinSessionWorkspacePreview,
+  requestCloseSessionWorkspacePreview,
+} from "./chat-session-workspace-reader.ts";
 import {
   clearSessionWorkspacePreviews,
   openSessionWorkspacePreview,
-  pinSessionWorkspacePreview,
-  requestCloseSessionWorkspacePreview,
   selectSessionWorkspacePreview,
   getSessionWorkspace,
   loadSessionWorkspace,
   sessionWorkspaceForHost,
 } from "./chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-  type SessionWorkspaceHost,
-} from "./chat-session-workspace.ts";
+import { openSessionWorkspaceFile, type SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspacePreview } from "./chat-sidebar-content-types.ts";
 import "./chat-files-panel.tsx";
 
@@ -99,7 +98,6 @@ function mountPanel() {
   return panel;
 }
 
-// Arm after synchronous open/close notifications and before settling a controlled read.
 function nextWorkspaceUpdate(state: SessionWorkspaceHost) {
   const updated = createDeferred();
   const stop = sessionWorkspaceForHost(state).subscribe(() => updated.resolve());
@@ -187,7 +185,6 @@ describe("workspace file tabs", () => {
         expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
       );
       button(path)!.click();
-      // Let the lazy preview modules load before waiting for the DOM update.
       await vi.dynamicImportSettled();
       await waitForSolid(() => expect(panel.textContent).toContain("current report"));
       expect(button(path)?.getAttribute("aria-current")).toBe("true");
@@ -272,7 +269,6 @@ describe("workspace file tabs", () => {
       }
       const workspace = getSessionWorkspace(state);
       read.resolve({ ...initial, file: { ...initial.file, content: "STALE" } });
-      // Cross a browser task so all continuations of the retired read have settled.
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -608,8 +604,6 @@ describe("workspace file tabs", () => {
     firstTab.focus();
     expect(document.activeElement).toBe(firstTab);
     panels[1]!.previews = [...panels[1]!.previews];
-    // Mirror the shared strip's keyed-movement focus-loss window after render
-    // records the active element but before its queued recovery executes.
     queueMicrotask(() => firstTab.blur());
     await panels[1]!.updateComplete;
     await Promise.resolve();
@@ -683,7 +677,6 @@ describe("workspace file tabs", () => {
       agentId: "main",
     });
 
-    // With no selected preview, the current catalog is newer than the saved snapshot.
     createSessionWorkspaceProps(state).onBrowsePath("newer");
     await workspace.readResult;
     createSessionWorkspaceProps(state).onSetFilter("changed");

@@ -116,7 +116,11 @@ it.each<[string, Plan, RouteOptions, object]>([
   [
     "wrong-route profile cannot hide cooldown",
     {
-      profiles: [subscription, profile("openai:platform", "api_key", "ready", "active")],
+      profiles: [
+        subscription,
+        profile("openai:other-sub", "oauth", "ready", "active"),
+        profile("openai:platform", "api_key", "ready", "active"),
+      ],
       fallback: direct(),
     },
     { resolution: singleRoute(0) },
@@ -124,6 +128,7 @@ it.each<[string, Plan, RouteOptions, object]>([
       kind: "rejected",
       reason: "all-cooldown",
       source: { profileId: "openai:platform" },
+      cooldownProfiles: [{ profileId: "openai:platform" }],
     },
   ],
   [
@@ -227,6 +232,17 @@ it.each([
     ).toEqual(requirements);
   },
 );
+
+it("does not append a direct paid retry to a plan-only auth order", () => {
+  const decision = selectRoute(
+    { profiles: [subscription], explicitOrder: true, fallback: direct() },
+    { resolution: { ...routes, keepAuthRequirement: true } },
+  );
+  expect(decision).toMatchObject({
+    kind: "selected",
+    attempts: [{ kind: "profile", source: subscription }],
+  });
+});
 
 it("does not replace an unavailable preferred class with a direct API key", () => {
   expect(

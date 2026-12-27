@@ -46,7 +46,6 @@ export async function quiesceMatrixClientSync(params: {
     throw error;
   }
 
-  // 44.0.0: stop protected classic sync here; public stopClient also stops crypto.
   const syncApi = (params.client as MatrixJsClient & { syncApi?: unknown }).syncApi;
   if (syncApi === undefined && !params.started) {
     return;
@@ -101,8 +100,6 @@ export async function quiesceMatrixClientSync(params: {
     params.emitter.on("sync.state", onSyncState);
     try {
       syncApi.stop();
-      // Exact-version internals: a parked keepalive emits no STOPPED. Rejecting its
-      // captured resolver unwinds it without retryImmediately() allocating a new one.
       if (keepaliveResolvers && syncInternals.connectionReturnedResolvers === keepaliveResolvers) {
         syncInternals.connectionReturnedResolvers = undefined;
         keepaliveResolvers.reject("SyncApi.stop() was called");

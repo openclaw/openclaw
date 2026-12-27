@@ -1,6 +1,6 @@
-// Correlated CLI tool results already carry their started args; display-only
-// results must not duplicate that potentially large payload.
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { runCliAgentWithLifecycle } from "../../auto-reply/reply/agent-runner-cli-dispatch.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -20,6 +20,7 @@ import {
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
+import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -104,7 +105,65 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
   });
 }
 
+function recallFixture(runId: string) {
+  const context = buildContext(runId);
+  context.turnTaint = { observed: false };
+  const taint = vi.fn();
+  context.params.onToolResultTaint = taint;
+  const tracking = createCliToolTracking(context);
+  tracking.beginGatewayCapture(runId, () => {});
+  onTestFinished(() => tracking.finalizeCapture(() => {}));
+  const call = { captureKey: runId, toolName: "memory_get", args: {} };
+  const capture = () =>
+    expectDefined(markMcpLoopbackToolCallStarted(call), "Missing loopback capture");
+  const finish = (captureHandle: ReturnType<typeof capture>, classified: boolean) => {
+    const result = jsonResult({ text: "note" });
+    recordMcpLoopbackToolCallResult({
+      ...call,
+      captureHandle,
+      outcome: "completed",
+      result: classified
+        ? attachInternalToolResultContentSource(result, "untrusted-memory")
+        : result,
+    });
+    markMcpLoopbackToolCallFinished(captureHandle);
+  };
+  const { start, emitResult, data } = eventFixture(context, tracking);
+  const sources = () => data("tool", "result").map((event) => event.resultContentSource);
+  return { context, start, emitResult, sources, tracking, taint, capture, finish };
+}
+
 describe("cli tool result events", () => {
+  const recallName = "mcp__openclaw__memory_get";
+
+  it("retains turn-level quarantine without attributing identical calls", () => {
+    for (const classified of [false, true]) {
+      const cli = recallFixture(classified ? "mixed-recall" : "clean-recall");
+      cli.start("a", recallName);
+      cli.start("b", recallName);
+      const first = cli.capture();
+      const second = cli.capture();
+      cli.finish(first, classified);
+      cli.finish(second, false);
+      for (const id of ["a", "b"]) {
+        expect(cli.tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
+        cli.emitResult(id, recallName);
+      }
+      expect(cli.sources()).toEqual([undefined, undefined]);
+      expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
+      expect(cli.context.turnTaint).toEqual({ observed: classified });
+    }
+  });
+
+  it("uses the host recall source, not the CLI echo or a prior call", () => {
+    const cli = recallFixture("conditional-recall");
+    for (const id of ["quarantined", "clean"]) {
+      cli.start(id, recallName);
+      cli.finish(cli.capture(), id === "quarantined");
+      cli.emitResult(id, recallName, false, { text: "note", resultContentSource: "network" });
+    }
+    expect(cli.sources()).toEqual(["untrusted-memory", undefined]);
+  });
   it.each([
     "host",
     "host-blocks",
@@ -186,7 +245,6 @@ describe("cli tool result events", () => {
           ["start", toolName],
           ["result", toolName],
         ]);
-        // Scalar CLI text becomes a text block so the Control UI still shows it as output.
         expect(toolEvents[1]?.data.result).toEqual(
           mode === "host-record"
             ? { content: cliText, details: { cli: "kept", browserTab } }
@@ -200,7 +258,30 @@ describe("cli tool result events", () => {
     },
   );
 
-  // A URL elicitation (-32042) reaches the CLI as a failed call whose result carries the action.
+  it.each([
+    { outcome: "blocked", deniedReason: "plugin-before-tool-call" },
+    { outcome: "failed" },
+  ] as const)("marks the turn only when a network call ran: $outcome", (outcome) => {
+    const context = buildContext(`network-${outcome.outcome}`);
+    context.turnTaint = { observed: false };
+    context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+    const captureKey = context.params.runId;
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(captureKey, () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const { start, emitResult } = eventFixture(context, tracking);
+    const call = { toolName: "web_fetch", args: {} };
+    start("fetch", "mcp__openclaw__web_fetch");
+    const captureHandle = expectDefined(
+      markMcpLoopbackToolCallStarted({ captureKey, ...call }),
+      "Missing loopback capture",
+    );
+    recordMcpLoopbackToolCallResult({ captureHandle, ...call, ...outcome });
+    markMcpLoopbackToolCallFinished(captureHandle);
+    emitResult("fetch", "mcp__openclaw__web_fetch", true);
+    expect(context.turnTaint.observed).toBe(outcome.outcome === "failed");
+  });
+
   it.each(["completed", "failed"] as const)(
     "restores a loopback sign-in action on the %s result Claude relays as text",
     (outcome) => {
@@ -257,7 +338,6 @@ describe("cli tool result events", () => {
     const context = buildContext("spawn-receipt");
     const { handlers, events } = eventFixture(context);
     const parser = displayParser(handlers);
-    // Claude reports a successful MCP result as bare blocks without `is_error`.
     const receipt = { status: "accepted", childSessionKey: "agent:main:subagent:child" };
     const blocks = [{ type: "text", text: JSON.stringify(receipt) }];
     parser.push(startRecord("spawn", "mcp__openclaw__sessions_spawn", { label: "Child" }));
@@ -539,7 +619,6 @@ describe("CLI progress-card plan projection", () => {
         emitResult("display-clear", name);
       }
       parser.push(resultRecord("display-clear", "done"));
-      // Neither ordering may promote a display-only start into authoritative plan state.
       if (!trackedResultFirst) {
         emitResult("display-clear", name);
       }

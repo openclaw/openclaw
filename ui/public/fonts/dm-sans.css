@@ -1,11 +1,3 @@
-/*
- * Self-hosted webfaces for DM Sans.
- * SIL Open Font License 1.1; unmodified, with upstream license text beside the files.
- * Gateway-hosted for font-src 'self', offline/LAN use, and no third-party requests.
- * Linked on demand at a stable public path. Relative url() sources follow the
- * configured Control UI mount. Latin/latin-ext unicode ranges are upstream subsets.
- */
-
 @font-face {
   font-family: "DM Sans";
   font-style: italic;

@@ -76,7 +76,6 @@ suite.define(() => {
           [320, 2],
         ] as const) {
           await page.setViewportSize({ height: 1000, width });
-          // Resize schedules shell rendering and a grid-track transition; observe the rendered result.
           await expect.poll(async () => (await readLayout()).columns).toBe(expectedColumns);
           const layout = await readLayout();
           expect(layout.columns).toBe(expectedColumns);

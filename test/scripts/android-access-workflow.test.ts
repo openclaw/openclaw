@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -32,7 +32,13 @@ it.skipIf(process.platform === "win32").each([4096, 16384])(
   (pageSize) => {
     const root = tempDirs.make("openclaw-android-build-order-");
     const bin = path.join(root, "bin");
+    const sdkInstaller = ".ci-harness/.github/actions/setup-android-toolchain/install-packages.sh";
     mkdirSync(bin);
+    mkdirSync(path.dirname(path.join(root, sdkInstaller)), { recursive: true });
+    copyFileSync(
+      ".github/actions/setup-android-toolchain/install-packages.sh",
+      path.join(root, sdkInstaller),
+    );
     const commands: Record<string, string> = {
       sdkmanager: "exit 0",
       avdmanager: 'read -r answer; test "$answer" = no',
@@ -49,7 +55,7 @@ fi`,
       writeFileSync(path.join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
     }
     const setup = step.run.slice(
-      step.run.indexOf("sdkmanager "),
+      step.run.indexOf(`bash ${sdkInstaller}`),
       step.run.indexOf("emulator_pid=$!") + "emulator_pid=$!".length,
     );
     const result = spawnSync(
@@ -59,6 +65,7 @@ fi`,
         `set -euo pipefail\n${setup.replaceAll("/usr/bin/timeout", "timeout")}\nwait "$emulator_pid"`,
       ],
       {
+        cwd: root,
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,

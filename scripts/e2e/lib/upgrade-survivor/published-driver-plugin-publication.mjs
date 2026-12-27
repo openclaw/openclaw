@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// A published updater's first update with official npm plugins installed, while the update may
-// not write openclaw.json (a link to a read-only file, as a provisioned config is). Plugin
-// convergence changes no config, so the update must still succeed. With
-// OPENCLAW_PUBLISHED_DRIVER_PLUGIN_FAULT=corrupt-plugin, one plugin's target tarball is corrupt
-// instead and the update must succeed with a warning for that plugin. With refused-channel-change,
-// the first update also requests another channel against the read-only config: that real config
-// write must still be refused, and the report must name a Gateway stop that works unattended.
-// Fixture data only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -30,7 +22,6 @@ assert(
 );
 const readOnlyConfig = fault !== "corrupt-plugin";
 assert(candidateArg && artifactsArg && driverVersion, "Expected candidate, artifacts and driver");
-// Fixture packages and version assertions use this value, so a dist-tag such as `latest` cannot work.
 assert.match(driverVersion, /^\d+\.\d+\.\d+$/, "Expected a concrete driver release version");
 assert.equal(process.platform, "linux", "The managed-service fixture requires Linux");
 assert(fs.existsSync("/.dockerenv"), "Run through the bare Docker E2E runner");
@@ -136,7 +127,6 @@ async function freePort() {
   return port;
 }
 
-/** Fixture npm registry: local packages win, everything else proxies to public npm. */
 async function startRegistry(name, packageArgs, distTags) {
   const directory = fs.mkdtempSync(path.join(runtime, `registry-${name}-`));
   const logFd = fs.openSync(path.join(artifacts, `registry-${name}.log`), "w");
@@ -187,7 +177,6 @@ const registryEnv = (url, redirectCore = false) => ({
   NODE_OPTIONS: `--import=${path.join(root, "scripts/e2e/lib/upgrade-survivor/plugin-registry-redirect.mjs")}`,
 });
 
-// Synchronous fixture fetches stay inside the caller's cell deadline.
 const remainingMs = () => Math.max(1_000, cellDeadline - 60_000 - Date.now());
 
 function npmPack(spec, destination) {
@@ -210,7 +199,6 @@ function npmPack(spec, destination) {
   return path.join(destination, packed.filename);
 }
 
-/** The provisioned config must still be the same link to the same unchanged managed file. */
 function assertProvisionedConfig(managed, bytes) {
   assert(fs.lstatSync(configPath).isSymbolicLink(), "openclaw.json is still a link");
   assert.equal(
@@ -221,7 +209,6 @@ function assertProvisionedConfig(managed, bytes) {
   assert.equal(fs.readFileSync(managed, "utf8"), bytes, "The managed config is unchanged");
 }
 
-/** What the update left: core, plugin records against their packages, history and serving. */
 async function observe(label, port, token, commandEnv) {
   const records = readPluginInstallRecords();
   const facts = {
@@ -238,7 +225,6 @@ async function observe(label, port, token, commandEnv) {
   };
   await run(`${label}-update-status`, "openclaw", ["update", "status", "--json"], commandEnv);
   facts.updateStatus = parseJsonOutput(`${label}-update-status`);
-  // The probe writes its result only on success; never read one left by an earlier run.
   const readyz = path.join(artifacts, `${label}-readyz.json`);
   fs.rmSync(readyz, { force: true });
   const readyzExit = await run(
@@ -272,7 +258,6 @@ async function observe(label, port, token, commandEnv) {
     (target) => target.url === `ws://127.0.0.1:${port}`,
   )?.server?.version;
   await run(`${label}-plugins-list`, "openclaw", ["plugins", "list", "--json"], commandEnv);
-  // `plugins list` reads the local plugin inventory; it does not query the running Gateway.
   facts.inventory = Object.fromEntries(
     (parseJsonOutput(`${label}-plugins-list`)?.plugins ?? [])
       .filter((plugin) => Object.hasOwn(facts.plugins, plugin.id))
@@ -282,7 +267,6 @@ async function observe(label, port, token, commandEnv) {
   return facts;
 }
 
-/** History must be readable and name this update's own run, with nothing left owed. */
 function assertRecorded(facts, updateRun, status) {
   const history = facts.updateStatus;
   assert(history && !("runStatusError" in history), "Update history is readable");
@@ -345,8 +329,6 @@ try {
     0,
   );
   assert.equal(await run("seed-doctor", "openclaw", ["doctor", "--fix", "--non-interactive"]), 0);
-  // The published plugin packages that match the driver. Installs use unqualified specs, as a
-  // user would, so the update may move them; a baseline registry pins what `latest` means.
   const fixtures = path.join(runtime, "fixtures");
   fs.mkdirSync(fixtures, { recursive: true });
   const baseline = plugins.flatMap((spec) => [
@@ -372,8 +354,6 @@ try {
   registries.pop();
   assert.equal(await run("install-service", "openclaw", ["gateway", "install", "--force"]), 0);
 
-  // A future core cut from the candidate, and each plugin stamped with that same core version, so
-  // the registry advertises exactly what the tarballs contain whatever the candidate's version.
   const core = path.join(fixtures, "openclaw-core.tgz");
   const target = packFirstHopUpdateFixture(candidate, core, 0).targetVersion;
   const futures = plugins.flatMap((spec, index) => {
@@ -382,7 +362,6 @@ try {
     assert.equal(stamped.targetVersion, target, `${spec} fixture carries the advertised version`);
     return [spec, target, output];
   });
-  // The corrupt fault serves a truncated target for one plugin on the first update only.
   const served = futures.map((entry, index) => {
     if (fault !== "corrupt-plugin" || futures[index - 2] !== corruptPlugin) {
       return entry;
@@ -402,7 +381,6 @@ try {
   const configBefore = fs.readFileSync(configPath, "utf8");
   const managed = path.join(managedConfigDir, "openclaw.json");
   if (readOnlyConfig) {
-    // A provisioned config: the update can read it, but cannot replace it.
     fs.mkdirSync(managedConfigDir);
     fs.renameSync(configPath, managed);
     fs.symlinkSync(managed, configPath);
@@ -425,19 +403,15 @@ try {
   );
   const first = parseJsonOutput("first-update");
   writeJson("first-update-result", { exitCode: firstExit, result: first });
-  // Observe before asserting, so a failed update still records what it left serving.
   const afterFirst = await observe("after-first", port, token, updateEnv);
   if (fault === "refused-channel-change") {
-    // A real config change is still refused; the installed Gateway keeps serving the update.
     assert.notEqual(firstExit, 0, "The refused channel write fails the update");
     assert.equal(first?.run?.status, "failed");
-    // It failed because the requested channel write reached the config writer's refusal.
     const verification = first?.steps?.find((step) => step.name === "post-update verification");
     assert.match(verification?.stderrTail ?? "", /openclaw\.json is a symlink/);
     assertProvisionedConfig(managed, configBefore);
     assert.equal(afterFirst.servingVersion, target);
     assert.equal(afterFirst.readyz, 200);
-    // The refusal came before plugin convergence: plugins stay at the driver's release.
     for (const spec of plugins) {
       const id = spec.split("/")[1];
       assert.deepEqual(afterFirst.plugins[id], {
@@ -460,7 +434,6 @@ try {
       "The corrupt plugin is reported as a plugin warning",
     );
   } else {
-    // Plugin convergence changed no config, so the update left the link and its file untouched.
     assertProvisionedConfig(managed, configBefore);
   }
   assertConverged(afterFirst, target, fault === "corrupt-plugin" ? corruptPlugin : undefined);
@@ -468,7 +441,6 @@ try {
   await firstRegistry.stop();
   registries.pop();
 
-  // The fault is gone and no newer release exists: the next update is clean.
   if (readOnlyConfig) {
     fs.chmodSync(managedConfigDir, 0o755);
     fs.rmSync(configPath);
@@ -487,7 +459,6 @@ try {
   const afterRetry = await observe("after-retry", port, token, retryEnv);
   assertConverged(afterRetry, target, undefined);
   const retried = parseJsonOutput("retry-update");
-  // The next update has no newer core: already current, or a recorded success.
   assertRecorded(afterRetry, retried?.run, retried?.run?.status);
   assert(["skipped", "succeeded"].includes(retried?.run?.status), "The next update is clean");
   log("plugin publication cell passed");

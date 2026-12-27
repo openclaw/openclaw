@@ -9,15 +9,13 @@ title: "BlueBubbles removal and the imsg iMessage path"
 
 # BlueBubbles removal and the imsg iMessage path
 
-OpenClaw no longer ships the BlueBubbles channel. iMessage support runs through the official `@openclaw/imessage` plugin: the Gateway spawns [`imsg`](https://github.com/steipete/imsg) as a child process, locally or through an SSH wrapper, and talks JSON-RPC over stdin/stdout. No server, no webhook, no port.
+OpenClaw does not ship a BlueBubbles channel. Use the official `@openclaw/imessage` plugin, which runs [`imsg`](https://github.com/steipete/imsg) on the Mac where Messages.app is signed in, locally or through an SSH wrapper. There is no server, webhook, or port to set up.
 
 If your config still contains `channels.bluebubbles`, migrate it to `channels.imessage`. The legacy `/channels/bluebubbles` docs URL redirects to [Coming from BlueBubbles](/channels/imessage-from-bluebubbles), which has the full config translation table and cutover checklist.
 
 ## What changed
 
-- The supported iMessage path has no BlueBubbles HTTP server, webhook route, REST password, or BlueBubbles plugin runtime.
-- OpenClaw reads and watches Messages through `imsg` on the Mac where Messages.app is signed in.
-- Basic send, receive, history, and media use the normal `imsg` surfaces and macOS permissions.
+- Basic send, receive, history, and media need only `imsg` and macOS permissions.
 - Advanced actions (threaded replies, tapbacks, edit, unsend, effects, read receipts, typing indicators, group management) need the private API bridge: run `imsg launch`, which requires SIP disabled.
 - Linux and Windows gateways can still use iMessage by pointing `channels.imessage.cliPath` at an SSH wrapper that runs `imsg` on the signed-in Mac.
 

@@ -59,7 +59,6 @@ it("keeps an unavailable provider cold only in the complete private rehearsal", 
   );
   expect(config).toEqual(before);
 
-  // An incomplete namespace must retain the normal fail-closed runtime policy.
   delete env.OPENCLAW_SKIP_CHANNELS;
   context.assignments.length = 0;
   collect();

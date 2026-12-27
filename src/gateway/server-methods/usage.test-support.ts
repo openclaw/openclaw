@@ -84,7 +84,6 @@ export const freshUsageBatch = (summaries: Array<SessionCostSummary | null>) => 
   },
 });
 
-/** Serve overview reads from a per-session summary fixture, folding each family's instances. */
 export async function overviewFromSessionSummaries(
   params: Parameters<typeof loadSessionUsageOverviewFromCache>[0],
   load: (
@@ -168,7 +167,6 @@ export const usageClient = (profileId?: string): GatewayClient => ({
     mode: profileId ? "webchat" : "backend",
   }),
   authenticatedUserProfile: profileId ? gatewayProfile(profileId) : undefined,
-  // Only host-internal dispatch receives system authority without a profile.
   internal: profileId ? undefined : { operatorRoleActor: { kind: "system" } },
 });
 

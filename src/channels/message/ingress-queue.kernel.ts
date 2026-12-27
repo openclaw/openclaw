@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { expressionBuilder, type Expression } from "kysely";
+import {
+  jsonNativeFieldsValid,
+  jsonRemoveKey,
+  jsonType,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -40,8 +46,6 @@ function executeMutation(
   return affectedRows(executeSqliteQuerySync(db, query)) > 0;
 }
 
-// Materialize pending rows in bounded chunks because SQLite's json_valid()
-// rejects some payloads accepted by the queue's JSON.stringify/JSON.parse contract.
 const LIST_PENDING_BATCH_SIZE = 100;
 
 function normalizeLimit(limit: number | "all" | undefined): number {
@@ -98,7 +102,6 @@ export function readChannelIngressClaimSnapshotInDatabase(
     input.orderBy === "id"
       ? pending.orderBy("event_id", "asc")
       : pending.orderBy("received_at", "asc").orderBy("event_id", "asc");
-  // Repair can expose up to 100 later rows without changing the caller's scan window.
   return {
     claimed,
     pending: executeSqliteQuerySync(
@@ -108,34 +111,55 @@ export function readChannelIngressClaimSnapshotInDatabase(
   };
 }
 
+function retainedFailureData(db: EngineConnection, omitMetadataKeys?: readonly string[]) {
+  const eb = expressionBuilder<DB, "channel_ingress_events">();
+  const payload = eb
+    .case()
+    .when("payload_json", "=", "null")
+    .then(FAILED_NULL_PAYLOAD_SENTINEL)
+    .else(eb.ref("payload_json"))
+    .end();
+  if (!omitMetadataKeys?.length) {
+    return { payload_json: payload };
+  }
+  const metadata = eb.ref("metadata_json");
+  const metadataType = eb
+    .case()
+    .when(jsonNativeFieldsValid(db, metadata))
+    .then(jsonType(db, metadata))
+    .end();
+  const cleaned = omitMetadataKeys.reduce<Expression<string | null>>(
+    (value, key) => jsonRemoveKey(db, value, key),
+    metadata,
+  );
+  return {
+    payload_json: payload,
+    metadata_json: eb.case().when(metadataType, "=", "object").then(cleaned).else(metadata).end(),
+  };
+}
+
 function tombstoneCorruptRow(
   db: EngineConnection,
   row: ChannelIngressRow,
   now: number,
   reason: "corrupt_payload" | "corrupt_claim",
+  omitMetadataKeys?: readonly string[],
 ) {
   return executeSqliteQueryTakeFirstSync(
     db,
     getQueue(db)
       .updateTable("channel_ingress_events")
-      .set((eb) => ({
+      .set({
         status: "failed",
         failed_at: now,
         failed_reason: reason,
         last_error: null,
         ...(reason === "corrupt_payload"
           ? { payload_json: "null", metadata_json: null }
-          : {
-              payload_json: eb
-                .case()
-                .when("payload_json", "=", "null")
-                .then(FAILED_NULL_PAYLOAD_SENTINEL)
-                .else(eb.ref("payload_json"))
-                .end(),
-            }),
+          : retainedFailureData(db, omitMetadataKeys)),
         ...CLEARED_CLAIM_COLUMNS,
         updated_at: now,
-      }))
+      })
       .where("queue_name", "=", row.queue_name)
       .where("event_id", "=", row.event_id)
       .returningAll(),
@@ -161,8 +185,6 @@ export function enqueueChannelIngressInDatabase(
   row: ChannelIngressRow;
   freshClaim?: ChannelIngressQueueClaim<unknown>["claim"];
 }> {
-  // One writer transaction arbitrates the idle shortcut against persisted backlog.
-  // Existing pending rows (including delayed retries) and peer claims keep FIFO.
   const claimOwnerId = input.events.length === 1 ? input.idleClaimOwnerId : undefined;
   const claimAt = claimOwnerId ? transitionNow() : undefined;
   const freshClaim =
@@ -183,8 +205,6 @@ export function enqueueChannelIngressInDatabase(
           claimedAt: claimAt,
         }
       : undefined;
-  // Keep the first payload for duplicate IDs within the adapter batch, just as
-  // ordered individual admissions did. Bound each statement's parameter count.
   const firstById = new Map<string, (typeof input.events)[number]>();
   for (const event of input.events) {
     if (!firstById.has(event.id)) {
@@ -262,7 +282,6 @@ export function claimChannelIngressInDatabase(
   input: { queueName: string; id: string; ownerId: string; laneKey?: string },
   now: () => number = Date.now,
 ): ChannelIngressRow | null {
-  // Start the lease after worker admission, not while waiting for the writer.
   const transitionAt = now();
   const row = executeSqliteQueryTakeFirstSync(
     db,
@@ -285,7 +304,6 @@ export function claimChannelIngressInDatabase(
     return null;
   }
   if (!baseRecord(row)) {
-    // The claim and corrupt-payload tombstone settle in the same worker transaction.
     tombstoneCorruptRow(db, row, transitionAt, "corrupt_payload");
     return null;
   }
@@ -303,7 +321,6 @@ export function claimNextChannelIngressInDatabase(
   now: () => number = Date.now,
 ): { kind: "conflict" } | { kind: "claimed"; row: ChannelIngressRow | null } {
   const current = readChannelIngressClaimSnapshotInDatabase(db, input.request);
-  // Recheck the full ordered window, including claimed siblings, before using host policy.
   if (JSON.stringify(current) !== JSON.stringify(input.snapshot)) {
     return { kind: "conflict" };
   }
@@ -329,7 +346,12 @@ export function claimNextChannelIngressInDatabase(
 
 export function recoverChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: { row: ChannelIngressRow; cutoff: number; now: number },
+  input: {
+    row: ChannelIngressRow;
+    cutoff: number;
+    now: number;
+    omitMetadataKeys?: readonly string[];
+  },
 ): boolean {
   const current = selectRow(db, input.row.queue_name, input.row.event_id);
   if (!current || JSON.stringify(current) !== JSON.stringify(input.row)) {
@@ -337,7 +359,13 @@ export function recoverChannelIngressClaimInDatabase(
   }
   const claim = decodeClaimColumns(current);
   if (!claim || !claimedRecord(current)) {
-    tombstoneCorruptRow(db, current, input.now, claim ? "corrupt_payload" : "corrupt_claim");
+    tombstoneCorruptRow(
+      db,
+      current,
+      input.now,
+      claim ? "corrupt_payload" : "corrupt_claim",
+      input.omitMetadataKeys,
+    );
     return true;
   }
   return executeMutation(
@@ -347,7 +375,6 @@ export function recoverChannelIngressClaimInDatabase(
       .set({
         status: "pending",
         ...CLEARED_CLAIM_COLUMNS,
-        // Losing a claim owner is not a delivery failure; preserve its retry history.
         updated_at: input.now,
       })
       .where("queue_name", "=", current.queue_name)
@@ -377,11 +404,15 @@ function selectedMutation(db: EngineConnection, input: ChannelIngressMutation) {
 
 export function refreshChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation,
+  input: ChannelIngressMutation & { metadataJson?: string },
 ): boolean {
   return executeMutation(
     db,
-    selectedMutation(db, input).set({ claimed_at: input.now, updated_at: input.now }),
+    selectedMutation(db, input).set({
+      claimed_at: input.now,
+      updated_at: input.now,
+      ...(input.metadataJson === undefined ? {} : { metadata_json: input.metadataJson }),
+    }),
   );
 }
 
@@ -441,8 +472,6 @@ export function releaseChannelIngressInDatabase(
     selectedMutation(db, input).set((eb) => ({
       status: "pending",
       ...CLEARED_CLAIM_COLUMNS,
-      // A claim can lose its owner before processing starts. Returning it
-      // must not consume retry budget or erase the previous real failure.
       ...(input.recordAttempt === false
         ? {}
         : { attempts: eb("attempts", "+", 1), last_attempt_at: input.now }),
@@ -454,24 +483,23 @@ export function releaseChannelIngressInDatabase(
 
 export function failChannelIngressInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation & { reason: string; message?: string },
+  input: ChannelIngressMutation & {
+    reason: string;
+    message?: string;
+    omitMetadataKeys?: readonly string[];
+  },
 ): boolean {
   return executeMutation(
     db,
-    selectedMutation(db, input).set((eb) => ({
+    selectedMutation(db, input).set({
       status: "failed",
       failed_at: input.now,
       failed_reason: input.reason,
       last_error: input.message ?? null,
-      payload_json: eb
-        .case()
-        .when("payload_json", "=", "null")
-        .then(FAILED_NULL_PAYLOAD_SENTINEL)
-        .else(eb.ref("payload_json"))
-        .end(),
+      ...retainedFailureData(db, input.omitMetadataKeys),
       ...CLEARED_CLAIM_COLUMNS,
       updated_at: input.now,
-    })),
+    }),
   );
 }
 
@@ -595,11 +623,20 @@ export function listChannelIngressRowsInDatabase(
   db: EngineConnection,
   input: ChannelIngressListInput,
 ): ChannelIngressRow[] {
-  const select = selectQueueRows(db, input.queueName).where(
+  let select = selectQueueRows(db, input.queueName).where(
     "status",
     "in",
     input.status === "unsettled" ? ["pending", "claimed"] : [input.status],
   );
+  if (input.status === "unsettled" && input.laneKey !== undefined) {
+    select = select.where((eb) =>
+      eb.or([
+        eb("lane_key", "in", [input.laneKey!, ...(input.laneKeyAliases ?? [])]),
+        eb("lane_key", "is", null),
+        ...(input.laneKeyPrefixes ?? []).map((prefix) => eb("lane_key", "like", `${prefix}%`)),
+      ]),
+    );
+  }
   if (input.status === "claimed" || input.status === "failed") {
     const ordered = (
       input.status === "claimed"

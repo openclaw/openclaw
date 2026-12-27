@@ -1,4 +1,3 @@
-// Update failures and control-plane results share one reporting boundary.
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { classifyDoctorMaintenanceRefusal } from "../../commands/doctor-maintenance-inspection.js";
 import { resolveStateDir } from "../../config/paths.js";
@@ -75,8 +74,6 @@ export function failUpdateCommandRun(
   error: unknown,
   run: NonNullable<UpdateCommandOptions["run"]>,
 ): ReturnType<typeof createUpdateErrorFact> | undefined {
-  // Recovery owns failure/outcome publication; outer unwind must not rewrite a
-  // database whose exact contents may still be needed to reconcile restoration.
   if (loadUpdateRecovery(run.runId, run)) {
     return undefined;
   }
@@ -159,7 +156,6 @@ export function recordServiceReconciliationWarnings(
   }
 }
 
-/** Timing is diagnostic only: a lost history write never changes the update outcome. */
 export function recordServiceTimedStep(
   result: UpdateRunResult,
   step: UpdateStepResult,
@@ -175,9 +171,7 @@ export function recordServiceTimedStep(
     for (const row of updateRunStepsFromResultStep(step)) {
       recordUpdateRunStep(run.runId, { ...row, startedAtMs, endedAtMs }, run);
     }
-  } catch {
-    // The result step still reports the measured phase.
-  }
+  } catch {}
 }
 
 export function prepareUpdateServiceResult(
@@ -215,12 +209,9 @@ export function prepareUpdateServiceResult(
   return shouldRestart;
 }
 
-/** Terminal worker diagnostics do not participate in recovery decisions. */
 export function formatUpdateFinalizationError(error: unknown): string {
   const contention = collectNestedErrorCandidates(error).find(isSqliteLockError);
   if (error && typeof error === "object" && contention instanceof Error) {
-    // The worker has already unwound ownership. Retain the actual causal site
-    // through aggregate wrappers without changing policy-bearing error fields.
     attachErrorDiagnostic(
       error,
       `SQLite contention call site:\n${formatUncaughtError(contention)}`,
@@ -231,7 +222,6 @@ export function formatUpdateFinalizationError(error: unknown): string {
 
 export type MutableUpdateExecutionResult = {
   mutationStarted: boolean;
-  /** A candidate Doctor or boot check may have written live state; only then can its schema have moved. */
   candidateOpenedState: boolean;
   result: UpdateRunResult;
   failure?: { cause: unknown; detail: string };
@@ -271,7 +261,6 @@ export function createUpdateCommandFailureResult(
     (admissionFailure
       ? `The installation and Gateway were left unchanged. ${failure.detail ?? cause.message}`
       : failure.detail);
-  // Progress receipts wrap the guard's refusal in their recording failure.
   const revocation = collectNestedErrorCandidates(cause).find(
     (candidate): candidate is UpdateRequesterRevokedError =>
       candidate instanceof UpdateRequesterRevokedError,
@@ -304,7 +293,6 @@ export function createUpdateCommandFailureResult(
     ...(isAbortError(cause) ? { termination: "signal" as const } : {}),
     ...(detail !== undefined ? { stderrTail: detail } : {}),
     ...(preMutationFailure && cause.recoverySteps ? { recoverySteps: cause.recoverySteps } : {}),
-    // Recorded diagnostics do not change post-mutation recovery eligibility.
     failureFacts:
       ownershipFailure?.failureFacts ??
       (preMutationFailure || cause instanceof GatewayServiceUpdateOwnershipError
@@ -344,7 +332,6 @@ export const withUpdateStateRead = <T>(read: () => Promise<T>, timeoutMs: number
     pollIntervalMs: 250,
   });
 
-/** Mutable exceptions cannot authorize recovery while command cleanup is unknown. */
 export async function resolveMutableUpdateFailure(params: {
   cause: unknown;
   durationMs: number;
@@ -393,7 +380,6 @@ export async function resolveMutableUpdateFailure(params: {
   };
 }
 
-/** Unwind update ownership before diagnostics or an interactive agent can run. */
 export class UpdateCommandFailure extends Error {
   constructor(
     readonly result: UpdateRunResult,
@@ -407,7 +393,6 @@ export class UpdateCommandFailure extends Error {
   }
 }
 
-/** A conservative pending outcome, never a grant of recovery or mutation authority. */
 export class UpdateCommandPendingRecoveryFailure extends UpdateCommandFailure {
   constructor(result: UpdateRunResult, detail?: string, options?: ErrorOptions) {
     super(
@@ -446,7 +431,6 @@ export async function reportUpdateCommandPendingRecovery(
   return exitCliAfterOutput(defaultRuntime, error.exitCode);
 }
 
-/** Reporting-only marker: the outcome was recorded and printed; no follow-up triage. */
 export class UpdateCommandFinalizedRecoveryFailure extends UpdateCommandFailure {}
 
 export function mergeWindowsTaskRecoveryFailure(
@@ -454,8 +438,6 @@ export function mergeWindowsTaskRecoveryFailure(
   recoveryError: unknown,
 ): { error: unknown } {
   if (failure?.error instanceof UpdateCommandFailure) {
-    // A rejected restore promise can be observed again during unwinding.
-    // Keep the reported failure and never turn cleanup into safe-exit 80.
     return {
       error: new UpdateCommandFailure(
         { ...failure.error.result, status: "error" },
@@ -504,7 +486,6 @@ export function createPreMutationUpdateResult(
     stepResult?.failedStep ??
     (outcome.status === "error" || params.failureFacts?.length
       ? {
-          // A skipped admission adds facts to its phase, not evidence of update work.
           name: outcome.status === "skipped" ? phase : params.reason,
           command: "openclaw update",
           cwd: params.root,
@@ -541,7 +522,6 @@ export type RefuseUpdate = (
   recoverySteps?: readonly UpdateRecoveryStep[],
 ) => Promise<void>;
 
-/** A fresh admission decision is data until its staging and executor owners settle. */
 export class UnreportedUpdateAdmissionOutcome extends Error {
   readonly #report: UpdateAdmissionReportParams;
 
@@ -575,7 +555,6 @@ export async function writeControlPlaneUpdateRestartSentinelBestEffort(params: {
     );
   } catch (err) {
     if (params.meta.completionOwner === "gateway-restart") {
-      // The replacement cannot finish its run from a pending sentinel.
       throw err;
     }
     const message = `Failed to write update.run restart sentinel: ${String(err)}`;
@@ -658,8 +637,6 @@ export function recordUpdateResultNextAction(
   if (!run || committed) {
     return resolveNextAction(committed);
   }
-  // Derive guidance from the same admitted row that records it. A separate
-  // filesystem snapshot can lose to normal writes from the restarted Gateway.
   let nextAction: ReturnType<typeof resolveNextAction>;
   mutateRun(
     run.runId,

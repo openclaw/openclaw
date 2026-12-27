@@ -51,7 +51,6 @@ async function createTerminalChild(
     }
     return request(method, args, options);
   });
-  // Fill the production idle pool so child completion reaches capacity eviction.
   for (let i = 0; i < 64; i += 1) {
     expect(await retainCodexAppServerLiveThread(client.client, `idle-${i}`)).toBe(true);
   }
@@ -115,7 +114,6 @@ it.each([true, false])(
       evictionFails,
     });
     expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(false);
-    // Successful retention preserves the warm subscription; fallback release removes it.
     expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(!evictionFails);
     await advance(90_000, evictionFails ? 1 : 0);
   },
@@ -145,7 +143,6 @@ it.each([false, true])(
       ? protectCodexAppServerLiveThread(client.client, "child-thread")
       : undefined;
     if (protectedRetry) {
-      // Submission custody protects a child before its follow-up is admitted.
       await advance(30_000, 1);
     }
     parent.bindTurn("parent-turn-b");

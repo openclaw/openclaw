@@ -305,7 +305,6 @@ describe("MatrixVerificationManager", () => {
       confirmResolved = true;
     });
 
-    // Finish confirmation and trust while the protocol completion remains pending.
     await Promise.resolve();
     await Promise.resolve();
     expect(confirm).toHaveBeenCalledTimes(1);

@@ -54,7 +54,6 @@ describe("Incognito raw-stream diagnostic boundary", () => {
         assistantMessageEvent: { type: "thinking_delta", delta: "synthetic private reasoning" },
       });
       expect(thinkingContext.emitReasoningStream).toHaveBeenCalled();
-      // Raw diagnostics append after asynchronous directory creation, outside live delivery.
       await Promise.all(mkdir.mock.results.map((result) => result.value));
       expect(mkdir).toHaveBeenCalledTimes(incognito ? 0 : 5);
       expect(appendRegularFile).toHaveBeenCalledTimes(incognito ? 0 : 5);

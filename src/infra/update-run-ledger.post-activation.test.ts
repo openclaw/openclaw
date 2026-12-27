@@ -15,6 +15,7 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRun,
+  readOwedUpdateSteps,
   recordUpdateRunStep,
 } from "./update-run-ledger.js";
 import { recordUpdateRunStepAsync } from "./update-run-write.async.js";
@@ -75,7 +76,6 @@ it("retains post-completion advice from a closed tick scope without reopening th
     await tick.drain();
     closed.resolve();
     await job;
-    // The watcher owns the advisory job; stopping it joins that work.
     await watcher.stop();
     expect(getUpdateRun(run.runId, options)?.steps).toContainEqual(
       expect.objectContaining({ step: "plugins", detail: "Closed tick plugin receipt." }),
@@ -140,6 +140,9 @@ it.each(["completed", "failed"] as const)(
         endedAtMs: 200,
         detail,
       }),
+    );
+    expect(readOwedUpdateSteps(options)).toEqual(
+      status === "failed" ? [{ id: "plugin-convergence", runId: run.runId, reason: detail }] : [],
     );
   },
 );

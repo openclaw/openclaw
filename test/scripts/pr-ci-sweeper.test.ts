@@ -123,7 +123,6 @@ describe("runPrCiSweeper", () => {
     expect(results.filter((entry) => entry.action === "refire")).toHaveLength(10);
     expect(results.at(-1)).toEqual(decision(110, "0a".repeat(20), "skip", "refire-cap-reached"));
     expect(logs).toContain("pr-ci-sweeper: skip #110 (refire-cap-reached)");
-    // The capped PR is classified from list data only, never fetched.
     expect(
       calls.filter((call) => call.method === "pulls.get" && call.args.pull_number === 110),
     ).toEqual([]);

@@ -92,7 +92,6 @@ export function readSentinelLedger(ledgerPath) {
         v: record.v,
         index,
         name: decode(record.name),
-        // $0 is the exact path that was executed (PATH sentinel or a masked absolute fallback).
         exe: typeof record.exe === "string" ? decode(record.exe) : undefined,
         pid: record.pid,
         ppid: record.ppid,

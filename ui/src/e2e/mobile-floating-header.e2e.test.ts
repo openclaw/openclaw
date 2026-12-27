@@ -16,16 +16,16 @@ suite.define(() => {
 
       const toggle = (await page.locator(".topbar-nav-toggle").boundingBox())!;
 
-      // The page keeps its description and its heading for assistive tech.
-      await page.locator("main.content .page-subtitle").waitFor();
+      await page
+        .locator("main.content")
+        .getByRole("heading", { level: 1, name: "Sessions", exact: true })
+        .waitFor();
 
-      // Content scrolls beneath the header, and taps on the fade reach the page.
       const content = page.locator("main.content");
       expect(
         await page.evaluate(() => document.elementFromPoint(195, 60)?.closest(".topbar")),
       ).toBe(null);
 
-      // The header follows the shell below a notch.
       const inset = await page.addStyleTag({
         content: ":root { --safe-area-top: 47px !important; }",
       });
@@ -82,7 +82,6 @@ suite.define(() => {
       const newSession = (await page.locator(".header-new-session").boundingBox())!;
       expect(newSession.x - pill.x).toBeCloseTo(3);
 
-      // The notice leaves the long title where it was.
       await gateway.setOnline(false);
       const notice = page.locator(".topbar .mobile-header__notices");
       await notice.waitFor();

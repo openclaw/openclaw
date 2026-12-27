@@ -1,4 +1,3 @@
-// Install synthetic GitHub I/O before the registered publication owners load.
 // oxfmt-ignore
 import {
   publicationCheckpoint as checkpoint,
@@ -25,7 +24,6 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
-import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import {
@@ -173,8 +171,6 @@ export async function fixture(
       });
     }
   }
-  // A fresh selected-project fixture starts at the real, clean project base.
-  // Prior publications retain their existing work and must be refused by initial preparation.
   if (!options.empty) {
     await local.git("fetch", "--no-write-fetch-head", upstream, "main");
     await local.git("update-ref", "refs/heads/main", projectCommit);
@@ -260,7 +256,6 @@ export async function fixture(
           return commandResult(
             JSON.stringify({
               ref: `refs/heads/${ref}`,
-              // The fork's main may advance independently of the upstream base.
               sha:
                 options.projectFork && repository === baseRepo.full_name && ref === "main"
                   ? baseCommit
@@ -289,6 +284,7 @@ export async function fixture(
         return commandResult(JSON.stringify(value));
       }
       if (argv.includes("fetch")) {
+        expect(commandOptions?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
         return await runCommandBuffered(
           argv.map((arg) =>
             /^https:\/\/github\.com\/(openclaw|contributor)\/openclaw\.git$/u.test(arg)
@@ -299,7 +295,7 @@ export async function fixture(
             ...commandOptions,
             cwd: commandOptions?.cwd ?? cwd,
             timeoutMs: 10_000,
-            env: isolatedGitEnv(commandOptions?.env),
+            env: { ...isolatedGitEnv(commandOptions?.env), GIT_ALLOW_PROTOCOL: "file" },
           },
         );
       }
@@ -310,13 +306,9 @@ export async function fixture(
   if (!owner) {
     throw new Error("Fixture managed workspace unavailable");
   }
-  const projection = options.sandboxLayout
-    ? await withWorktreeAllocationLease({ env: process.env }, (allocation) =>
-        withLocalWorkspaceProjection(owner, (state) =>
-          state.prepare({ sandbox: resolveSandboxConfigForAgent(f.config, "main"), allocation }),
-        ),
-      )
-    : await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+  const projection = await withLocalWorkspaceProjection(owner, (state) =>
+    state.prepare(options.sandboxLayout ? {} : undefined),
+  );
   const sandbox = createSandboxTestContext({
     overrides: {
       sessionKey: f.session.sessionKey,
@@ -525,7 +517,6 @@ export async function bindFixtureRuntime(f: Awaited<ReturnType<typeof fixture>>)
   f.sandbox.fsBridge = createSandboxFsBridge({
     sandbox: { ...f.sandbox, backend: f.sandbox.backend! },
   });
-  // Reconciliation and backend admission stay real; only container I/O is simulated.
   bindLocalSandboxWorkspace(f.sandbox, projection);
   return { projection, isPaused: () => runtimePaused };
 }

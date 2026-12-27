@@ -37,7 +37,6 @@ export function repairSignalAccountKeys({
     }
     for (const key of keys) {
       if (normalizeLowercaseStringOrEmpty(key) !== id) {
-        // Cleanup cannot activate overrides that the account selection contract leaves inherited.
         if (resolveSignalAccountKey(accounts, id) !== key) {
           warnings.push(
             `Signal account "${key}" is listed as "${id}" but currently uses the channel defaults. Doctor preserved it to avoid changing a working account; check its settings before renaming the key to "${id}".`,

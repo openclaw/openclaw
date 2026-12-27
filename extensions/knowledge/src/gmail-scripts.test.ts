@@ -18,7 +18,6 @@ const run = (script: string, args: string[], cwd?: string) =>
   });
 
 const b64 = (text: string) => Buffer.from(text).toString("base64url");
-// A thread as Composio returns it: Ann asks, the owner answers above the quoted ask, a draft.
 const contract = {
   threadId: "18c0ffee0001",
   historyId: "900",
@@ -37,10 +36,12 @@ const contract = {
         parts: [
           {
             mimeType: "text/plain",
+            headers: [{ name: "Content-Type", value: "text/plain; charset=ISO-8859-1" }],
             body: {
-              data: b64(
-                "Will do, I'll send it Thursday.\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
-              ),
+              data: Buffer.from(
+                "Ja, ich schicke den Vertrag Donnerstag. Grüße\n\nOn Thu, Nov 20, 2026 at 9:00 AM Ann Lee <ann@acme.example>\nwrote:\n> Can you send the signed pilot contract by Friday?\n",
+                "latin1",
+              ).toString("base64url"),
             },
           },
           { mimeType: "application/pdf", filename: "pilot.pdf", body: {} },
@@ -73,6 +74,18 @@ const contract = {
     },
   ],
 };
+const undecodable = {
+  messageText: undefined,
+  payload: {
+    parts: [
+      {
+        mimeType: "text/plain",
+        headers: [{ name: "Content-Type", value: "text/plain; charset=x-made-up" }],
+        body: { data: b64("hi") },
+      },
+    ],
+  },
+};
 const mail = (id: string, message: Record<string, unknown>) => ({
   threadId: id,
   messages: [
@@ -88,6 +101,125 @@ const mail = (id: string, message: Record<string, unknown>) => ({
   ],
 });
 
+const htmlPart = (text: string) => ({ mimeType: "text/html", body: { data: b64(text) } });
+const badPlain = undecodable.payload.parts[0]!;
+const badHtml = { ...badPlain, mimeType: "text/html" };
+const blankPlain = {
+  mimeType: "text/plain",
+  headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }],
+  body: { data: b64(" ") },
+};
+const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
+
+it.each([
+  {
+    name: "supplied full text",
+    supplied: "Complete supplied body",
+    payload: alternative(badPlain, htmlPart("Other complete body")),
+    expected: "Complete supplied body",
+  },
+  {
+    name: "whole HTML alternative",
+    payload: alternative(badPlain, htmlPart("<p>Complete HTML</p>")),
+    expected: "Complete HTML",
+  },
+  {
+    name: "HTML after an HTML-first failure with damaged supplied text",
+    supplied: "Total: ��",
+    payload: alternative(htmlPart("<p>Readable HTML</p>"), badHtml),
+    expected: "Readable HTML",
+  },
+  {
+    name: "skip supplied text containing embedded NULs",
+    supplied: "H\0i\0",
+    payload: alternative(badPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "HTML over unreadable supplied text when every part decodes",
+    supplied: "Total: \ufffd\ufffd",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "skip supplied NULs when every part decodes",
+    supplied: "H\0i\0",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "reject preview and unreadable supplied text",
+    supplied: "Total: ��",
+    payload: alternative(badPlain, htmlPart("<style>ignored</style>")),
+    expected: undefined,
+  },
+  {
+    name: "reject a separate mixed HTML section",
+    payload: {
+      mimeType: "multipart/mixed",
+      parts: [badPlain, alternative(htmlPart("<p>Separate section</p>"))],
+    },
+    expected: undefined,
+  },
+  {
+    name: "reject unsupported wrapper after decode failure",
+    payload: {
+      mimeType: "multipart/signed",
+      parts: [
+        alternative(badPlain, htmlPart("<p>Wrapped body</p>")),
+        { mimeType: "application/pgp-signature" },
+      ],
+    },
+    expected: undefined,
+  },
+])("normalizes Gmail decode failures: $name", async ({ supplied, payload, expected }) => {
+  const dir = tempDirs.make("gmail-body-fallback-");
+  const input = path.join(dir, "thread.json");
+  const output = path.join(dir, "messages.jsonl");
+  await writeFile(
+    input,
+    JSON.stringify(
+      mail("18c0ffee00c4", {
+        sender: "Ann Lee <ann@acme.example>",
+        messageText: supplied,
+        payload,
+        preview: { body: "Incomplete preview" },
+        snippet: "Incomplete snippet",
+      }),
+    ),
+  );
+  const invoke = (command: string, args: string[] = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(scripts, "gmail-normalize.mjs"),
+        command,
+        "--account",
+        "owner@example.com",
+        "--input",
+        input,
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+  const triage = invoke("triage");
+  const messages = invoke("messages", ["--output", output]);
+  if (expected === undefined) {
+    expect(triage.status).toBe(1);
+    expect(JSON.parse(triage.stdout)).toMatchObject({
+      thread_id: "18c0ffee00c4",
+      error: expect.stringMatching(/x-made-up/),
+    });
+    expect(messages.status).toBe(1);
+    await expect(readFile(output, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    return;
+  }
+  expect(triage.status).toBe(0);
+  expect(JSON.parse(triage.stdout).decision.state.value.messages[0].text).toBe(expected);
+  expect(messages.status).toBe(0);
+  expect(JSON.parse(await readFile(output, "utf8")).payload.content).toBe(expected);
+});
+
 it("prefilters Gmail threads and asks the decision model about the rest", async () => {
   const dir = tempDirs.make("gmail-triage-");
   const threads = {
@@ -97,7 +229,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
       payload: { headers: [{ name: "List-Unsubscribe", value: "<mailto:u@acme.example>" }] },
     }),
     alert: mail("18c0ffee00a2", { sender: "Bank <no-reply@bank.example>" }),
-    // A calendar request is known by its MIME part, whatever its subject says.
     invite: mail("18c0ffee00a3", {
       sender: "Ann Lee <ann@acme.example>",
       subject: "Project sync",
@@ -118,12 +249,10 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
       sender: "Shop <hello@shop.example>",
       labelIds: ["INBOX", "CATEGORY_PROMOTIONS"],
     }),
-    // Updates are not bulk mail: contracts and document requests arrive there.
     update: mail("18c0ffee00a5", {
       sender: "Docs <docs@sign.example>",
       labelIds: ["INBOX", "CATEGORY_UPDATES"],
     }),
-    // An HTML-only reply: the quoted commitment is not the sender's new text.
     html: mail("18c0ffee00a6", {
       sender: "Ann Lee <ann@acme.example>",
       messageText: undefined,
@@ -140,6 +269,10 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
           },
         ],
       },
+    }),
+    long: mail("18c0ffee00a7", {
+      sender: "Ann Lee <ann@acme.example>",
+      messageText: "a".repeat(299) + "😀 tail after the cap",
     }),
   };
   const inputs = [];
@@ -159,9 +292,12 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
     ["18c0ffee00a4", "bulk-category"],
     ["18c0ffee00a5", null],
     ["18c0ffee00a6", null],
+    ["18c0ffee00a7", null],
   ]);
   expect(rows[6].decision.state.value.messages[0].text).toBe("Thanks.");
-  // The owner replied, so the promotions label does not leave the thread out; the draft is no message.
+  const excerpt = rows[7].decision.state.value.messages[0].text;
+  expect(excerpt.isWellFormed()).toBe(true);
+  expect(excerpt.length <= 300).toBe(true);
   expect(rows[0]).toMatchObject({
     history_id: "900",
     newest_message_id: "18c0ffee0002",
@@ -170,7 +306,6 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
     link: "https://mail.google.com/mail/?authuser=owner%40example.com#all/18c0ffee0001",
   });
   expect(rows[1].decision).toBeUndefined();
-  // The message digest follows which messages the thread holds, not their labels.
   const opened = structuredClone(contract);
   opened.messages[1]!.labelIds = ["INBOX"];
   const pruned = { ...structuredClone(contract), messages: contract.messages.slice(0, 1) };
@@ -188,6 +323,46 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
   };
   expect(await digest(opened)).toBe(rows[0].messages_digest);
   expect(await digest(pruned)).not.toBe(rows[0].messages_digest);
+  const good = mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>" });
+  const bad = mail("18c0ffee00c2", { sender: "Ann Lee <ann@acme.example>", ...undecodable });
+  await writeFile(path.join(dir, "good.json"), JSON.stringify(good));
+  await writeFile(path.join(dir, "bad.json"), JSON.stringify(bad));
+  const batch = (files: string[]) => {
+    const args = ["triage", "--account", "owner@example.com"];
+    for (const file of files) {
+      args.push("--input", path.join(dir, file));
+    }
+    try {
+      return { status: 0, stdout: run("gmail-normalize.mjs", args) };
+    } catch (error) {
+      return {
+        status: (error as { status: number }).status,
+        stdout: (error as { stdout: string }).stdout,
+      };
+    }
+  };
+  const parseRows = (stdout: string) =>
+    stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const mixed = batch(["good.json", "bad.json"]);
+  expect(mixed.status).toBe(1);
+  const batchRows = parseRows(mixed.stdout);
+  expect(batchRows.map((row) => row.thread_id)).toStrictEqual(["18c0ffee00c1", "18c0ffee00c2"]);
+  expect(batchRows[0]).toMatchObject({ prefilter: null });
+  expect(batchRows[0].error).toBeUndefined();
+  expect(Object.keys(batchRows[1])).toStrictEqual(["thread_id", "error"]);
+  expect(batchRows[1].error).toMatch(/x-made-up/);
+  await writeFile(
+    path.join(dir, "half.json"),
+    JSON.stringify(mail("18c0ffee00c1", { sender: "Ann Lee <ann@acme.example>", ...undecodable })),
+  );
+  const half = batch(["good.json", "half.json"]);
+  expect(half.status).toBe(1);
+  const halfRows = parseRows(half.stdout);
+  expect(halfRows.map((row) => row.thread_id)).toStrictEqual(["18c0ffee00c1"]);
+  expect(Object.keys(halfRows[0])).toStrictEqual(["thread_id", "error"]);
   const { decision } = rows[0];
   expect(Object.keys(decision)).toStrictEqual(["contractVersion", "state", "questions"]);
   expect(decision.contractVersion).toBe(2);
@@ -213,7 +388,7 @@ it("prefilters Gmail threads and asks the decision model about the rest", async 
           by_owner: true,
           owner_in_to: false,
           date: "2026-11-21",
-          text: "Will do, I'll send it Thursday.",
+          text: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
         },
       ],
     },
@@ -263,13 +438,12 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   });
   expect(rows[1].payload).toMatchObject({
     by_owner: 1,
-    content: "Will do, I'll send it Thursday.",
+    content: "Ja, ich schicke den Vertrag Donnerstag. Grüße",
     quoted_lines_removed: 3,
     reply_to_message_id: "18c0ffee0001/18c0ffee0001",
     attachments: "pilot.pdf",
   });
 
-  // Reading it again after it was opened changes labels, not hashes.
   const opened = structuredClone(contract);
   opened.messages[1]!.labelIds = ["INBOX", "CATEGORY_PROMOTIONS"];
   await writeFile(file("thread.json"), JSON.stringify(opened));
@@ -292,7 +466,7 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   ]);
   const day = await readFile(path.join(file("transcript"), "2026-11-21.txt"), "utf8");
   expect(day).toContain("09:00 Owner ↩ Ann Lee 2026-11-20 17:00");
-  expect(day).toContain(": Will do, I'll send it Thursday. [attachment]");
+  expect(day).toContain(": Ja, ich schicke den Vertrag Donnerstag. Grüße [attachment]");
   run("source-manifest.mjs", [
     "snapshot",
     "--provider",
@@ -315,11 +489,29 @@ it("normalizes a Gmail thread into chat JSONL the transcript and manifest tools 
   expect(JSON.parse(await readFile(file("snapshot.json"), "utf8"))).toMatchObject({
     item_count: 2,
   });
+
+  await writeFile(file("bad.json"), JSON.stringify(mail("18c0ffee0001", undecodable)));
+  const half = spawnSync(
+    process.execPath,
+    [
+      path.join(scripts, "gmail-normalize.mjs"),
+      "messages",
+      "--account",
+      "owner@example.com",
+      "--input",
+      file("thread.json"),
+      "--input",
+      file("bad.json"),
+      "--output",
+      file("half.jsonl"),
+    ],
+    { encoding: "utf8" },
+  );
+  expect(half.status).toBe(1);
+  expect(half.stderr).toMatch(/18c0ffee0001/);
+  await expect(readFile(file("half.jsonl"), "utf8")).rejects.toThrow();
 });
 
-// A stand-in Composio CLI that records each call and answers from a scripted mailbox. It is
-// CommonJS in a .cjs file, so a module-typed package.json above the temp folder can't change it,
-// and its wrapper runs it with the test's own runtime, which may be Bun rather than node.
 const FAKE_CLI = String.raw`const { appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
@@ -349,6 +541,11 @@ if (mode === "unlinked") {
 if (mode === "busy") {
   process.stderr.write("HTTP 429 Too Many Requests\n");
   process.exit(75);
+}
+// A CLI failure whose first line is long enough to be cut inside an astral pair.
+if (mode === "long-error") {
+  process.stderr.write("a".repeat(299) + "\u{1F600}" + " tail after the cap\n");
+  process.exit(1);
 }
 if (args[1] === "GMAIL_GET_PROFILE") {
   answer({ emailAddress: "Owner@Example.com", historyId: "1000" });
@@ -416,7 +613,6 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
   const listed = read(["list", "--after", "1795651200", "--sent", "--output", "list.json"]);
   expect(listed.status).toBe(0);
   const list = JSON.parse(await readFile(path.join(dir, "list.json"), "utf8"));
-  // Oldest change first, each thread once across both queries.
   expect(list.threads.map((thread: { id: string }) => thread.id)).toStrictEqual([
     "18c0ffee00b1",
     "18c0ffee0001",
@@ -444,14 +640,12 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     "t",
   ]);
   expect(JSON.parse(fetched.stdout).files).toHaveLength(2);
-  // Every page of a long thread is read into one file.
   expect(
     JSON.parse(await readFile(path.join(dir, "t", "18c0ffee0001.json"), "utf8")),
   ).toStrictEqual({
     threadId: "18c0ffee0001",
     messages: [{ messageId: "m1" }, { messageId: "m2" }],
   });
-  // An answer the CLI saved to a file is read whole, and the file and its folder are removed.
   const stored = read(["threads", "--id", "18c0ffee0001", "--output-dir", "s"], "stored");
   expect(stored.status).toBe(0);
   expect(
@@ -460,9 +654,7 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     threadId: "18c0ffee0001",
     messages: [{ messageId: "m1" }, { messageId: "m2" }],
   });
-  // The CLI was told to save answers under .composio in the working folder.
   expect(await readdir(path.join(dir, ".composio"))).toStrictEqual([]);
-  // Every tool the script ran reads Gmail; nothing else reached the CLI.
   const slugs = new Set(
     [...listCalls, ...(await calls())].flatMap((call) =>
       call[0] === "execute" && call[1] ? [call[1]] : [],
@@ -474,15 +666,16 @@ it("reads Gmail through the Composio CLI with read-only tools only", async () =>
     "GMAIL_LIST_THREADS",
   ]);
 
-  // A thread ID that is not one never reaches the CLI.
   const refused = read(["threads", "--id", "../../etc", "--output-dir", "t"]);
   expect(refused.status).toBe(2);
   expect(await calls()).toStrictEqual([]);
-  // Each connection failure names its problem.
   const problem = (args: string[], mode: string) => JSON.parse(read(args, mode).stdout).problem;
   expect(problem(["check"], "signed-out")).toBe("signed-out");
   expect(problem(["check"], "unlinked")).toBe("gmail-not-linked");
   expect(problem(["check"], "busy")).toBe("temporary");
+  const longError = read(["check"], "long-error");
+  expect(JSON.parse(longError.stdout).problem).toBe("gmail-error");
+  expect(JSON.parse(longError.stdout).detail.isWellFormed()).toBe(true);
   const missing = spawnSync(process.execPath, [path.join(scripts, "gmail-read.mjs"), "check"], {
     encoding: "utf8",
     env: { ...process.env, PATH: path.join(dir, "empty") },

@@ -21,7 +21,6 @@ function captureLegacySessionSources(stateDir) {
 }
 
 function usesMissingPathFixture() {
-  // Artifact-only base/manual rows seed sessions without the missing-path scenario.
   return process.env.OPENCLAW_UPGRADE_SURVIVOR_MISSING_LOAD_PATH_SEEDED === "1";
 }
 

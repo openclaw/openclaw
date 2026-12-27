@@ -150,7 +150,6 @@ it("detaches frozen context containers without serializing their transcript text
   expect(block.text).toBe("history".repeat(8192));
 });
 
-// Other adapters share dispatchHandlers; retain each distinct stop/continue path here.
 const emitters = {
   tool_call: (runner) => runner.emitToolCall({ type: "tool_call", ...toolCall }),
   session_before_switch: (runner) => runner.emit({ type: "session_before_switch", reason: "new" }),

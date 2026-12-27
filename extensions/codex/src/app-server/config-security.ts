@@ -108,7 +108,6 @@ function removeUndefinedJsonFields(value: Record<string, JsonValue | undefined>)
   );
 }
 
-/** Explicit MCP prompting must bypass Codex's unconditional Never-policy approval. */
 export function hasCodexMcpToolApprovalOverrides(
   servers: NonNullable<OpenClawConfig["mcp"]>["servers"],
   serverNames?: readonly string[],
@@ -123,7 +122,6 @@ export function hasCodexMcpToolApprovalOverrides(
   for (const name of serverNames ?? Object.keys(servers ?? {})) {
     const server = servers?.[name];
     const mode = server?.codex?.defaultToolsApprovalMode;
-    // Prepared names already include session overrides that can re-enable a saved disabled server.
     if (mode !== undefined && (serverNames !== undefined || server?.enabled !== false)) {
       modes.set(name, mode);
     }
@@ -134,8 +132,6 @@ export function hasCodexMcpToolApprovalOverrides(
 export function withMcpElicitationsApprovalPolicy(
   policy: CodexAppServerEffectiveApprovalPolicy,
 ): CodexAppServerEffectiveApprovalPolicy {
-  // These policies already allow MCP elicitation. Preserve their identity for managed
-  // allowlists; granular would also erase per-command approvals under UnlessTrusted.
   if (policy === "untrusted" || policy === "on-request") {
     return policy;
   }
@@ -173,7 +169,6 @@ export function inferCodexAppServerConnectionClass(params: {
     : "remote";
 }
 
-/** Applies the canonical remote-auth boundary to any Codex AppServer transport. */
 export function assertCodexAppServerConnectionSecurity(params: {
   transport: CodexAppServerTransportMode;
   url?: string;

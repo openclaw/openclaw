@@ -28,7 +28,7 @@ struct ChatPeoplePill: View {
             }
             if more > 0 {
                 Text(verbatim: Self.moreLabel(more))
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(OpenClawChatTypography.avatarMark(diameter: Self.face, fraction: 10 / 24))
                     .monospacedDigit()
                     .foregroundStyle(self.colorScheme == .dark ? Self.darkMoreInk : Self.lightMoreInk)
                     .frame(width: Self.face, height: Self.face)

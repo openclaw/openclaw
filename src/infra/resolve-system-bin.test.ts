@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
 type ResolveSystemBin = typeof import("./resolve-system-bin.js").resolveSystemBin;
 
@@ -32,19 +33,14 @@ let freshResolveSystemBinId = 0;
 let executables: Set<string>;
 const addExecutables = (...paths: string[]) => paths.forEach((entry) => executables.add(entry));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 beforeEach(async () => {
   executables = new Set<string>();
   vi.spyOn(fs, "accessSync").mockImplementation((candidate) => {
     const candidatePath = String(candidate);
     if (!executables.has(path.resolve(candidatePath))) {
-      throw Object.assign(new Error(`missing executable: ${candidatePath}`), {
-        code: "ENOENT",
-      });
+      throw new Error(`missing executable: ${candidatePath}`);
     }
   });
   windowsRoots.systemRoot = "C:\\Windows";

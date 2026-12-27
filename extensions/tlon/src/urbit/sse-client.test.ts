@@ -179,7 +179,6 @@ describe("UrbitSSEClient", () => {
   });
   it("retries a failed ack when the unacknowledged event replays", async () => {
     mockUrbitFetch.mockResolvedValue(guardedResponse(new Response(null, { status: 204 })));
-    // A success stub makes an eager ACK fail at the no-call assertion, not in transport.
     await client.processEvent('id: 1\ndata: {"id":1,"json":{"ok":true}}');
     expect(mockUrbitFetch).not.toHaveBeenCalled();
     mockUrbitFetch.mockResolvedValueOnce(guardedResponse(new Response(null, { status: 503 })));

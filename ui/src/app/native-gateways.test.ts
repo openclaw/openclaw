@@ -74,7 +74,6 @@ describe("native gateways", () => {
       ["openWindow", "open-window"],
       ["setPrimary", "set-primary"],
       ["reconnect", "reconnect"],
-      ["reconnectCancel", "reconnect-cancel"],
     ] as const;
     for (const [method] of actions) {
       capability?.[method]?.("profile:studio");
@@ -126,7 +125,6 @@ describe("embedder gateways", () => {
     expect(capability.snapshot).toBeNull();
     expect(capability.openWindow).toBeUndefined();
     expect(capability.reconnect).toBeUndefined();
-    expect(capability.reconnectCancel).toBeUndefined();
     bridge.publish();
     const listener = vi.fn();
     capability.subscribe(listener);

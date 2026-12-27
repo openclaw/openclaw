@@ -7,14 +7,11 @@ export function isTransientStateSchemaOwner(
   return holder?.role === "sqlite-maintenance" && holder.stateOwnerKind === "schema";
 }
 
+export type GatewayStateOwnerHolderLock = "compatibility" | "verified-compatibility";
+
 const GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE =
   "OpenClaw state process owner is no longer current";
 
-/**
- * This process released or replaced its state owner, e.g. while an in-process
- * restart hands state from the closing iteration to the next one. A plain Error
- * keeps the message identical across worker replies and logs.
- */
 export function createGatewayStateProcessOwnerRetiredError(): Error {
   return new Error(GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE);
 }
@@ -36,8 +33,8 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         public readonly databasePath: string,
         public override readonly cause?: unknown,
         public readonly holderDetail?: string,
-        /** Recorded holder identity: diagnostic evidence for waiting, never ownership authority. */
         public readonly holder?: Pick<LockPayload, "pid" | "role" | "stateOwnerKind">,
+        public readonly holderLock?: GatewayStateOwnerHolderLock,
       ) {
         super(
           `OpenClaw state database is busy at ${databasePath}. ${holderDetail ? `${holderDetail} ` : ""}Wait for the other OpenClaw process to finish, then retry. If it persists, run \`openclaw gateway status\` and check for other OpenClaw processes using the same state directory. A running Gateway can hold this ownership until it stops; stop it through its service manager or original terminal before retrying.`,
@@ -49,7 +46,11 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         remainingMs: number,
         pollIntervalMs: number,
       ): false | { delayMs: number } {
-        return remainingMs > 0 && isTransientStateSchemaOwner(this.holder)
+        return remainingMs > 0 &&
+          (isTransientStateSchemaOwner(this.holder) ||
+            (this.holderLock === "verified-compatibility" &&
+              this.holder?.role === "agent-embedded" &&
+              this.holder.stateOwnerKind === "schema"))
           ? { delayMs: Math.min(pollIntervalMs, remainingMs) }
           : false;
       }
@@ -59,7 +60,6 @@ export type GatewayStateOwnerContentionError = InstanceType<
   typeof GatewayStateOwnerContentionError
 >;
 
-/** A local holder exists, but the caller has no live lexical maintenance authority. */
 export const StateDatabaseMaintenanceScopeError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseMaintenanceScopeError"),
   () =>
@@ -82,13 +82,13 @@ export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
         readonly databasePath: string,
         message: string,
         readonly holderPid?: number,
+        readonly localHolder?: boolean,
       ) {
         super(message);
       }
     },
 );
 
-/** A live foreign process holds offline-maintenance custody of this database. */
 export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseOfflineMaintenanceError"),
   () =>
@@ -97,6 +97,7 @@ export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
         readonly databasePath: string,
         message: string,
         readonly holderPid?: number,
+        readonly localHolder = false,
       ) {
         super(message);
       }

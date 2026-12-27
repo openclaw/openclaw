@@ -157,7 +157,6 @@ suite.define(() => {
           const { left, right } = element.getBoundingClientRect();
           return { left, right };
         });
-        // The first tab sits against two clipped strip edges. Focus must paint both inside it.
         const box = (await gateway.boundingBox())!;
         const edgePixels = () =>
           Promise.all(

@@ -35,8 +35,6 @@ import {
 } from "./package-update-integrity.js";
 import { captureManagedUpdateLeaseDatabaseIdentity } from "./update-managed-service-handoff-database.js";
 
-// Published npm openclaw@2026.9.9 uses the same digest encoding as 2026.9.8.
-// This pin selects encoding only, not the older previous-tree recovery allowances.
 const PACKAGE_RECOVERY_2026_9_9_HELPER =
   "6ae5112de5a98832da6c8151c65a9cc1e42c59f210284e539e45cf4f280a427f";
 
@@ -55,7 +53,6 @@ export function inspectPackageActivationLease({
   parentIdentity,
 }: PackageActivationRecord["descriptor"]["authority"]) {
   let current: ReturnType<typeof captureManagedUpdateLeaseDatabaseIdentity> | undefined;
-  // Historical receipts do not grant access to another user's replacement directory.
   if (isForeignLeaseDirectory(databasePath)) {
     return { current, changed: true, foreignDirectory: true };
   }
@@ -82,7 +79,6 @@ export function isUnpublishedPreparation(record: PackageActivationRecord, instal
   );
 }
 
-/** Qualify untouched preparation or a lost publish acknowledgement, never arbitrary stale custody. */
 export function inspectRemountedPackagePublication(
   anchor: string,
   record: PackageActivationRecord,
@@ -101,9 +97,6 @@ export function inspectRemountedPackagePublication(
   bind(d.previous.identity, () =>
     packageActivationIdentity(selected === "previous" ? live : path.join(anchor, "previous"), true),
   );
-  // `brew cleanup` prunes dangling symlinks and then empty directories under
-  // its prefix, which removes these retained relative launcher copies. Settlement
-  // never republishes them, so only a present root must keep its identity.
   for (const [identity, name] of [
     [d.launcherRootIdentity, "launchers"],
     [d.previousLauncherRootIdentity, "previous-launchers"],
@@ -123,8 +116,6 @@ export function inspectRemountedPackagePublication(
     if (selected === "previous" && entry.previousIdentity === null && current === null) {
       continue;
     }
-    // The original link may already name the candidate; equality of link contents
-    // does not authorize accepting a replacement inode.
     const previous = entry.previousIdentity;
     const historical =
       (selected === "candidate"
@@ -165,7 +156,6 @@ export function inspectRemountedPackagePublication(
   return { ...remount, binIdentity, assertUnchanged, selected };
 }
 
-/** Verify the installed generation without republishing it; remounts also prove the sealed tree. */
 export async function verifyPackagePublicationSettlement(
   record: PackageActivationRecord,
   assertCurrent: () => void,
@@ -377,7 +367,6 @@ export async function verifyPackagePublicationSettlement(
     }
   }
   assertUnchanged();
-  // Only dist scopes affect inventoried modules; dependency manifests are expected.
   const extraInspection = await walkDirectory(path.join(live, "dist"), {
     symlinks: "include",
     descend: (entry) => {

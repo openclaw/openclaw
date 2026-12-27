@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
 import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
 import { AGENT_GIT_SANDBOX_BIN, AGENT_GIT_SANDBOX_SCRIPT } from "../../infra/agent-git-shim.js";
 import { createContainerEnvFile } from "../../infra/container-env-file.js";
@@ -64,6 +65,24 @@ export function getDockerSandboxProvisioningCheck(backend: SandboxBackendHandle)
   return dockerSandboxReadiness.get(backend);
 }
 
+/** The parts of a container backend that are known before its container runs. */
+export function describeContainerSandboxBackend(
+  id: SandboxContainerEngine["id"],
+  containerName: string,
+  docker: CreateSandboxBackendParams["cfg"]["docker"],
+) {
+  return {
+    id,
+    runtimeId: containerName,
+    runtimeLabel: containerName,
+    workdir: docker.workdir,
+    env: docker.env,
+    configLabel: docker.image,
+    configLabelKind: "Image",
+    capabilities: { browser: id === "docker", readOnlyResourceMounts: true },
+  };
+}
+
 async function createContainerSandboxBackend(
   engine: SandboxContainerEngine,
   params: CreateSandboxBackendParams,
@@ -116,8 +135,6 @@ async function createContainerSandboxBackend(
       const boundEngine = podmanTarget
         ? { ...bindPodmanSandboxEngine(podmanTarget), stateGuard }
         : configuredEngine;
-      // Allocation pins the generation under its lifecycle lock; never rediscover it
-      // by reusable name after another admission or recreation can acquire the lock.
       phases.mark("attempt.setup.sandbox.backend.mount_snapshot");
       const containerOnlyMounts = await resolveSandboxContainerOnlyMounts({
         engine: boundEngine,
@@ -130,8 +147,7 @@ async function createContainerSandboxBackend(
       const { createSandboxFsBridge } = await import("./fs-bridge.js");
       assertCurrent();
       phases.mark("attempt.setup.sandbox.backend.handle");
-      const { workdir: defaultWorkdir, env: configuredEnv, image } = params.cfg.docker;
-      // Read-only workspaces retain writable temp owned by the container lifecycle.
+      const { workdir: defaultWorkdir, env: configuredEnv } = params.cfg.docker;
       const tempDir =
         params.cfg.workspaceAccess === "ro"
           ? "/tmp"
@@ -183,17 +199,7 @@ async function createContainerSandboxBackend(
         await run({ script: prepareGit }, assertCurrent);
       }
       const handle: SandboxBackendHandle = {
-        id: boundEngine.id,
-        runtimeId: containerName,
-        runtimeLabel: containerName,
-        workdir: defaultWorkdir,
-        env: configuredEnv,
-        configLabel: image,
-        configLabelKind: "Image",
-        capabilities: {
-          browser: boundEngine.id === "docker",
-          readOnlyResourceMounts: true,
-        },
+        ...describeContainerSandboxBackend(boundEngine.id, containerName, params.cfg.docker),
         async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin }) {
           if (boundEngine.id === "docker") {
             await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
@@ -233,18 +239,13 @@ async function createContainerSandboxBackend(
             }
             argv.push("--env-file", envFile.path);
             if (githubProfileDir) {
-              // The host launcher supplies values privately; the engine reads them by name.
               argv.push(
                 ...Object.keys(CLEARED_GITHUB_CREDENTIALS).flatMap((name) => ["--env", name]),
               );
             }
-            // Apply the staged prepend only after login profile sourcing; direct PATH
-            // injection can break the container engine's initial executable lookup.
             const pathExport = prependPath
               ? 'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; '
               : "";
-            // Only implicit scratch variables may fall back. Check as the container UID,
-            // not the Gateway user, without another engine exec or changing the mount.
             const defaults = (["TMPDIR", "TMP", "TEMP"] as const).filter(
               (key) => configuredEnv?.[key] === undefined && requestedEnv[key] === undefined,
             );
@@ -261,10 +262,7 @@ async function createContainerSandboxBackend(
                 : "";
             const hostEnv = { ...(boundEngine.baseEnv ?? process.env) };
             stripGatewayAllocatorEnv(hostEnv);
-            // The engine copies the script from its own environment; multi-line values
-            // cannot travel through the env file.
             argv.push("--env", SHELL_SCRIPT_ENV);
-            // Use absolute path for sh to avoid dependency on PATH resolution during exec.
             argv.push(
               containerId,
               "/bin/sh",
@@ -322,8 +320,6 @@ async function createContainerSandboxBackend(
                 if (result.code === 0) {
                   return result;
                 }
-                // A fresh authorized request may already have restarted the same ID.
-                // Preserve the old lifetime's confirmed termination across either await.
                 if (
                   wasTerminated() ||
                   (await containerHasTerminated(boundEngine, containerId, command.signal)) ||
@@ -499,6 +495,8 @@ export async function createPodmanSandboxBackend(
   );
 }
 
+const IDLE_STOP_TIMEOUT_MS = 30_000;
+
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -529,31 +527,38 @@ function createContainerSandboxBackendManager(
         : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
       : engine;
   return {
-    // The registry owner holds runtime admission, the entry lock, and allocation's lifecycle queue.
     async stopRuntime(entry, assertCurrent, prepareCurrent) {
       const target = resolveTarget(entry);
       await validateSandboxContainerEngineTarget(engine, target);
       assertCurrent();
       const runtimeEngine = bindTarget(target);
-      const state = await containerState(runtimeEngine, entry.containerName, {
-        strict: true,
-        includePaused: true,
-      });
-      assertCurrent();
-      if (state.exists && (state.running || state.paused)) {
-        const signal = AbortSignal.timeout(30_000);
-        if (state.paused) {
-          await execContainer(runtimeEngine, ["unpause", state.id], {
-            assertCurrent,
-            prepareCurrent,
-            signal,
-          });
-        }
-        await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], {
-          assertCurrent,
-          prepareCurrent,
+      let step: "inspect" | "unpause" | "stop" = "inspect";
+      let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+      try {
+        const state = await containerState(runtimeEngine, entry.containerName, {
+          strict: true,
+          includePaused: true,
           signal,
         });
+        assertCurrent();
+        if (!state.exists || (!state.running && !state.paused)) {
+          return;
+        }
+
+        // A slow inspection must not spend the shared unpause and stop budget.
+        signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
+        const options = { assertCurrent, prepareCurrent, signal };
+        if (state.paused) {
+          step = "unpause";
+          await execContainer(runtimeEngine, ["unpause", state.id], options);
+        }
+        step = "stop";
+        await execContainer(runtimeEngine, ["stop", "--time", "0", state.id], options);
+      } catch (error) {
+        if (signal.aborted && isAbortError(error)) {
+          throw createAbortError(`Idle sandbox ${step} timed out`, { cause: error });
+        }
+        throw error;
       }
     },
     async describeRuntime({ entry, config, agentId }) {
@@ -585,9 +590,7 @@ function createContainerSandboxBackendManager(
               actualConfigLabel = inspected || actualConfigLabel;
             }
           }
-        } catch {
-          // ignore inspect failures
-        }
+        } catch {}
       }
       const sandboxCfg = resolveSandboxConfigForAgent(config, agentId);
       const configuredImage =
@@ -606,9 +609,7 @@ function createContainerSandboxBackendManager(
             const normalizeImageId = (value: string) => value.trim().replace(/^sha256:/u, "");
             configLabelMatch = normalizeImageId(actualImageId) === normalizeImageId(result.stdout);
           }
-        } catch {
-          // Keep the name comparison result when image inspection fails.
-        }
+        } catch {}
       }
       return {
         running: state.running,

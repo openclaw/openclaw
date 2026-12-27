@@ -1,6 +1,3 @@
-/**
- * Checks app availability and enforces restricted MCP surfaces before a turn.
- */
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
@@ -11,7 +8,6 @@ import type { JsonObject, v2 } from "./protocol.js";
 import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { attestCodexRestrictedToolSurfaceMcpServersDisabled } from "./thread-mcp-attestation.js";
 
-/** Every admission path checks the same surface; its lifecycle owner keeps the claim fenced. */
 export async function attestCodexThreadToolSurface(
   params: Parameters<typeof checkCodexThreadAppAvailability>[0] & {
     threadConfig?: JsonObject;
@@ -41,7 +37,6 @@ export async function attestCodexThreadToolSurface(
     }
   }
   if (params.restrictedToolSurface) {
-    // Codex exposes admitted account apps through its built-in codex_apps server.
     await params.lifecycleTiming.measure("restricted-tool-surface-mcp-attestation", () =>
       attestCodexRestrictedToolSurfaceMcpServersDisabled(
         params.client,
@@ -66,7 +61,6 @@ class CodexPluginThreadAppAttestationError extends Error {
   }
 }
 
-/** Reads the existing runtime snapshot with the started thread's effective app policy. */
 export async function checkCodexThreadAppAvailability(params: {
   client: CodexAppServerClient;
   threadId: string;
@@ -107,8 +101,6 @@ export async function checkCodexThreadAppAvailability(params: {
     return app.callable ? [] : [`${appId}:not-callable`];
   });
   if (failures.length > 0) {
-    // Availability is not authorization: Codex still filters and checks each tool.
-    // An optional app with no allowed tools must not prevent unrelated chat or heartbeats.
     embeddedAgentLog.warn("codex apps unavailable; continuing with remaining tools", {
       threadId: params.threadId,
       failures,
@@ -116,7 +108,6 @@ export async function checkCodexThreadAppAvailability(params: {
   }
 }
 
-/** Deletes a persistent pre-turn thread; ephemeral threads can only be unsubscribed. */
 export async function discardUnattestedCodexPluginThread(params: {
   client: CodexAppServerClient;
   threadId: string;

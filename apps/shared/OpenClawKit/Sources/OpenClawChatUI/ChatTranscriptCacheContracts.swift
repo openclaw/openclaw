@@ -62,6 +62,7 @@ public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
     public let lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
+    var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
     public let needsReconciliation: Bool
     public let revision: Int
@@ -150,6 +151,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     public let branchEpoch: Int
     /// Scope epoch observed alongside this row snapshot.
     public let scopeBranchEpoch: Int?
+    var expectedLeafEntryID: String?
     public let text: String
     /// Attachment bytes remain owned by SQLite until canonical history proves
     /// delivery or the user explicitly deletes the command.
@@ -159,6 +161,8 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     public let thinking: String
     /// A per-message choice; nil leaves the Gateway's session queue mode in charge.
     public let queueMode: OpenClawChatQueueMode?
+    /// The recorded message this one replies to, sent as `chat.send` `replyToId`.
+    public let replyToId: String?
     /// Permission and tool state captured with this command. Durable replay
     /// must use this command-owned fence, never the currently visible session.
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
@@ -183,6 +187,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         attachments: [OpenClawChatOutboxAttachment] = [],
         thinking: String,
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
         createdAt: Double,
         status: Status,
@@ -201,6 +206,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         self.attachments = attachments
         self.thinking = thinking
         self.queueMode = queueMode
+        self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(replyToId)
         self.expectedSessionSettings = expectedSessionSettings
         self.createdAt = createdAt
         self.status = status
@@ -293,6 +299,15 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         branchLeafEntryIDs: Set<String>,
         activeTranscriptEntryIDs: Set<String>,
         lastError: String) async -> [OpenClawChatOutboxCommand]?
+    /// Keeps the last read entry on a moved chat's queue when the Gateway checks it on arrival.
+    func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
     /// Atomically records a confirmed server-side branch change and parks rows
     /// stamped with the superseded generation.
     func confirmBranchChange(
@@ -325,11 +340,17 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     /// Canonical gateway history may complete the matching attempt, including
     /// a sending row whose request ACK was lost.
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
+    func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
 
 extension OpenClawChatCommandOutbox {
+    public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
     public func parkQueuedCommands(
         in _: OpenClawChatOutboxScope,
         lastError _: String) async -> Bool
@@ -394,6 +415,24 @@ extension OpenClawChatCommandOutbox {
         lastError _: String) async -> [OpenClawChatOutboxCommand]?
     {
         nil
+    }
+
+    public func reconcileBranchScope(
+        _ scope: OpenClawChatOutboxScope,
+        previousState: OpenClawChatOutboxBranchState,
+        activeLeafEntryID: String?,
+        branchLeafEntryIDs: Set<String>,
+        activeTranscriptEntryIDs: Set<String>,
+        gatewayChecksLeaf _: Bool,
+        lastError: String) async -> [OpenClawChatOutboxCommand]?
+    {
+        await self.reconcileBranchScope(
+            scope,
+            previousState: previousState,
+            activeLeafEntryID: activeLeafEntryID,
+            branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            lastError: lastError)
     }
 
     public func confirmBranchChange(

@@ -91,8 +91,8 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           });
 
           const orchestratorTask = [
-            `Call sessions_spawn exactly once with ${JSON.stringify(spawn("nested_leaf", gateTask(leafGate.url)))}.`,
-            'Call subagents with action="list" to find the child taskId, then action="wait" with taskIds containing that ID and timeoutSeconds=60. If the wait times out, wait again for the same task.',
+            `Call sessions_spawn exactly once with ${JSON.stringify({ ...spawn("nested_leaf", gateTask(leafGate.url)), collect: true })}.`,
+            "Then call agents_wait with ids containing the runId from that spawn result and awaitResults=true.",
             "Keep this turn active until the child completes: do not call sessions_yield, execute commands, or spawn more work. When the child completes, reply with its exact result only.",
           ].join("\n");
           await start(
@@ -117,11 +117,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
                   Array.isArray(message.content) &&
                   message.content.some((part) => {
                     const block = asOptionalRecord(part);
-                    return (
-                      block?.type === "toolCall" &&
-                      block.name === "subagents" &&
-                      asOptionalRecord(block.arguments)?.action === "wait"
-                    );
+                    return block?.type === "toolCall" && block.name === "agents_wait";
                   }),
               );
               return waiting && worker.execution.status === "running" ? worker : undefined;
@@ -163,16 +159,20 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           });
           siblingGates[queuedIndex]!.release(siblingResults[queuedIndex]!);
           await waitForFinal(parentA, markerA, [markerA, ...siblingResults].join("\n"));
-          const children = await until("all four child delivery acknowledgments committed", () => {
-            const runs = [
-              ...listSubagentRunsForRequester(parentA),
-              ...listSubagentRunsForRequester(parentB),
-              ...listSubagentRunsForRequester(orchestrator.childSessionKey),
-            ];
-            return runs.length === 4 && runs.every((run) => run.delivery?.status === "delivered")
-              ? runs
-              : undefined;
-          });
+          const children = await until(
+            "all four children settled with their completion owner",
+            () => {
+              const runs = [
+                ...listSubagentRunsForRequester(parentA),
+                ...listSubagentRunsForRequester(parentB),
+                ...listSubagentRunsForRequester(orchestrator.childSessionKey),
+              ];
+              return runs.length === 4 &&
+                runs.every((run) => run.collect || run.delivery?.status === "delivered")
+                ? runs
+                : undefined;
+            },
+          );
           expect(
             children.every((run) => run.execution.outcome?.status === "ok"),
             "every child completed successfully",
@@ -634,7 +634,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
           let claimObserved:
             | { runId: string; requestedAt: number; pendingRequests: number }
             | undefined;
-          // The production persistence event observes the claim before admission draining.
           const unsubscribe = subscribeSubagentRunChanges("persistence", () => {
             if (claimObserved) {
               return;
@@ -654,8 +653,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             claimObserved = observation;
           });
           try {
-            // Exercise the native public tool, including its controller scope
-            // and exact-run fences, rather than calling the kill helper directly.
             const result = await createSubagentsTool({
               agentSessionKey: parentKey,
               agentId: "main",
@@ -798,7 +795,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
             successfulRun: finalGoodRun,
           });
         } catch (error) {
-          // A diagnostic follow-up never turns a failed primary answer into a pass.
           try {
             const report = await interrogate(parentKey, `DIAGNOSTIC_${id}`, 90_000);
             record("diagnostic-after-primary-failure", { sessionKey: parentKey, report });

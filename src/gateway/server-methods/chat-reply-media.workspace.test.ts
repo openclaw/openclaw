@@ -185,7 +185,6 @@ describe("WebChat reply media workspace ownership", () => {
         }
       }
       const assistantContent = await content(scope, await normalize(scope, audioPaths, true));
-      // Trusted playback keeps established agent access in full mode, never source-parent expansion.
       expect(assistantContent?.map((block) => block.type)).toEqual(
         confined
           ? ["audio", "attachment_error", "attachment_error", "attachment_error"]

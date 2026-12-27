@@ -168,12 +168,7 @@ export function readTemplatePackageRefsInDatabase(
           "extension_unavailable_json",
           "extension_adapter_identity",
         ] as const
-      ).map((column) =>
-        availableColumns.has(column)
-          ? column
-          : // Historical rows predate additive extension provenance on either engine.
-            eb.lit(null).as(column),
-      ),
+      ).map((column) => (availableColumns.has(column) ? column : eb.lit(null).as(column))),
     )
     .orderBy("agent_id")
     .orderBy("package_kind")

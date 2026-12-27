@@ -13,7 +13,6 @@ function runDeploy(client: Client) {
   const runtime = createRuntimeSpies();
   const logged = Promise.withResolvers<void>();
   runtime.log.mockImplementation(() => logged.resolve());
-  // Observe settlement without replacing the real command deployment path.
   const deploy = vi.spyOn(client, "deployCommands");
   runDiscordCommandDeployInBackground({
     client,
@@ -44,7 +43,6 @@ it("passes non-command REST traffic through without deploy labels", async () => 
   const { runtime, deployment } = runDeploy(client);
   await started.promise;
 
-  // Unrelated traffic overlaps the pending command request on the same REST client.
   await expect(client.rest.get("/guilds/1/voice-states/2")).rejects.toBe(voiceError);
   expect(voiceError).not.toHaveProperty("deployRestMethod");
   expect(voiceError).not.toHaveProperty("deployRestPath");

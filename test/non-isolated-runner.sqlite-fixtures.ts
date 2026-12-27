@@ -11,7 +11,6 @@ vi.mock(${JSON.stringify(import.meta.resolve("../src/infra/runtime-worker-url.ts
 });
 `;
 
-// Literal resolver calls keep generated imports visible to CI's dependency graph.
 export function sqliteLifecycleFixtureFiles(): Record<string, string> {
   const readPoolFixture = `
 const readPool = vi.hoisted(() => ({ close: vi.fn(async () => {}) }));
@@ -255,7 +254,7 @@ function registerClose(agentId: string) {
 it("schedules a Worker close that its teardown does not await", () => {
   registerClose("scheduled");
 });
-it("starts only after that close settled", () => {
+it("starts only after that close settled", { meta: { reportSqliteCloseWait: true } }, () => {
   events.push("next test started");
   expect(events).toEqual(["scheduled close settled", "next test started"]);
   expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);

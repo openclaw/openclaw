@@ -1,4 +1,8 @@
 export {
+  bindReplyInputLane,
+  readReplyInputLane,
+} from "../auto-reply/reply/reply-source-binding.types.js";
+export {
   hasExplicitReplyTarget,
   isReplyPayloadStatusNotice,
   stripImplicitReplyToId,

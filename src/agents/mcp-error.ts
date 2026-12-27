@@ -10,7 +10,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 
-/** SDK deadlines use local string codes; remote numeric errors remain protocol failures. */
 export function isMcpRequestTimeoutError(error: unknown): boolean {
   return isRecord(error) && error.code === SdkErrorCode.RequestTimeout;
 }
@@ -23,7 +22,6 @@ export function isMcpMethodNotFoundError(error: unknown): boolean {
   return message.includes("-32601") || /\b(?:method not found|unknown method)\b/i.test(message);
 }
 
-/** A SEP-2243 parameter header can change with the tool's input schema. */
 export function isMcpToolParameterHeaderMismatch(error: unknown): boolean {
   if (!(error instanceof ProtocolError) || error.code !== -32020 || !isRecord(error.data)) {
     return false;
@@ -36,7 +34,6 @@ export function isMcpToolParameterHeaderMismatch(error: unknown): boolean {
   );
 }
 
-/** The server requested client input that an ordinary modern session does not supply. */
 export class McpSessionInputRefusalError extends SdkError {
   constructor(inputMethod: string) {
     super(
@@ -50,14 +47,16 @@ export class McpSessionInputRefusalError extends SdkError {
   }
 }
 
-/** Redacts MCP diagnostics, including response bodies the SDK includes in thrown errors. */
 export function redactMcpDiagnosticError(error: unknown): string {
+  const status = error instanceof SdkHttpError ? error.status : undefined;
   const message =
-    error instanceof SdkHttpError && error.status === 401
+    status === 401
       ? "authentication refused (401); check this MCP server's credentials or sign in again"
       : formatErrorMessage(error).replace(
           /(Error POSTing to endpoint(?: \(HTTP \d+\))?:)[\s\S]*/,
-          "$1 [redacted response body]",
+          status === undefined
+            ? "$1 [redacted response body]"
+            : `Error POSTing to endpoint (HTTP ${status}): [redacted response body]`,
         );
   return redactToolPayloadText(redactSensitiveUrlLikeString(message));
 }

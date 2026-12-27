@@ -11,6 +11,7 @@ it("detects generic model-not-found messages", () => {
   expectMessages(true, [
     "Model not found: openai/gpt-6",
     "model_not_found",
+    "Internal error: 404: This model is no longer available to new users.",
     "The model gpt-foo does not exist.",
     "This model was not found. Choose another model in the OpenClaw app.",
     '{"code":404,"message":"model not found"}',
@@ -23,7 +24,7 @@ it("detects generic model-not-found messages", () => {
     "HTTP 400 not_found_error: model: claude-3-5-haiku-20241022 (request_id: req_123)",
     '{"error":{"code":"400","message":"Param Incorrect","param":"Not supported model some-model-id"}}',
     "Not supported model some-model-id",
-    // #104490: account restrictions, including the raw JSON envelope.
+    "Claude Opus requires usage credits. Switch to another model, or manage usage credits at claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
     "The 'gpt-5.5-pro' model is not supported when using Codex with a ChatGPT account.",
     '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.5-pro\' model is not supported when using Codex with a ChatGPT account."}}',
     "404 The free model has been deprecated. Transition to qwen/qwen3.6-plus for continued paid access.",
@@ -38,6 +39,7 @@ it("detects generic model-not-found messages", () => {
     "This model does not support image inputs.",
     "HTTP 404: No endpoints found that support image input",
     "Reasoning effort is not supported for this model.",
+    "Long context requires usage credits.",
     "request ended without sending any chunks",
   ]);
 });

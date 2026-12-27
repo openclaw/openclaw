@@ -199,11 +199,13 @@ it.each([
 });
 
 it("localizes the settings presentation fallback", async () => {
-  const translate = vi.spyOn(i18n, "t").mockReturnValue("localized presentation fallback");
+  const translate = vi.spyOn(i18n, "t");
   onTestFinished(() => translate.mockRestore());
   const f = fixture({ loadThrows: true });
   await waitForSolid(() =>
-    expect(f.container.textContent).toContain("localized presentation fallback"),
+    expect(f.container.textContent).toContain(
+      "Couldn’t show this part of the plugin. Reload the page to try again.",
+    ),
   );
   expect(translate).toHaveBeenCalledWith("pluginUi.settingsLoadFailed", undefined);
 });

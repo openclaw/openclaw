@@ -13,7 +13,6 @@ export function encodeMobileStoreVersion(gatewayVersion: string, revision: numbe
     );
   }
 
-  // One unpadded revision digit preserves store ordering when the gateway patch increments.
   const encodedPatch = Number(`${parsed.patch}${revision}`);
   if (!Number.isSafeInteger(encodedPatch)) {
     throw new RangeError(`Encoded mobile store version is too large for '${gatewayVersion}'.`);

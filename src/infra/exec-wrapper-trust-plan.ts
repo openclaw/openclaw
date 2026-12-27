@@ -1,4 +1,3 @@
-// Builds the trust plan for exec wrappers before commands are launched.
 import { resolveCarrierCommandArgv } from "./command-carriers.js";
 import {
   type DispatchWrapperInvocation,
@@ -15,7 +14,6 @@ import {
 } from "./shell-wrapper-resolution.js";
 
 type ExecWrapperTrustPlan = {
-  // Null when policy projection cannot describe every actual executable dispatch.
   dispatchChain: string[][] | null;
   argv: string[];
   policyArgv: string[];
@@ -73,11 +71,6 @@ function unwrapTransparentShellArgvCarrierInvocation(
     : { kind: "blocked", wrapper: token0 };
 }
 
-/**
- * Resolves transparent dispatch wrappers into the executable that policy should inspect.
- * Shell multiplexers keep their original argv as the trust target while exposing the
- * nested shell command for shell-specific approval checks.
- */
 export function resolveExecWrapperTrustPlan(
   argv: string[],
   maxDepth = MAX_DISPATCH_WRAPPER_DEPTH,
@@ -144,7 +137,6 @@ export function resolveExecWrapperTrustPlan(
     wrapperChain.push(shellWrapper.wrapper);
     wrapperInvocations.push({ wrapper: shellWrapper.wrapper, sourceArgv: [...current] });
     if (!sawShellMultiplexer) {
-      // Trust policy must see the multiplexer applet, not only the shell it launches.
       policyArgv = isMultiplexer ? current : shellWrapper.argv;
       sawShellMultiplexer = isMultiplexer;
     }

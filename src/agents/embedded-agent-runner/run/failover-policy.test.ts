@@ -56,7 +56,6 @@ describe("resolveRunFailoverDecision", () => {
       { failoverCode: "cli_turn_stopped", failoverReason: "unknown", profileRotated: false },
       surface("unknown"),
     ],
-    // Run-budget exhaustion stays terminal even when replay would otherwise be safe (#60388).
     [{ timedOutByRunBudget: true, promptTimeoutFallbackSafe: true }, surface("timeout")],
     [{ externalAbort: true, profileRotated: false }, surface("timeout")],
     [{ harnessOwnsTransport: true }, surface("timeout")],
@@ -94,13 +93,38 @@ describe("resolveRunFailoverDecision", () => {
       fallback("timeout"),
     ],
     [{ failoverFailure: true, failoverReason: "format" }, surface("format")],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+      },
+      fallback("format"),
+    ],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+        fallbackConfigured: false,
+      },
+      surface("format"),
+    ],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+        signalOwnedInterruption: true,
+      },
+      surface("format"),
+    ],
     [{ failoverFailure: true, failoverReason: "tls_certificate" }, fallback("tls_certificate")],
     [{ failoverFailure: true, failoverReason: "route_unavailable" }, fallback("route_unavailable")],
     [
       { failoverFailure: true, failoverReason: "route_unavailable", fallbackConfigured: false },
       surface("route_unavailable"),
     ],
-    // Tool execution must not trigger model/profile rotation (#52147).
     [{ terminal: timeout("tool_execution", "runtime") }, normal],
     [{ failoverFailure: true, failoverReason: "timeout", harnessOwnsTransport: true }, normal],
     [

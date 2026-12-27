@@ -55,6 +55,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -75,7 +76,10 @@ const dirs = createSuiteTempRootTracker({ prefix: "openclaw-stop-owner-" });
 const sessionKey = "agent:main:slack:group:g12345678";
 
 beforeAll(() => dirs.setup());
-afterAll(() => dirs.cleanup());
+afterAll(async () => {
+  await closeOpenClawAgentDatabasesAsync();
+  await dirs.cleanup();
+});
 afterEach(() => {
   clearSessionQueues([sessionKey], "reset");
   resetSessionControllerStateForTest();
@@ -125,6 +129,7 @@ async function setupStop(createEntry = true) {
     directives: parseInlineSessionDirectives(""),
     elevated: { enabled: false, allowed: false, failures: [] },
     sessionKey: ctx.SessionKey ?? "",
+    runtimePolicySessionKey: ctx.SessionKey ?? "",
     sessionStore: createEntry ? { [sessionKey]: entry } : {},
     storePath,
     workspaceDir: root,
@@ -310,7 +315,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
       let writer: Promise<unknown> | undefined;
       let child: ReturnType<typeof createReplyOperation> | undefined;
       const childRunId = `cleanup-child-${pathKind}`;
-      // Native callbacks can load the lazy tool outside its construction's async context.
       const callback = new AsyncResource("channel-exec-callback");
       try {
         const [ordinary, service] = await withEnvAsync({ OPENCLAW_EXEC_SHELL_SNAPSHOT: "0" }, () =>
@@ -429,7 +433,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
           });
           child.setPhase("running");
         }
-        // Denied and stale channel dispatch must leave the real command untouched.
         await (pathKind === "fast"
           ? tryFastAbortFromMessage({
               ...state,
@@ -476,7 +479,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
           );
           if (writer) {
             await waitForExecSession(ordinaryCommand);
-            // Rejection tracking runs between event-loop turns while metadata stays blocked.
             await new Promise<void>((resolve) => {
               setImmediate(resolve);
             });
@@ -576,7 +578,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         agentId: "main",
         storePath: state.storePath,
         sessionKey,
-        // This cell permits metadata to appear while the captured Stop owners stay fixed.
         matchGeneration: backend !== "new-session",
       });
       const releasePreparation = createDeferred();
@@ -641,8 +642,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
           return error;
         });
         await laterStarted.promise;
-        // The replacement must already own the turn; Stop cancels inputs still pending
-        // at its effect, including those submitted during asynchronous preparation.
         selectedAdmission = withSessionTurn(
           { ...target, target: controllerTarget },
           selectedQueued,
@@ -800,7 +799,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
             ));
         expect.soft(operation.abortSignal.aborted).toBe(ownsActiveRun);
         expect.soft(getExistingFollowupQueue(globalKey)?.items).toEqual([followups[1]]);
-        // The Stop withdraws this agent's queued follow-up whether or not it owns the active run.
         expect(result).toMatchObject(
           pathKind === "fast"
             ? { handled: true, aborted: ownsActiveRun, queuedCancelled: 1 }
@@ -860,7 +858,6 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
         (pathKind === "fast" || state.params.sessionStore?.[sessionKey]?.abortedLastRun === true)
       ) {
         reassigned = true;
-        // A separate synchronous writer commits while abort's prepared patch yields.
         queueMicrotask(() => {
           replaceSessionEntrySync(
             { storePath: state.storePath, sessionKey: nextKey },

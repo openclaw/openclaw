@@ -18,6 +18,7 @@ struct LocalDeviceSettingsScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var locationServicesEnabled: Bool?
+    @State private var eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus?
     @State private var refreshID = UUID()
     @State private var isVisible = false
     @State private var actionTask: Task<Void, Never>?
@@ -32,7 +33,8 @@ struct LocalDeviceSettingsScreen: View {
         IOSDeviceSettingsSnapshotProducer(appModel: self.appModel, appearanceModel: self.appearanceModel)
             .snapshot(
                 notificationStatus: self.notificationStatus,
-                locationServicesEnabled: self.locationServicesEnabled)
+                locationServicesEnabled: self.locationServicesEnabled,
+                eventKitStatus: self.eventKitStatus)
     }
 
     var body: some View {
@@ -301,13 +303,14 @@ struct LocalDeviceSettingsScreen: View {
                 let registrationChanged: Bool
                 switch request {
                 case let .set(key, value):
-                    registrationChanged = try await IOSDeviceSettingsActions.set(
+                    let result = try await IOSDeviceSettingsActions.set(
                         key,
                         value: value,
                         appModel: self.appModel,
                         appearanceModel: self.appearanceModel,
                         confirm: confirm,
                         isCurrent: isCurrent)
+                    registrationChanged = result.registrationChanged
                 case let .requestPermission(permission):
                     let changed = try await IOSDeviceSettingsActions.requestPermission(
                         permission,
@@ -315,7 +318,7 @@ struct LocalDeviceSettingsScreen: View {
                         permissions: self.permissions,
                         confirm: confirm,
                         isCurrent: isCurrent)
-                    registrationChanged = changed && !Task.isCancelled && isCurrent()
+                    registrationChanged = changed.registrationChanged && !Task.isCancelled && isCurrent()
                 case .openSystemSettings:
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     await UIApplication.shared.open(url)
@@ -336,11 +339,14 @@ struct LocalDeviceSettingsScreen: View {
     }
 
     private func refreshPermissions() async {
+        guard self.layout != .voiceAndTalk else { return }
         let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         let servicesEnabled = await LocationService.servicesEnabled()
+        let eventKitStatus = await IOSDeviceSettingsPermissions.eventKitStatus()
         guard !Task.isCancelled else { return }
         self.notificationStatus = status
         self.locationServicesEnabled = servicesEnabled
+        self.eventKitStatus = eventKitStatus
     }
 
     private static func permissionTitle(_ permission: DeviceSettingsPermission) -> String {

@@ -106,9 +106,10 @@ afterEach(() => {
   getUserProfileDisplay.mockClear();
 });
 
-it.each([true, false])(
-  "filters subagent sessions before pagination and people facets when excludeSubagents is %s",
-  async (excludeSubagents) => {
+it.each([false, true, "keys"] as const)(
+  "filters subagent sessions before pagination and people facets with filter %s",
+  async (filter) => {
+    const excludeSubagents = filter === true;
     const store: Record<string, SessionEntry> = {
       "agent:main:dashboard:grouped": session("grouped-conversation", 7, {
         spawnedBy: "agent:main:discussion",
@@ -140,9 +141,27 @@ it.each([true, false])(
       cfg: { agents: { entries: { main: {} } } },
       storePath: "/tmp/openclaw-session-activity-subagents",
       store,
-      opts: { excludeSubagents, includePeople: true, limit: 2 },
+      opts: {
+        ...(filter === "keys" ? { excludeSubagentKeys: true } : { excludeSubagents }),
+        includePeople: true,
+        limit: 2,
+      },
     });
 
+    if (filter === "keys") {
+      expect(keys(result)).toEqual(["agent:main:dashboard:grouped", "agent:main:legacy-child"]);
+      expect(result).toMatchObject({
+        totalCount: 5,
+        peopleSessionCount: 5,
+        nextOffset: 2,
+        hasMore: true,
+      });
+      expect(result.people?.map((person) => [person.identity.id, person.sessionCount])).toEqual([
+        ["profile-ada", 4],
+        ["profile-bob", 1],
+      ]);
+      return;
+    }
     expect(keys(result)).toEqual(
       excludeSubagents
         ? ["agent:main:dashboard:grouped", "agent:main:discussion"]
@@ -341,6 +360,35 @@ it("serializes an owner-only row without participant metadata", async () => {
   expect(wire).not.toContain('"participantCount":');
 });
 
+it("names a channel creator and matches only their own participant, for people who can see the chat", async () => {
+  const slackUser = (domain: string, id: string) => ({
+    identity: { type: "remote", pluginId: "slack", domain, idKind: "user-id", id } as const,
+  });
+  const sender = slackUser("team-a", "u1001");
+  const sameIdElsewhere = slackUser("team-b", "u1001");
+  const chat = (id: string, participants: SessionEntry["participants"]) =>
+    session(id, 1, {
+      createdActor: { type: "human", source: "channel", id: "U1001", label: "Tester" },
+      participants,
+      visibility: "draft",
+    });
+  const query = queryFor("/synthetic/channel-creator", {
+    "agent:main:slack:channel:c1": chat("one-team", [sender, slackUser("team-a", "u1002")]),
+    "agent:main:slack:channel:c2": chat("two-teams", [sender, sameIdElsewhere]),
+    "agent:main:main": chat("shared", [sameIdElsewhere]),
+  });
+
+  const result = await listSessionFixture(query);
+  const creator = (suffix: string) => findRow(result, suffix)?.createdActor;
+  expect(creator(":c1")).toEqual({ type: "human", id: "U1001", label: "Tester", ...sender });
+  for (const suffix of [":c2", ":main"]) {
+    expect(creator(suffix)).toMatchObject({ label: "Tester", identity: { type: "legacy" } });
+  }
+
+  const hidden = await listSessionFixture({ ...query, entryFilter: entryFilterFor("profile-ada") });
+  expect(JSON.stringify(hidden)).not.toContain("Tester");
+});
+
 it("deduplicates participants in order, excludes the owner, and filters sessions involving the viewer", async () => {
   const store: Record<string, SessionEntry> = {
     "agent:main:owned": ownedSession("session-owned", 3, "profile-ada", {
@@ -446,7 +494,6 @@ it("associates a required spawn creator without inventing profile contributions 
     }),
     [childKey]: child,
   };
-  // Spawn and sandbox metadata cannot qualify an unverified creator as a profile.
   store["agent:main:unqualified"] = session("unqualified", 2, {
     createdVia: "spawn",
     sandbox: "required",
@@ -496,7 +543,6 @@ it("associates a required spawn creator without inventing profile contributions 
   });
   expect(ownerFirst.sessions[0]?.key).toBe(childKey);
 
-  // Reassignment must not erase the creator's Activity association or fabricate their input.
   child.owner = { actor: { type: "agent", id: "main" } };
   const associated = await listSessionFixture({
     ...query,

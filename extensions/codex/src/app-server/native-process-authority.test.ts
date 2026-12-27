@@ -171,7 +171,6 @@ describe("native process custody", () => {
     retain(new Map([[command.itemId, "process"]]));
     origin.owner.release();
     expect(origin.released).not.toHaveBeenCalled();
-    // Idle unload drops the listener first, so no item/completed reaches this client.
     client.send({ method: "thread/closed", params: { threadId: command.threadId } });
     expect(origin.released).toHaveBeenCalledOnce();
   });

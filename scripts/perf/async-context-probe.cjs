@@ -1,4 +1,3 @@
-// Diagnostic preload only: native frame copies and store presence, never store contents.
 const asyncHooks = require("node:async_hooks");
 const { writeFileSync, renameSync } = require("node:fs");
 const { syncBuiltinESMExports } = require("node:module");
@@ -37,7 +36,6 @@ function unsupported() {
 if (!frameSymbol || typeof nativeEnterWith !== "function") {
   unsupported();
 }
-// Check that even same-value enterWith makes a distinct frame containing the native store.
 root.runInAsyncScope(() => {
   const storage = new NativeStorage();
   const marker = {};
@@ -111,7 +109,6 @@ NativeStorage.prototype.enterWith = function (value) {
   copies += 1;
   const writer = counters(entering, sites.get(this) ?? "untracked");
   writer.copies += 1;
-  // Randomized selection avoids always sampling the restoration half of native run().
   random ^= random << 13;
   random ^= random >>> 17;
   random ^= random << 5;

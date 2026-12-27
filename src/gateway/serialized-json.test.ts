@@ -7,6 +7,10 @@ import {
   SerializedJsonPayload,
   serializeGatewayFrame,
 } from "./serialized-json.js";
+import {
+  registerSerializedSessionRow,
+  registerSerializedSessionRowArray,
+} from "./session-row-serialization.js";
 
 describe("serialized Gateway response arrays", () => {
   it.each([{ rows: [] }, { rows: [{ label: '雪🦞\\"\n' }, { label: "ready" }] }])(
@@ -59,7 +63,6 @@ describe("serialized Gateway response arrays", () => {
     for (const payload of [{ rows }, { text: '雪🦞\\"\n' }, undefined, null]) {
       const shared = new SerializedJsonPayload(payload);
       expect(shared.toJSON()).toEqual(payload);
-      // The cached slice may borrow its own response envelope, never a global slab.
       expect(shared.bytes.buffer.byteLength).toBeLessThanOrEqual(shared.bytes.byteLength + 14);
       expect(serializeGatewayFrame({ type: "res", id: "one", payload: shared }).toString()).toBe(
         JSON.stringify({ type: "res", id: "one", payload }),
@@ -128,26 +131,37 @@ describe("serialized Gateway response arrays", () => {
   it.each([false, true])(
     "reuses row bytes in ordinary list arrays (subscription=%s)",
     (subscription) => {
-      const row = { key: "agent:main:one", label: 'é🦞\\\"\nready' };
+      const row = {
+        key: "agent:main:one",
+        kind: "direct" as const,
+        updatedAt: 1,
+        label: 'é🦞\\\"\nready',
+      };
       const encoded = JSON.stringify(row);
       const toJSON = vi.fn(() => row);
-      const sessions = registerSerializedJsonArray(
-        Object.freeze([Object.freeze({ ...row, toJSON })]),
-        [encoded],
-      );
-      const list = { count: 1, sessions };
+      const cached = Object.freeze({ ...row, toJSON });
+      const fresh = Object.freeze({ ...row, key: "agent:main:two" });
+      registerSerializedSessionRow(cached, encoded, Buffer.byteLength(encoded));
+      const sessions = [cached, fresh];
+      Object.freeze(sessions);
+      {
+        using measure = vi.spyOn(Buffer, "byteLength");
+        registerSerializedSessionRowArray(sessions);
+        registerSerializedSessionRowArray([fresh, cached]);
+        expect(measure.mock.calls).toEqual([[JSON.stringify(fresh)]]);
+      }
+      const list = { count: 2, sessions };
       const payload = subscription ? { subscribed: true, list } : list;
       const frame = { type: "res", id: "list", ok: true, payload };
       const serialized = serializeGatewayFrame(frame);
       expect(toJSON).not.toHaveBeenCalled();
       expect(serialized).toBeInstanceOf(SerializedGatewayFrame);
-      // One envelope prefix and suffix around the borrowed rows, including nested lists.
       expect((serialized as SerializedGatewayFrame).segments).toHaveLength(3);
       expect(JSON.parse(serialized.toString())).toEqual({
         ...frame,
         payload: subscription
-          ? { subscribed: true, list: { count: 1, sessions: [row] } }
-          : { count: 1, sessions: [row] },
+          ? { subscribed: true, list: { count: 2, sessions: [row, fresh] } }
+          : { count: 2, sessions: [row, fresh] },
       });
       expect(Array.isArray(sessions)).toBe(true);
       expect(JSON.stringify(frame)).toBe(serialized.toString());

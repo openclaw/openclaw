@@ -40,8 +40,6 @@ export function matrixEventToRaw(
   if (typeof stateKey === "string") {
     raw.state_key = stateKey;
   }
-  // Keep native facts off wire-shaped objects. getContent may reflect a cached
-  // replacement, while mutation baselines need this event's original content.
   matrixEventProjections.set(raw, {
     decryptionFailure: event.isDecryptionFailure(),
     originalContent,

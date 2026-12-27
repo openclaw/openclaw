@@ -36,8 +36,6 @@ it("keeps best-effort vacuum admission quiet while still reclaiming on the next 
       DELETE FROM payload;`);
     expect(maintenance.checkpoint()).toBe(true);
 
-    // A peer write lock denies admission before the vacuum transaction starts. The
-    // reclamation owner already treats that as a skipped pass, so nothing is reported.
     peer.exec("BEGIN IMMEDIATE");
     warn.mockClear();
     const skipped = maintenance.reclaimFreePages({ maxPages: 8 });
@@ -45,9 +43,6 @@ it("keeps best-effort vacuum admission quiet while still reclaiming on the next 
     expect(warn).not.toHaveBeenCalled();
     peer.exec("ROLLBACK");
 
-    // Suppression is scoped to admission only: the next uncontended pass still
-    // reclaims pages normally. Commit-step contention reporting is covered by
-    // openclaw-state-lease-diagnostics.test.ts.
     warn.mockClear();
     const reclaimed = maintenance.reclaimFreePages({ maxPages: 8 });
     expect(reclaimed.vacuumPasses).toBe(1);

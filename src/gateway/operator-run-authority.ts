@@ -34,6 +34,7 @@ import {
 } from "./device-revocation.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
+  snapshotTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
@@ -66,7 +67,6 @@ type OperatorSource = {
   references: number;
 };
 
-// Comparison records live only while captured work retains their original authority.
 type OperatorSourceBucket = {
   owner: object;
   entries: Set<OperatorSource>;
@@ -81,7 +81,6 @@ function getOperatorSources(owner: object): OperatorSourceBucket {
   return sources;
 }
 
-/** A captured transport principal keeps its source's comparison identity, not new authority. */
 export function transferGatewayOperatorSourceIdentity(
   source: GatewayClient,
   target: GatewayClient,
@@ -97,7 +96,6 @@ function retainOperatorSource(
 ) {
   const clientSources = getOperatorSources(client);
   const deviceSource = readGatewayDeviceReconnectSourceIdentity(callerGuard, clientSources.owner);
-  // A reconnect joins comparison records, never either request's live authority.
   const sources = deviceSource ? getOperatorSources(deviceSource).entries : clientSources.entries;
   let source =
     membership === undefined
@@ -137,7 +135,6 @@ function prepareRunRolePolicy(
     : undefined;
 }
 
-/** Admits a channel sender once while retaining explicit lifecycle cancellation. */
 export function captureChannelOperatorRunAuthority(input: {
   profileId: string;
   canonicalIdentity: AdmittedRunOperatorAuthority["canonicalIdentity"];
@@ -206,10 +203,8 @@ export type GatewayOperatorRunAdmissionInput = {
     assertCurrent: () => void;
     signal?: AbortSignal;
     gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
-    /** Transfer the prepared principal/session facts to this admitted lifetime. */
     release?: () => void;
   }> | null;
-  /** Additional request lifetime; never replaces the authenticated access grant. */
   invocationAuthority?: AdmittedRunInvocationAuthority;
 };
 
@@ -218,11 +213,16 @@ export type PreparedGatewayOperatorRunAuthority = {
   release: () => void;
 };
 
-/** Admits the initial requester once; accepted work keeps its policy until its lifetime ends. */
 export async function prepareGatewayOperatorRunAuthority(
   input: GatewayOperatorRunAdmissionInput,
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
-  const params = { ...input };
+  const params = {
+    client: input.client,
+    context: input.context,
+    hasCurrentClientAuthority: input.hasCurrentClientAuthority,
+    invocationAuthority: input.invocationAuthority,
+    sourceAuthority: input.sourceAuthority,
+  };
   const inherited = params.client?.internal?.operatorRunAuthority;
   if (inherited !== undefined) {
     assertAdmittedRunOperatorAuthority(inherited);
@@ -250,7 +250,6 @@ export async function prepareGatewayOperatorRunAuthority(
   const actor = resolveGatewayOperatorRoleActor(params.client);
   const client = params.client;
   const ingressPrincipal = client?.internal?.remoteIngressPrincipal;
-  // An HTTP adapter carries a host-authenticated OCID source and its current request check.
   const isHttpOwner = () =>
     client?.internal?.syntheticClient === true &&
     client.internal.openclawIdPrincipal?.kind === "owner" &&
@@ -258,8 +257,6 @@ export async function prepareGatewayOperatorRunAuthority(
     client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID &&
     params.hasCurrentClientAuthority?.() === true &&
     isOpenClawIdTunnelPrincipalCurrent(client.internal.openclawIdPrincipal);
-  // An OpenClaw ID owner device whose account is linked to a personal profile (OCF-510) is
-  // the owner, attributed to that person; only its real tunnel socket carries that subject.
   const isLinkedOwnerDevice = (currentActor: typeof actor) =>
     currentActor?.kind === "system" &&
     client?.internal?.openclawIdPrincipal?.kind === "owner" &&
@@ -268,9 +265,6 @@ export async function prepareGatewayOperatorRunAuthority(
     Boolean(client.connId) &&
     Boolean(client.authenticatedUserProfile?.profileId) &&
     isOpenClawIdTunnelPrincipalCurrent(client.internal.openclawIdPrincipal);
-  // Other owner subjects require a real socket or the host-bound ingress grant.
-  // Autonomous/synthetic system callers must not acquire the owner profile.
-  // Ephemeral shared-secret sockets attest the owner without display attribution.
   const isAuthenticatedOwner = (currentActor: typeof actor) =>
     client?.internal !== undefined &&
     (client.internal.authenticatedOperator === true || isHttpOwner()) &&
@@ -305,9 +299,8 @@ export async function prepareGatewayOperatorRunAuthority(
     client.internal?.isLocalClient === true &&
     !client.internal.agentRuntimeIdentity
   ) {
-    // An authless local socket is the local-host principal: the owner, with its own scopes.
     return retainGatewayOperatorInvocation(
-      await admitOwnerCredential(client, params.context),
+      await admitOwnerCredential(client, params.context, true),
       params.invocationAuthority,
     );
   }
@@ -315,7 +308,7 @@ export async function prepareGatewayOperatorRunAuthority(
     return undefined;
   }
   const openclawIdPrincipal = client.internal?.openclawIdPrincipal
-    ? structuredClone(client.internal.openclawIdPrincipal)
+    ? snapshotTunnelPrincipal(client.internal.openclawIdPrincipal)
     : undefined;
   const profileId =
     actor?.kind === "operator"
@@ -420,7 +413,6 @@ export async function prepareGatewayOperatorRunAuthority(
       : currentActor?.kind === "operator" && currentActor.profileId === profileId;
     if (
       references === 0 ||
-      params.client !== client ||
       !originalActorCurrent ||
       params.hasCurrentClientAuthority?.() === false ||
       isSourceCurrent?.() === false ||
@@ -474,7 +466,6 @@ export async function prepareGatewayOperatorRunAuthority(
       sourceAuthority === null || (sourceAuthority === undefined && authenticatedOwner)
         ? null
         : sourceAuthority?.gatewayAccessGrant;
-    // Pin the admitted grant independently of its source's mutable reference.
     const admission = {
       profileId,
       openclawIdPrincipal,
@@ -546,8 +537,6 @@ export async function prepareGatewayOperatorRunAuthority(
         isWebchatClient(client.connect.client) ||
         isNativeAppUiClient(client.connect.client))
     ) {
-      // The handshake owns the credential/generation checks, including device
-      // reconnects bound to that shared credential. The profile name grants nothing.
       bindSharedGatewayOwnerRunAuthority(authority);
     }
     return params.invocationAuthority?.participationAuthority
@@ -562,13 +551,10 @@ export async function prepareGatewayOperatorRunAuthority(
   }
 }
 
-/** Admits an HTTP request once, as the principal its credential names on a socket. */
 export async function prepareGatewayHttpOperatorRunAuthority(
   input: GatewayOperatorRunAdmissionInput & { client: GatewayClient },
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
   const { client } = input;
-  // The owner's own credential (shared token or password, private no-auth) names the owner
-  // principal with the request's scopes, as on a Control UI socket; admission decides the grant.
   return client.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID ||
     client.internal?.openclawIdPrincipal
     ? prepareGatewayOperatorRunAuthority(input)
@@ -578,9 +564,10 @@ export async function prepareGatewayHttpOperatorRunAuthority(
 async function admitOwnerCredential(
   client: GatewayClient,
   context: GatewayOperatorRunAdmissionInput["context"],
+  localOwner = false,
 ) {
   const facts = {
-    kind: "recorded",
+    kind: localOwner ? "local-owner" : "recorded",
     snapshot: {
       profileId: GATEWAY_OWNER_PROFILE_ID,
       scopes: client.connect.scopes ?? [],

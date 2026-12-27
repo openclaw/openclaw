@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import { runAgentHarnessAttempt } from "../agents/harness/selection.js";
 import type { AgentHarnessAttemptParams } from "../agents/harness/types.js";
 import { AuthStorage } from "../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../agents/sessions/model-registry.js";
@@ -108,12 +110,34 @@ it("retains a running harness package through unrelated reload and fenced retire
   };
   const resolve = (registry: PluginRegistry) =>
     withPluginRuntimeRegistryScope(registry, () => getRegisteredAgentHarness("custody-harness"));
+  const dispatch = (registry: PluginRegistry, prompt: string) =>
+    withPluginRuntimeRegistryScope(registry, async () => {
+      const runId = `${params.runId}:${prompt}`;
+      const admission = prepareSystemAgentRunAdmission(
+        options.config,
+        runId,
+        "main",
+        "harness-custody-test",
+      );
+      try {
+        const admittedRunContext = await admission.admit("plugin-harness", "harness-custody-test");
+        return await runAgentHarnessAttempt({
+          ...params,
+          prompt,
+          runId,
+          admittedRunContext,
+          agentHarnessRuntimeOverride: "custody-harness",
+        });
+      } finally {
+        admission.close();
+      }
+    });
   let running: Promise<unknown> | undefined;
   let settlement: Promise<void> | undefined;
   try {
     const first = load();
     const original = expectDefined(resolve(first), "registered fixture harness").harness;
-    running = original.runAttempt(params);
+    running = dispatch(first, params.prompt);
     void running.catch(() => {});
     const directory = await entered.promise;
     expect(directory).not.toBe(plugin.dir);
@@ -161,7 +185,7 @@ it("retains a running harness package through unrelated reload and fenced retire
     const current = load();
     const replacement = expectDefined(resolve(current), "replacement fixture harness").harness;
     expect(replacement).not.toBe(original);
-    await expect(replacement.runAttempt({ ...params, prompt: "fresh" })).resolves.toMatchObject({
+    await expect(dispatch(current, "fresh")).resolves.toMatchObject({
       terminal: { kind: "ok" },
       assistantTexts: ["2.0.0"],
     });

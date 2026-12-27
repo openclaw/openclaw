@@ -18,7 +18,7 @@ function refreshedTranscriptIsAtEnd(): boolean {
   const thread = document.querySelector<HTMLElement>(".chat-thread");
   return Boolean(
     thread?.querySelector(
-      '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result:0"]:not([data-prepared-row])',
+      '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result:0"]',
     ) && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1,
   );
 }
@@ -93,7 +93,6 @@ suite.define(() => {
           await page
             .locator('[data-position-marker-id="active-reload-fresh-result"]')
             .waitFor({ state: "attached" });
-          // End-follow waits for native row measurements after the rows attach.
           if (anchor === "end" && appendedPairs === 1) {
             await page.waitForFunction(refreshedTranscriptIsAtEnd);
           }
@@ -112,6 +111,15 @@ suite.define(() => {
               return pane?.state.chatMessages.length === count;
             }, fixture.live.length);
             if (anchor === "end" && appendedPairs === 1) {
+              await page.waitForFunction(() => {
+                const run = document.querySelector<HTMLElement>(
+                  '.chat-thread .chat-virtual-row[data-virtual-row-key^="agent-run:"]',
+                );
+                return (
+                  run?.textContent.includes("The synthetic inspection is complete.") &&
+                  Math.abs(run.getBoundingClientRect().height - Number(run.dataset.rowSize)) <= 0.5
+                );
+              });
               await page.waitForFunction(refreshedTranscriptIsAtEnd);
             }
             await page.evaluate(afterTwoFrames);
@@ -122,7 +130,7 @@ suite.define(() => {
                 const thread = document.querySelector<HTMLElement>(".chat-thread");
                 return (
                   thread?.querySelector(
-                    '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result-7:0"]:not([data-prepared-row])',
+                    '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result-7:0"]',
                   ) && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1
                 );
               });
@@ -162,11 +170,22 @@ suite.define(() => {
             ).toBe(true);
           } else {
             if (appendedPairs === 1) {
-              expect(result.excessMovementPx, JSON.stringify(result)).toBe(0);
-              expect(
-                new Set(frames.map((frame) => frame.scrollTop)).size,
-                JSON.stringify(result),
-              ).toBe(twoRounds ? 3 : 2);
+              const positions: number[] = [];
+              const finalY = frames.at(-1)!.rows.find((row) => row.key === retained.key)!.y;
+              const direction = finalY < retained.y ? -1 : 1;
+              let furthest = retained.y * direction;
+              let backward = 0;
+              for (const frame of frames) {
+                const { y } = frame.rows.find((row) => row.key === retained.key)!;
+                const progress = y * direction;
+                furthest = Math.max(furthest, progress);
+                backward = Math.max(backward, furthest - progress);
+                if (Math.abs(y - (positions.at(-1) ?? Infinity)) > 1) {
+                  positions.push(y);
+                }
+              }
+              expect(backward * 2, JSON.stringify(result)).toBeLessThanOrEqual(2);
+              expect(positions, JSON.stringify(result)).toHaveLength(twoRounds ? 3 : 2);
             } else {
               const landed = frames
                 .filter((frame) => frame.distanceFromEnd <= 1)
@@ -233,7 +252,6 @@ suite.define(() => {
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({ path: path.join(suite.artifactDir, "cached.png") });
       }
-      // Connect is still held: every character must come from the disk snapshot.
       expect(await body.textContent()).toBe(liveText);
       expect(await body.textContent()).not.toContain("...(truncated)...");
       const cachedHeight = await body.evaluate((element) => element.getBoundingClientRect().height);

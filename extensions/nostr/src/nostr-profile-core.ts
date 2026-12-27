@@ -1,6 +1,5 @@
 import { type NostrProfile, NostrProfileSchema } from "./config-schema.js";
 
-/** NIP-01 profile content (JSON inside kind:0 event). */
 export type ProfileContent = Omit<NostrProfile, "displayName"> & {
   display_name?: NostrProfile["displayName"];
 };
@@ -16,7 +15,6 @@ const PROFILE_FIELDS = [
   ["lud16", "lud16"],
 ] as const;
 
-/** Validates URLs and omits undefined fields for NIP-01 content. */
 export function profileToContent(profile: NostrProfile): ProfileContent {
   const validated = NostrProfileSchema.parse(profile);
 

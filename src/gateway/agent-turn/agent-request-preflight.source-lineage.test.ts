@@ -195,7 +195,6 @@ it("keeps parent assignment context only for an attested visible child's own spa
         },
         context,
         client: {
-          // Admin scope admits the explicit origin, not the claimed parent relation.
           connect: {
             client: { mode: "backend" },
             scopes: [spec.trusted ? "operator.write" : "operator.admin"],

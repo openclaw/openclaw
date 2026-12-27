@@ -17,7 +17,6 @@ it("validates and stores one copy of caller-owned runtime capabilities", () => {
     rootDir: "/workspace/scheduling-plugin",
     contracts: { commandRuntimeCapabilities: ["subagents", "scheduledTurns"] },
   };
-  // A caller array can hide a capability from membership checks; the host must not ask it.
   const forged: PluginCommandRuntimeCapability[] = ["subagents", "scheduledTurns"];
   Object.defineProperty(forged, "includes", { value: () => false });
   pluginRegistry.registerCommand(record, {

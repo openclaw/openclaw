@@ -1,10 +1,12 @@
 import type { DecisionEntry, DecisionQuestion, JsonValue } from "./input-types.js";
 
-/** Explicit evidence supplied by the caller; the host collects no additional context. */
 export type DecisionContentV2 =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "json"; readonly value: JsonValue }
   | { readonly type: "image"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "audio"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "video"; readonly dataUri: string; readonly text?: string }
+  | { readonly type: "document"; readonly dataUri: string; readonly text?: string }
   | {
       readonly type: "list";
       readonly items: readonly { readonly id: string; readonly content: DecisionEntry }[];
@@ -31,12 +33,10 @@ export type DecisionAnswerV2 =
           readonly type: "boolean";
         } & (
           | {
-              /** Native P(true), independent from any explicit answer. */
               readonly probabilityTrue: number;
               readonly answer?: boolean | null;
             }
           | {
-              /** At least answer or probabilityTrue is required; null is explicit abstention. */
               readonly answer: boolean | null;
               readonly probabilityTrue?: number;
             }
@@ -44,22 +44,18 @@ export type DecisionAnswerV2 =
       | {
           readonly type: "choice";
           readonly choice: string | null;
-          /** Route-declared estimates; independent maps may be all-zero. Never normalized. */
           readonly probabilities?: Readonly<Record<string, number>>;
-          /** Selected provider estimate, not derived from the map. */
           readonly probability?: number | null;
           readonly confidence?: number | null;
         }
       | {
           readonly type: "score";
           readonly score: number;
-          /** An absent distribution must not be synthesized. */
           readonly probabilities?: readonly number[];
           readonly confidence?: number | null;
         }
       | {
           readonly type: "box";
-          /** Edges normalized to image width/height, measured from the top-left corner. */
           readonly box: {
             readonly top: number;
             readonly bottom: number;

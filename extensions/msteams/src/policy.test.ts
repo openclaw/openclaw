@@ -108,7 +108,7 @@ describe("msteams policy", () => {
           groupId: "19:stable-channel@thread.tacv2",
           groupSpace: "19:stable-team@thread.tacv2",
         }),
-      ).toEqual({ allow: ["read"] });
+      ).toEqual({ allow: ["read"], deny: [] });
     });
 
     it.each([
@@ -119,7 +119,7 @@ describe("msteams policy", () => {
           first: { channels: { other: { tools: { deny: ["other"] } } } },
           second: { channels: { target: { tools: { allow: ["cross-team"] } } } },
         },
-        { allow: ["cross-team"] },
+        { allow: ["cross-team"], deny: [] },
       ],
       [
         "scans past a policy-less matched team",
@@ -137,7 +137,7 @@ describe("msteams policy", () => {
           mine: { channels: { target: {} } },
           other: { channels: { target: { tools: { deny: ["shell"] } } } },
         },
-        undefined,
+        { deny: [] },
       ],
     ] satisfies [
       string,
@@ -171,9 +171,11 @@ describe("msteams policy", () => {
 
       expect(resolveMSTeamsGroupToolPolicy({ cfg, groupSpace: "a/channel:b" })).toEqual({
         allow: ["slash-team"],
+        deny: [],
       });
       expect(resolveMSTeamsGroupToolPolicy({ cfg, groupSpace: "a", groupId: "b" })).toEqual({
         allow: ["nested-channel"],
+        deny: [],
       });
     });
   });

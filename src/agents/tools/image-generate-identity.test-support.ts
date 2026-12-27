@@ -8,7 +8,6 @@ import { encodePngRgba } from "../../media/png-encode.js";
 import type { AnyAgentTool } from "./common.js";
 import { withHeldMediaGenerationResult } from "./media-generation-lifecycle.test-support.js";
 
-/** Real tool entry points share the original provider and task fixtures. */
 export function defineImageGenerationIdentityTests(params: {
   setup: (
     root: string,

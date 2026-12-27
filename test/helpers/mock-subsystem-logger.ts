@@ -1,7 +1,6 @@
 import { vi } from "vitest";
 import type { SubsystemLogger } from "../../src/logging/subsystem.js";
 
-/** Supplies the full subsystem logger contract with caller-observed methods. */
 export function createMockSubsystemLogger(
   subsystem: string,
   overrides: Partial<SubsystemLogger> = {},

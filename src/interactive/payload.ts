@@ -29,27 +29,22 @@ const PRESENTATION_FALLBACK_CONTINUATION = Symbol.for(
 
 export type InteractiveButtonStyle = "primary" | "secondary" | "success" | "danger";
 
-/** Visual tone for a portable message presentation. */
 export type MessagePresentationTone = "info" | "success" | "warning" | "danger" | "neutral";
 
-/** Button style hint for renderers that support styled actions. */
 export type MessagePresentationButtonStyle = InteractiveButtonStyle;
 
 type QuestionPresentationAction =
   | {
-      /** Resolve one declared choice. */
       type: "question";
       questionId: string;
       optionValue: string;
     }
   | {
-      /** Switch this question to its free-text answer path. */
       type: "question";
       questionId: string;
       intent: "custom-input";
     };
 
-/** Core-owned model-picker action; channels serialize it only inside private envelopes. */
 export type ModelPickerAction = (
   | {
       intent: "show-providers";
@@ -81,26 +76,21 @@ export type ModelPickerAction = (
   type: "model-picker";
   version: 1;
   snapshotToken: string;
-  /** Legacy command/callback payload fields are deliberately unavailable on picker actions. */
   readonly command?: never;
   readonly value?: never;
 };
 
-/** Portable typed action behind a button or select option. */
 export type MessagePresentationAction =
   | {
-      /** Run a core/plugin slash command through the target channel's native command path. */
       type: "command";
       command: string;
     }
   | {
-      /** Opaque callback value interpreted by the target channel/plugin. */
       type: "callback";
       value: string;
     }
   | ModelPickerAction
   | {
-      /** Resolve one durable operator approval without exposing transport callback data. */
       type: "approval";
       approvalId: string;
       approvalKind: ChannelApprovalKind;
@@ -108,34 +98,24 @@ export type MessagePresentationAction =
     }
   | QuestionPresentationAction
   | {
-      /** Open a normal external link. */
       type: "url";
       url: string;
     }
   | {
-      /** Launch a channel-native web app. */
       type: "web-app";
-      /** External web app URL for channels that launch web apps by URL. */
       url: string;
-      /** OpenClaw hosted-widget ID whose launch mechanics are owned by the channel. */
       widgetId?: string;
     }
   | {
-      /** Launch a channel-native web app. */
       type: "web-app";
-      /** External web app URL for channels that launch web apps by URL. */
       url?: string;
-      /** OpenClaw hosted-widget ID whose launch mechanics are owned by the channel. */
       widgetId: string;
     };
 
 type LegacyMessagePresentationAction = Exclude<MessagePresentationAction, ModelPickerAction>;
 
-/** Portable action control rendered as a button or link by channel adapters. */
 export type MessagePresentationButton = {
-  /** User-visible button label. */
   label: string;
-  /** Typed action sent when the button is pressed. */
   action?: MessagePresentationAction;
   /**
    * Legacy opaque callback value sent when the button is pressed.
@@ -155,21 +135,14 @@ export type MessagePresentationButton = {
   web_app?: {
     url: string;
   };
-  /** Higher-priority buttons are kept first when channel limits require truncation. */
   priority?: number;
-  /** Disable the button when the target channel supports disabled controls. */
   disabled?: boolean;
-  /** Keep this action available after a successful interaction when the target channel supports it. */
   reusable?: boolean;
-  /** Optional visual style hint; unsupported channels ignore or normalize it. */
   style?: InteractiveButtonStyle;
 };
 
-/** Portable select/menu option. */
 export type MessagePresentationOption = {
-  /** User-visible option label. */
   label: string;
-  /** Typed action sent when the option is selected. */
   action?: Extract<MessagePresentationAction, { type: "command" | "callback" | "model-picker" }>;
   /** @deprecated Use action. */
   value?: string;
@@ -198,7 +171,6 @@ export function resolveMessagePresentationControlValue(control: {
   return control.value;
 }
 
-/** Resolve a canonical button action, including deprecated boundary inputs. */
 export function resolveMessagePresentationButtonAction(
   button: Pick<MessagePresentationButton, "action" | "url" | "value" | "webApp" | "web_app">,
   options: { modelPicker: true },
@@ -224,7 +196,6 @@ export function resolveMessagePresentationButtonAction(
   return button.value ? { type: "callback", value: button.value } : undefined;
 }
 
-/** Resolve a canonical select action, including the deprecated value input. */
 export function resolveMessagePresentationOptionAction(
   option: Pick<MessagePresentationOption, "action" | "value">,
   options: { modelPicker: true },
@@ -297,13 +268,11 @@ export type InteractiveReply = LegacyInteractiveReply;
 
 export type MessagePresentationTextBlock = {
   type: "text";
-  /** Primary markdown-ish text rendered in the message body. */
   text: string;
 };
 
 export type MessagePresentationContextBlock = {
   type: "context";
-  /** Lower-emphasis contextual text, or normal text on channels without context support. */
   text: string;
 };
 
@@ -313,15 +282,12 @@ export type MessagePresentationDividerBlock = {
 
 export type MessagePresentationButtonsBlock = {
   type: "buttons";
-  /** Button row candidates; core may split or truncate them for channel limits. */
   buttons: MessagePresentationButton[];
 };
 
 export type MessagePresentationSelectBlock = {
   type: "select";
-  /** Optional prompt shown above or inside the select control. */
   placeholder?: string;
-  /** Menu options; core may truncate them for channel limits. */
   options: MessagePresentationOption[];
 };
 
@@ -339,16 +305,9 @@ export type MessagePresentationBlock =
   | MessagePresentationTableBlock;
 
 export type MessagePresentation = {
-  /** Optional short heading rendered before blocks when the channel supports it. */
   title?: string;
-  /**
-   * Link the title opens. Channels that link titles render it in place; others show the URL
-   * after the blocks, so the link is never lost.
-   */
   titleUrl?: string;
-  /** Optional severity/status tone for renderers that support toned presentations. */
   tone?: MessagePresentationTone;
-  /** Ordered portable blocks rendered or downgraded by the target channel adapter. */
   blocks: MessagePresentationBlock[];
 };
 
@@ -777,8 +736,6 @@ function normalizePresentationBlock(
   const type = normalizeOptionalLowercaseString(record.type);
   if (type === "text" || type === "context") {
     const continuation = isPresentationContinuation(record);
-    // Adapted fragments share one authored paragraph; trimming either side loses
-    // whitespace at the split, and dropping the marker changes fallback layout.
     const text =
       (continuation || followedByContinuation) && typeof record.text === "string"
         ? record.text
@@ -965,7 +922,6 @@ export function legacyInteractiveReplyToPresentation(
  */
 export const interactiveReplyToPresentation = legacyInteractiveReplyToPresentation;
 
-/** Keep only operator-visible navigation and public command text in control fallbacks. */
 export function renderMessagePresentationControlFallbackLabel(
   control: Pick<
     MessagePresentationButton,
@@ -1004,7 +960,6 @@ export function renderMessagePresentationFallbackText(params: {
   }
   for (const block of presentation.blocks) {
     if (block.type === "text" || block.type === "context") {
-      // Generated continuation blocks are bounded native fragments, not new paragraphs.
       if (isPresentationContinuation(block) && lines.length) {
         lines[lines.length - 1] += block.text;
       } else {
@@ -1118,4 +1073,3 @@ export function resolveLegacyInteractiveTextFallback(params: {
 }
 /** @deprecated Use renderMessagePresentationFallbackText with MessagePresentation. */
 export const resolveInteractiveTextFallback = resolveLegacyInteractiveTextFallback;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionWriteStartFacts } from "../../infra/exec-request-context.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { intersectOperatorScopes } from "../../shared/operator-scope-compat.js";
 import { profileCatalogPath } from "../../state/user-profile-identity.read.js";
@@ -33,9 +34,11 @@ import {
   authorizeSessionAgentRun,
   wasSessionSendAdmitted,
   resolveSessionVisibility,
+  type PreparedSessionMutationFacts,
   type SessionSharingTarget,
 } from "../session-sharing-policy.js";
 import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
+import { sharingStopTarget } from "./sessions-sharing-authority.js";
 import { sessionSuggestionAddPermissionError } from "./sessions-suggestions-access.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -46,8 +49,7 @@ function currentMemberRole(identityId: string, cfg: OpenClawConfig) {
     : undefined;
 }
 
-/** Admission explains why the run could send; the committed policy decides whether it still can. */
-export function stopWorkLosingSessionWrite(
+export async function stopWorkLosingSessionWrite(
   context: GatewayRequestContext,
   target: SessionSharingTarget,
   identityId: string,
@@ -61,52 +63,83 @@ export function stopWorkLosingSessionWrite(
     creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
     incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
   };
+  const remaining = ({
+    scopes,
+    principalKind,
+  }: Pick<SessionWriteStartFacts, "scopes" | "principalKind">) => {
+    if (principalKind !== "owner" && current?.profileId !== identityId) {
+      return undefined;
+    }
+    const policy = openclawIdSubjectRolePolicy(
+      principalKind ? { kind: principalKind } : undefined,
+      () => current?.policy,
+    );
+    const effectiveScopes = policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes;
+    return {
+      policy,
+      access: resolveSessionMemberAccess({
+        ...facts,
+        visibility: currentVisibility,
+        policy,
+        scopes: effectiveScopes,
+        admin: effectiveScopes.includes("operator.admin"),
+        member: { present: remainingAccess !== undefined, access: remainingAccess },
+      }),
+    };
+  };
+  const losesWrite = ({
+    scopes,
+    sessions,
+    principalKind,
+    admittedSend,
+  }: SessionWriteStartFacts) => {
+    const canSend = (
+      member: SessionMemberAccessFacts["member"],
+      policy: SessionMemberAccessFacts["policy"],
+      effectiveScopes: readonly string[],
+    ) => {
+      const access = resolveSessionMemberAccess({
+        ...facts,
+        visibility: currentVisibility,
+        policy,
+        scopes: effectiveScopes,
+        admin: effectiveScopes.includes("operator.admin"),
+        member,
+      });
+      return access.canRead && (access.level === "send" || access.access === "send");
+    };
+    if (
+      !admittedSend &&
+      !canSend(
+        { present: true, access: previousAccess },
+        sessions ? { sessions } : undefined,
+        scopes,
+      )
+    ) {
+      return false;
+    }
+    const next = remaining({ scopes, principalKind });
+    return (
+      !next?.access.canRead ||
+      (next.access.level !== "send" && next.access.access !== "send") ||
+      authorizeSessionAgentRun({ cfg, client: null, target }, { policy: next.policy }) !== null
+    );
+  };
   return stopWorkStartedBy(context, {
     profileId: identityId,
-    sessionKey: target.canonicalKey,
+    session: sharingStopTarget(target),
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
-    lostWriteAccess(initiator) {
-      const { scopes, readCurrentRoleFacts, openclawIdPrincipal } = initiator;
-      const canSend = (
-        member: SessionMemberAccessFacts["member"],
-        policy: SessionMemberAccessFacts["policy"],
-        effectiveScopes: readonly string[],
-      ) => {
-        const access = resolveSessionMemberAccess({
-          ...facts,
-          visibility: currentVisibility,
-          policy,
-          scopes: effectiveScopes,
-          admin: effectiveScopes.includes("operator.admin"),
-          member,
-        });
-        return access.canRead && (access.level === "send" || access.access === "send");
-      };
-      // A replacement membership cannot describe an admitted send. Other work, such as a
-      // channel command, can have a personal initiator without a Gateway send admission.
-      const wasAllowed =
-        wasSessionSendAdmitted(initiator, target) ||
-        canSend({ present: true, access: previousAccess }, readCurrentRoleFacts?.().policy, scopes);
-      if (!wasAllowed) {
-        return false;
-      }
-      // A linked owner device acts on its certificate, not on the role of its personal profile.
-      if (openclawIdPrincipal?.kind !== "owner" && current?.profileId !== identityId) {
-        return true;
-      }
-      const policy = openclawIdSubjectRolePolicy(openclawIdPrincipal, () => current?.policy);
-      return (
-        !canSend(
-          { present: remainingAccess !== undefined, access: remainingAccess },
-          policy,
-          policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
-        ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
-      );
-    },
+    lostWriteAccess: (initiator) =>
+      losesWrite({
+        scopes: initiator.scopes,
+        sessions: initiator.readCurrentRoleFacts?.().policy?.sessions,
+        principalKind: initiator.openclawIdPrincipal?.kind,
+        admittedSend: wasSessionSendAdmitted(initiator, target),
+      }),
+    lostWorkerWriteAccess: losesWrite,
   });
 }
 
-/** Role ceilings govern people; non-human members retain unspecified access. */
 export function resolveSessionMemberInvitationAccess(
   identityId: string,
   access: SessionMemberPermissionLevel | undefined,
@@ -115,7 +148,40 @@ export function resolveSessionMemberInvitationAccess(
   return resolveSessionInvitationAccess(currentMemberRole(identityId, cfg)?.policy, access);
 }
 
-/** Synchronous profile-policy projection, not a login or transport admission. */
+export function hasInvitedSessionWriter(
+  cfg: OpenClawConfig,
+  { target, membership, memberAccess }: PreparedSessionMutationFacts,
+): boolean {
+  if (!target) {
+    return false;
+  }
+  for (const id of membership) {
+    const access = memberAccess?.[id];
+    if (access && access !== "send") {
+      continue;
+    }
+    const person = currentMemberRole(id, cfg);
+    if (!person || isSessionCreatorProfile(target.entry.createdActor, person.profileId)) {
+      continue;
+    }
+    const { policy } = person;
+    if (
+      resolveSessionMemberAccess({
+        policy,
+        scopes: policy?.scopes ?? ["operator.write"],
+        creator: false,
+        admin: false,
+        member: { present: true, access },
+        visibility: resolveSessionVisibility(target.entry),
+        incognito: target.entry.incognito || isIncognitoSessionKey(target.canonicalKey),
+      }).access === "send"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function projectSessionMemberPermissions(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null;
@@ -140,7 +206,6 @@ export function projectSessionMemberPermissions(params: {
       aliases: Set<string>;
     }
   >();
-  // Resolve aliases once for the roster; per-profile identity reads would each scan the catalog.
   for (const display of params.profiles) {
     const current = readResidentUserProfileRevision(display.id, pathname);
     if (!current || current.id === GATEWAY_OWNER_PROFILE_ID) {
@@ -159,7 +224,13 @@ export function projectSessionMemberPermissions(params: {
     }
     profile.aliases.add(display.id);
   }
-  const members = new Set(params.members.map((member) => member.identityId));
+  const members = new Map<string, SessionMemberEvidence>();
+  for (const member of params.members) {
+    const { identityId } = member;
+    if (!members.has(identityId)) {
+      members.set(identityId, member);
+    }
+  }
   const permissions: SessionMemberPermission[] = [];
   for (const profile of profiles.values()) {
     const identity = identities.get(profile.profileId);
@@ -181,14 +252,13 @@ export function projectSessionMemberPermissions(params: {
     const ceiling = policy?.sessions.maxInvitedAccess;
     if (ceiling) {
       const levels = ["read", "suggest", "send"] as const;
-      const member = params.members.find((value) => value.identityId === profile.profileId);
+      const member = members.get(profile.profileId);
       const access = resolveSessionMemberAccess({
         policy,
         scopes: policy?.scopes ?? [],
         creator: false,
         admin: false,
         member: { present: Boolean(member), access: member?.access },
-        // Draft visibility suspends access; its sharing editor still shows the saved bounded grant.
         visibility: visibility === "draft" ? "read-only" : visibility,
       });
       permissions.push({
@@ -202,7 +272,6 @@ export function projectSessionMemberPermissions(params: {
     if (visibility === "shared" || visibility === "draft") {
       continue;
     }
-    // With no named policy, the profile has no configured scope ceiling. A device can still be narrower.
     const scopes = policy?.scopes ?? ["operator.read", "operator.write"];
     const client: GatewayClient = {
       connect: { ...params.client.connect, scopes },

@@ -73,8 +73,6 @@ test.each([
       const rejected = expect(pending).rejects.toThrow("memory-lancedb embedding timed out");
       await creating.promise;
       await vi.advanceTimersByTimeAsync(initializationMs);
-      // The clock step lands between the monotonic deadline and remaining-budget reads.
-      // A healthy query must still receive its full remaining budget.
       if (clockStepMs) {
         vi.setSystemTime(Date.now() + clockStepMs);
       }

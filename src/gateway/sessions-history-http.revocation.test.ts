@@ -127,6 +127,7 @@ vi.mock("./session-history-state.js", () => ({
 }));
 
 import { closeHttpServer } from "../../test/helpers/gateway-integration-fixtures.js";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-accessor.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -290,12 +291,7 @@ function emitTranscriptTextUpdate(
 ) {
   fixture.onUpdate?.({
     sessionFile: SESSION_FILE,
-    target: {
-      agentId: "main",
-      sessionId: "session-1",
-      sessionKey: "agent:main:main",
-      storePath: "/tmp",
-    },
+    target: mainSessionTarget("session-1", "agent:main:main", "/tmp"),
     lifecycleRevision: "before-reset",
     message: { role: "assistant", content: [{ type: "text", text }] },
     messageId: "message-1",
@@ -460,12 +456,7 @@ it("ignores transcript updates outside this stream", async () => {
 
   emitTranscriptTextUpdate("other session", {
     sessionFile: "/tmp/other-session.jsonl",
-    target: {
-      agentId: "main",
-      sessionId: "other-session",
-      sessionKey: "agent:main:other",
-      storePath: "/tmp",
-    },
+    target: mainSessionTarget("other-session", "agent:main:other", "/tmp"),
   });
 
   const joined = res.writes.join("");

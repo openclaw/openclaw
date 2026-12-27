@@ -220,7 +220,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
 
       await runQaGatewayFixture(
         async () => {
-          // Script only inference. Codex, dynamic tool dispatch, the Gateway, and node processes are real.
           provider = await startOpenAiResponsesModelServer({
             modelId: MODEL_REF.slice("openai/".length),
             bindError: "Could not bind node_exec Responses fixture",
@@ -387,7 +386,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
               },
               { expectFinal: true, timeoutMs: TURN_TIMEOUT_MS + 30_000 },
             );
-            // Observe the RPC immediately while the independent process evidence is pending.
             const outcome = run.then(
               (value) => ({ kind: "result" as const, value }),
               (error: unknown) => ({ kind: "error" as const, error }),
@@ -395,8 +393,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
             const prefix = path.join(proofDir, marker);
             const started = await waitForProof(`${prefix}.started.json`, START_TIMEOUT_MS).catch(
               async (error: unknown) => {
-                // Distinguish a model that skipped node_exec, a stalled provider turn, and a
-                // failed dispatch without logging prompts or tool payloads.
                 const turn = await Promise.race([
                   outcome,
                   new Promise<{ kind: "pending" }>((resolve) => {
@@ -443,7 +439,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
             if (terminal.kind === "error") {
               throw terminal.error;
             }
-            // Aborts omit result metadata; the persisted node_exec call still identifies Codex.
             expect(terminal.value, liveGateway.logs()).toMatchObject(
               testCase.name === "stop"
                 ? { status: "timeout", summary: "aborted", stopReason: "rpc" }

@@ -456,8 +456,6 @@ type IncludeSiblingProjection =
   | { ok: false };
 
 function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigrations: unknown) {
-  // Includes concatenate; env resolution preserves slots. Only the pre-migration
-  // length can prove sole root ownership when authored and resolved bytes differ.
   return (
     (authored === undefined || Array.isArray(authored)) &&
     collectIncludeOwnedPaths(authored).length === 0 &&
@@ -468,6 +466,9 @@ function isRootOwnedArray(authored: unknown, baseline: unknown, sourceBeforeMigr
 }
 
 function projectRootAuthoredIncludeSibling(params: {
+  path: string[];
+  removed: string[][];
+  removalsOnly?: boolean;
   authored: unknown;
   baseline: unknown;
   sourceBeforeMigrations: unknown;
@@ -483,15 +484,21 @@ function projectRootAuthoredIncludeSibling(params: {
     return { ok: true, present: true, value: params.authored };
   }
   if (!params.nextPresent) {
-    return collectIncludeOwnedPaths(params.authored).length > 0
-      ? { ok: false }
-      : { ok: true, present: false };
+    if (collectIncludeOwnedPaths(params.authored).length > 0) {
+      return { ok: false };
+    }
+    params.removed.push(params.path);
+    return { ok: true, present: false };
+  }
+  const removalsOnly = params.removalsOnly || hasOwnValidIncludeDirective(params.authored);
+  if (
+    removalsOnly &&
+    (!isRecord(params.authored) || !isRecord(params.baseline) || !isRecord(params.next))
+  ) {
+    return { ok: false };
   }
   if (!params.baselinePresent) {
     return { ok: true, present: true, value: params.next };
-  }
-  if (hasOwnValidIncludeDirective(params.authored)) {
-    return { ok: false };
   }
   if (Array.isArray(params.authored)) {
     return (
@@ -527,6 +534,15 @@ function projectRootAuthoredIncludeSibling(params: {
     const authoredPresent = Object.hasOwn(params.authored, key);
     const baselinePresent = Object.hasOwn(params.baseline, key);
     const nextPresent = Object.hasOwn(params.next, key);
+    if (removalsOnly && (key === "$include" || !authoredPresent)) {
+      if (
+        baselinePresent !== nextPresent ||
+        !isDeepStrictEqual(params.baseline[key], params.next[key])
+      ) {
+        return { ok: false };
+      }
+      continue;
+    }
     if (!authoredPresent) {
       if (
         baselinePresent &&
@@ -547,6 +563,9 @@ function projectRootAuthoredIncludeSibling(params: {
       }
     }
     const projected = projectRootAuthoredIncludeSibling({
+      path: [...params.path, key],
+      removed: params.removed,
+      removalsOnly,
       authored: authoredPresent ? params.authored[key] : {},
       baseline: params.baseline[key],
       sourceBeforeMigrations: getPathValue(params.sourceBeforeMigrations, [key]),
@@ -578,6 +597,7 @@ function includeOwnershipError(rootAuthoredConfig: unknown, includePath: string[
 }
 
 function preserveUntouchedIncludes(params: {
+  removedIncludeOverrides?: string[][];
   runtimeConfig: unknown;
   sourceConfig: unknown;
   sourceConfigBeforeMigrations?: unknown;
@@ -590,8 +610,6 @@ function preserveUntouchedIncludes(params: {
     const containingArrayPath = findContainingArrayPath(params.rootAuthoredConfig, includePath);
     const includeIsArrayEntry =
       containingArrayPath !== undefined && includePath.length === containingArrayPath.length + 1;
-    // Whole-entry array includes keep their positional ownership while allowing
-    // unrelated sibling edits. Nested array includes require the array unchanged.
     const comparisonPath = includeIsArrayEntry ? includePath : (containingArrayPath ?? includePath);
     const mutableSiblingPaths = collectMutableSiblingPathsAtInclude(
       params.rootAuthoredConfig,
@@ -628,10 +646,13 @@ function preserveUntouchedIncludes(params: {
     let authoredIncludeValue = getPathValue(params.rootAuthoredConfig, includePath);
     for (const siblingPath of mutableSiblingPaths) {
       const relativeSiblingPath = siblingPath.slice(includePath.length);
-      // Reuse the source projection so unchanged runtime defaults never become authored siblings.
       const nextPresent = hasPathValue(params.persistedCandidate, siblingPath);
-      const projectAgainst = (baselineConfig: unknown) =>
-        projectRootAuthoredIncludeSibling({
+      const removed: string[][] = [];
+      const projectAgainst = (baselineConfig: unknown) => {
+        removed.length = 0;
+        return projectRootAuthoredIncludeSibling({
+          path: siblingPath,
+          removed,
           authored: getPathValue(params.rootAuthoredConfig, siblingPath),
           baseline: getPathValue(baselineConfig, siblingPath),
           sourceBeforeMigrations: getPathValue(params.sourceConfigBeforeMigrations, siblingPath),
@@ -639,6 +660,7 @@ function preserveUntouchedIncludes(params: {
           baselinePresent: hasPathValue(baselineConfig, siblingPath),
           nextPresent,
         });
+      };
       const sourceProjection = projectAgainst(params.sourceConfig);
       const projection = sourceProjection.ok
         ? sourceProjection
@@ -646,6 +668,7 @@ function preserveUntouchedIncludes(params: {
       if (!projection.ok) {
         throw includeOwnershipError(params.rootAuthoredConfig, includePath);
       }
+      params.removedIncludeOverrides?.push(...removed);
       authoredIncludeValue = projection.present
         ? setPathValue(authoredIncludeValue, relativeSiblingPath, projection.value)
         : deletePathValue(authoredIncludeValue, relativeSiblingPath);
@@ -678,7 +701,6 @@ function hasPathValue(value: unknown, path: readonly string[]): boolean {
 }
 
 function mergeMissingExplicitValues(currentValue: unknown, explicitValue: unknown): unknown {
-  // Explicit ancestor writes must not copy resolved descendants back into preserved includes.
   if (hasOwnValidIncludeDirective(currentValue)) {
     return currentValue;
   }
@@ -782,8 +804,6 @@ export function injectExplicitlySetPaths(params: {
         ) {
           throw includeOwnershipError(params.rootAuthoredConfig, owner);
         }
-        // An already-satisfied write retains the authored contribution; copying the
-        // composed array (or its index) would concatenate included entries again.
         if (arrayPath.length <= path.length) {
           continue explicitPath;
         }
@@ -829,8 +849,6 @@ function hasOnlyPreparedKeyedAgentEntryRosterIncludes(
   const rosterIncludePaths = collectIncludeOwnedPaths(rootAuthoredConfig).filter((path) =>
     pathTouchesAgentRoster(path),
   );
-  // Whole-entry includes can be restored independently while their containing map accepts siblings.
-  // Broader or nested include paths still own the roster boundary and must fail closed.
   return (
     rosterIncludePaths.length > 0 &&
     rosterIncludePaths.every(
@@ -909,7 +927,6 @@ function assertCanonicalAgentRosterRetainsEntries(params: {
       normalizeAgentId(entry.id),
     ),
   );
-  // Legacy rows can share or omit ids; retain the identities Doctor assigns to each occurrence.
   const currentRoster = readAgentRosterProperty(params.currentConfig);
   const currentEntries =
     currentRoster?.kind === "list" && Array.isArray(currentRoster.value)
@@ -1113,8 +1130,6 @@ function canonicalizeAgentRosterForExplicitWrite(params: {
 }): unknown {
   const authoredList = readLegacyAgentList(params.rootAuthoredConfig);
   const resolvedLegacyList = readLegacyAgentList(params.sourceConfigBeforeMigrations);
-  // Use Doctor's original occurrences before any map can collapse duplicate or unnamed ids.
-  // Reindex the three prior views without applying migrations to their field values.
   const legacyIdsByIndex = new Map(
     projectLegacyAgentRosterEntries(resolvedLegacyList ?? authoredList ?? []).entries.map(
       ({ sourceIndex, id }) => [sourceIndex, id],
@@ -1424,7 +1439,6 @@ function restoreAuthoredAgentRoster(value: unknown, rootAuthoredConfig: unknown)
     return setPathValue(next, ["agents", roster.kind], roster.value, true);
   }
   next = deletePathValue(next, ["agents", "list"]);
-  // Roster injection must not leave an unauthored parent, but empty authored sections are intent.
   return !hasPathValue(rootAuthoredConfig, ["agents"]) &&
     isDeepStrictEqual(getPathValue(next, ["agents"]), {})
     ? deletePathValue(next, ["agents"])
@@ -1440,7 +1454,6 @@ export function projectAuthoredAgentRosterForWrite(params: {
     return params.rootAuthoredConfig;
   }
   const resolvedLegacyList = readLegacyAgentList(params.sourceConfigBeforeMigrations);
-  // Doctor may rename malformed or duplicate ids; includes must keep an unambiguous owner.
   if (
     collectIncludeOwnedPaths(authoredList).length > 0 &&
     !parseLegacyAgentRoster(resolvedLegacyList ?? authoredList)
@@ -1464,7 +1477,6 @@ export function projectAuthoredAgentRosterForWrite(params: {
 
 export function projectConfigWriteSource(params: ConfigWriteSourceProjectionParams): unknown {
   const inputBasis = params.inputBasis ?? { kind: "runtime", config: params.runtimeConfig };
-  // Source candidates own every value, including null; merge-patch null means deletion.
   if (inputBasis.kind === "source") {
     return structuredClone(params.nextConfig);
   }
@@ -1480,6 +1492,7 @@ export function projectConfigWriteSource(params: ConfigWriteSourceProjectionPara
 
 export function resolvePersistCandidateForWrite(
   params: ConfigWriteSourceProjectionParams & {
+    removedIncludeOverrides?: string[][];
     sourceConfigValid?: boolean;
     sourceConfigBeforeMigrations?: unknown;
     rootAuthoredConfig?: unknown;
@@ -1508,10 +1521,6 @@ export function resolvePersistCandidateForWrite(
       params.keyedAgentEntryIncludePaths,
     );
   if (includeOwnsRoster && !preserveKeyedEntryIncludes) {
-    // Canonical roster writes replace the whole roster atomically. Any included contribution
-    // therefore owns this boundary; flattening only its root-authored siblings is not safe.
-    // The owning directive may sit at agents, agents.entries, agents.list, or an entry, so
-    // the refusal names the boundary without guessing which included file owns it.
     throw createConfigIncludeOwnershipError({ ownedConfigPath: "agents" });
   }
   const persistCanonicalRoster = wantsCanonicalRoster && !preserveKeyedEntryIncludes;
@@ -1521,8 +1530,6 @@ export function resolvePersistCandidateForWrite(
         sourceConfigBeforeMigrations: params.sourceConfigBeforeMigrations,
       })
     : rootAuthoredConfig;
-  // Include paths and their recorded evidence need the same roster coordinates.
-  // Reindex the pre-migration source without migrating its field values.
   const includeProjectionSourceBeforeMigrations = persistCanonicalRoster
     ? projectAuthoredAgentRosterForWrite({
         rootAuthoredConfig: params.sourceConfigBeforeMigrations,
@@ -1572,13 +1579,11 @@ export function resolvePersistCandidateForWrite(
     ...includeProjection,
     persistedCandidate: persistedBase,
   });
-  // Structural reconstruction finishes first so it cannot discard later explicit sibling writes.
   const persisted = injectExplicitlySetPaths({
     ...includeProjection,
     valueSource: explicitSetValueSource,
     persistedCandidate: withPreservedIncludes,
     explicitSetPaths,
-    // Includes were validated and restored above; ancestor merges retain their directives.
     preserveDescendantIncludes: persistCanonicalRoster,
   });
   const preserveAuthoredRoster =
@@ -1588,7 +1593,6 @@ export function resolvePersistCandidateForWrite(
       ? persisted
       : restoreAuthoredAgentRoster(persisted, rootAuthoredConfig);
   if (wantsCanonicalRoster) {
-    // A roster rewrite must never drop entries the mutation did not explicitly delete.
     assertCanonicalAgentRosterRetainsEntries({
       currentConfig: params.sourceConfig,
       canonicalConfig: withAuthoredRoster,
@@ -1600,7 +1604,6 @@ export function resolvePersistCandidateForWrite(
     nextConfig: params.nextConfig,
     persistedCandidate: withAuthoredRoster,
   });
-  // Source edits and invalid-config repairs own omitted params as well as explicit values.
   return params.sourceConfigValid === false || inputBasis.kind === "source"
     ? withSchema
     : preserveAuthoredAgentParams({
@@ -1627,5 +1630,3 @@ function preserveRootSchemaUri(params: {
     $schema: sourceSchema,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

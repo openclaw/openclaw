@@ -1,4 +1,3 @@
-// Recognizes stop requests before loading active-run cancellation machinery.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -9,16 +8,12 @@ import { isAbortRequestText } from "./abort-primitives.js";
 import type { AbortReplyOutcome, FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { stripMentions } from "./mentions.js";
 
-/**
- * The one reading of a Stop outcome that every Stop reply path formats. `channelCancelled` is what
- * the channel already dropped from its own inbound batch for this Stop (`CommandCancelledQueuedCount`).
- */
 export function resolveAbortReplyOutcome(
   outcome: SessionStopOutcome,
   channelCancelled = 0,
 ): AbortReplyOutcome {
-  const aborted = outcome.aborted || outcome.childCommandsCancelled;
-  // The count comes from a channel plugin: only a positive whole number is a count.
+  const aborted =
+    outcome.aborted || outcome.childCommandsCancelled || outcome.continuationRetired === true;
   const dropped = Number.isInteger(channelCancelled) && channelCancelled > 0 ? channelCancelled : 0;
   return {
     aborted,
@@ -55,7 +50,6 @@ export function formatAbortReplyText(outcome: AbortReplyOutcome): string {
   ]
     .filter(Boolean)
     .join(" ");
-  // Claim only what this Stop changed: an idle session was not aborted.
   const base =
     rejectionReason === "finalizing"
       ? "Agent reply is already finalizing and can no longer be aborted."
@@ -67,7 +61,6 @@ export function formatAbortReplyText(outcome: AbortReplyOutcome): string {
   return `${base}${stopped ? ` ${stopped}` : ""}${failureSuffix}${caveat}`;
 }
 
-/** Normalize ingress once; current authorization belongs to the loaded operation. */
 function resolveFastAbortRequest(params: FastAbortRequestParams) {
   const { ctx, cfg } = params;
   const commandSessionKey =
@@ -99,8 +92,6 @@ export async function tryFastAbortFromMessage(
     return { handled: false, aborted: false };
   }
   params.onAbortRequest?.();
-  // Normalized ingress is not authority. The operation resolves authorization
-  // and retains current-target validation after loading cancellation machinery.
   const { executeFastAbortRequest } = await import("./abort-operation.js");
   return executeFastAbortRequest(params, request);
 }

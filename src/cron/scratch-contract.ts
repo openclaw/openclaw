@@ -1,4 +1,3 @@
-/** Publicly stable limits for private per-job scratch content. */
 export const CRON_JOB_SCRATCH_MAX_BYTES = 256 * 1024;
 
 type CronJobScratch = {
@@ -8,7 +7,6 @@ type CronJobScratch = {
   updatedAtMs: number;
 };
 
-/** An unset retains its revision tombstone so stale writers cannot resurrect content. */
 export type CronJobScratchState = {
   currentRevision: number;
   scratch?: CronJobScratch;
@@ -69,7 +67,6 @@ function stripLeadingHtmlCommentScaffolding(
   return remaining;
 }
 
-/** Missing scratch runs; an explicitly empty checklist does not. */
 export function isCronScratchEffectivelyEmpty(content: string | undefined | null): boolean {
   if (typeof content !== "string") {
     return false;

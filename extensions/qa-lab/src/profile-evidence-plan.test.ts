@@ -333,8 +333,6 @@ it("does not pool source and package proof from unrelated observations", () => {
   expect(evaluate(evidence).qualified).toBe(false);
   const plan = proofPlan();
   plan.proofRequirements[0]!.alternatives = [{ protocol: "gateway:3" }];
-  // The first observation satisfies this explicitly sparse alternative; the
-  // second still contradicts its own captured launch source.
   expect(evaluate(evidence, plan).checks.map((check) => check.status)).toEqual([
     "qualified",
     "stale",

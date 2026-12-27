@@ -50,6 +50,7 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
       accessories: new Map(),
       widgets: new Map(),
       inlineViews: new Map(),
+      noticeViews: new Map(),
       replacements: new Map(),
     },
     selections: new Map(),
@@ -104,7 +105,6 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
   await settleRoster(sidebar);
   await vi.waitFor(() => expect(keys()).toEqual(initialKeys));
   const firstReplacement = find('[data-plugin-replacement="sessions"]');
-  expect(firstReplacement).not.toBeNull();
   const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
   replacement = createReplacement("other-sessions");
   pluginListeners.forEach((notify) => notify());

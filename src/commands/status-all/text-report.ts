@@ -24,7 +24,6 @@ export function appendStatusDeliveryHealth(
   }
 }
 
-/** Keeps section spacing in one rendering owner. */
 export function appendStatusReportHeading(context: StatusReportContext, title: string) {
   if (context.lines.length > 0) {
     context.lines.push("");

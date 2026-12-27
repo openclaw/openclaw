@@ -59,7 +59,6 @@ function ScopedTemplateReferenceView(props: {
   onDismiss: () => void;
 }) {
   const [opened, setOpened] = createSignal<TemplateReference | null>(null);
-  // A click is an opening command, not hover state; leaving must not close its modal.
   onSettled(() => {
     if (props.intent.type === "click") {
       setOpened(props.intent);
@@ -71,12 +70,10 @@ function ScopedTemplateReferenceView(props: {
       props.onDismiss();
     }
   }, 180);
-  // Hover/leave commands do not replace the card or repeat its catalog read.
   const target = createMemo(() => props.intent, {
     equals: (a, b) =>
       a.anchor === b.anchor && a.client === b.client && a.sessionKey === b.sessionKey,
   });
-  // These listeners only exist while a reference is mounted, never at chat boot.
   onSettled(() => {
     const initialAnchor = target().anchor;
     const leave = () => close.schedule();
@@ -87,7 +84,6 @@ function ScopedTemplateReferenceView(props: {
       listen(initialAnchor, "pointerenter", enter),
       listen(initialAnchor, "focusin", enter),
     ];
-    // A cold lazy load can finish after the pointer already left the initialAnchor.
     if (!initialAnchor.matches(":hover, :focus")) {
       leave();
     }

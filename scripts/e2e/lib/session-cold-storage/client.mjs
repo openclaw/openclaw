@@ -210,9 +210,11 @@ if (phase === "seed") {
       "Automatic 30/7-day archival, hot reload, missing-file refusal, portable backup and cold history reads passed",
     );
   } else if (phase === "restart" || phase === "recovered") {
-    const config = await gatewayCall(context, "config.get", {});
-    assert.equal(config.config.session.maintenance.coldStorage.enabled, false);
-    assert.equal(config.config.session.maintenance.coldStorage.afterDays, 7);
+    const coldStorage = JSON.parse(
+      await runCli(context, ["config", "get", "session.maintenance.coldStorage", "--json"]),
+    );
+    assert.equal(coldStorage.enabled, false);
+    assert.equal(coldStorage.afterDays, 7);
     if (phase === "recovered") {
       await assert.rejects(fs.stat(path.join(stateDir, "agents", "main", "sessions", "cold")), {
         code: "ENOENT",

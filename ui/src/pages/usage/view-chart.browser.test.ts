@@ -7,6 +7,7 @@ import "../../styles/usage.css";
 import { buildProviderSeries } from "./provider-series.ts";
 import { dailyEntry } from "./usage-chart.test-support.ts";
 import { CostBreakdownCompact, DailyChartCompact } from "./view-chart.tsx";
+import { UsageHeatmap } from "./view-heatmap.tsx";
 import { mountView } from "./view-render.test-support.ts";
 
 function chart(
@@ -26,6 +27,30 @@ function chart(
 
 registerUsageEnglish();
 afterEach(() => document.body.replaceChildren());
+
+it.each([
+  [1, "2026-01-31", "2026-05-04"],
+  [2, "2026-01-24", "2026-05-11"],
+  [3, "2026-01-17", "2026-05-18"],
+  [4, "2026-01-10", "2026-05-25"],
+] as const)("fits %i-column heatmap months", async (span, rangeStartDate, rangeEndDate) => {
+  const daily = [dailyEntry(rangeStartDate, 100)];
+  const { container } = mountView(() => UsageHeatmap({ daily, rangeStartDate, rangeEndDate }));
+  await document.fonts.ready;
+  const grid = container.querySelector(".usage-heatmap__svg")!.getBoundingClientRect();
+  const months = [...container.querySelectorAll(".usage-heatmap__month")];
+  expect(months.map((month) => month.textContent)).toEqual(["Jan", "Feb", "Mar", "Apr", "May"]);
+  const boxes = months.map((month) => month.getBoundingClientRect());
+  expect(boxes[0]!.left).toBeGreaterThanOrEqual(grid.left);
+  for (const [index, box] of boxes.slice(1).entries()) {
+    expect(boxes[index]!.right).toBeLessThan(box.left);
+  }
+  expect(boxes.at(-1)!.right).toBeLessThanOrEqual(grid.right);
+  if (span === 4) {
+    const start = container.querySelector(".usage-heatmap__cell")!.getBoundingClientRect().left;
+    expect(Math.abs(boxes[0]!.left - start)).toBeLessThanOrEqual(2);
+  }
+});
 
 it.each(["by-provider", "by-type"] as const)(
   "keeps every annual column visible through resize in %s mode",
@@ -104,7 +129,6 @@ it("keeps token segments proportional and legend markers round beside form style
     [...container.querySelectorAll("openclaw-tooltip")].map((tooltip) => tooltip.updateComplete),
   );
   const segments = [...container.querySelectorAll<HTMLElement>(".daily-bar .cost-segment")];
-  // Cache write is zero, so it draws no segment.
   expect(segments).toHaveLength(3);
   const input = segments[1]!;
   const cacheRead = segments[2]!;

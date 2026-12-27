@@ -161,20 +161,6 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         let pair = app.buttons["SettingsHub.PairGateway"]
         XCTAssertTrue(pair.waitForExistence(timeout: 8))
         pair.tap()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let camera = springboard.alerts.containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
-        if camera.waitForExistence(timeout: 4) {
-            camera.buttons.matching(NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow"])).firstMatch.tap()
-        }
-        // The scanner can hand off to the code form while the sheet is appearing.
-        // Tapping either the paste button or the secure field gets us to code entry.
-        let entry = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == %@ OR (elementType == %d AND label == %@)",
-            "SettingsHub.SetupCode",
-            XCUIElement.ElementType.button.rawValue,
-            "Paste setup code")).firstMatch
-        XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        entry.tap()
         let field = app.secureTextFields["SettingsHub.SetupCode"]
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
         return field

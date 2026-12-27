@@ -9,7 +9,6 @@ type BtwInlineMessageParams = {
   isError?: boolean;
 };
 
-/** Renders a dismissible BTW result, with error text or assistant markdown content. */
 export class BtwInlineMessage extends Container {
   constructor(params: BtwInlineMessageParams) {
     super();

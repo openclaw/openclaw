@@ -28,7 +28,6 @@ type SlackPostPart = SlackSendResult["receipt"]["parts"][number] & {
   [acceptedTextKey]?: string;
 };
 
-/** Retain the physical post's scope and controls before reporting or merging its delivery. */
 export function annotateSlackPostResult(
   result: SlackSendResult,
   teamId?: string,
@@ -72,7 +71,6 @@ export function slackActionSendResult(results: readonly SlackSendResult[]) {
         part[teamKey]?.toUpperCase() === teamId &&
         part[acceptedTextKey] !== undefined,
     );
-  // Split, structured, and unproven sends must not fall back to the requested text.
   return Object.assign(jsonResult({ ok: true, result }), {
     [Symbol.for("openclaw.messageAction.sentPost")]: {
       channelId: sameRoute ? channelId : "",
@@ -120,8 +118,6 @@ export function mergeSlackSendResults(results: readonly SlackSendResult[]): Slac
   if (results.length === 1) {
     return lastResult;
   }
-  // A logical send can span media, rendered segments, and nested text chunks.
-  // Keep every accepted ID while retaining the legacy final-message scalar fields.
   const receipt = createSlackSendReceiptFromResults(results);
   const questionResult = results.find((result) => result.meta?.slackQuestionActionIds.length);
   return {

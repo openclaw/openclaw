@@ -46,7 +46,6 @@ export function createWorkerInferenceDrainService(
   return registered;
 }
 
-/** Fixed cancellation-owner fixture; manager identity races use the real manager. */
 export function createWorkerInferenceCancellationService(
   sessionId: string,
   runIds: string[],
@@ -83,7 +82,6 @@ export function createWorkerInferenceCancellationService(
   return service;
 }
 
-/** Drain fixtures expose the full service contract and reject unrelated operations. */
 export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceContract {
   const unexpected = (): never => {
     throw new Error("Unexpected worker service operation during drain acquisition");
@@ -102,6 +100,7 @@ export function createWorkerInferenceServiceStub(): WorkerEnvironmentServiceCont
     destroySessionAttachment: unexpected,
     openNodePortal: unexpected,
     list: unexpected,
+    listForDisplay: unexpected,
     readPreparedPoolSummary: unexpected,
     readReadyWorkerTarget: unexpected,
     get: () => undefined,

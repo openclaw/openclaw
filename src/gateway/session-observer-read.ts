@@ -11,9 +11,8 @@ import {
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.types.js";
 
-/** One observation retains its physical sources; every read still fetches current rows. */
 export function captureSessionObserverRead(
-  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest">,
+  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest" | "onChanged">,
   sessionKey: string,
   agentId: string,
 ): SessionObserverRead {
@@ -49,7 +48,6 @@ export function captureSessionObserverRead(
         ) {
           throw new Error("Session observer source changed during observation");
         }
-        // Keep only locators between reads; acceptance retains the live reader and writer FIFO.
         target = { ...loaded, store: {} };
         selection ??= selected;
         return consume(findCanonicalStoreMatch(loaded.store, loaded.storeKeys)?.entry);
@@ -83,14 +81,13 @@ export function captureSessionObserverRead(
         return deps.persistDigest(params);
       }
       if (!target) {
-        // Legacy event admission is synchronous; its asynchronous write still prepares the source.
         await reader.withRead(() => undefined);
         assertCurrent();
       }
       if (!target) {
         throw new Error("Session observer persistence requires an admitted source");
       }
-      return defaultPersistDigest({
+      const accepted = await defaultPersistDigest({
         ...params,
         storePath: target.storePath,
         target: {
@@ -105,6 +102,14 @@ export function captureSessionObserverRead(
           return params.stillCurrent?.() !== false;
         },
       });
+      if (accepted && params.digest.health !== "done" && params.digest.health !== "failed") {
+        deps.onChanged?.({
+          key: target.canonicalKey,
+          agentId: target.agentId,
+          storePath: target.storePath,
+        });
+      }
+      return accepted;
     },
   };
   return reader;

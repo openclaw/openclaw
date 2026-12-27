@@ -1,13 +1,9 @@
-/** Exact for canonical base64, conservative for whitespace and permissive decoding. */
 export function estimateBase64DecodedBytes(base64: string): number {
-  // Ignored characters only increase this upper bound; do not scan or copy payloads.
-  // Subtract terminal padding only at a complete quartet: malformed "AAAA=" decodes to 3 bytes.
   const padding =
     base64.length % 4 === 0 && base64.endsWith("=") ? (base64.endsWith("==") ? 2 : 1) : 0;
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
-/** Validates the attachment dialect: padded, no whitespace, nonzero pad bits allowed. */
 export function isValidBase64(value: string): boolean {
   return inspectBase64(value, "attachment") !== undefined;
 }
@@ -31,16 +27,11 @@ function base64DataValue(code: number): number {
   return code === 0x2b ? 62 : code === 0x2f ? 63 : -1;
 }
 
-/**
- * Normalizes and validates a base64 string, returning canonical no-whitespace
- * base64 only when the input has valid alphabet, padding, and length.
- */
 export function canonicalizeBase64(base64: string): string | undefined {
   const facts = inspectBase64(base64, "canonical");
   return facts?.canonicalPadBits ? facts.base64 : undefined;
 }
 
-/** One validating pass for the canonical and strict attachment dialects. */
 export function inspectBase64(
   base64: string,
   dialect: "canonical" | "attachment",
@@ -48,9 +39,6 @@ export function inspectBase64(
   if (dialect === "attachment" && (base64.length === 0 || base64.length % 4 !== 0)) {
     return undefined;
   }
-  // Single validating pass; the output buffer is allocated lazily on the first
-  // whitespace and bounded by the input length, so canonical input returns
-  // unchanged without copying the payload or multiplying intermediates.
   let out: Buffer | undefined;
   let outLen = 0;
   let padding = 0;
@@ -63,7 +51,6 @@ export function inspectBase64(
         return undefined;
       }
       if (out === undefined) {
-        // First whitespace: backfill the validated prefix [0, i).
         out = Buffer.allocUnsafe(base64.length - 1);
         for (let j = 0; j < i; j += 1) {
           out[j] = base64.charCodeAt(j);
@@ -99,8 +86,6 @@ export function inspectBase64(
   }
   const effectivePadding = remainder === 0 ? padding : 4 - remainder;
   const padBitMask = effectivePadding === 2 ? 0x0f : effectivePadding === 1 ? 0x03 : 0;
-  // Every kept character was validated against the base64 alphabet (ASCII),
-  // so a latin1 decode reproduces them exactly.
   const cleaned = out === undefined ? base64 : out.subarray(0, outLen).toString("latin1");
   return {
     base64: remainder === 0 ? cleaned : cleaned + "=".repeat(4 - remainder),

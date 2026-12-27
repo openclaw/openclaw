@@ -10,7 +10,6 @@ import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import { formatPrimitiveString } from "./tui-formatters.js";
 import type { AgentEvent } from "./tui-types.js";
 
-// Live item telemetry is open; the history descriptor uses the same fields but is closed.
 const liveActivitySchema = Type.Object(AgentActivityItemSchema.properties, {
   additionalProperties: true,
 });
@@ -39,7 +38,6 @@ export function renderTuiActivityItem(params: {
   return true;
 }
 
-/** Renders one live tool event; returns whether the view changed. */
 export function renderTuiToolEvent(params: {
   chatLog: Pick<ChatLogOperations, "startTool" | "updateToolResult" | "addSystem">;
   event: Pick<AgentEvent, "data" | "runId">;
@@ -47,7 +45,6 @@ export function renderTuiToolEvent(params: {
 }): boolean {
   const { chatLog } = params;
   const data = params.event.data ?? {};
-  // The sign-in address is for the human only: show it at every verbose level.
   const connect = data.phase === "result" ? addTuiSignInLine(chatLog, data.result) : undefined;
   const verbose = params.verboseLevel ?? "off";
   const allowToolOutput = verbose === "full";
@@ -76,7 +73,6 @@ export function renderTuiToolEvent(params: {
   return true;
 }
 
-/** A sign-in line for a result that carries one; the address never reaches model text. */
 function addTuiSignInLine(chatLog: Pick<ChatLogOperations, "addSystem">, result: unknown) {
   const connect = readMcpConnectAction(result);
   if (connect) {
@@ -85,7 +81,6 @@ function addTuiSignInLine(chatLog: Pick<ChatLogOperations, "addSystem">, result:
   return connect;
 }
 
-/** History keeps tool results for verbose views, and sign-in results at every level. */
 export function includeTuiHistoryMessage(message: unknown, verboseLevel: string | undefined) {
   const record = asOptionalObjectRecord(message);
   return (

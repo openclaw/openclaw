@@ -1,8 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ProgressContinuationDraft } from "../../../channels/progress-continuation.js";
-import { onAgentEventForRun, type AgentEventPayload } from "../../../infra/agent-events.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { formatSubagentProgressReference } from "../../agent-activity-presentation.js";
+import { followRunToolActivity } from "../../run-tool-activity.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isSubagentDeliveryClosed } from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
@@ -17,34 +17,25 @@ type ProgressItem = Parameters<ProgressContinuationDraft["push"]>[0];
 type Member = {
   childSessionKey: string;
   childAgentId?: string;
-  /** Last observed current execution of this logical task. */
   row: SubagentRunRecord;
   stopEvents: () => void;
 };
 
 type LiveDraft = {
   draft: ProgressContinuationDraft;
-  /** Announcing tasks, by logical task id, whose result the requester is still owed. */
   members: Map<string, Member>;
   stopChanges: () => void;
 };
 
-// Process-local: the channel transport cannot outlive this Gateway, so a
-// replacement never revives a card from stored state.
 const liveByTask = new Map<string, LiveDraft>();
 const liveByWake = new Map<string, LiveDraft>();
 
 const taskId = (entry: SubagentRunRecord) => entry.taskRunId ?? entry.runId;
 
-/**
- * The requester settle wake still owes this task's result to its requester. A
- * kill intent can still roll back, so only accepted cancellation ends the debt.
- */
 function owesCompletion(entry: SubagentRunRecord | undefined): entry is SubagentRunRecord {
   return entry?.requesterSettleWake !== undefined && !isSubagentDeliveryClosed(entry);
 }
 
-/** Steering and resumed yields replace a task's execution under the same task id. */
 function currentRow(
   id: string,
   childSessionKey: string,
@@ -54,31 +45,6 @@ function currentRow(
     getSubagentRunsForChildSession(childSessionKey, childAgentId),
     (entry) => taskId(entry) === id,
   );
-}
-
-/** Only prepared operation names and outcomes cross a private child's audience boundary. */
-function projectActivity(event: AgentEventPayload, itemId: string): ProgressItem | undefined {
-  const { data } = event;
-  if (
-    event.stream !== "item" ||
-    data.kind !== "tool" ||
-    data.hideFromChannelProgress === true ||
-    data.suppressChannelProgress === true ||
-    typeof data.name !== "string" ||
-    !/^[\w.:-]{1,120}$/.test(data.name) ||
-    typeof data.status !== "string" ||
-    !["running", "completed", "failed", "blocked", "skipped"].includes(data.status)
-  ) {
-    return undefined;
-  }
-  const status = data.status;
-  return {
-    itemId,
-    kind: "tool",
-    name: data.name,
-    phase: status === "running" ? "update" : "end",
-    status,
-  };
 }
 
 function projectChild(entry: SubagentRunRecord): ProgressItem {
@@ -113,15 +79,6 @@ function projectChild(entry: SubagentRunRecord): ProgressItem {
   };
 }
 
-function follow(live: LiveDraft, runId: string, itemId: string): () => void {
-  return onAgentEventForRun(runId, (event) => {
-    const item = projectActivity(event, itemId);
-    if (item) {
-      live.draft.push(item);
-    }
-  });
-}
-
 function track(live: LiveDraft, entries: readonly SubagentRunRecord[]): void {
   for (const entry of entries) {
     const id = taskId(entry);
@@ -132,7 +89,7 @@ function track(live: LiveDraft, entries: readonly SubagentRunRecord[]): void {
       childSessionKey: entry.childSessionKey,
       childAgentId: entry.childAgentId,
       row: entry,
-      stopEvents: follow(live, entry.runId, `${id}:tool`),
+      stopEvents: followRunToolActivity(live.draft, entry.runId, `${id}:tool`),
     });
     liveByTask.set(id, live);
     live.draft.push(projectChild(entry));
@@ -153,10 +110,6 @@ function retire(live: LiveDraft): void {
   live.draft.retire();
 }
 
-/**
- * Settlement, retries, stop, reset and replacement all commit through registry
- * publications, so the draft follows committed task state rather than callers.
- */
 function reconcile(live: LiveDraft): void {
   for (const [id, member] of live.members) {
     const row = currentRow(id, member.childSessionKey, member.childAgentId);
@@ -169,7 +122,7 @@ function reconcile(live: LiveDraft): void {
     }
     if (row.runId !== member.row.runId) {
       member.stopEvents();
-      member.stopEvents = follow(live, row.runId, `${id}:tool`);
+      member.stopEvents = followRunToolActivity(live.draft, row.runId, `${id}:tool`);
     }
     member.row = row;
     live.draft.push(projectChild(row));
@@ -179,11 +132,6 @@ function reconcile(live: LiveDraft): void {
   }
 }
 
-/**
- * Keep the yielding turn's confirmed draft for its announcing children. The
- * requester settle wake remains the only final-delivery owner; the draft is
- * retired once no tracked task is owed to the requester anymore.
- */
 export function adoptSubagentProgressDraft(
   spawns: readonly AcceptedSessionSpawn[],
   draft: ProgressContinuationDraft,
@@ -198,7 +146,6 @@ export function adoptSubagentProgressDraft(
       (entry) =>
         liveByTask.has(taskId(entry)) ||
         hasSubagentKill(entry) ||
-        // A wake that already started cannot report a re-yield to this draft.
         entry.requesterSettleWake?.status === "dispatching",
     )
   ) {
@@ -210,7 +157,6 @@ export function adoptSubagentProgressDraft(
   return true;
 }
 
-/** Show the resumed requester's work on the same draft while its settle wake runs. */
 export async function withSubagentProgressDraft<T>(
   batch: readonly SubagentRunRecord[],
   wakeRunId: string,
@@ -221,7 +167,7 @@ export async function withSubagentProgressDraft<T>(
     return await run();
   }
   liveByWake.set(wakeRunId, live);
-  const stopEvents = follow(live, wakeRunId, "requester:tool");
+  const stopEvents = followRunToolActivity(live.draft, wakeRunId, "requester:tool");
   try {
     return await run();
   } finally {
@@ -230,7 +176,6 @@ export async function withSubagentProgressDraft<T>(
   }
 }
 
-/** A resumed requester that yields again hands its committed cohort to the same card. */
 export function trackSubagentProgressYield(
   requesterTurnRunId: string,
   entries: readonly SubagentRunRecord[],

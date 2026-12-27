@@ -1,8 +1,3 @@
-/**
- * General channel contract test helpers.
- *
- * Provides reusable outbound send mocks and inbound contract assertions.
- */
 import { expect, type Mock } from "vitest";
 import type { MsgContext } from "../../../auto-reply/templating.js";
 import { normalizeChatType } from "../../chat-type.js";

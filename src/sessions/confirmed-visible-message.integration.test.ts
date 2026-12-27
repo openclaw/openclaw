@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -9,6 +11,12 @@ import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
+import {
+  captureConversationBindingFacts,
+  listConversations,
+  readConversation,
+} from "../config/sessions/conversation-registry.js";
 import {
   commitReplySessionInitialization,
   loadReplySessionInitializationSnapshot,
@@ -16,9 +24,19 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import {
+  linkSessionConversation,
+  prepareConversationIdentities,
+  upsertConversationIdentities,
+} from "../config/sessions/session-accessor.sqlite-conversation.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  resolveSqliteReadScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -34,7 +52,14 @@ import {
 } from "../plugins/runtime.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
+import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -388,12 +413,18 @@ describe("confirmed visible message ownership", () => {
   }
 
   async function expectHistory(
-    scope: { sessionKey: string; storePath: string },
+    scope: { sessionKey: string; storePath: string; sessionId?: string },
     ...texts: string[]
   ) {
     const entry = loadSessionEntryReadOnly(scope);
     expect(entry).toBeDefined();
-    const events = await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId });
+    if (scope.sessionId !== undefined) {
+      expect(entry!.sessionId).toBe(scope.sessionId);
+    }
+    const events = await loadTranscriptEvents({
+      ...scope,
+      sessionId: scope.sessionId ?? entry!.sessionId,
+    });
     expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual(
       texts.map((text) =>
         expect.objectContaining({ role: "assistant", content: [{ type: "text", text }] }),
@@ -417,7 +448,6 @@ describe("confirmed visible message ownership", () => {
         accountId: "default",
         peer: { kind: "direct", id: "alice" },
       });
-      // IRC's admitted DM supplies a nick and hostmask, but no conversation.routePeer.
       const ctx = buildChannelInboundEventContext({
         channel: "irc",
         accountId: inboundRoute.accountId,
@@ -438,8 +468,6 @@ describe("confirmed visible message ownership", () => {
       expect(await recoverText(cfg, target, "shared-main-dm")).toEqual([]);
       await expectHistory(home, "shared-main-dm");
 
-      // An isolating binding anywhere on IRC rules out the best-effort alias, even if
-      // the current nick happens to route to Home (#101507).
       const isolated: OpenClawConfig = {
         ...cfg,
         bindings: [
@@ -457,6 +485,129 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  it("keeps an inbound Telegram group explicitly routed into Home as its primary", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const cfg: OpenClawConfig = { session: { store: storePath, groupScope: "main" } };
+      const peer = { kind: "group" as const, id: "-100456" };
+      const to = `telegram:${peer.id}`;
+      const inboundRoute = resolveAgentRoute({ cfg, channel: "telegram", peer });
+      expect(inboundRoute.sessionKey).toBe("agent:main:main");
+      const ctx = buildChannelInboundEventContext({
+        channel: "telegram",
+        accountId: inboundRoute.accountId,
+        from: `telegram:group:${peer.id}`,
+        sender: { id: "23456" },
+        conversation: { ...peer, label: "Group" },
+        route: { agentId: inboundRoute.agentId, routeSessionKey: inboundRoute.sessionKey },
+        reply: { to },
+        message: { rawBody: "hello" },
+      });
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({ cfg, ctx: finalizeInboundContext(ctx), commandAuthorized: false });
+      expect(
+        await listConversations({ agentId: "main", storePath }, { channel: "telegram" }),
+      ).toMatchObject([{ kind: "group", sessionKey: inboundRoute.sessionKey, role: "primary" }]);
+    });
+  });
+
+  it.each([
+    {
+      version: "v2026.12.7",
+      schema: 45,
+      sha256: "88d4fb7041a4167301913ffe96a09211cee71e9eb4aaefad43db0e0c7ad4064d",
+    },
+    {
+      version: "pre-218155",
+      schema: 47,
+      sha256: "21967934705236aa042c2e0db21766cea8405916184ef0cb14586b89e18b9989",
+    },
+  ])(
+    "cold-opens $version Telegram bindings: the DM still mirrors and General stays out of Home",
+    async ({ version, schema, sha256 }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      await withRecoveryChannel(telegramPlugin, async (storePath) => {
+        const scope = { agentId: "main", storePath };
+        const home = { ...scope, sessionKey: "agent:main:main", sessionId: "compat-home" };
+        const general = { ...scope, sessionKey: "agent:main:telegram:group:-100123:topic:1" };
+        const dm = { channel: "telegram", to: "telegram:67890" };
+        const topic = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+        const file = resolveOpenClawAgentSqlitePath({ agentId: scope.agentId });
+        const fixture = new URL(
+          `../../test/fixtures/sqlite/telegram-home-bindings-${version}.sqlite.gz.base64`,
+          import.meta.url,
+        );
+        const bytes = gunzipSync(Buffer.from(await fs.readFile(fixture, "utf8"), "base64"));
+        expect(createHash("sha256").update(bytes).digest("hex")).toBe(sha256);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, bytes, { flag: "wx" });
+        const readStoredLinks = () => {
+          using disk = openNodeSqliteDatabase(file, { readOnly: true });
+          return disk
+            .prepare(`SELECT c.conversation_id, c.delivery_target AS target, c.kind, sc.role
+            FROM conversations c JOIN session_conversations sc USING (conversation_id)
+            WHERE sc.session_id = ? ORDER BY c.delivery_target`)
+            .all(home.sessionId);
+        };
+        const before = readStoredLinks();
+        expect(before).toMatchObject([
+          { target: topic.to, kind: "direct", role: "participant" },
+          { target: dm.to, kind: "direct", role: "participant" },
+        ]);
+        if (schema < OPENCLAW_AGENT_SCHEMA_VERSION) {
+          await withAgentDatabaseMaintenanceLease({}, (lease) =>
+            migrateOpenClawAgentDatabaseForMaintenance(
+              { agentId: scope.agentId, pathname: file },
+              lease,
+            ),
+          );
+        }
+
+        expect(loadSessionEntryReadOnly(home)).toMatchObject({
+          sessionId: "compat-home",
+          chatType: "direct",
+          delivery: { kind: "external", context: topic },
+        });
+        expect(await listConversations(scope, { channel: "telegram" })).toMatchObject([
+          { target: dm.to, kind: "direct", role: "participant", sessionKey: home.sessionKey },
+        ]);
+        await expectHistory(home, "Home before upgrade");
+        expect(readStoredLinks()).toEqual(before);
+        const cfg: OpenClawConfig = { session: { store: storePath, dmScope: "main" } };
+        expect(await recoverText(cfg, topic, "group after restart")).toEqual([]);
+        await expectHistory(general, "group after restart");
+        await expectHistory(home, "Home before upgrade");
+        expect(await recoverText(cfg, dm, "DM after restart")).toEqual([]);
+        await expectHistory(home, "Home before upgrade", "DM after restart");
+        await expectHistory(general, "group after restart");
+      });
+    },
+  );
+
+  it("binds an existing Telegram General session on its first confirmed recovery", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const scope = { agentId: "main", storePath };
+      const general = { ...scope, sessionKey: "agent:main:telegram:group:-100123:topic:1" };
+      const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+      const sessionId = "route-less-general";
+      await replaceSessionEntry(general, { sessionId, updatedAt: 1, chatType: "group" });
+
+      expect(await recoverText(cfg, target, "recovered General")).toEqual([]);
+      await expectHistory({ ...general, sessionId }, "recovered General");
+      expect(await listConversations(scope, { channel: "telegram" })).toMatchObject([
+        { kind: "group", role: "primary", sessionKey: general.sessionKey, threadId: "1" },
+      ]);
+    });
+  });
+
   it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
@@ -468,8 +619,61 @@ describe("confirmed visible message ownership", () => {
       const general = { sessionKey: "agent:main:telegram:group:-100123:topic:1", storePath };
       const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
       const delivery = normalizeSessionDeliveryState({ context: target });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:-456"));
+      await replaceSessionEntry(home, sharedDmEntry("telegram:-789:topic:7"));
       await replaceSessionEntry(home, { ...sharedDmEntry(target.to), delivery });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890:topic:7"));
+      const rows = await listConversations({ agentId: "main", storePath }, { channel: "telegram" });
+      expect(
+        rows
+          .toSorted((a, b) => a.target.localeCompare(b.target, "en"))
+          .map((row) => [row.kind, row.role, row.target]),
+      ).toEqual([
+        ["group", "related", "telegram:-100123"],
+        ["group", "related", "telegram:-456"],
+        ["group", "related", "telegram:-789:topic:7"],
+        ["direct", "participant", "telegram:67890:topic:7"],
+      ]);
+      const legacy = buildConversationIdentity({
+        channel: target.channel,
+        kind: "direct",
+        peerId: target.to,
+        deliveryTarget: target.to,
+        threadId: target.threadId,
+      })!;
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          upsertConversationIdentities(database, prepareConversationIdentities([legacy]), 1);
+          linkSessionConversation({
+            database,
+            sessionId: "home",
+            updatedAt: 1,
+            conversation: { identity: legacy, role: "participant" },
+          });
+        },
+        toDatabaseOptions(resolveSqliteReadScope(home)),
+      );
+      const scope = { agentId: "main", storePath };
       await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      expect(await readConversation(scope, legacy.conversationRef)).toBeUndefined();
+      const listed = await listConversations(scope, { channel: "telegram" });
+      expect(listed.some((row) => row.conversationRef === legacy.conversationRef)).toBe(false);
+      const dm = listed.find((row) => row.target === "telegram:67890")!;
+      expect(dm).toMatchObject({
+        kind: "direct",
+        role: "participant",
+        sessionKey: home.sessionKey,
+      });
+      const facts = await captureConversationBindingFacts(scope, [
+        legacy.conversationRef,
+        dm.conversationRef,
+      ]);
+      try {
+        expect(facts.currentSessionKey(legacy.conversationRef)).toBeNull();
+        expect(facts.currentSessionKey(dm.conversationRef)).toBe(home.sessionKey);
+      } finally {
+        facts.release();
+      }
       expect(loadSessionEntryReadOnly(general)).toBeUndefined();
       expect(await recoverText(cfg, target, "first-general")).toEqual([]);
       await expectHistory(general, "first-general");
@@ -477,8 +681,6 @@ describe("confirmed visible message ownership", () => {
       await expectHistory(general, "first-general", "second-general");
       await expectHistory(home);
 
-      // Unlike a stale DM participant, a second primary (e.g. an earlier groupScope:
-      // main session) really does claim this group. Recovery must not pick either.
       await replaceSessionEntry(home, { ...sharedDmEntry(target.to), chatType: "group", delivery });
       expect(await recoverText(cfg, target, "ambiguous-group")).toEqual([
         expect.stringMatching(/ambiguous|multiple current destinations/i),
@@ -511,7 +713,6 @@ describe("confirmed visible message ownership", () => {
       for (const address of [...topics.map(([to]) => to), legacyDm, alias, latest]) {
         await replaceSessionEntry(home, sharedDmEntry(address));
       }
-      // General already uses the chat address plus a separate thread. The DM topic is new.
       const general = { sessionKey: topics[0][1], storePath };
       const delivery = normalizeSessionDeliveryState({
         context: { channel: "telegram", to: "telegram:-100123", threadId: 1 },
@@ -548,13 +749,11 @@ describe("confirmed visible message ownership", () => {
           ]);
         }
         expect(loadSessionEntryReadOnly(general)?.delivery).toEqual(delivery);
-        // No exact route for an alias. An explicit null also rules out discovery for numeric IDs.
         for (const target of [{ to: alias }, { to: legacyDm, route: null }]) {
           expect(await commitConfirmedVisibleMessage({ ...send, ...target })).toMatchObject({
             skipped: true,
           });
         }
-        // Legacy DM, no ingress observation: the numeric route confirms Home without rebinding it.
         await commitConfirmedVisibleMessage({
           ...send,
           to: legacyDm,
@@ -584,7 +783,6 @@ describe("confirmed visible message ownership", () => {
         }),
       ).toMatchObject({ ok: true });
       await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
-      // Ingress still owns this participant. Today's per-peer default would choose another key.
       for (const carriedRoute of [undefined, null]) {
         const result = await commitConfirmedVisibleMessage({
           ...params,
@@ -605,6 +803,67 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  it("keeps a confirmed DM in its original chat after a Web Chat follow-up to a subagent", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const config: OpenClawConfig = { session: { store: storePath, dmScope: "main" } };
+      const to = "telegram:12345";
+      const home = { agentId: "main", sessionKey: "agent:main:main", storePath };
+      const child = { ...home, sessionKey: "agent:main:subagent:summary" };
+      const entry = { ...sharedDmEntry(to), updatedAt: Date.now() };
+      const observe = async (scope: typeof home, sessionId: string) => {
+        const snapshot = await loadReplySessionInitializationSnapshot(scope);
+        expect(
+          await commitReplySessionInitialization({
+            ...scope,
+            activeSessionKey: scope.sessionKey,
+            expectedRevision: snapshot.revision,
+            sessionEntry: { ...entry, sessionId },
+            routeContext: { peerId: "12345" },
+          }),
+        ).toMatchObject({ ok: true });
+      };
+      const send = (text: string) =>
+        commitConfirmedVisibleMessage({
+          config,
+          channel: "telegram",
+          to,
+          payload: { text },
+          deliveryId: text,
+          payloadIndex: 0,
+        });
+      await observe(home, "home");
+      await replaceSessionEntry(child, {
+        sessionId: "summary",
+        updatedAt: entry.updatedAt,
+        spawnedBy: home.sessionKey,
+        delivery: entry.delivery,
+      });
+      await send("before follow-up");
+      await expectHistory(home, "before follow-up");
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({
+        cfg: config,
+        commandAuthorized: true,
+        ctx: finalizeInboundContext({
+          Body: "Please continue the summary",
+          SessionKey: child.sessionKey,
+          Provider: "webchat",
+          Surface: "webchat",
+          OriginatingChannel: "webchat",
+        }),
+      });
+      await send("DM receipt");
+      await send("DM receipt");
+      await expectHistory(home, "before follow-up", "DM receipt");
+      await expectHistory(child);
+      await observe(child, "summary");
+      expect(await send("ambiguous")).toMatchObject({ skipped: true });
+      await expectHistory(home, "before follow-up", "DM receipt");
+      await expectHistory(child);
+    });
+  });
+
   it("records a shared address in the conversation the caller pinned", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { params, storePath } = setup();
@@ -614,7 +873,6 @@ describe("confirmed visible message ownership", () => {
         route: { channel: "telegram", target: { to: "dm:shared" } },
         origin: { provider: "telegram", to: "dm:shared" },
       };
-      // Two current conversations bind the same address, so lookup alone is ambiguous.
       for (const [sessionKey, sessionId] of [
         ["agent:main:main", "main-session"],
         ["agent:main:telegram:direct:shared", "requester-session"],
@@ -660,7 +918,6 @@ describe("confirmed visible message ownership", () => {
           }),
         },
       );
-      // The gateway `agent` request stores its channel/to hint as the isolated session's route.
       await replaceSessionEntry(
         { sessionKey: isolatedKey, storePath },
         {
@@ -785,7 +1042,6 @@ describe("confirmed visible message ownership", () => {
             model: "automation-result",
           }),
         ]);
-        // The DM's model is told which conversation sent the message.
         expect(annotateCrossSessionMessages(rows as AgentMessage[])[0]).toMatchObject({
           role: "user",
           content: [

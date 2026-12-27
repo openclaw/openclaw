@@ -70,7 +70,6 @@ suite.define(() => {
             return m.scrollHeight - m.height;
           })
           .toBeGreaterThan(0);
-        // Native sizing and the pane's scheduled limit must settle before saving the cap.
         await page.evaluate(
           () =>
             new Promise<void>((resolve) => {
@@ -109,8 +108,6 @@ suite.define(() => {
       });
     },
   );
-  // The keyboard shrinks the app shell, not the device: start full height, focus,
-  // then shrink. 360 × 372 leaves a pane under the 320px short-pane step.
   it.each([
     { width: 360, height: 372 },
     { width: 390, height: 400 },
@@ -146,7 +143,6 @@ suite.define(() => {
               height: el.clientHeight,
               overflow: el.scrollHeight - el.clientHeight,
               halfLeading: (line - Number.parseFloat(style.fontSize)) / 2,
-              // Typing at the end scrolls the caret, not the line's leading, into view.
               lastLineHidden:
                 el.scrollHeight -
                 Number.parseFloat(style.paddingBottom) -
@@ -156,7 +152,6 @@ suite.define(() => {
         const artifacts = createControlUiE2eArtifactDir(
           `composer-height-mobile-${width}-${height}`,
         );
-        // Record every rendering opportunity while typing: growth must never bounce.
         await editor.evaluate((el) => {
           const input = el.closest(".agent-chat__input")!;
           const frames: { height: number; bottom: number }[] = [];
@@ -170,7 +165,6 @@ suite.define(() => {
           requestAnimationFrame(tick);
         });
         const seen = new Set<number>();
-        // Typed prose wraps on its own; each word is a real keystroke sequence.
         for (const word of "Mobile drafts should keep growing while I type, up to three full lines, and then scroll inside the composer instead of covering the conversation above it".split(
           " ",
         )) {
@@ -184,7 +178,6 @@ suite.define(() => {
             await page.screenshot({ path: `${artifacts}/three-lines.png` });
           }
         }
-        // Typing only adds lines, so the set keeps them in order.
         expect([...seen]).toEqual([1, 2, 3, 4]);
         const frames = await page.evaluate(
           // SAFETY: The sampler installed above owns this test-only array.
@@ -193,7 +186,6 @@ suite.define(() => {
               .composerTypingFrames,
         );
         expect(frames.length).toBeGreaterThan(30);
-        // No frame shrinks the draft or moves the composer's bottom edge.
         expect(
           frames.slice(1).filter((frame, i) => frame.height < (frames[i]?.height ?? 0)),
         ).toEqual([]);

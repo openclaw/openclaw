@@ -1,8 +1,4 @@
-import {
-  getHealthCheck,
-  registerHealthCheck as registerPluginHealthCheck,
-  type HealthCheck,
-} from "openclaw/plugin-sdk/health";
+import type { HealthCheck } from "openclaw/plugin-sdk/health";
 import { verifyInstalledCuaDriverArtifacts } from "./src/driver-artifacts.js";
 
 export const CUA_DRIVER_ARTIFACT_CHECK_ID = "cua-computer/driver-artifacts";
@@ -37,17 +33,10 @@ type CuaDriverDoctorRegistrationHost = {
 
 const registeredHosts = new WeakSet<(check: HealthCheck) => void>();
 
-export function registerCuaDriverDoctorChecks(host?: CuaDriverDoctorRegistrationHost): void {
-  const registerHealthCheck = host?.registerHealthCheck ?? registerPluginHealthCheck;
-  if (registeredHosts.has(registerHealthCheck)) {
+export function registerCuaDriverDoctorChecks(host: CuaDriverDoctorRegistrationHost): void {
+  if (registeredHosts.has(host.registerHealthCheck)) {
     return;
   }
-  if (
-    host === undefined &&
-    getHealthCheck(CUA_DRIVER_ARTIFACT_CHECK_ID) === cuaDriverArtifactCheck
-  ) {
-    return;
-  }
-  registerHealthCheck(cuaDriverArtifactCheck);
-  registeredHosts.add(registerHealthCheck);
+  host.registerHealthCheck(cuaDriverArtifactCheck);
+  registeredHosts.add(host.registerHealthCheck);
 }

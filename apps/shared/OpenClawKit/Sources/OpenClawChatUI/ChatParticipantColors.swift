@@ -25,6 +25,24 @@ public enum OpenClawChatParticipantColors {
         self.colors(hue: hue, scheme: scheme).bubble
     }
 
+    #if os(iOS)
+    static func lowestContrastBubble(scheme: ColorScheme) -> Color {
+        scheme == .dark ? self.lightestDarkBubble : self.darkestLightBubble
+    }
+
+    private static let darkestLightBubble = Self.extremeBubble(scheme: .light)
+    private static let lightestDarkBubble = Self.extremeBubble(scheme: .dark)
+
+    private static func extremeBubble(scheme: ColorScheme) -> Color {
+        (1..<360).reduce(self.bubble(hue: 0, scheme: scheme)) { current, hue in
+            let next = self.bubble(hue: hue, scheme: scheme)
+            let isDarker = OpenClawChatTheme.relativeLuminance(of: next) <
+                OpenClawChatTheme.relativeLuminance(of: current)
+            return isDarker == (scheme == .light) ? next : current
+        }
+    }
+    #endif
+
     public static func name(hue: Int, scheme: ColorScheme) -> Color {
         self.colors(hue: hue, scheme: scheme).name
     }
@@ -151,7 +169,7 @@ public struct OpenClawChatPersonInitials: View {
 
     public var body: some View {
         Text(verbatim: OpenClawChatParticipantColors.initials(for: self.name))
-            .font(.system(size: self.size * 0.4, weight: .semibold))
+            .font(OpenClawChatTypography.avatarMark(diameter: self.size))
             .foregroundStyle(.white)
             .minimumScaleFactor(0.6)
             .frame(width: self.size, height: self.size)

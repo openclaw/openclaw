@@ -1,17 +1,3 @@
-// Synthetic worker proof: node --import ./scripts/tsx.mjs scripts/perf/session-transcript-code-measure.mjs --output <new-directory> --baseline-ref <commit> --samples 5 --snapshots
-// Alternate baseline/candidate order; each task kind gets a fresh isolate in each prewarm mode.
-// Timings finish before forced GC. Snapshots use the committed aggregate-only code analyzer.
-// Warm allocation/CPU proof (Node 26.12+): add --messages 1024 --payload-bytes 2048
-// --iterations 2000 --warmup 20 --prewarm false --task-kind transcript-hydration.
-// Add --sessions 16 to rotate long transcripts; repeat --task-kind for compaction-context,
-// recent-active-events, model-context, history-page, history-range, export-snapshot,
-// transcript-search, cold-metadata or cold-storage-inventory (hot-fixture lookups, not restore).
-// V8 allocation counters and natural GC reclamation are measured inside the real worker;
-// first/last replies are compared across arms outside measured work. No Gateway claims.
-// Accept reduced allocation/CPU with byte/order-identical replies and no material adverse
-// matched timing/GC result; run --control before treating noisy tails as regressions.
-// Separate GC diagnosis: add --gc-details to save per-collection heap-space snapshots;
-// launch Node with --trace-gc --trace-incremental-marking to record collection reasons.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -73,6 +59,20 @@ for (const directory of ["home", "state", "tmp"]) {
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 const candidateHead = git("rev-parse", "HEAD").trim();
 const diff = git("diff", values["baseline-ref"] ?? "HEAD", "--", "src", "packages");
+const removedSources = new Set(
+  git(
+    "diff",
+    "--no-renames",
+    "--name-only",
+    "--diff-filter=D",
+    values["baseline-ref"] ?? "HEAD",
+    "--",
+    "src",
+    "packages",
+  )
+    .trim()
+    .split("\n"),
+);
 const changedSources = new Set(
   [
     git("diff", "--name-only", values["baseline-ref"] ?? "HEAD", "--", "src", "packages"),
@@ -82,6 +82,9 @@ const changedSources = new Set(
 const candidateSources = Object.fromEntries(
   await Promise.all(
     [...changedSources].map(async (file) => {
+      if (removedSources.has(file)) {
+        return [file, null];
+      }
       const bytes = await fs.readFile(path.join(root, file));
       return [file, createHash("sha256").update(bytes).digest("hex")];
     }),
@@ -97,7 +100,6 @@ if (values["baseline-ref"]) {
     .trim()
     .split("\n")
     .filter(Boolean);
-  // New candidate modules have no baseline bytes and are unreachable from the old import edges.
   const baselinePaths = new Set(
     git("ls-tree", "-r", "--name-only", baselineRef, "--", ...baselineFiles)
       .trim()
@@ -121,9 +123,9 @@ assert(
 );
 const transformedFiles = { baseline: [], candidate: [] };
 let compiler;
-async function prepareSources(sourceRoot, side) {
+async function prepareSources(sourceRoot, side, files) {
   const directory = path.join(output, `prepared-${side}-source`);
-  for (const file of baselineFiles) {
+  for (const file of files) {
     const input = await fs.readFile(path.join(sourceRoot, file), "utf8");
     let source = input;
     try {
@@ -132,7 +134,6 @@ async function prepareSources(sourceRoot, side) {
       if (error.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
         throw error;
       }
-      // Parameter properties need the repository's compiler. Keep it outside measured isolates.
       compiler ??= await import("esbuild");
       source = compiler.transformSync(input, {
         loader: "ts",
@@ -148,9 +149,12 @@ async function prepareSources(sourceRoot, side) {
   }
   return directory;
 }
-const preparedBaselineDir = baselineDir ? await prepareSources(baselineDir, "baseline") : undefined;
-const preparedCandidateDir = baselineFiles.length
-  ? await prepareSources(root, "candidate")
+const candidateFiles = baselineFiles.filter((file) => !removedSources.has(file));
+const preparedBaselineDir = baselineDir
+  ? await prepareSources(baselineDir, "baseline", baselineFiles)
+  : undefined;
+const preparedCandidateDir = candidateFiles.length
+  ? await prepareSources(root, "candidate", candidateFiles)
   : undefined;
 const env = {
   PATH: process.env.PATH,
@@ -161,7 +165,6 @@ const env = {
   OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
 };
 Object.assign(process.env, env);
-// Setup uses the writable production owners, outside all worker timing/retention windows.
 const { runOpenClawAgentWriteTransaction, closeOpenClawAgentDatabasesAsync } =
   await import("../../src/state/openclaw-agent-db.js");
 const { writeSessionEntry } =
@@ -413,7 +416,7 @@ for (let sample = 0; sample < samples; sample++) {
             diagnostics: diagnostics.port2,
             baselineDir:
               values.control || side === "baseline" ? preparedBaselineDir : preparedCandidateDir,
-            baselineFiles,
+            baselineFiles: values.control || side === "baseline" ? baselineFiles : candidateFiles,
           },
           transferList: [diagnostics.port2],
           env,
@@ -445,7 +448,6 @@ for (let sample = 0; sample < samples; sample++) {
             taskReady.resolve();
           } else if (message.status === "request") {
             assert.equal(message.value, "transcript-index-status");
-            // Fixture projection settled before worker startup; no writer runs during measurement.
             tasks.port1.postMessage({
               taskId: message.taskId,
               responseId: message.id,
@@ -468,13 +470,13 @@ for (let sample = 0; sample < samples; sample++) {
           ]);
           await taskReady.promise;
           const coldReadyMs = performance.now() - started;
-          const requestTask = async (sessionIndex) => {
+          const requestPage = async (input) => {
             const id = ++sequence;
             const task = Promise.withResolvers();
             pending.set(id, task);
             tasks.port1.postMessage({
               taskId: id,
-              input: requests[sessionIndex][kind],
+              input,
               interactive: true,
               nativeSections: new SharedArrayBuffer(4),
               taskContext: { deletedAgentDatabaseFences: [] },
@@ -484,6 +486,24 @@ for (let sample = 0; sample < samples; sample++) {
               throw new Error(JSON.stringify(reply));
             }
             return reply.value;
+          };
+          const requestTask = async (sessionIndex) => {
+            const input = requests[sessionIndex][kind];
+            const first = await requestPage(input);
+            if (kind !== "session-entry-list") {
+              return first;
+            }
+            const entries = first.entries;
+            let afterSessionKey = first.nextSessionKey;
+            while (afterSessionKey !== undefined) {
+              const page = await requestPage({
+                ...input,
+                scope: { ...input.scope, afterSessionKey },
+              });
+              entries.push(...page.entries);
+              afterSessionKey = page.nextSessionKey;
+            }
+            return { kind, entries };
           };
           const diagnostic = (operation) => {
             const id = ++sequence;
@@ -543,7 +563,6 @@ for (let sample = 0; sample < samples; sample++) {
           const firstReply = await requestTask(0);
           const firstTaskMs = performance.now() - taskStarted;
           verifyReply(firstReply, 0);
-          // Establish each session's byte/order contract before measuring round-robin work.
           for (let sessionIndex = 1; sessionIndex < sessionCount; sessionIndex++) {
             verifyReply(await requestTask(sessionIndex), sessionIndex);
           }
@@ -587,7 +606,6 @@ for (let sample = 0; sample < samples; sample++) {
           await worker.terminate();
           let codeAnalysis;
           if (retained.snapshot) {
-            // No snapshot-derived names are approved for output; aggregate labels stay redacted.
             codeAnalysis = JSON.parse(
               execFileSync(
                 process.execPath,

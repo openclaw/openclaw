@@ -52,9 +52,6 @@ it.each(["entering", "resizing"] as const)(
       .not.toBeNull();
     if (presentation === "resizing") {
       await expect.poll(() => surface.dataset.phase).toBe("open");
-      // The menu frame owns the panel height and measures it a layout frame after opening;
-      // `auto` does not interpolate. Wait for that pixel height, then grow the menu the way
-      // late capabilities do, slowing only the panel's own height transition.
       await expect.poll(() => surface.style.height).toMatch(/px$/);
       surface.style.transitionDuration = "10s";
       setRootToggles([
@@ -83,3 +80,25 @@ it.each(["entering", "resizing"] as const)(
     expect((view.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value).toBe("Qa");
   },
 );
+
+it("retains the measured attachment menu height after the hidden resize", async () => {
+  const [open, setOpen] = createSignal(false);
+  const view = render(() => (
+    <ChatComposerPlusMenu menu={makeMenu({ open: open(), onOpenChange: setOpen })} />
+  ));
+  const trigger = view.getByRole("button", { name: "Add attachment" });
+  const surface = view.container.querySelector<HTMLElement>("[popover]")!;
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  await expect.poll(() => surface.style.height).toMatch(/px$/);
+  const measured = surface.style.height;
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => surface.dataset.phase).toBe("hidden");
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  expect(surface.style.height).toBe(measured);
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  expect(surface.style.height).toBe(measured);
+});

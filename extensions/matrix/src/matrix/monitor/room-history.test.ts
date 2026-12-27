@@ -126,7 +126,6 @@ describe("createRoomHistoryTracker — watermark monotonicity", () => {
     const snap2 = room2.prepare("trigger in room2");
     room2.consume(snap2);
 
-    // Refresh room1 so room2 becomes the stalest watermark entry.
     room1.consume(snap1);
     room3.record("old msg in room3");
     const snap3 = room3.prepare("trigger in room3");
@@ -141,7 +140,6 @@ describe("createRoomHistoryTracker — watermark monotonicity", () => {
     room1.prepare("trigger1", "$trigger1");
     room1.prepare("trigger2", "$trigger2");
 
-    // Retry hit should refresh trigger1 so trigger2 becomes the stale entry.
     const retried = room1.prepare("trigger1", "$trigger1");
     room1.prepare("trigger3", "$trigger3");
     const reused = room1.prepare("trigger1", "$trigger1");
@@ -161,7 +159,6 @@ describe("createRoomHistoryTracker — roomQueues eviction", () => {
       if (!late) {
         room1.consume(prepared);
       }
-      // A late completion must not recreate the watermark after this eviction.
       room2.record("msg in room2");
       if (late) {
         room1.consume(prepared, "$trigger");

@@ -1,13 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/clickclack-credential-read.ts --baseline-checkout=/exact/base
- * Real ClickClack text sends to a synthetic loopback server; no external service or credentials.
- * Two A/A controls and five interleaved A/B pairs, with separate --allocations sampling.
- * For compiled credential-owner cost, pass --baseline-module and --candidate-module pointing
- * to production SDK secret-file.js artifacts from pnpm build.
- * Add --baseline-sync to measure the synchronous reader formerly used by ClickClack.
- * Acceptance: zero warm main-thread filesystem calls; preserve each next-operation file read.
- * Worker relocation can increase total CPU/cold latency; report those costs explicitly.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createServer } from "node:http";
