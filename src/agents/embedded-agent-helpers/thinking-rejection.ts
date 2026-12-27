@@ -356,8 +356,10 @@ function rejectedInputKind(text: string) {
   // Detail and body can hold the only diagnostic. A status-only attempt
   // must not inherit a superseded field from the surrounding history.
   const message = selected?.message ?? (status === undefined ? text : "");
+  if (selected?.hasRejectionField) {
+    return { kind: "field", status } as const;
+  }
   const specific =
-    selected?.hasRejectionField ||
     classifyFailoverReasonFromCode(selected?.code) === "format" ||
     REJECTED_LABEL.test(message) ||
     /\binvalid parameter:\s*["'`]?\w/iu.test(message);
@@ -396,7 +398,7 @@ export function resolveFailoverEvidence(input: FailoverSignal) {
     const filtered = withoutRejectedInput(text);
     if (filtered !== text && rejection?.status === undefined) {
       const candidate = rejectedInputKind(filtered);
-      if (candidate.status !== undefined || rejection?.kind !== "value") {
+      if (candidate.status !== undefined || !rejection || rejection.kind === "request") {
         rejection = candidate;
       }
     }

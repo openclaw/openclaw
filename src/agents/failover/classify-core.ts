@@ -26,6 +26,7 @@ import {
   classifyFailoverReasonFrom402Text,
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
+  type FormatEvidence,
   inferSignalStatus,
   isRefusedProviderRoute,
   isClaudeCliAuthError,
@@ -132,12 +133,12 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
-  requireSpecificFormat = false,
+  format?: FormatEvidence,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (requireSpecificFormat && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+  if (format === "require-specific" && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
@@ -173,7 +174,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
-    requireSpecificFormat,
+    format,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -204,7 +205,7 @@ function classifyFailoverDetailCandidates(
       provider,
       undefined,
       status,
-      requireSpecificFormat,
+      requireSpecificFormat ? "require-specific" : undefined,
     );
     if (classification) {
       return classification;
@@ -271,19 +272,23 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
+  const serverStatus =
+    inferredStatus !== undefined && inferredStatus >= 500 && inferredStatus < 600;
   const requireSpecificFormat =
     (signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus)) ||
-    (rejectedInput === "request" &&
-      inferredStatus !== undefined &&
-      inferredStatus >= 500 &&
-      inferredStatus < 600);
+    (rejectedInput === "request" && serverStatus);
+  const format = requireSpecificFormat
+    ? "require-specific"
+    : rejectedInput === "field" && serverStatus
+      ? "field"
+      : undefined;
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
         signal.provider,
         signal.errorType,
         inferredStatus,
-        requireSpecificFormat,
+        format,
       )
     : null;
   const detailClassification = classifyFailoverDetailCandidates(
@@ -296,10 +301,7 @@ export function classifyFailoverSignalCore(
     messageClassification,
     detailClassification,
   );
-  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
-    signal.errorType,
-    requireSpecificFormat,
-  );
+  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType, format);
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
     signal.provider &&

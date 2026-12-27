@@ -991,6 +991,32 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each([422, 503])("uses a selected field without an error type under HTTP %i", (status) => {
+    const detail = 'Invalid request: "ultra". Supported values are: low.';
+    const error = { param: "mode", detail };
+    for (const [message, expected] of [
+      [undefined, "format"],
+      ["Service unavailable", "overloaded"],
+    ] as const) {
+      const details = { message, error };
+      const errorBody = JSON.stringify({ attempts: [{ status: 503, details }] });
+      const errorMessage = status + " " + errorBody;
+      const assistant = makeAssistantMessageFixture({
+        errorBody,
+        errorMessage,
+        stopReason: "error",
+      });
+      for (const signal of [
+        { status, message: errorMessage },
+        buildAssistantFailoverSignal(assistant),
+      ]) {
+        const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+        expect(classification).toMatchObject({ reason: expected });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(Boolean(message));
+      }
+    }
+  });
+
   it("keeps a wrapper headline separate from the field in its nested diagnostic", () => {
     const message = "Invalid request";
     const error = { param: "mode", detail: 'Invalid request: "ultra". Supported values are: low.' };

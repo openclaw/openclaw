@@ -400,15 +400,19 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
+export type FormatEvidence = "require-specific" | "field" | undefined;
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
-  requireSpecificFormat: boolean,
+  format: FormatEvidence,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
-  if (requireSpecificFormat && normalized === "invalid_request_error") {
+  if (format === "require-specific" && normalized === "invalid_request_error") {
     return null;
   }
-  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
+  // A selected field rejection can omit its error type. Use it before the
+  // bare HTTP status, while keeping explicit provider and service errors.
+  const reason = normalized ? FAILOVER_ERROR_TYPE_REASONS.get(normalized) : undefined;
+  return reason ?? (format === "field" ? "format" : null);
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
   if (hasBillingApiErrorType(raw)) {
