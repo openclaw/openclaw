@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isSessionRunStateActive } from "./session-run-state.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
+import { isSessionRunStateActive, sessionRunStartedAt } from "./session-run-state.ts";
 
 describe("isSessionRunStateActive", () => {
   it("uses explicit live-run state over stale running status", () => {
@@ -22,5 +23,30 @@ describe("isSessionRunStateActive", () => {
   it("keeps queued work active before execution starts", () => {
     expect(isSessionRunStateActive({ status: "queued", hasActiveRun: true })).toBe(true);
     expect(isSessionRunStateActive({ status: "queued" })).toBe(true);
+  });
+});
+
+describe("sessionRunStartedAt", () => {
+  const row = {
+    key: "agent:main:main",
+    kind: "direct",
+    hasActiveRun: true,
+    activeRunIds: ["live"],
+    startedAt: 25_000,
+  } satisfies GatewaySessionRow;
+
+  it("uses only a start belonging to the displayed run", () => {
+    const runs = { ...row, activeRunIds: ["live", "other"] };
+    expect(sessionRunStartedAt(runs, null)).toBeNull();
+    expect(sessionRunStartedAt(runs, "live")).toBeNull();
+    expect(sessionRunStartedAt({ ...runs, lastRunId: "live" }, "live")).toBe(25_000);
+    expect(sessionRunStartedAt({ ...runs, lastRunId: "live" }, "other")).toBeNull();
+  });
+
+  it("ignores stale or unusable timing", () => {
+    expect(sessionRunStartedAt(row, "other")).toBeNull();
+    expect(sessionRunStartedAt({ ...row, lastRunId: "old" }, null)).toBeNull();
+    expect(sessionRunStartedAt({ ...row, status: "done" }, "live")).toBeNull();
+    expect(sessionRunStartedAt({ ...row, startedAt: 0 }, "live")).toBeNull();
   });
 });

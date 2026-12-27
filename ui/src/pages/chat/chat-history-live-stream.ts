@@ -23,6 +23,7 @@ export function prepareHistoryStream(
     live: SessionProjectionRun | undefined,
     preferSnapshot: boolean,
     observedRunActivity?: boolean,
+    fallbackStartedAt?: number | null,
   ) => {
     const snapshotStartedAt = asFiniteNumber(run.startedAt);
     const source = run.textFromMessage;
@@ -46,7 +47,8 @@ export function prepareHistoryStream(
     } else {
       state.chatStream = visible;
     }
-    state.chatStreamStartedAt = snapshotStartedAt ?? state.chatStreamStartedAt ?? Date.now();
+    state.chatStreamStartedAt =
+      snapshotStartedAt ?? fallbackStartedAt ?? state.chatStreamStartedAt ?? Date.now();
     const markObservedActivity = (hasStartup: boolean) => {
       if (
         (bufferedText ||

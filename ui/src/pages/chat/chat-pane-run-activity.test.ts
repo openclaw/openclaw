@@ -5,8 +5,10 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
@@ -24,6 +26,49 @@ afterEach(() => {
   resetChatComposerState();
   resetTranscriptTestDom();
   vi.restoreAllMocks();
+});
+
+it.each([
+  { name: "no snapshot", snapshots: [undefined], elapsed: "1m 15s" },
+  { name: "no snapshot start", snapshots: [{ runId: "live", text: "" }], elapsed: "1m 15s" },
+  {
+    name: "a snapshot start omitted on the next refresh",
+    snapshots: [
+      { runId: "live", text: "", startedAt: 70_000 },
+      { runId: "live", text: "" },
+    ],
+    elapsed: "30s",
+  },
+])("keeps the working timer after reload with $name", async ({ snapshots, elapsed }) => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const sessionInfo = {
+    key: "agent:main:main",
+    kind: "direct",
+    status: "running",
+    hasActiveRun: true,
+    activeRunIds: ["live"],
+    startedAt: 25_000,
+  } satisfies GatewaySessionRow;
+  let reads = 0;
+  const client = createTestGatewayClient((method) =>
+    method === "chat.history" ? { sessionInfo, messages: [], inFlightRun: snapshots[reads++] } : {},
+  );
+  const { pane, state, context } = createRefreshChatPane(client);
+  state.sessionKey = sessionInfo.key;
+  state.sessionsResult = sessionsResult([sessionInfo]);
+  for (let index = 0; index < snapshots.length; index++) {
+    await loadChatHistory(state);
+    expect(reads).toBe(index + 1);
+    if (snapshots.length > 1) {
+      expect(state.chatStreamStartedAt).toBe(70_000);
+    }
+  }
+  pane.render();
+  const container = createApplicationContextProvider(context);
+  renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+  await waitForSolid(() => {
+    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(elapsed);
+  });
 });
 
 describe.each([false, true])("chat run activity (recovery ready: %s)", (recoveryScopeReady) => {
