@@ -29,6 +29,7 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
   command: { type: Key; input: PluginBlobWorkerOperations[Key]["input"] },
   prepare?: () => SqliteWorkerInputPreparation,
 ): Promise<PluginBlobWorkerOperations[Key]["output"]> {
+  admit?.();
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const description = pluginBlobWorkerOperations[command.type];
   let dispatched = false;
@@ -126,6 +127,7 @@ export function clearPluginBlobsInWorker(params: Input<"pluginBlob.clear">): Pro
 }
 
 function readPluginBlob(command: PluginBlobReadCommand, { env, admit }: Host) {
+  admit?.();
   const databasePath = resolveOpenClawStateSqlitePath(env ?? process.env);
   const operation = command.type === "pluginBlob.lookup" ? "lookup" : "entries";
   return executeExistingOpenClawStateRead({ path: databasePath, env }, command, {

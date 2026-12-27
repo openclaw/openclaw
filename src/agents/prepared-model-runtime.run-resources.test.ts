@@ -315,7 +315,7 @@ it("retains a replaced RUN generation without letting its release retire the rep
   });
 });
 
-it("keeps shared SDK KV namespaces available across RUN registration retirement", async () => {
+it("refuses retired RUN handles while the latest keeps shared SDK KV namespaces", async () => {
   await withRunFixture(async ({ acquire, original, registrations }) => {
     const first = await acquire();
     const old = original();
@@ -329,8 +329,9 @@ it("keeps shared SDK KV namespaces available across RUN registration retirement"
     const next = await acquire();
     const latest = registration(registrations, providerId, old);
     const latestSibling = registration(registrations, siblingId, sibling);
-    await expect(old.store.lookup("answer")).rejects.toThrow();
-    await expect(sibling.store.lookup("answer")).rejects.toThrow();
+    const inactive = /runtime is no longer active/u;
+    await expect(old.store.lookup("answer")).rejects.toThrow(inactive);
+    await expect(sibling.store.lookup("answer")).rejects.toThrow(inactive);
     expect((await latest.store.lookup("answer"))?.value).toBe(42);
     expect((await latestSibling.store.lookup("answer"))?.value).toBe(84);
     expect(openOpenClawStateDatabase().db === shared).toBe(true);
@@ -340,7 +341,7 @@ it("keeps shared SDK KV namespaces available across RUN registration retirement"
     expect(shared.isOpen).toBe(true);
     await closeOpenClawStateDatabaseAsync();
     expect(shared.isOpen).toBe(false);
-    await expect(latest.store.lookup("next")).rejects.toThrow();
+    await expect(latest.store.lookup("next")).rejects.toThrow(inactive);
     const inspector = createPluginStateKeyedStore<{ value: number }>(providerId, {
       namespace: "run-proof",
       maxEntries: 20,

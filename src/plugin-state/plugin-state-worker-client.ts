@@ -130,13 +130,20 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         assertCurrent();
       }
     : assertActive;
+  admit?.();
   assertAdmission?.();
   let committed = false;
+  let refused: unknown;
   const assertStart = (request: SqliteWorkerAdmissionRequest) => {
     if (request.stage === "commit") {
       committed = true;
     } else if (!committed) {
-      admit?.();
+      try {
+        admit?.();
+      } catch (error) {
+        refused = error;
+        throw error;
+      }
     }
   };
   const databasePath =
@@ -547,7 +554,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       });
     }
     throw wrapPluginStateError(
-      error,
+      refused ?? error,
       description.operation,
       operationStarted ? description.code : "PLUGIN_STATE_OPEN_FAILED",
       operationStarted ? description.message : "Failed to open the plugin state database.",

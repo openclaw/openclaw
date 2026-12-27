@@ -531,7 +531,10 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
     foreign.release();
     await expect(pending).resolves.toMatchObject({
       ok: false,
-      error: { code: "PLUGIN_STATE_WRITE_FAILED" },
+      error: {
+        code: "PLUGIN_STATE_WRITE_FAILED",
+        cause: revoked,
+      },
     });
   } finally {
     dispatch.mockRestore();
