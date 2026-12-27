@@ -34,7 +34,10 @@ import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
 } from "openclaw/plugin-sdk/status-helpers";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import {
   isNextcloudTalkAccountConfigured,
@@ -61,6 +64,7 @@ import {
   resolveNextcloudTalkGroupRequireMention,
   resolveNextcloudTalkGroupToolPolicy,
 } from "./policy.js";
+import { resolveNextcloudTalkNativeMessageId } from "./reaction-event-id.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { sendMessageNextcloudTalk } from "./send.js";
@@ -543,6 +547,16 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         normalizeEntry: normalizeNextcloudTalkAllowEntry,
       }),
       collectWarnings: collectNextcloudTalkOpenGroupFindings,
+    },
+    threading: {
+      buildToolContext: ({ context, hasRepliedRef }) => ({
+        currentChannelId: normalizeOptionalString(context.To),
+        currentMessageId:
+          context.CurrentMessageId === undefined
+            ? undefined
+            : resolveNextcloudTalkNativeMessageId(String(context.CurrentMessageId)),
+        hasRepliedRef,
+      }),
     },
     outbound: {
       base: {

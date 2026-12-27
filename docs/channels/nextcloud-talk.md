@@ -142,6 +142,9 @@ Set `reactionNotifications: "all"` to let an emoji reaction start an agent turn,
   channels: {
     "nextcloud-talk": {
       reactionNotifications: "all",
+      rooms: {
+        "room-token": { requireMention: false },
+      },
     },
   },
 }
@@ -150,7 +153,7 @@ Set `reactionNotifications: "all"` to let an emoji reaction start an agent turn,
 - Requires Talk 24 or later and a bot registered with `--feature reaction`. Older Talk versions send reactions without a timestamp, and some report the message author as the reactor, so their reactions are ignored.
 - Each reaction a person adds starts one turn with the text `[reacted with 👍 to message 123]`. The agent also sees the reacted message's text as quoted context, subject to the context-visibility policy. Talk does not name that message's author, so `contextVisibility: "allowlist"` hides the text in rooms with `groupPolicy: "allowlist"`.
 - A reaction to any message in the room counts, not only to the bot's own messages.
-- The reacting user passes the same DM, room, and sender checks as for a message. A reaction cannot mention the bot, so rooms with `requireMention: true` never start reaction turns.
+- The reacting user passes the same DM, room, and sender checks as for a message. A reaction cannot mention the bot, so rooms with `requireMention: true` (the default) never start reaction turns. With `requireMention: false`, ordinary messages in that room also start turns without a mention.
 - Talk timestamps reactions to the second. Removing and re-adding the same emoji within one second counts as one reaction.
 - Removed reactions and the bot's own reactions are ignored. A reaction from an unpaired DM sender is dropped without a pairing challenge.
 - Replies to a reaction turn quote the reacted message, subject to `replyToMode`.

@@ -41,6 +41,28 @@ const resolveSessionRoute = (target: string) =>
   });
 
 describe("nextcloud talk channel core", () => {
+  it.each([
+    ["44:reaction:ab20ea7273275003362ba906291a4cf0", "44"],
+    ["44", "44"],
+    [undefined, undefined],
+  ])(
+    "gives the message tool the native message ID for %s",
+    (CurrentMessageId, currentMessageId) => {
+      const hasRepliedRef = { value: false };
+      const toolContext = nextcloudTalkPlugin.threading?.buildToolContext?.({
+        cfg: {},
+        context: { To: "nextcloud-talk:room1234", CurrentMessageId },
+        hasRepliedRef,
+      });
+      expect(toolContext).toEqual({
+        currentChannelId: "nextcloud-talk:room1234",
+        currentMessageId,
+        hasRepliedRef,
+      });
+      expect(toolContext?.hasRepliedRef).toBe(hasRepliedRef);
+    },
+  );
+
   it("marks ambiguous room-token session routes as best-effort", () => {
     expect(resolveSessionRoute("nextcloud-talk:room-123")).toEqual({
       sessionKey: "agent:main:nextcloud-talk:group:room-123",
