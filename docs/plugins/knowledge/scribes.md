@@ -300,8 +300,14 @@ The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
 Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. **Disable** pauses learning. Provider limits or three
-unsuccessful batches pause it automatically. Check the reason before **Enable**.
+work from recent runs. **Disable** pauses learning.
+
+For temporary token or request throttling, the scribe waits at least as
+long as the provider asks and retries from saved progress. Repeated limits
+increase the wait up to an hour, or longer if the provider requires it.
+Quota, billing or unclear limits pause learning. Throttled runs count toward
+the failure streak but do not pause learning on their own. A different failure
+pauses learning if it brings the streak to three or more. Check the reason before **Enable**.
 
 <a id="example-prompt" />
 
