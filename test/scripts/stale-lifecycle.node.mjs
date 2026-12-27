@@ -2339,6 +2339,17 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
     next.run_attempt = 2;
     assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
+    h.state.workflowRuns = [previous, next];
+    h.job.run_attempt = 2;
+    const actions = h.options.github.rest.actions;
+    const list = actions.listJobsForWorkflowRunAttempt;
+    actions.listJobsForWorkflowRunAttempt = async (params) =>
+      params.attempt_number === 1 ? { data: { jobs: [], total_count: 0 } } : list(params);
+    actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+      assert.deepEqual([run_id, attempt_number], [next.id, 1]);
+      return { data: { ...next, run_attempt: 1, conclusion: "cancelled" } };
+    };
+    assert.equal((await scan()).eligibleAt, "2026-10-21T10:00:00.000Z");
   });
 
   it("retains the failed fork execution deadline across later skips", async () => {

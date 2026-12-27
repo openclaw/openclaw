@@ -669,6 +669,7 @@ async function workflowAttempt(io, run, attempt) {
 
 async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
   let approvalSince = initialApprovalSince;
+  let ownApproval = false;
   const attempts = run.run_attempt ?? 1;
   if (
     !Number.isSafeInteger(run.id) ||
@@ -739,6 +740,7 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
       const terminal =
         data?.status === "completed" && ["cancelled", "skipped"].includes(data.conclusion);
       if (data?.status === "action_required" || data?.conclusion === "action_required") {
+        ownApproval = true;
         approvalSince ||= time(data.created_at);
         if (inspectTerminal && !approvalSince) {
           return {};
@@ -756,14 +758,18 @@ async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
               : time(data.run_started_at);
           if (through > approvalSince) {
             approvalIntervals.push({ since: approvalSince, through });
-            releasedAt = through;
+            if (ownApproval) {
+              releasedAt = through;
+            }
           } else if (inspectTerminal) {
             return {};
           }
           approvalSince = 0;
+          ownApproval = false;
         }
       } else if (!starts.length && !data) {
         approvalSince = 0;
+        ownApproval = false;
       }
     }
     if (starts.length) {
