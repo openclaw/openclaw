@@ -278,6 +278,19 @@ function mostRestrictiveTencentToolPolicy(
   return rank[normalizedFirst] <= rank[second] ? normalizedFirst : second;
 }
 
+function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
+  const groups = Object.entries(rootGroups).flatMap(([groupId, group]) => {
+    const rules = Object.entries(getRecord(group) ?? {}).filter(([key]) => key.startsWith("tools"));
+    return rules.length > 0 ? [[groupId, Object.fromEntries(rules)]] : [];
+  });
+  if (groups.length > 0) {
+    params.entry.groups = structuredClone(Object.fromEntries(groups));
+    params.changes.push(
+      `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`,
+    );
+  }
+}
+
 function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   const groups = getRecord(params.entry.groups);
   if (!groups) {
@@ -524,6 +537,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       if (!qqbot) {
         return;
       }
+      const rootGroups = structuredClone(getRecord(qqbot.groups)) ?? {};
+      const singleAccount = Object.keys(getRecord(qqbot.accounts) ?? {}).length === 1;
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
@@ -531,8 +546,12 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateExecApprovals({ changes, commandsAllowFrom, ...item });
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupTools({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
+        const ownGroups = Object.keys(item.entry.groups ?? {}).length > 0;
+        if (item.aliasSuffix && !ownGroups && (singleAccount || item.entry.groups == null)) {
+          copyRootGroupTools({ changes, ...item }, rootGroups);
+        }
+        migrateGroupTools({ changes, ...item });
       }
     },
   },

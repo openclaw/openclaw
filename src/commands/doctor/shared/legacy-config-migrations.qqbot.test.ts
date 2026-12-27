@@ -468,6 +468,58 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  const none = { toolPolicy: "none" };
+  const full = { toolPolicy: "full" };
+  it.each([
+    ["a default rule", { "*": { requireMention: false, ...denyList() } }, { "*": none }],
+    ["a rule for one group", { G1: denyList() }, { G1: none, g1: none }],
+    [
+      "a blocked default and an allowed group",
+      { "*": denyList(), G1: allowAll },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "an allowed default and a blocked group",
+      { "*": allowAll, G1: denyList() },
+      { "*": full, G1: none, g1: none },
+    ],
+    [
+      "one allowed sender",
+      { "*": { toolsBySender: { M1: { allow: ["*"] }, "*": { deny: ["*"] } } } },
+      { "*": none },
+    ],
+    ["an allow list", { "*": { tools: { allow: ["read"] } } }, { "*": none }],
+    ["an unusable rule", { "*": { tools: "read" } }, { "*": none }],
+    ["no tool rules", { "*": { requireMention: false } }, undefined],
+  ])("keeps the root's group tools for named accounts with %s", (_name, groups, expected) => {
+    const { config, changes, qqbot } = migrateChannel({
+      enabled: false,
+      groups,
+      accounts: { ops: { appId: "2" }, work: { appId: "3", groups: null } },
+    });
+    const accounts = getRecord(qqbot?.accounts);
+    expect(getRecord(accounts?.ops)?.groups).toEqual(expected);
+    expect(getRecord(accounts?.work)?.groups).toEqual(expected ?? null);
+    expect(changes.some((change) => change.includes("accounts.ops.groups"))).toBe(
+      expected !== undefined,
+    );
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it("keeps an account's own groups and reads an empty list like before", () => {
+    const groups = { "*": denyList() };
+    const own = { G2: { requireMention: true } };
+    const convert = (accounts: Record<string, unknown>) =>
+      getRecord(migrateChannel({ groups, accounts }).qqbot?.accounts);
+
+    expect(convert({ ops: { groups: own }, work: { groups: {} } })).toMatchObject({
+      ops: { groups: own },
+      work: { groups: {} },
+    });
+    expect(convert({ work: { groups: {} } })).toMatchObject({ work: { groups: { "*": none } } });
+    expect(convert({ default: {}, work: { groups: {} } })).toMatchObject({ work: { groups: {} } });
+  });
+
   it("doesn't combine a group with another account's default", () => {
     const { qqbot } = migrateChannel({
       groups: { G1: allowAll },
