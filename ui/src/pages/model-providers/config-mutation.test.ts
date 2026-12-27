@@ -167,6 +167,34 @@ describe("model provider config patches", () => {
     expect(defaults.utilityModel).toEqual({ primary: "", fallbacks: [] });
   });
 
+  it("saves the voice pass into the defaults", async () => {
+    let defaults = readModelProviderConfig({}).defaults;
+    const actions = modelDefaultsActions(
+      () => defaults,
+      (patch) => {
+        defaults = { ...defaults, ...patch };
+      },
+    );
+
+    actions.onVoiceModeChange("voice");
+    expect(defaults.voice).toEqual({ mode: "voice" });
+    expect(await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) })).toMatchObject({
+      agents: { defaults: { voice: { mode: "voice" } } },
+    });
+
+    actions.onVoiceModelChange("ollama/clowy-lora:latest");
+    expect(defaults.voice).toEqual({ mode: "voice", model: "ollama/clowy-lora:latest" });
+    expect(await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) })).toMatchObject({
+      agents: { defaults: { voice: { mode: "voice", model: "ollama/clowy-lora:latest" } } },
+    });
+
+    actions.onVoiceModeChange("off");
+    actions.onVoiceModelChange(null);
+    expect(await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) })).toMatchObject({
+      agents: { defaults: { voice: { mode: "off" } } },
+    });
+  });
+
   it("restores automatic utility routing without losing its fallbacks through a merge patch", async () => {
     const config = {
       agents: {

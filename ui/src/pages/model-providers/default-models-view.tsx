@@ -65,6 +65,8 @@ export type DefaultModelsViewProps = {
   onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => void;
   onUtilityChange: (model: string | null) => void;
   onUtilityFallbackChange: (model: string | null) => void;
+  onVoiceModeChange: (mode: "off" | "voice" | null) => void;
+  onVoiceModelChange: (model: string | null) => void;
   onDecisionChange: (model: string | null) => void;
   onSubagentChange: (model: string | null) => void;
   onThinkingChange: (level: string) => void;
@@ -307,6 +309,31 @@ export function DefaultModels(props: DefaultModelsViewProps) {
     ...options(),
   ]);
 
+  const voice = () => props.selection.voice ?? {};
+  const voiceModel = () => voice().model;
+  const voiceOptions = createMemo(() => [
+    { value: "", label: t("agents.overview.voiceModelUnset") },
+    ...options(),
+  ]);
+  const voiceSetting = () => ({
+    mode: voice().mode,
+    disabled: !canMutate() || (saving() && props.defaultsSavingField === "defaults"),
+    onChangeMode: props.onVoiceModeChange,
+    picker: {
+      id: "model-providers-voice-model",
+      value: voiceModel() ?? "",
+      options: voiceOptions(),
+      disabled: modelControlsDisabled() || saving(),
+      title: title() || (voiceModel() ?? ""),
+      custom: {
+        label: t("agents.overview.voiceModelCustom"),
+        placeholder: t("agents.overview.voiceModelPlaceholder"),
+        commit: "change" as const,
+      },
+      onChange: props.onVoiceModelChange,
+    },
+  });
+
   const behaviorState = (field: "thinking" | "fastMode") => ({
     disabled: !canMutate() || (saving() && props.defaultsSavingField !== field),
     saving: saving() && props.defaultsSavingField === field,
@@ -395,6 +422,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           title: title(),
           onChange: props.onUtilityFallbackChange,
         }}
+        voice={voiceSetting()}
         decision={{
           id: "model-providers-decision-model",
           models: props.decisionModels,

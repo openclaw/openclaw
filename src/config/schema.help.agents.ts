@@ -110,6 +110,22 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Per-agent utility primary. Omit to inherit the default utility primary.",
   "agents.entries.*.utilityModel.fallbacks":
     "Ordered per-agent utility fallback models. An empty list clears inherited utility fallbacks.",
+  "agents.defaults.voice":
+    "Voice pass: a second model rewrites the finished answer in this agent's own wording while the primary model keeps doing the work. Fail-open: an error, timeout or unusable reply leaves the original answer untouched. Unset keeps it off.",
+  "agents.defaults.voice.mode":
+    'Set to "voice" to rewrite the final answer through voice.model before it is delivered, or "off" (default) to disable the pass.',
+  "agents.defaults.voice.model":
+    "Voice model as provider/model, for example ollama/clowy-lora:latest. Unset or empty disables the pass even when mode is set.",
+  "agents.defaults.voice.budgetMs":
+    "Time budget for one voice pass in milliseconds (default: 6000). When it elapses, the original answer is delivered unchanged.",
+  "agents.defaults.voice.maxRewriteChars":
+    "Longest answer that may be rewritten (default: 1500). Longer answers, code blocks, tables and link lists are delivered verbatim.",
+  "agents.entries.*.voice":
+    "Per-agent voice settings. Unset inherits agents.defaults.voice; an explicit mode of off disables the pass for this agent.",
+  "agents.entries.*.voice.mode": "Per-agent voice mode; unset inherits the default mode.",
+  "agents.entries.*.voice.model": "Per-agent voice model; unset inherits the default voice model.",
+  "agents.entries.*.voice.budgetMs": "Per-agent time budget for one voice pass in milliseconds.",
+  "agents.entries.*.voice.maxRewriteChars": "Per-agent limit for answers that may be rewritten.",
   "agents.defaults.activityRecapTimeoutSeconds":
     "Seconds allowed for each Activity recap attempt, including model preparation (default: 20). Longer limits can delay queued recaps.",
   "agents.entries.*.activityRecapTimeoutSeconds":

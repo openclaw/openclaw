@@ -416,11 +416,26 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     .toSorted((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
+function readVoice(value: unknown): { mode?: "off" | "voice"; model?: string } | null {
+  const record = asRecord(value);
+  if (!record) {
+    return null;
+  }
+  const mode = record.mode === "voice" || record.mode === "off" ? record.mode : undefined;
+  const model =
+    typeof record.model === "string" && record.model.trim() ? record.model.trim() : undefined;
+  if (!mode && !model) {
+    return null;
+  }
+  return { ...(mode ? { mode } : {}), ...(model ? { model } : {}) };
+}
+
 export type DefaultModelSelection = {
   primary: string;
   fallbacks: string[];
   runtimes?: Record<string, { id?: string; pickerRuntimes?: string[] }>;
   utilityModel: AgentModelConfig | null;
+  voice?: { mode?: "off" | "voice"; model?: string } | null;
   decisionModel?: string | null;
   subagentModel?: AgentModelConfig | null;
 };
@@ -589,6 +604,7 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
       fallbacks: modelSettingFallbacks(model),
       ...(Object.keys(runtimes).length ? { runtimes } : {}),
       utilityModel: readModelSetting(defaults?.utilityModel),
+      ...(readVoice(defaults?.voice) ? { voice: readVoice(defaults?.voice) } : {}),
       ...(typeof defaults?.decisionModel === "string"
         ? { decisionModel: defaults.decisionModel }
         : {}),
