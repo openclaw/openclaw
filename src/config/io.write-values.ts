@@ -125,7 +125,12 @@ export function prepareProjectedConfigWriteValues(
       delete targets[name];
     }
     const mcp = { ...config.mcp };
-    if (Object.keys(targets).length) {
+    if (
+      Object.keys(targets).length ||
+      snapshot.includeProvenance?.some(
+        ({ path }) => path.length === 2 && path[0] === "mcp" && path[1] === "traceContextTargets",
+      )
+    ) {
       mcp.traceContextTargets = targets;
     } else {
       delete mcp.traceContextTargets;

@@ -18,7 +18,10 @@ import {
   ReadResourceResultSchema,
 } from "@modelcontextprotocol/core";
 import { z } from "zod";
-import { withMcpToolResultTrace } from "../infra/diagnostic-trace-propagation.js";
+import {
+  captureMcpRequestTrace,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
@@ -222,6 +225,7 @@ export function createNativeMcpClientBridge(params: {
       request: (options: RequestOptions & { signal: AbortSignal }) => Promise<T>,
       method?: "tools/list",
     ): Promise<T> => {
+      const restoreTrace = captureMcpRequestTrace();
       const signal = AbortSignal.any([view.signal, options.signal]);
       const assertCurrent = () => {
         view.assertCurrent();
@@ -258,16 +262,18 @@ export function createNativeMcpClientBridge(params: {
             requestOptions.signal.addEventListener("abort", onAbort, { once: true });
             try {
               return await view.restore(() =>
-                withGuardedFetchRequestAuthority(assertActive, () =>
-                  request({
-                    ...requestOptions,
-                    onprogress: options.onprogress
-                      ? (progress) => {
-                          assertActive();
-                          view.restore(options.onprogress!, progress);
-                        }
-                      : undefined,
-                  }),
+                restoreTrace(() =>
+                  withGuardedFetchRequestAuthority(assertActive, () =>
+                    request({
+                      ...requestOptions,
+                      onprogress: options.onprogress
+                        ? (progress) => {
+                            assertActive();
+                            view.restore(options.onprogress!, progress);
+                          }
+                        : undefined,
+                    }),
+                  ),
                 ),
               );
             } catch (error) {

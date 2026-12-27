@@ -305,6 +305,38 @@ it.each(["included", "mixed", "root"] as const)(
   },
 );
 
+it.each([true, false])(
+  "keeps the grant-map include when removing the last root override (fallback: %s)",
+  async (fallback) => {
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+    const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { ...local, args: ["next.mjs"] };
+    await writeMcpServers({ local });
+    const grant: string = await readJson("show", "local", "--trace-target");
+    const file = path.join(path.dirname(configPath), "targets.json");
+    const included = fallback ? { local: grant } : {};
+    await writeFixtureJson(file, included);
+    const before = await fs.readFile(file, "utf8");
+    const directive = { $include: "./targets.json" };
+    await writeFixtureJson(configPath, {
+      mcp: { servers: { local }, traceContextTargets: { ...directive, local: grant } },
+    });
+    await setServer(replacement, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp).toEqual({
+      servers: { local: replacement },
+      traceContextTargets: directive,
+    });
+    const saved = await listConfiguredMcpServers();
+    if (!saved.ok) {
+      throw new Error(saved.error);
+    }
+    expect(saved.config.mcp?.traceContextTargets).toEqual(included);
+    expect(resolveMcpTraceTarget(saved.config.mcp, "local", replacement)).toBeUndefined();
+  },
+);
+
 it("revokes a same-file grant when the whole MCP section is included", async () => {
   const local = { command: process.execPath, args: ["initial.mjs"] };
   const replacement = { ...local, args: ["next.mjs"] };
