@@ -618,7 +618,7 @@ function buildFailureAlertPayload(params: {
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
-  authRunEnded: boolean;
+  oneTimeNotice?: string;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
@@ -691,8 +691,8 @@ function buildFailureAlertPayload(params: {
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
-    ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
-      ? [ONE_TIME_RUN_ENDED]
+    ...(params.oneTimeNotice && !refusal && params.route.mode !== "webhook"
+      ? [params.oneTimeNotice]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" &&
@@ -991,8 +991,15 @@ function maybeEmitFailureAlert(
   }
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const authRunEnded =
-    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
+  let oneTimeNotice: string | undefined;
+  if (terminal && params.job.schedule.kind === "at") {
+    if (isSignInFailure(params.errorReason)) {
+      oneTimeNotice = ONE_TIME_RUN_ENDED;
+    } else if (params.failureNotificationDetail?.kind === "missing-creator-channel") {
+      oneTimeNotice =
+        "After saving, enable this one-time automation again if you still want it to run.";
+    }
+  }
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -1029,7 +1036,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines("auth_permanent"),
-              ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
+              ...(oneTimeNotice ? [oneTimeNotice] : []),
               ...(accessHint ? [accessHint] : []),
             ]
           : [
@@ -1098,7 +1105,7 @@ function maybeEmitFailureAlert(
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
-      authRunEnded,
+      oneTimeNotice,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),

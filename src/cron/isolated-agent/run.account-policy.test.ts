@@ -60,7 +60,7 @@ type AccountCase = [
   accountId: string | undefined,
   toolsAllow: string[] | undefined,
   fails: boolean,
-  options?: { manual?: boolean; channel?: string; privateTopic?: boolean },
+  options?: { manual?: boolean; channel?: string; privateTopic?: "at" | "every" },
 ];
 it.each<AccountCase>([
   ["removed named account", "removed", ["read"], true],
@@ -77,8 +77,20 @@ it.each<AccountCase>([
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
-  // The account name must not turn a missing channel into a transient network failure.
-  ["private topic missing its creator channel", "network", ["read"], true, { privateTopic: true }],
+  [
+    "private topic missing its creator channel for an account named network",
+    "network",
+    ["read"],
+    true,
+    { privateTopic: "at" },
+  ],
+  [
+    "recurring private topic missing its creator channel",
+    "work",
+    ["read"],
+    true,
+    { privateTopic: "every" },
+  ],
 ])(
   "records %s through scheduler and history",
   async (name, accountId, toolsAllow, fails, options = {}) => {
@@ -101,6 +113,9 @@ it.each<AccountCase>([
         nextRunAtMs: Date.now(),
       }),
       agentId: "main",
+      ...(options.privateTopic === "every"
+        ? { schedule: { kind: "every" as const, everyMs: 3 * 60 * 60_000 } }
+        : {}),
       ...(options.privateTopic
         ? {
             delivery: { mode: "announce" as const, channel: "whatsapp", to: "team" },
@@ -194,11 +209,17 @@ it.each<AccountCase>([
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         if (options.privateTopic) {
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
-          expect(persisted?.enabled).toBe(false);
-          expect(persisted?.state.nextRunAtMs).toBeUndefined();
           expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
           expect(alerts[0]).toContain('toolsAllowMode to "exact" to exclude default tools');
           expect(alerts[0]).not.toContain("couldn't confirm");
+          if (options.privateTopic === "at") {
+            expect(persisted?.enabled).toBe(false);
+            expect(persisted?.state.nextRunAtMs).toBeUndefined();
+            expect(alerts[0]).toContain("enable this one-time automation again");
+          } else {
+            expect(persisted?.enabled).toBe(true);
+            expect(alerts[0]).not.toContain("one-time");
+          }
         }
       } else {
         expect(persisted?.state.lastError).toBeUndefined();

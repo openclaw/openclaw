@@ -140,8 +140,6 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  // A creator can renew the job for its next occurrence. Retrying this one cannot
-  // restore its channel, and a permanent operator refusal would disable the job.
   if (
     params.errorClassification?.kind === "permanent" ||
     params.errorClassification?.kind === "missing-creator-channel"
