@@ -20,6 +20,10 @@ const PROVIDER_WRAPPED_HTTP_STATUS_RE =
 const LABELED_HTTP_STATUS_RE =
   /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
+// A proxy message can start with a token count. A bare number needs
+// a status delimiter, a response body or HTTP failure text.
+const ATTEMPT_STATUS_LINE_RE =
+  /^\d{3}\s+(?:[:{[]|(?:upstream|unauthorized|forbidden|not found|too many requests|rate limit(?:ed)?|internal server error|bad gateway|service unavailable|gateway timeout)\b)/i;
 export type ErrorPayload = Record<string, unknown>;
 
 export function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
@@ -178,7 +182,11 @@ export function apiErrorInfo(
       // A proxy can put the status directly in its last message. Reading the
       // whole attempt as details would also invent a new effort offer.
       if (details == null && typeof finalAttempt.message === "string") {
-        const direct = extractErrorHttpStatus(finalAttempt.message, "rejection")?.code;
+        const message = finalAttempt.message.trim().replace(ERROR_STATUS_ENVELOPE_RE, "");
+        const direct =
+          !/^\d{3}\s/u.test(message) || ATTEMPT_STATUS_LINE_RE.test(message)
+            ? extractErrorHttpStatus(message, "rejection")?.code
+            : undefined;
         if (isNonValidationStatus(direct)) {
           statuses.push(direct);
         }

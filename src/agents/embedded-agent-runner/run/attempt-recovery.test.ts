@@ -915,7 +915,51 @@ describe("recoverEmbeddedRunAttempt", () => {
   const daily = "Daily limit reached.";
   const mode = `Invalid value for 'mode': "ultra"`;
   const quotedWait = `Invalid value for 'mode': "retry in 75 seconds"`;
-  for (const placement of ["adjacent", "deep"]) {
+  it.each([
+    [daily, undefined],
+    ["Retry in 75 seconds.", undefined],
+    ["Busy", daily],
+    ["Busy", "Retry in 75 seconds."],
+  ] as const)(
+    "ignores a truncated attempt (%s) and keeps a separate wait (%s)",
+    async (details, message) => {
+      const attempts = [
+        ...Array.from({ length: 63 }, () => null),
+        { status: 429, details },
+        { status: 429, details: "Short rate limit" },
+      ];
+      const error = new APIError(
+        429,
+        {
+          message: "Invalid request",
+          attempts: [{ status: 429, ...(message ? { message } : {}), details: [{ attempts }] }],
+        },
+        undefined,
+        new Headers({ "retry-after": "2" }),
+      );
+      const preview = projectProviderError(error).errorBody;
+      expect(preview).toContain(details);
+      expect(preview).not.toContain("Short rate limit");
+      const recovery = recoverAfterTransportDrop({
+        ...promptError(error),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxDelayMs:
+          SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,
+        content: [],
+        diagnostics: [],
+      });
+      if (message) {
+        await expect(recovery).rejects.toBe(error);
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+        return;
+      }
+      const fixture = await recovery;
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2_000, undefined);
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    },
+  );
+  for (const placement of ["adjacent", "deep", "array"]) {
     it.each([daily, "Retry in 75 seconds.", quotedWait])(
       `keeps the selected quota and wait (${placement}, %s)`,
       async (message) => {
@@ -924,7 +968,9 @@ describe("recoverEmbeddedRunAttempt", () => {
           message,
           details: { message: "Too many requests." },
         };
-        if (placement === "deep") {
+        if (placement === "array") {
+          attempt = { status: 429, details: [{ message }] };
+        } else if (placement === "deep") {
           // Five proxy attempts exceed the field reader's four-hop limit.
           attempt = { status: 429, details: message };
           for (let i = 0; i < 4; i++) {

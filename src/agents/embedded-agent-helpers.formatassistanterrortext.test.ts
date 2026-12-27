@@ -1314,6 +1314,29 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it.each([400, 422])("keeps a final HTTP %i when a message begins with a count", (status) => {
+    const previous = { status: 422, details: { message: "Unknown parameter: mode" } };
+    for (const [fields, message] of [
+      [{ status }, "429 tokens supplied. The maximum is 256."],
+      [{ statusCode: status }, "403 characters supplied."],
+      [{ response: { status } }, "402 characters in prompt."],
+      [{}, "503 bytes supplied."],
+    ] as const) {
+      const error = new APIError(
+        status,
+        { attempts: [previous, { ...fields, message }] },
+        undefined,
+        new Headers(),
+      );
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(error)),
+      );
+      const classification = classifyFailoverSignal(signal, { providerPlugin: null });
+      expect(classification).toMatchObject({ reason: "format" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    }
+  });
+
   it.each([400, 422, 503])("uses the final proxy attempt behind HTTP %i", (status) => {
     const errorType = "invalid_request_error";
     const invalid = {
@@ -1328,13 +1351,22 @@ describe("formatAssistantErrorText", () => {
       status: 422,
       details: { code: "unknown_parameter", message: "Unknown parameter: mode" },
     };
-    for (const [first, last, expected] of [
+    for (const [first, last, rawReason, assistantReason = rawReason] of [
       [unquoted, outage, "server_error"],
       [outage, unquoted, "format"],
       [invalid, outage, "server_error"],
       [outage, invalid, "format"],
       [invalid, text, "server_error"],
       [invalid, { message: text.details }, "server_error"],
+      [invalid, { message: "HTTP 503" }, "server_error"],
+      // The SDK and raw envelope can classify the same outage differently.
+      // Both retry after the superseded validation failure.
+      [
+        invalid,
+        { message: "503 Service Unavailable" },
+        "overloaded",
+        status === 503 ? "server_error" : "overloaded",
+      ],
       [invalid, { message: text.details, details: null }, "server_error"],
       [text, invalid, "format"],
       [{ message: text.details }, invalid, "format"],
@@ -1343,14 +1375,17 @@ describe("formatAssistantErrorText", () => {
       const error = { type: errorType, message: "Invalid request", attempts: [first, last] };
       const body = JSON.stringify({ error });
       const sdk = new APIError(status, error, undefined, new Headers());
-      for (const signal of [
-        { message: status + " " + body, status, errorType },
-        buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(sdk))),
-      ]) {
+      for (const [signal, reason] of [
+        [{ message: status + " " + body, status, errorType }, rawReason],
+        [
+          buildAssistantFailoverSignal(makeAssistantMessageFixture(projectProviderError(sdk))),
+          assistantReason,
+        ],
+      ] as const) {
         const classification = classifyFailoverSignal(signal, { providerPlugin: null });
-        expect(classification).toMatchObject({ reason: expected });
+        expect(classification).toMatchObject({ reason });
         expect(shouldRetryFailoverSignal({ signal, classification })).toBe(
-          expected === "server_error",
+          reason === "server_error" || reason === "overloaded",
         );
       }
     }

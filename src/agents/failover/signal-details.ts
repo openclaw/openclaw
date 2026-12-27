@@ -66,11 +66,18 @@ export function selectedRetryText(attempt: Record<string, unknown>): string {
       parts.push(withoutRejectedInput(value.trim(), "selected"));
       continue;
     }
-    const record = asOptionalRecord(value);
+    const record = Array.isArray(value) ? value : asOptionalRecord(value);
     if (!record || seen.has(record)) {
       continue;
     }
     seen.add(record);
+    if (Array.isArray(record)) {
+      // Diagnostic lists are cumulative. Only attempts supersede earlier entries.
+      for (let i = record.length - 1; i >= 0; i--) {
+        pending.push(record[i]);
+      }
+      continue;
+    }
     if (Array.isArray(record.attempts)) {
       pending.push(record.attempts.at(-1));
       continue;
@@ -90,7 +97,20 @@ function ownValue(record: object, key: PropertyKey): unknown {
 
 // Walk only diagnostic fields in the bounded preview. A key budget can
 // shorten any nested list while leaving valid JSON and a plausible last item.
-function completeAttempts(source: object, preview: unknown): boolean {
+function retainCompleteAttempts(source: unknown, preview: unknown): boolean {
+  if (!source || typeof source !== "object") {
+    return true;
+  }
+  if (Array.isArray(source) && Array.isArray(preview)) {
+    // A shortened proxy history invalidates only its own diagnostic.
+    // Keep independent waits in the list and on the enclosing attempt.
+    for (const [index, entry] of preview.entries()) {
+      if (!retainCompleteAttempts(ownValue(source, index), entry)) {
+        preview[index] = null;
+      }
+    }
+    return true;
+  }
   const record = asOptionalRecord(preview);
   if (!record) {
     return false;
@@ -103,14 +123,13 @@ function completeAttempts(source: object, preview: unknown): boolean {
       !last ||
       !Array.isArray(entries) ||
       entries.length !== attempts.length ||
-      !completeAttempts(last, entries.at(-1))
+      !retainCompleteAttempts(last, entries.at(-1))
     ) {
       return false;
     }
   }
   for (const key of ATTEMPT_DETAIL_KEYS) {
-    const child = asOptionalRecord(ownValue(source, key));
-    if (child && !completeAttempts(child, record[key])) {
+    if (!retainCompleteAttempts(ownValue(source, key), record[key])) {
       return false;
     }
   }
@@ -126,8 +145,9 @@ export function projectedAttemptBody(source: unknown): string | undefined {
   }
   for (const body of [asOptionalRecord(ownValue(record, "error")), record]) {
     if (body && Array.isArray(ownValue(body, "attempts"))) {
-      const preview = projectProviderError({ error: body }).errorBody;
-      return preview && completeAttempts(body, safeParseJsonRecord(preview)) ? preview : undefined;
+      const text = projectProviderError({ error: body }).errorBody;
+      const preview = text && safeParseJsonRecord(text);
+      return preview && retainCompleteAttempts(body, preview) ? JSON.stringify(preview) : undefined;
     }
   }
   return undefined;
