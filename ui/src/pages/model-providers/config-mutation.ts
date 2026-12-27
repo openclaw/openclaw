@@ -47,9 +47,11 @@ export function modelDefaultsActions(
       previous !== pick.id && choices?.includes(pick.id) && !choices.includes(previous)
         ? choices.map((id) => (id === pick.id ? previous : id))
         : undefined;
+    const existingEdit = current.runtimeEdits?.[model];
+    const effectivePickerRuntimes = pickerRuntimes ?? existingEdit?.pickerRuntimes;
     const changed: ModelRuntimeEdit = {
       id: pick.id,
-      ...(pickerRuntimes ? { pickerRuntimes } : {}),
+      ...(effectivePickerRuntimes ? { pickerRuntimes: effectivePickerRuntimes } : {}),
     };
     return {
       runtimes: { ...runtimes, [model]: { ...prior, ...changed } },
@@ -184,7 +186,31 @@ type ModelProviderConfigMutation = {
   raw: Record<string, unknown>;
   note: string;
   replacePaths?: string[];
+  isSuperseded?: () => boolean;
 };
+
+export function applyDefaultsPatches(
+  base: DefaultsDraft,
+  patches: readonly Partial<DefaultsDraft>[],
+): DefaultsDraft {
+  const next: DefaultsDraft = { ...base };
+  for (const patch of patches) {
+    const runtimes =
+      patch.runtimes || next.runtimes ? { ...next.runtimes, ...patch.runtimes } : undefined;
+    const runtimeEdits =
+      patch.runtimeEdits || next.runtimeEdits
+        ? { ...next.runtimeEdits, ...patch.runtimeEdits }
+        : undefined;
+    Object.assign(next, patch);
+    if (runtimes) {
+      next.runtimes = runtimes;
+    }
+    if (runtimeEdits) {
+      next.runtimeEdits = runtimeEdits;
+    }
+  }
+  return next;
+}
 
 type ModelProviderConfigMutationOwner = {
   runtimeConfig: RuntimeConfigCapability;
@@ -252,6 +278,7 @@ export function runModelProviderDefaultsMutation(
   owner: Omit<ModelProviderConfigMutationOwner, "runtimeConfig" | "isCurrentClient"> & {
     defaults: DefaultsDraft;
     busy: boolean;
+    isSuperseded?: () => boolean;
   },
 ): Promise<boolean | null> {
   const scope = gateway.capture();
@@ -271,7 +298,10 @@ export function runModelProviderDefaultsMutation(
       setBusy: owner.setBusy,
       setMessage: owner.setMessage,
     },
-    buildModelProviderDefaultsMutation(owner.defaults),
+    {
+      ...buildModelProviderDefaultsMutation(owner.defaults),
+      ...(owner.isSuperseded ? { isSuperseded: owner.isSuperseded } : {}),
+    },
   );
 }
 
@@ -341,11 +371,12 @@ export async function runModelProviderConfigMutation(
       raw: params.raw,
       note: params.note,
       ...(params.replacePaths ? { replacePaths: params.replacePaths } : {}),
+      ...(params.isSuperseded ? { isSuperseded: params.isSuperseded } : {}),
     });
     if (!owner.isCurrentClient()) {
       return null;
     }
-    if (!patched && !runtimeConfig.state.lastError) {
+    if (!patched && !runtimeConfig.state.lastError && !params.isSuperseded?.()) {
       return null;
     }
     if (!patched && owner.isCurrentAgent()) {

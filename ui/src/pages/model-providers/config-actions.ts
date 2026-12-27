@@ -9,13 +9,17 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { activateAddedKey } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
+  applyDefaultsPatches,
   buildModelProviderDefaultsMutation,
+  modelProviderConfigBusy,
+  modelProviderConfigMutationBlockedReason,
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
   runModelProviderDefaultsMutation,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
+import type { DefaultsDraft } from "./data.ts";
 import { openModelProviderChat } from "./login-start-chat.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { profileIdentity } from "./profiles-view.tsx";
@@ -26,6 +30,7 @@ export function createModelProviderConfigActions(deps: {
   state: ModelProvidersState;
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
+  getConfirmedDefaults: () => DefaultsDraft;
   isFirstRun: () => boolean;
   canMutate: () => boolean;
   clearProbe: (provider: string) => () => boolean;
@@ -40,6 +45,7 @@ export function createModelProviderConfigActions(deps: {
     state,
     mutations,
     getAgentEpoch,
+    getConfirmedDefaults,
     canMutate,
     clearProbe,
     setProbeResult,
@@ -300,6 +306,36 @@ export function createModelProviderConfigActions(deps: {
 
   let defaultsSaveLoopActive = false;
   let pendingDefaultsField: ModelDefaultsSaveField = "defaults";
+  let pendingPatches: Partial<DefaultsDraft>[] = [];
+
+  function resetDefaultsQueue() {
+    pendingPatches = [];
+    pendingDefaultsField = "defaults";
+    defaultsSaveLoopActive = false;
+  }
+
+  function hasPendingDefaults() {
+    return pendingPatches.length > 0;
+  }
+
+  function stageDefaults(
+    patch: Partial<DefaultsDraft>,
+    field: ModelDefaultsSaveField = "defaults",
+  ) {
+    const current: DefaultsDraft = state.defaultsDraft ?? getConfirmedDefaults();
+    state.defaultsDraft = applyDefaultsPatches(current, [patch]);
+    pendingPatches.push(patch);
+    pendingDefaultsField = field;
+    setMessage("defaults", null);
+    void saveDefaults(field);
+  }
+
+  function resumePendingDefaults() {
+    if (defaultsSaveLoopActive || pendingPatches.length === 0) {
+      return;
+    }
+    void saveDefaults(pendingDefaultsField);
+  }
 
   async function saveDefaults(field: ModelDefaultsSaveField) {
     pendingDefaultsField = field;
@@ -308,8 +344,21 @@ export function createModelProviderConfigActions(deps: {
     }
     defaultsSaveLoopActive = true;
     try {
-      while (state.defaultsDraft) {
-        const defaults = state.defaultsDraft;
+      let previousBase: DefaultsDraft | null = null;
+      let previousSavedPayload: string | null = null;
+      while (pendingPatches.length > 0) {
+        const batchPatches = pendingPatches.splice(0);
+        const base = previousBase ?? getConfirmedDefaults();
+        const defaults = applyDefaultsPatches(base, batchPatches);
+        const payload = JSON.stringify(buildModelProviderDefaultsMutation(defaults));
+        if (previousSavedPayload !== null && payload === previousSavedPayload) {
+          if (pendingPatches.length === 0) {
+            state.defaultsDraft = null;
+          }
+          break;
+        }
+        state.defaultsDraft =
+          pendingPatches.length > 0 ? applyDefaultsPatches(defaults, pendingPatches) : defaults;
         const nextField = pendingDefaultsField;
         const scope = gateway.capture();
         const capturedAgentEpoch = getAgentEpoch();
@@ -321,6 +370,7 @@ export function createModelProviderConfigActions(deps: {
               defaults,
               busy: Boolean(state.busy.defaults),
               isCurrentAgent: () => getAgentEpoch() === capturedAgentEpoch,
+              isSuperseded: () => pendingPatches.length > 0,
               setBusy: (busy) => {
                 if (busy) {
                   onAdmitted();
@@ -341,29 +391,44 @@ export function createModelProviderConfigActions(deps: {
         );
         const stillCurrent =
           scope !== null && gateway.isCurrent(scope) && getAgentEpoch() === capturedAgentEpoch;
-        const latest = state.defaultsDraft;
-        const hasNewerDraft = latest !== null && latest !== defaults;
-        if (stillCurrent && hasNewerDraft && settled != null) {
-          const sameAsSaved =
-            settled === true &&
-            JSON.stringify(buildModelProviderDefaultsMutation(defaults)) ===
-              JSON.stringify(buildModelProviderDefaultsMutation(latest));
-          if (!sameAsSaved) {
-            continue;
+        if (!stillCurrent) {
+          if (pendingPatches.length === 0 && settled != null && state.defaultsDraft === defaults) {
+            state.defaultsDraft = null;
           }
-          state.defaultsDraft = null;
           break;
         }
-        if (pendingError && stillCurrent) {
+        if (settled == null) {
+          pendingPatches.unshift(...batchPatches);
+          break;
+        }
+        if (pendingPatches.length > 0) {
+          if (settled === true) {
+            const { runtimeEdits: _savedRuntimeEdits, ...savedBase } = defaults;
+            previousBase = savedBase;
+            previousSavedPayload = payload;
+          } else {
+            previousBase = null;
+            previousSavedPayload = null;
+          }
+          continue;
+        }
+        if (pendingError) {
           setMessage("defaults", pendingError);
         }
-        if (settled != null && state.defaultsDraft === defaults) {
+        if (state.defaultsDraft === defaults) {
           state.defaultsDraft = null;
         }
         break;
       }
     } finally {
       defaultsSaveLoopActive = false;
+      if (
+        pendingPatches.length > 0 &&
+        modelProviderConfigMutationBlockedReason(context) === null &&
+        !modelProviderConfigBusy(context)
+      ) {
+        void saveDefaults(pendingDefaultsField);
+      }
     }
   }
 
@@ -421,5 +486,14 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return {
+    closeKeyEditor,
+    mutateApiKey,
+    saveDefaults,
+    stageDefaults,
+    resumePendingDefaults,
+    hasPendingDefaults,
+    resetDefaultsQueue,
+    addProviderActions,
+  };
 }

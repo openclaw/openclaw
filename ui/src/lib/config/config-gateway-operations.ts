@@ -78,6 +78,7 @@ export type ConfigPatchOptions = {
   canDispatch?: () => boolean;
   onValidationRejected?: () => void;
   reportStartRefusal?: () => boolean;
+  isSuperseded?: () => boolean;
 };
 
 export type ConfigPatchBuildResult = { options: ConfigPatchOptions } | { error: string };
@@ -634,7 +635,9 @@ export async function patchConfig(
   state: RuntimeConfigState,
   options: ConfigPatchOptions,
   onSubmitted: ConfigSubmissionObserver,
-): Promise<"saved" | "failed" | "reported-failure" | "start-refusal-handled"> {
+): Promise<
+  "saved" | "failed" | "reported-failure" | "start-refusal-handled" | "superseded-failure"
+> {
   const client = state.client;
   const currentSnapshot = state.configSnapshot;
   if (!client || !state.connected || !currentSnapshot) {
@@ -725,6 +728,9 @@ export async function patchConfig(
         if (adoptedStatus === "conflict") {
           return "reported-failure";
         }
+      } else if (options.isSuperseded?.()) {
+        state.configAutoSaveStatus = "saving";
+        return "superseded-failure";
       }
       const outcome = configMutationFailure(state, err);
       state.lastError = outcome.message;

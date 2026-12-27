@@ -41,7 +41,7 @@ export function createConfigPatchCoordinator(options: {
             return false;
           }
           const outcome = await patchConfig(state, resolved.options, onSubmitted);
-          if (outcome === "start-refusal-handled") {
+          if (outcome === "start-refusal-handled" || outcome === "superseded-failure") {
             return false;
           }
           const patched = outcome === "saved";

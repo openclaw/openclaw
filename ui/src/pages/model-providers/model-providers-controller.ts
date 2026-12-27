@@ -29,7 +29,6 @@ import {
   modelDefaultsActions,
   modelProviderErrorMessage,
   readModelBehaviorConfig,
-  type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import {
@@ -37,7 +36,7 @@ import {
   type ModelProviderAuthReconciler,
   type ModelProviderRefreshReason,
 } from "./core-load.ts";
-import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
+import { buildModelProviderPresentation } from "./data.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -332,6 +331,7 @@ export function createModelProviders(
       revision: projection.revision(),
       configRevision: runtimeConfig.revision(),
       overlayRevision: overlays.revision(),
+      gatewayRevision: gatewayState.revision(),
       loginBusy: login.busy,
     }),
     ({ loginBusy }) => {
@@ -339,6 +339,13 @@ export function createModelProviders(
         return;
       }
       syncConfig();
+      if (
+        configActions.hasPendingDefaults() &&
+        modelProviderConfigMutationBlockedReason(context) === null &&
+        !modelProviderConfigBusy(context)
+      ) {
+        configActions.resumePendingDefaults();
+      }
       if (
         pendingConnection?.connectProfile &&
         (pendingConnection.agentId !== state.selectedAgentId ||
@@ -483,6 +490,7 @@ export function createModelProviders(
     installedAgents.reset();
     resetAgentScopeState();
     profileActions.resetProbes();
+    configActions.resetDefaultsQueue();
     state.defaultsDraft = null;
   }
 
@@ -564,6 +572,7 @@ export function createModelProviders(
     state,
     mutations,
     getAgentEpoch: () => agentEpoch,
+    getConfirmedDefaults: () => presentation().configuredDefaults,
     canMutate,
     clearProbe: profileActions.clearProbe,
     setProbeResult,
@@ -571,7 +580,7 @@ export function createModelProviders(
     setBusy,
     setMessage,
   });
-  const { closeKeyEditor, mutateApiKey, saveDefaults } = configActions;
+  const { closeKeyEditor, mutateApiKey, stageDefaults } = configActions;
 
   const providerData = createMemo(() => projection.read().data);
   const selectedAgentId = createMemo(() => projection.read().selectedAgentId);
@@ -639,21 +648,6 @@ export function createModelProviders(
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
       presentation();
-    const stageDefaults = (
-      patch: Partial<DefaultsDraft>,
-      field: ModelDefaultsSaveField = "defaults",
-    ) => {
-      const current: DefaultsDraft = state.defaultsDraft ?? configuredDefaults;
-      state.defaultsDraft = {
-        ...current,
-        ...patch,
-        ...(patch.runtimeEdits || current.runtimeEdits
-          ? { runtimeEdits: { ...current.runtimeEdits, ...patch.runtimeEdits } }
-          : {}),
-      };
-      setMessage("defaults", null);
-      void saveDefaults(field);
-    };
     const advertised = isGatewayMethodAdvertised(gatewaySnapshot, "models.probe");
     const usageAvailable = isGatewayMethodAdvertised(gatewaySnapshot, "codex.accountUsage");
     const props = {

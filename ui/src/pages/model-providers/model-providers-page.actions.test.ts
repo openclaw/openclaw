@@ -294,6 +294,251 @@ describe("ModelProvidersPage mutation presentation", () => {
     expect(runtimeConfig.patch).toHaveBeenCalledTimes(2);
   });
 
+  it("drops a rejected model change when sending a newer valid effort choice", async () => {
+    const { context, runtimeConfig, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "good-model",
+              provider: "openai",
+              name: "Good",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "high" }],
+            },
+            {
+              id: "bad-model",
+              provider: "openai",
+              name: "Bad",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/good-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash",
+          valid: true,
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+
+    const firstSave = deferred<boolean>();
+    const secondSave = deferred<boolean>();
+    runtimeConfig.patch
+      .mockImplementationOnce(() => firstSave.promise)
+      .mockImplementationOnce(() => secondSave.promise);
+
+    page.view.props.onPrimaryChange("openai/bad-model");
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(1));
+
+    const high = page.querySelector<HTMLInputElement>(
+      '.model-providers__defaults [role="radiogroup"] input[value="high"]',
+    )!;
+    high.click();
+    flush();
+
+    firstSave.reject(new Error("Invalid primary model"));
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(context.runtimeConfig.patch).mock.calls[1]?.[0].raw).toMatchObject({
+      agents: { defaults: { model: "openai/good-model", thinkingDefault: "high" } },
+    });
+    expect(page.view.props.defaultModels.primary).toBe("openai/good-model");
+    expect(page.view.props.thinkingLevel).toBe("high");
+
+    secondSave.resolve(true);
+    await drainPageUpdates(page);
+    expect(runtimeConfig.patch).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers a queued default choice after a same-Gateway reconnect", async () => {
+    const { context, runtimeConfig, request, publishPhase } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "synthetic-model",
+              provider: "openai",
+              name: "Synthetic",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash",
+          valid: true,
+        };
+      }
+      return original(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+
+    const firstSave = deferred<boolean>();
+    const secondSave = deferred<boolean>();
+    runtimeConfig.patch
+      .mockImplementationOnce(() => firstSave.promise)
+      .mockImplementationOnce(() => secondSave.promise);
+
+    const high = page.querySelector<HTMLInputElement>(
+      '.model-providers__defaults [role="radiogroup"] input[value="high"]',
+    )!;
+    const medium = page.querySelector<HTMLInputElement>(
+      '.model-providers__defaults [role="radiogroup"] input[value="medium"]',
+    )!;
+
+    high.click();
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(1));
+    medium.click();
+    flush();
+
+    publishPhase("reconnecting");
+    firstSave.resolve(false);
+    publishPhase("connected");
+
+    await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(context.runtimeConfig.patch).mock.calls[1]?.[0].raw).toMatchObject({
+      agents: { defaults: { thinkingDefault: "medium" } },
+    });
+    secondSave.resolve(true);
+    await drainPageUpdates(page);
+  });
+
+  it("keeps shared config coordinator status and Retry tied to the latest pending choice", async () => {
+    const { context, request } = createHarness("main");
+    const original = request.getMockImplementation()!;
+    const patchCalls: unknown[] = [];
+    const firstPatch = deferred<unknown>();
+    const secondPatch = deferred<unknown>();
+    request.mockImplementation(async (method, params) => {
+      if (method === "models.list") {
+        return {
+          models: [
+            {
+              id: "synthetic-model",
+              provider: "openai",
+              name: "Synthetic",
+              available: true,
+              thinkingLevels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            },
+          ],
+        };
+      }
+      if (method === "config.get") {
+        return {
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "low",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+          hash: "hash-1",
+          valid: true,
+        };
+      }
+      if (method === "config.patch") {
+        patchCalls.push(params);
+        if (patchCalls.length === 1) {
+          return firstPatch.promise;
+        }
+        if (patchCalls.length === 2) {
+          return secondPatch.promise;
+        }
+        return {
+          ok: true,
+          hash: "hash-2",
+          config: {
+            agents: {
+              defaults: {
+                model: "openai/synthetic-model",
+                thinkingDefault: "medium",
+                fastModeDefault: "auto",
+              },
+            },
+          },
+        };
+      }
+      return original(method);
+    });
+    // Use the real RuntimeConfigCapability.patch implementation instead of the harness stub.
+    const { createRuntimeConfigCapability } =
+      await import("../../lib/config/runtime-config-capability.ts");
+    const liveConfig = createRuntimeConfigCapability(context.gateway);
+    (context as { runtimeConfig: unknown }).runtimeConfig = liveConfig;
+
+    try {
+      const page = appendPage(context);
+      await waitForProviders(page);
+
+      const high = page.querySelector<HTMLInputElement>(
+        '.model-providers__defaults [role="radiogroup"] input[value="high"]',
+      )!;
+      const medium = page.querySelector<HTMLInputElement>(
+        '.model-providers__defaults [role="radiogroup"] input[value="medium"]',
+      )!;
+
+      high.click();
+      await waitForSolid(() => expect(patchCalls).toHaveLength(1));
+
+      medium.click();
+      flush();
+
+      firstPatch.reject(new Error("Superseded high rejection"));
+      await waitForSolid(() => expect(patchCalls).toHaveLength(2));
+      expect(liveConfig.state.lastError).toBeNull();
+      expect(liveConfig.state.configAutoSaveStatus).toBe("saving");
+      expect(JSON.parse(String((patchCalls[1] as { raw: string }).raw))).toMatchObject({
+        agents: { defaults: { thinkingDefault: "medium" } },
+      });
+
+      secondPatch.reject(new Error("Latest medium rejection"));
+      await waitForSolid(() => {
+        expect(liveConfig.state.lastError).toContain("Latest medium rejection");
+        expect(page.view.props.thinkingLevel).toBe("low");
+      });
+
+      await liveConfig.retry();
+      await waitForSolid(() => expect(patchCalls).toHaveLength(3));
+      expect(JSON.parse(String((patchCalls[2] as { raw: string }).raw))).toMatchObject({
+        agents: { defaults: { thinkingDefault: "medium" } },
+      });
+    } finally {
+      liveConfig.dispose();
+    }
+  });
+
   it.each(["thinking", "fastMode"] as const)(
     "keeps %s controls editable and focused through rejection and retry",
     async (field) => {
