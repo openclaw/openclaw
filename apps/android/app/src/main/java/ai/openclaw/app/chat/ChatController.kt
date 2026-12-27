@@ -5161,7 +5161,9 @@ class ChatController internal constructor(
                     completedNewestItemId =
                       if (completionSettled) history.messages.lastOrNull()?.recapAnchorId else previousAnchor?.completedNewestItemId,
                   )
-                if (_sessionId.value != null && _sessionId.value != history.sessionId) toolsAwaitingRun.clear()
+                if (_sessionId.value != null && _sessionId.value != history.sessionId) {
+                  toolsAwaitingRun.values.removeAll { it.sessionId == null || it.sessionId != history.sessionId }
+                }
                 _sessionId.value = history.sessionId
                 history.sessionId?.let { sessionId ->
                   lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(requestCacheScope?.gatewayId, requestAgentId)]

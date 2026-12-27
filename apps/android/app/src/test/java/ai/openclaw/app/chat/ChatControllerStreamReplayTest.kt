@@ -1212,6 +1212,42 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun resetRetainsOnlyTheReplacementSessionsSingleToolResult() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith("sessions.messages.subscribe", "{}")
+      gateway.respondWith("chat.history", """{"sessionId":"old","messages":[],"deltaCursor":"cursor"}""")
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val session = """{"key":"main","agentId":"main","sessionId":"new","hasActiveRun":true,"activeRunIds":["remote"]}"""
+      val history = CompletableDeferred<String>()
+      gateway.respond("chat.history") { history.await() }
+      gateway.respondWith("sessions.list", """{"sessions":[$session]}""")
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"reset","session":$session}""")
+      runCurrent()
+      assertTrue(controller.historyLoading.value)
+      assertEquals("old", controller.sessionId.value)
+      val fields = json.parseToJsonElement(remoteResult).jsonObject
+      for (id in listOf("old", "new")) {
+        val tool = JsonObject(fields.getValue("data").jsonObject + ("toolCallId" to JsonPrimitive(id)))
+        controller.handleGatewayEvent("agent", JsonObject(fields + ("sessionId" to JsonPrimitive(id)) + ("data" to tool)).toString())
+      }
+      assertTrue(controller.toolActivities.value.isEmpty())
+      history.complete("""{"sessionId":"new","messages":[],"sessionInfo":$session}""")
+      runCurrent()
+      assertEquals("new", controller.sessionId.value)
+      assertRemoteResult(controller)
+      assertEquals(
+        "new",
+        controller.toolActivities.value
+          .single()
+          .toolCallId,
+      )
+    }
+
+  @Test
   fun unconfirmedToolsCannotOutliveTheirRunOrSelection() =
     runTest {
       for (kind in listOf("chat-final", "lifecycle-end", "session-end", "disconnect")) {
