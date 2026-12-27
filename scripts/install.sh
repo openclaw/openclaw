@@ -2269,8 +2269,14 @@ install_node_with_existing_nvm() {
     if ! command -v nvm >/dev/null 2>&1; then
         ui_warn "Detected nvm traces but could not load nvm (${reason})"
         echo "Still using nvm? Set and export NVM_DIR to the directory containing nvm.sh, then rerun the installer."
-        echo "If you uninstalled nvm, clear only the stale settings listed below."
-        printf '  %s\n' "${NVM_TRACES[@]}"
+        # A cached nvm command can disappear on hash -r, leaving no settings to
+        # list. Bash 3.2 aborts on an empty array expansion under nounset.
+        if [[ -n "${NVM_TRACES[0]:-}" ]]; then
+            echo "If you uninstalled nvm, clear only the stale settings listed below."
+            printf '  %s\n' "${NVM_TRACES[@]}"
+        else
+            echo "The nvm command is no longer available. Check your shell startup files."
+        fi
         echo "  ${retry}"
         ui_error "Installation stopped without changing Node.js or npm settings"
         return 1

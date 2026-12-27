@@ -2666,6 +2666,26 @@ EOF
     expect(result.stdout).toContain(`node=${installedNode}`);
   });
 
+  it("stops cleanly when only a cached nvm command was detected", () => {
+    const result = runInstallShell(
+      `${strictInstaller}
+      NO_PROMPT=1
+      unset -f nvm || :
+      hash -p /usr/bin/true nvm
+      load_nvm_for_node_detection
+      [[ "$NVM_DETECTED" == 1 ]] || exit 97
+      if command -v nvm >/dev/null 2>&1; then exit 98; fi
+      install_node_with_existing_nvm`,
+      { PATH: "/usr/bin:/bin", NVM_DIR: undefined },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("The nvm command is no longer available");
+    expect(output).toContain("Rerun the installer to resume Node.js setup.");
+    expect(output).toContain("Installation stopped without changing Node.js or npm settings");
+    expect(output).not.toMatch(/unbound variable|settings listed below|unset NVM_DIR/);
+  });
+
   it("preserves an unused nvm directory and reports the detected profiles without sourcing them", () => {
     const home = tempDirs.make("openclaw-install-nvm-traces-");
     const zdot = join(home, "zsh config");
