@@ -241,7 +241,9 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const ownsSchedule = opts.scheduleOwnership !== "stale";
   const learning =
+    ownsSchedule &&
     keepsLearning(job) &&
     !opts.replaySchedule &&
     !result.parentUnavailable &&
@@ -252,8 +254,10 @@ export function applyJobResult(
       ? learningLimitOutcome(result, job.state, previousConsecutiveErrors + 1)
       : undefined;
   if (
-    result.learningSaved ||
-    (learning && (result.status === "ok" || (runFailed && typeof learningLimit !== "number")))
+    learning &&
+    (result.learningSaved ||
+      result.status === "ok" ||
+      (runFailed && typeof learningLimit !== "number"))
   ) {
     delete job.state.learningEmptyThrottles;
   }
@@ -298,7 +302,6 @@ export function applyJobResult(
   }
 
   const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
-  const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const stopRequested = result.nextCheck?.delayMs === Infinity;
   const nextCheck = stopRequested ? undefined : result.nextCheck;
@@ -499,12 +502,14 @@ export function applyJobResult(
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
       const due =
-        typeof learningLimit === "number"
-          ? learningLimit
-          : result.admissionDeferredReason === "active-hours" &&
-              previousScheduleState.pacedNextRunAtMs !== undefined
-            ? Math.max(result.endedAt, previousScheduleState.pacedNextRunAtMs)
-            : result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+        result.status === "ok" && result.nextCheck
+          ? result.endedAt + result.nextCheck.delayMs
+          : Math.max(
+              previousScheduleState.pacedNextRunAtMs ?? 0,
+              typeof learningLimit === "number"
+                ? learningLimit
+                : result.endedAt + MIN_REFIRE_GAP_MS,
+            );
       job.state.pacedNextRunAtMs = scheduleNextRun(
         firstCronActiveTimeInRange(
           job.activeHours,

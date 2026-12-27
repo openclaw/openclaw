@@ -215,7 +215,7 @@ export async function observeLearningResponse(response: Response) {
     return;
   }
   if (response.status !== 429) {
-    progress.priorRetryAt = response.ok ? 0 : null;
+    progress.priorRetryAt = response.ok ? (progress.priorRetryAt ?? 0) : null;
     progress.throughputRetryAt = undefined;
     return;
   }

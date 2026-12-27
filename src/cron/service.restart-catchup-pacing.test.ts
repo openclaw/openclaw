@@ -134,6 +134,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
           runs === 1 ? { "retry-after": "95" } : { "retry-after": "0", "retry-after-ms": "0" },
         );
         beginLearningCandidate();
+        await observeLearningResponse(new Response(null, { status: 200 }));
         await throttle();
         return {
           status: "error",
