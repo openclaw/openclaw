@@ -49,6 +49,7 @@ import {
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
+import { gatewayStartupBind } from "../gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
 import { readDaemonStatusConfig } from "./status.config.js";
@@ -433,6 +434,11 @@ async function gatherDaemonStatusImpl(
           localStartupEligible:
             daemonCfg.gateway?.mode === "local" &&
             cliCfg.gateway?.mode === "local" &&
+            // The diagnostic bind can differ from the actual launch default in containers.
+            gatewayStartupBind(daemonCfg) === gateway.bindMode &&
+            gatewayStartupBind(cliCfg) === gateway.bindMode &&
+            (gateway.bindMode !== "custom" ||
+              cliCfg.gateway.customBindHost === gateway.customBindHost) &&
             (!serviceTargetsProbe || daemonPort === summary.cliPort),
           token: daemonProbeAuth?.token,
           password: daemonProbeAuth?.password,

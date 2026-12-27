@@ -57,6 +57,7 @@ const mocks = vi.hoisted(() => {
   };
   return {
     successfulProbe,
+    configDiagnostics: vi.fn<() => { path: string; issues: never[] } | null>(() => null),
     readBestEffortConfig: vi.fn<typeof import("../config/config.js").readBestEffortConfig>(
       async () => ({
         gateway: {
@@ -106,7 +107,10 @@ const defaultConfigReader = expectDefined(
 );
 
 vi.mock("../config/config.js", () => ({
-  readBestEffortConfig: mocks.readBestEffortConfig,
+  readBestEffortConfigSnapshot: async () => ({
+    config: await mocks.readBestEffortConfig(),
+    configDiagnostics: mocks.configDiagnostics(),
+  }),
   resolveGatewayPort: mocks.resolveGatewayPort,
 }));
 
@@ -463,6 +467,7 @@ describe("gateway-status command", () => {
   });
 
   it.each([
+    { name: "invalid config", config: localGatewayConfig(), opts: {}, expected: null },
     { name: "local", config: localGatewayConfig(), opts: {}, expected: "gateway run" },
     {
       name: "local port",
@@ -483,7 +488,10 @@ describe("gateway-status command", () => {
       expected: null,
     },
     { name: "unset mode", config: {}, opts: { port: "19080" }, expected: null },
-  ])("scopes startup guidance after refusal: $name", async ({ config, opts, expected }) => {
+  ])("scopes startup guidance after refusal: $name", async ({ name, config, opts, expected }) => {
+    if (name === "invalid config") {
+      mocks.configDiagnostics.mockReturnValueOnce({ path: "config.json", issues: [] });
+    }
     readBestEffortConfig.mockResolvedValueOnce(config);
     probeGateway.mockImplementation(async ({ url }) => ({
       ...createUnreachableGatewayProbe(url, "connection refused"),

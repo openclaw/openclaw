@@ -9,7 +9,7 @@ import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { formatLocalGatewayStartHint, gatewayStartupBind } from "../cli/gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
-import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
+import { readBestEffortConfigSnapshot, resolveGatewayPort } from "../config/config.js";
 import { ensureExplicitGatewayAuth, resolveExplicitGatewayAuth } from "../gateway/call.js";
 import {
   resolveGatewayDeviceAuthRoute,
@@ -84,7 +84,7 @@ export async function gatewayStatusCommand(
     errorHint: "Fix: with --url, also pass --token or --password.",
   });
   const startedAt = monotonicNow();
-  const cfg = await readBestEffortConfig();
+  const { config: cfg, configDiagnostics } = await readBestEffortConfigSnapshot();
   const rich = isRich() && opts.json !== true;
   const defaultTimeoutMs = 3000;
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
@@ -574,6 +574,7 @@ export async function gatewayStatusCommand(
       !hasExplicitUrl &&
       !opts.ssh &&
       (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
+      !configDiagnostics &&
       gatewayStartupBind(cfg) === "loopback" &&
       target.kind === "localLoopback" &&
       cfg.gateway?.mode === "local" &&

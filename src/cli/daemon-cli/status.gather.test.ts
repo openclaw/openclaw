@@ -590,6 +590,12 @@ describe("gatherDaemonStatus", () => {
     },
   );
 
+  it("withholds foreground advice when the caller needs a wider bind", async () => {
+    daemonLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };
+    cliLoadedConfig = { gateway: { mode: "local", bind: "lan" } };
+    await gatherStatus({ probe: true, deep: true });
+    expect(probeInput().localStartupEligible).toBe(false);
+  });
   it("does not offer a local start when only the service resolves local mode", async () => {
     daemonLoadedConfig = { gateway: { mode: "local" } };
     cliLoadedConfig = { gateway: { mode: "remote" } };

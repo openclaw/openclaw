@@ -96,7 +96,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   const systemd = service.runtime?.systemd;
   const commandEnv = service.command?.environment ?? process.env;
   const startRefusal =
-    serviceTargetsProbe && runtimeStatus === "stopped" && rpc?.ok === false && !rpc.gatewayReached
+    serviceTargetsProbe && runtimeStatus !== "running" && !rpc?.ok && !rpc?.gatewayReached
       ? systemd?.startRefusal
       : undefined;
   const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";

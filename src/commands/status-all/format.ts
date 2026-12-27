@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { formatLocalGatewayStartHint, gatewayStartupBind } from "../../cli/gateway-start-hint.js";
 import { resolveGatewayPort } from "../../config/config.js";
+import type { BestEffortConfigSnapshot } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
@@ -129,6 +130,7 @@ function formatStatusServiceValue(params: StatusManagedService): string {
 }
 
 export function buildStatusOverviewSurfaceRows(params: {
+  configDiagnostics?: BestEffortConfigSnapshot["configDiagnostics"];
   differentGatewayFolders?: { cli: string; gateway: string };
   cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database">;
   update: UpdateCheckResult;
@@ -191,6 +193,7 @@ export function buildStatusOverviewSurfaceRows(params: {
   const startHint =
     !params.gatewayReachable &&
     !params.remoteUrlMissing &&
+    !params.configDiagnostics &&
     !params.gatewayProbe?.startupPhase &&
     params.cfg.gateway?.mode === "local" &&
     // Readiness only checks loopback, not every address required by a wider bind.

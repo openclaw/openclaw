@@ -418,6 +418,25 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("Start it with");
   });
 
+  it.each(["stopped", "unknown"] as const)(
+    "keeps refusal guidance for a %s unit without probing",
+    (status) => {
+      const message = "RefuseManualStart=yes";
+      printDaemonStatus({
+        gateway,
+        service: {
+          targetRole: "target",
+          runtime: {
+            status,
+            detail: message,
+            systemd: { startRefusal: { reason: "refuse-manual-start", message } },
+          },
+        },
+      });
+      expect(output() + output(runtime.error)).toContain(message);
+    },
+  );
+
   it("keeps the manual-start restriction off a healthy service report", () => {
     const message = "RefuseManualStart=yes";
     printDaemonStatus({

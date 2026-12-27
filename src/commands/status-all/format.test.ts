@@ -222,6 +222,10 @@ describe("status-all format", () => {
 
   it.each([
     {
+      name: "invalid local config",
+      overrides: { configDiagnostics: { path: "config.json", issues: [] } },
+    },
+    {
       name: "default container bind",
       overrides: { cfg: { gateway: { mode: "local" as const } } },
     },
