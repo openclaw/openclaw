@@ -36,6 +36,7 @@ import {
   getFinishedSession,
   getSession,
   processSessionInstanceId,
+  listRunningSessions,
 } from "./bash-process-registry.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
@@ -69,8 +70,12 @@ function quote(value: string) {
 }
 
 async function requestWithGrant(proxyUrl: string): Promise<number> {
+  return (await readWithGrant(proxyUrl)).status;
+}
+
+async function readWithGrant(proxyUrl: string): Promise<{ status: number; body: string }> {
   const url = new URL(proxyUrl);
-  return await new Promise<number>((resolve, reject) => {
+  return await new Promise((resolve, reject) => {
     const request = httpRequest(
       {
         hostname: url.hostname,
@@ -82,8 +87,10 @@ async function requestWithGrant(proxyUrl: string): Promise<number> {
         },
       },
       (response) => {
-        response.resume();
-        response.once("end", () => resolve(response.statusCode ?? 0));
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => (body += chunk));
+        response.once("end", () => resolve({ status: response.statusCode ?? 0, body }));
       },
     );
     request.once("error", reject);
@@ -328,6 +335,66 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     expect(exited.details).toMatchObject({ status: "completed", exitCode: 0 });
     await expect(requestWithGrant(survivor.grant)).resolves.toBe(407);
   });
+
+  it("keeps access for adopted processes until the last one stops", async () => {
+    const owner = await createInvocation("egress-adopted");
+    const watchers = ["killed", "exiting"].map((label) => ({
+      control: state.path(`${label}.command`),
+      grant: state.path(`${label}.grant`),
+      log: state.path(`${label}.log`),
+    }));
+    const launches = watchers.map(
+      ({ control, grant, log }) =>
+        `nohup ${[process.execPath, state.statePath("watcher.cjs"), control, grant, target].map(quote).join(" ")} > ${quote(log)} 2>&1 < /dev/null &`,
+    );
+    const ready = watchers.map(({ log }) => `grep -q READY ${quote(log)}`).join(" && ");
+    const result = await owner.exec({
+      command: `${launches.join("\n")}\nuntil ${ready}; do sleep 0.1; done`,
+      timeoutSeconds: 30,
+      yieldMs: 30_000,
+    });
+    expect(result.details).toMatchObject({ status: "completed" });
+    const text = collectTextContentBlocks(result.content).join("\n");
+    const sessionIds = watchers.map(({ control }) => {
+      const session = listRunningSessions().find((entry) => entry.command.includes(control));
+      return expectDefined(session, "adopted process").id;
+    });
+    processIds.push(...sessionIds);
+    for (const sessionId of sessionIds) {
+      expect(text).toContain(sessionId);
+    }
+    const [killed, exiting] = watchers;
+    const grant = await fs.readFile(killed!.grant, "utf8");
+    expect(await fs.readFile(exiting!.grant, "utf8")).toBe(grant);
+    await fs.writeFile(killed!.control, "after-launcher");
+    await vi.waitFor(
+      async () =>
+        expect(await fs.readFile(killed!.log, "utf8")).toContain("RESULT after-launcher 200"),
+      { timeout: 10_000 },
+    );
+
+    await owner.process({ action: "kill", sessionId: sessionIds[0]! });
+    await vi.waitFor(() => expect(getSession(sessionIds[0]!)).toBeUndefined(), {
+      timeout: 10_000,
+    });
+    await expect(requestWithGrant(grant)).resolves.toBe(200);
+
+    await fs.writeFile(exiting!.control, "exit");
+    await vi.waitFor(
+      async () =>
+        expect(await readWithGrant(grant)).toEqual({
+          status: 407,
+          body: expect.stringContaining("access ended"),
+        }),
+      { timeout: 15_000 },
+    );
+    const wrong = new URL(grant);
+    wrong.password = Buffer.alloc(32).toString("base64url");
+    await expect(readWithGrant(wrong.href)).resolves.toEqual({
+      status: 407,
+      body: "Secret egress proxy refused the request.\n",
+    });
+  }, 60_000);
 
   it("revokes a timed-out command before publishing its terminal result", async () => {
     const owner = await createInvocation("egress-timeout");

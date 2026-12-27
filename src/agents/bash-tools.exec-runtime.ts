@@ -476,12 +476,19 @@ export async function runExecProcess({
     stopFailure?: unknown,
     observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
