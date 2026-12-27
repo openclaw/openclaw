@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.gateway.QuestionAnswers
 import ai.openclaw.app.gateway.QuestionRecord
 import androidx.compose.runtime.saveable.SaverScope
@@ -303,6 +304,28 @@ class ChatReaderScrollControllerTest {
     assertEquals("message:cached", chatTimelineItemKey(cached.items[cached.readingIndex(restored)]))
     assertEquals("message:loaded", chatTimelineItemKey(loaded.items[loaded.readingIndex(restored)]))
     assertEquals(-1, timeline(user("user-2")).readingIndex(restored))
+  }
+
+  @Test
+  fun aStandaloneToolRowKeepsItsPlaceWhenTheCachedKeyIsReplaced() {
+    fun toolHistory(
+      id: String,
+      entryId: String?,
+    ): ChatTimeline {
+      val content = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call-1", "read", "file", null, false))
+      val prompt = user("prompt-$id", text = "Read the file").copy(entryId = entryId?.let { "prompt-$it" })
+      val tool = ChatMessage(id, "assistant", listOf(content), 12L, entryId = entryId, runId = "run-1")
+      return prepareChatHistory(listOf(prompt, tool), "agent:main:notes", "agent:main:main").buildTimeline(0, emptyList(), null)
+    }
+    val cached = toolHistory("cached", null)
+    val live = toolHistory("live", "entry-12")
+    val key = chatTimelineItemKey(cached.items.first())
+    assertTrue(cached.items.first() is ChatTimelineItem.ToolActivity)
+    assertNotEquals(key, chatTimelineItemKey(live.items.first()))
+    val state = ChatReaderState(ownerSessionKey = "session", initialized = true, readingItemKey = key, readingOffset = 12)
+    assertEquals(0, live.readingIndex(cached.recreateReader(state)))
+    val canonical = live.recreateReader(state.copy(readingItemKey = chatTimelineItemKey(live.items.first())))
+    assertEquals(-1, toolHistory("changed", "unrelated").readingIndex(canonical))
   }
 
   @Test

@@ -142,6 +142,42 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun restoreFollowsByteLimitedAssistantOnlyPagesToTheSavedTurn() {
+    val original = (1..29).map { row(it) } + row(30, "user")
+    val arrivals = (31..150).map { row(it) }
+    checkCollapsedHistoryRestore(original, listOf(arrivals.takeLast(80), arrivals, original + arrivals))
+  }
+
+  @Test
+  fun restoredLiveEdgeFollowsIncomingRowsAfterADisjointRefresh() {
+    var restarted = false
+    var messages by mutableStateOf(listOf(row(80, "user")) + (81..95).map { row(it) })
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val history = timeline(if (restarted) messages else listOf(row(1, "user"), row(2)))
+      reader = rememberChatReaderScrollController("gateway|agent|session", history, false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { item -> Text(chatTimelineItemKey(item), modifier = Modifier.height(60.dp)) }
+      }
+    }
+    composeRule.waitForIdle()
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.runOnIdle { messages = messages + (96..105).map { row(it) } }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("message:row-105").assertIsDisplayed()
+    composeRule.runOnIdle { assertEquals(0, reader.listState.firstVisibleItemIndex) }
+  }
+
+  @Test
+  fun advancingCursorWithNoAdditionalMessagesStillReachesTheReadingRow() {
+    val original = (1..30).map { row(it) }
+    val tail = original.takeLast(8)
+    checkCollapsedHistoryRestore(original, listOf(tail, tail, tail, original))
+  }
+
+  @Test
   fun measuredDistanceToTheSavedPromptCanExceedTheSavedWindow() {
     val original = (1..29).map { row(it) } + row(30, "user")
     val loaded = original + (31..110).map { row(it) }
@@ -209,6 +245,7 @@ class ChatHistoryReaderLayoutTest {
           "gateway|agent|session",
           history,
           historyLoading = false,
+          olderPagesLoaded = loads,
           onRestoreOlderHistory = if (loads < pages.lastIndex) ({ loads++ }) else null,
         )
       readerScope = rememberCoroutineScope()

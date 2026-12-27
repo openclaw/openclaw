@@ -90,7 +90,7 @@ internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
-internal const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
+private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val MAX_VISIBLE_SIDE_ANSWERS = 32
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
@@ -3333,7 +3333,10 @@ class ChatController internal constructor(
   }
 
   /** Page reads never reconcile branch/run/outbox state from an older slice. */
-  internal fun loadHistoryPage(older: Boolean) {
+  internal fun loadHistoryPage(
+    older: Boolean,
+    restoring: Boolean = false,
+  ) {
     val window =
       synchronized(gatewayScopeApplyLock) {
         val current = currentHistoryOwner()
@@ -3395,11 +3398,18 @@ class ChatController internal constructor(
                   )
                 historyWindow = current.copy(history = merged)
                 _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages())
-                historyPagingMutable.value = ChatHistoryPaging(merged.olderCursor != null, merged.newerCursor != null, loading = true, olderComplete = merged.olderComplete)
+                historyPagingMutable.value =
+                  ChatHistoryPaging(
+                    hasOlder = merged.olderCursor != null,
+                    hasNewer = merged.newerCursor != null,
+                    loading = true,
+                    olderComplete = merged.olderComplete,
+                    olderPagesLoaded = historyPagingMutable.value.olderPagesLoaded + if (older) 1 else 0,
+                  )
                 enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
                 true
               }
-            if (applied != true || (older && added) || nextCursor == null) return@withLock
+            if (applied != true || (older && added) || nextCursor == null || restoring) return@withLock
             // Hidden/duplicate-only pages still advance. Keep walking until visible
             // content or exhaustion; transport awaits remain cancellation points.
           }

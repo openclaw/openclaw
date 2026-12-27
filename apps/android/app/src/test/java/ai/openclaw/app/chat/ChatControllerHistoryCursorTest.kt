@@ -494,6 +494,39 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun automaticReaderRestoreCannotWalkEveryHiddenCursorInOneRequest() =
+    runTest {
+      val requests = mutableListOf<String?>()
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val data = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+            val cursor = data["cursor"]?.jsonPrimitive?.content
+            requests += cursor
+            when (cursor) {
+              null -> pageWithOlder("hidden", row("tail"))
+              "hidden" -> pageWithOlder("older")
+              "older" -> page(row("head"))
+              else -> error("unexpected cursor $cursor")
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      assertEquals(listOf(null, "hidden"), requests)
+      assertEquals(1, controller.historyPaging.value.olderPagesLoaded)
+      assertTrue(controller.historyPaging.value.hasOlder)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf(null, "hidden", "older"), requests)
+      assertEquals(listOf("head", "tail"), controller.messages.value.map { it.entryId })
+    }
+
+  @Test
   fun olderHiddenPagesPrependWithoutLosingLiveTailAndRetryKeepsBoundary() =
     runTest {
       val requests = mutableListOf<String?>()

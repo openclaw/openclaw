@@ -106,6 +106,7 @@ class LegacyChatReaderActivityTest {
           session,
           timeline,
           historyLoading = false,
+          olderPagesLoaded = loads,
           onRestoreOlderHistory = if (loads < olderPages) ({ loads++ }) else null,
         )
       LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {

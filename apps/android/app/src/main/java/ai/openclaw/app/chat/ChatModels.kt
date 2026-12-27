@@ -668,6 +668,7 @@ internal data class ChatHistoryPaging(
   val loading: Boolean = false,
   val failed: Boolean = false,
   val olderComplete: Boolean = false,
+  val olderPagesLoaded: Int = 0,
 )
 
 /**

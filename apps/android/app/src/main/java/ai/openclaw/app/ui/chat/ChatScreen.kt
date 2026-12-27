@@ -1022,6 +1022,9 @@ internal fun ChatScreen(
     session = activeSession,
     messages = messages,
     historyFromCache = historyFromCache,
+    onRestoreOlderHistory = {
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.restoreOlderChatHistory()
+    },
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
@@ -1779,6 +1782,7 @@ private fun ChatMessageList(
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
   historyFromCache: Boolean,
+  onRestoreOlderHistory: () -> Unit,
   sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
@@ -1871,7 +1875,8 @@ private fun ChatMessageList(
       timeline = timeline,
       historyLoading = historyLoading || historyPaging.loading,
       historyFromCache = historyFromCache,
-      onRestoreOlderHistory = if (!gatewayOffline && historyPaging.hasOlder && !historyPaging.failed) ({ onLoadHistoryPage(true) }) else null,
+      olderPagesLoaded = historyPaging.olderPagesLoaded,
+      onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder && !historyPaging.failed },
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
     )

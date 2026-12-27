@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.chat.CHAT_HISTORY_DEFAULT_ENTRIES
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxItem
@@ -60,6 +59,7 @@ internal sealed class ChatTimelineItem {
     val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
+    val sourceMessage: ChatMessage? = null,
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
@@ -109,9 +109,7 @@ internal data class ChatTimeline(
   val latestUserMessageId: String?,
   val latestUserMessageVersion: String?,
   val latestContentVersion: String,
-) {
-  val hasFullHistoryPage: Boolean get() = historyMessageCount >= CHAT_HISTORY_DEFAULT_ENTRIES
-}
+)
 
 internal data class PreparedChatHistory(
   val rows: List<ChatTimelineItem>,
@@ -264,7 +262,7 @@ private fun buildTranscriptTimeline(
   val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
     val completedTools = mutableListOf<TranscriptTool>()
-    var completedToolsKey: String? = null
+    var completedToolsSource: ChatMessage? = null
     var completedToolsTurnBoundary = false
     var completedToolsRunIds: Set<String> = emptySet()
     var lastFailureMessageIndex = -1
@@ -274,9 +272,11 @@ private fun buildTranscriptTimeline(
 
     fun flushToolActivity() {
       if (completedTools.isEmpty()) return
-      add(ChatTimelineItem.ToolActivity(checkNotNull(completedToolsKey), coalesceToolActivity(completedTools, checkNotNull(completedToolsKey)), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, checkNotNull(completedToolsKey))))
+      val source = checkNotNull(completedToolsSource)
+      val key = source.entryId ?: source.idempotencyKey ?: source.id
+      add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(completedTools, key), completedToolsTurnBoundary, lastFailureMessageIndex, hasUnresolvedTools, completedToolsRunIds, toolScope, settledToolKeys = settledToolKeys(completedTools, key), sourceMessage = source))
       completedTools.clear()
-      completedToolsKey = null
+      completedToolsSource = null
       completedToolsTurnBoundary = false
       completedToolsRunIds = emptySet()
       lastFailureMessageIndex = -1
@@ -304,7 +304,7 @@ private fun buildTranscriptTimeline(
       if (tools.isNotEmpty() && !hasVisibleContent && message.transcriptMarker == null) {
         if (completedTools.isNotEmpty() && completedToolsRunIds != knownRunIds) flushToolActivity()
         if (completedTools.isEmpty()) {
-          completedToolsKey = key
+          completedToolsSource = message
           completedToolsTurnBoundary = pendingTurnBoundary
           completedToolsRunIds = knownRunIds
           pendingTurnBoundary = false
@@ -329,7 +329,7 @@ private fun buildTranscriptTimeline(
           classified?.let(::add)
         }
         if (tools.isNotEmpty()) {
-          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key)))
+          add(ChatTimelineItem.ToolActivity(key, coalesceToolActivity(tools, key), pendingTurnBoundary, lastFailure, unresolvedTools, knownRunIds, toolScope, settledToolKeys = settledToolKeys(tools, key), sourceMessage = message))
           pendingTurnBoundary = false
         }
       }
@@ -437,6 +437,7 @@ private inline fun ChatTimelineItem.readingVersion(version: (ChatMessage) -> Str
   when (this) {
     is ChatTimelineItem.Message -> version(message)
     is ChatTimelineItem.WorkedSummary -> version(identity)?.let { "worked:$it" }
+    is ChatTimelineItem.ToolActivity -> sourceMessage?.let { version(it) }?.let { "tools:$it" }
     else -> null
   }
 

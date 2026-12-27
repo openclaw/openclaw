@@ -224,6 +224,7 @@ internal fun rememberChatReaderScrollController(
   timeline: ChatTimeline,
   historyLoading: Boolean,
   historyFromCache: Boolean = false,
+  olderPagesLoaded: Int = 0,
   onRestoreOlderHistory: (() -> Unit)? = null,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
@@ -240,8 +241,9 @@ internal fun rememberChatReaderScrollController(
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
-  val savedUserVersion = remember(sessionKey) { readerState.latestUserMessageVersion }
-  var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(0) }
+  var restoringLiveEdge by remember(sessionKey) { mutableStateOf(readerState.followTarget == ChatScrollFollowTarget.LatestContent) }
+  var lastRestoreMessageCount by remember(sessionKey) { mutableStateOf(-1) }
+  var lastRestorePage by remember(sessionKey) { mutableStateOf(olderPagesLoaded) }
   var restorePages by remember(sessionKey) { mutableStateOf(0) }
 
   val navigation =
@@ -251,6 +253,7 @@ internal fun rememberChatReaderScrollController(
         // The viewport still hides Jump while the latest content remains visible.
         isUserScrolling = false
         restoring = false
+        restoringLiveEdge = false
         readerState = readerState.copy(followTarget = null, hasNewerContent = true)
       }
     }
@@ -279,6 +282,7 @@ internal fun rememberChatReaderScrollController(
           if (source == NestedScrollSource.UserInput && available.y != 0f) {
             navigation.anchors.invalidate()
             restoring = false
+            restoringLiveEdge = false
             readerState = readerState.copy(followTarget = null)
             // Bring-into-view also emits UserInput; do not cancel its own reveal.
             navigation.cancelAutomatic()
@@ -313,8 +317,8 @@ internal fun rememberChatReaderScrollController(
 
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
-  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, onRestoreOlderHistory != null) {
-    if (!restoring || timeline.items.isEmpty()) return@LaunchedEffect
+  LaunchedEffect(sessionKey, timeline, historyLoading, historyFromCache, olderPagesLoaded, onRestoreOlderHistory != null) {
+    if (!restoring || (timeline.items.isEmpty() && onRestoreOlderHistory == null)) return@LaunchedEffect
     val index = timeline.readingIndex(readerState)
     if (index >= 0) {
       navigation
@@ -324,15 +328,15 @@ internal fun rememberChatReaderScrollController(
       if (!historyFromCache) restoring = false
     } else if (shouldAbandonReadingRestore(historyLoading, historyFromCache)) {
       val savedWindow = readerState.readingWindowSize
-      val newerMessages = savedUserVersion?.let(timeline::messagesAfterUserVersion)
-      val missingBoundary =
-        savedWindow == 0 ||
-          (newerMessages == null && (timeline.latestUserMessageVersion != null || timeline.hasFullHistoryPage))
-      val withinWindow =
-        lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow ||
-          (missingBoundary && restorePages < MAX_UNPOSITIONED_RESTORE_PAGES)
-      if (onRestoreOlderHistory != null && withinWindow && lastRestoreMessageCount < timeline.historyMessageCount) {
+      val newerMessages = readerState.latestUserMessageVersion?.let(timeline::messagesAfterUserVersion)
+      val advanced = lastRestoreMessageCount < timeline.historyMessageCount
+      val cursorAdvanced = olderPagesLoaded > lastRestorePage
+      val missingBoundary = savedWindow == 0 || (newerMessages == null && readerState.latestUserMessageVersion != null)
+      val withinWindow = advanced && lastRestoreMessageCount - (newerMessages ?: 0) < savedWindow
+      val canProbe = restorePages < MAX_UNPOSITIONED_RESTORE_PAGES && (cursorAdvanced || (advanced && timeline.latestUserMessageVersion != null)) && (missingBoundary || !advanced)
+      if (onRestoreOlderHistory != null && (withinWindow || canProbe)) {
         lastRestoreMessageCount = timeline.historyMessageCount
+        lastRestorePage = olderPagesLoaded
         restorePages++
         onRestoreOlderHistory()
         return@LaunchedEffect
@@ -344,8 +348,14 @@ internal fun rememberChatReaderScrollController(
 
   // Loading only changes empty-timeline transitions. A populated-history refresh
   // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
-    if (restoring && timeline.items.isEmpty()) return@LaunchedEffect
+  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty(), restoring, historyFromCache && restoringLiveEdge) {
+    if (restoring) return@LaunchedEffect
+    if (restoringLiveEdge) {
+      if (timeline.items.isEmpty()) return@LaunchedEffect
+      applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = sessionKey))
+      if (!historyFromCache) restoringLiveEdge = false
+      return@LaunchedEffect
+    }
     val transition =
       if (readerState.initialized) {
         readerState.onTimelineChanged(timeline, historyLoading)
