@@ -531,7 +531,7 @@ describe("attempt result projection", () => {
       activeCount: 0,
       steer: "run-1",
       composed: true,
-      outputs: 1,
+      outputs: 0,
     },
     {
       name: "a composed answer on the retry before another tool starts",
@@ -540,6 +540,15 @@ describe("attempt result projection", () => {
       steer: "run-1",
       composed: true,
       noNewTools: true,
+      outputs: 0,
+    },
+    {
+      name: "the latest input has an answer",
+      retries: 0,
+      activeCount: 0,
+      steer: "run-1",
+      composed: true,
+      latestAnswered: true,
       outputs: 1,
     },
     { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
@@ -552,7 +561,7 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, steer, composed, noNewTools, outputs }) => {
+    ({ retries, activeCount, steer, composed, noNewTools, latestAnswered, outputs }) => {
       const followUp = {
         role: "user" as const,
         content: "Include the totals.",
@@ -603,10 +612,11 @@ describe("attempt result projection", () => {
           ? []
           : [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],
       });
-      vi.spyOn(
-        fixture.input.preparedStreamRuntime.stream.subscription,
-        "getItemLifecycle",
-      ).mockReturnValue({
+      const subscription = fixture.input.preparedStreamRuntime.stream.subscription;
+      if (latestAnswered) {
+        vi.spyOn(subscription, "getSourceReplyDeliveryState").mockReturnValue("delivered");
+      }
+      vi.spyOn(subscription, "getItemLifecycle").mockReturnValue({
         startedCount: noNewTools ? 0 : 1,
         completedCount: noNewTools ? 0 : 1 - activeCount,
         activeCount,

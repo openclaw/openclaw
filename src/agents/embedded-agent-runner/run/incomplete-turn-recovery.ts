@@ -18,10 +18,7 @@ import {
 } from "../../../sessions/reply-operation-steered-input.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
-import type {
-  CompletedAssistantAnswer,
-  EmbeddedAgentSubscribeState,
-} from "../../embedded-agent-subscribe.handlers.types.js";
+import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
   observeReplyDelivery,
@@ -106,10 +103,7 @@ type IncompleteTurnRecoveryParams = {
 };
 
 export function settledReplyStopReason(
-  attempt: {
-    answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
-    sourceReplyDeliveryState?: ReplyDeliveryState;
-  },
+  attempt: Pick<IncompleteTurnAttempt, "keptAnswer" | "sourceReplyDeliveryState">,
   operation: object | undefined,
 ): "reply_delivered" | "reply_composed" | undefined {
   if (
@@ -118,31 +112,9 @@ export function settledReplyStopReason(
   ) {
     return "reply_delivered";
   }
-  const unsent = attempt.answerSegments?.some(
-    ({ lastAssistant, keptAnswer, sourceReplyDeliveryState }) => {
-      if (sourceReplyDeliveryState === "delivered") {
-        return false;
-      }
-      if (keptAnswer || sourceReplyDeliveryState === "pending") {
-        return true;
-      }
-      if (lastAssistant.stopReason === "toolUse" || lastAssistant.endTurn === false) {
-        return false;
-      }
-      const answer = classifyAssistantTurn({
-        payloadCount: 0,
-        attempt: { assistantTexts: [], currentAttemptAssistant: lastAssistant },
-      });
-      return Boolean(
-        !answer.silent &&
-        (answer.visibleText ||
-          answer.hasMedia ||
-          lastAssistant.openclawDelivery?.tts?.text ||
-          lastAssistant.openclawDelivery?.audioAsVoice),
-      );
-    },
-  );
-  return unsent ? "reply_composed" : undefined;
+  // A segment closes when the next user input arrives. Only the current input's
+  // answer can stop its recovery. Earlier answers travel with the handoff.
+  return attempt.keptAnswer ? "reply_composed" : undefined;
 }
 
 export async function resolveReplyAfterFailedModelStep(

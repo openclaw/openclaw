@@ -3,6 +3,7 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
+import { applyPreparedReplyMedia } from "../../auto-reply/reply/reply-media-paths.js";
 import {
   filterMessagingToolMediaDuplicates,
   getMatchingMessagingToolReplyTargets,
@@ -21,7 +22,6 @@ import {
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "../embedded-agent-messaging-history.js";
-import type { MessagingToolSourceReplyPayload } from "../embedded-agent-messaging.types.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
@@ -35,12 +35,12 @@ import {
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
+import { buildEmbeddedRunPayloads } from "./run/payloads.js";
 import { createProviderRetryState } from "./run/retry-budget.js";
 import {
   normalizeEmbeddedRunAttemptResult,
   resolveSuccessfulToolNames,
 } from "./run/run-attempt-result.js";
-import { buildSourceReplyPayloadState } from "./run/source-reply-payloads.js";
 import { createPendingToolMediaCarry } from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 import { toNormalizedUsage } from "./usage-accumulator.js";
@@ -58,7 +58,7 @@ const deliveryByHandoff = new WeakMap<
     pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>;
     successfulToolNames: Set<string>;
     delivered: AttemptDeliveryState;
-    precedingReplies: MessagingToolSourceReplyPayload[];
+    precedingReplies: ReplyPayload[];
     sourceInput: ReturnType<typeof readSourceReplyProgress>;
   }
 >();
@@ -68,6 +68,20 @@ type ContinuationInput = Pick<
 > &
   Partial<Pick<AttemptNormalizationInput, "dispatchedAttempt">>;
 
+function deliveryRoute(
+  params: RunEmbeddedAgentParamsWithSessionFile,
+  delivery: Pick<Attempt, "messagingToolSentTargets">,
+) {
+  return {
+    config: params.config,
+    messageProvider: params.messageChannel ?? params.messageProvider,
+    originatingTo: params.messageTo ?? params.currentMessagingTarget ?? params.currentChannelId,
+    originatingThreadId: params.messageThreadId ?? params.currentThreadTs,
+    accountId: params.agentAccountId,
+    messagingToolSentTargets: delivery.messagingToolSentTargets,
+  };
+}
+
 function currentInputSends(
   state: Pick<
     Attempt,
@@ -75,14 +89,37 @@ function currentInputSends(
     | "messagingToolSentTexts"
     | "messagingToolSentMediaUrls"
     | "messagingToolSourceReplyPayloads"
-  >,
-  precedingReplies: MessagingToolSourceReplyPayload[],
-  sends?: NonNullable<Attempt["answerSegments"]>[number]["followingInputSends"],
+  > &
+    Partial<Pick<Attempt, "answerSegments" | "assistantTexts" | "preparedReplyMedia">>,
+  precedingReplies: ReplyPayload[],
+  params: RunEmbeddedAgentParamsWithSessionFile,
 ) {
+  const boundary = state.answerSegments?.at(-1);
+  const sends = boundary?.followingInputSends;
   const current = <T>(entries: T[], count = 0) => (count ? entries.slice(-count) : []);
   const replies = state.messagingToolSourceReplyPayloads ?? [];
   const currentReplies = current(replies, sends?.sourceReplies);
-  precedingReplies.push(...replies.slice(0, replies.length - currentReplies.length));
+  const previous = replies.slice(0, replies.length - currentReplies.length);
+  if (boundary || previous.length) {
+    // Seal only completed inputs with their original text offsets. The next attempt
+    // owns a fresh subscription, so its final answer cannot render these segments.
+    const completed = buildEmbeddedRunPayloads({
+      assistantTexts: state.assistantTexts?.slice(0, boundary?.textEnd ?? 0) ?? [],
+      lastAssistant: undefined,
+      answerSegments: state.answerSegments,
+      messagingToolSourceReplyPayloads: previous,
+      sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+      config: params.config,
+      sessionKey: params.sessionKey ?? params.sessionId,
+      agentId: params.agentId,
+      runId: `${params.runId}:preceding:${precedingReplies.length}`,
+    });
+    for (const item of completed) {
+      const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
+      setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
+      precedingReplies.push(reply);
+    }
+  }
   if (precedingReplies.length > MAX_MESSAGING_HISTORY_ENTRIES) {
     precedingReplies.splice(0, precedingReplies.length - MAX_MESSAGING_HISTORY_ENTRIES);
   }
@@ -135,17 +172,23 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
-    const boundary = attempt.answerSegments?.at(-1);
+    // Match generated files to confirmed sends before narrowing the receipts to
+    // the latest input. A send to another destination still needs local delivery.
+    const urls =
+      attempt.toolMediaUrls?.length && callbacks.sourceReplyDeliveryMode !== "message_tool_only"
+        ? (filterMessagingToolReplyPayload({
+            ...deliveryRoute(callbacks, attempt),
+            payload: { mediaUrls: attempt.toolMediaUrls },
+            sentMediaUrls: attempt.messagingToolSentMediaUrls,
+          })[0]?.mediaUrls ?? [])
+        : attempt.toolMediaUrls;
+    pendingToolMedia.capture(attempt, urls);
     delivered = copyAttemptDeliveryState(
-      boundary
-        ? {
-            ...attempt,
-            ...currentInputSends(attempt, precedingReplies, boundary.followingInputSends),
-          }
+      attempt.answerSegments?.length
+        ? { ...attempt, ...currentInputSends(attempt, precedingReplies, callbacks) }
         : attempt,
     );
     sourceInput = currentInput();
-    pendingToolMedia.capture(attempt);
     if (handoff) {
       deliveryByHandoff.set(handoff, {
         pendingToolMedia,
@@ -279,7 +322,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       if (!sameInput()) {
         delivered = {
           ...delivered,
-          ...currentInputSends(delivered, precedingReplies),
+          ...currentInputSends(delivered, precedingReplies, callbacks),
           sourceReplyDeliveryState: undefined,
         };
       }
@@ -295,14 +338,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         return params;
       }
       const delivery = delivered;
-      const route = {
-        config: params.config,
-        messageProvider: params.messageChannel ?? params.messageProvider,
-        originatingTo: params.messageTo ?? params.currentMessagingTarget ?? params.currentChannelId,
-        originatingThreadId: params.messageThreadId ?? params.currentThreadTs,
-        accountId: params.agentAccountId,
-        messagingToolSentTargets: delivery.messagingToolSentTargets,
-      };
+      const route = deliveryRoute(params, delivery);
       const matchingTargets = getMatchingMessagingToolReplyTargets(route);
       const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
       const sourceTexts =
@@ -402,16 +438,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
     mergeTerminalDelivery: (result: EmbeddedAgentRunResult) => {
       if (precedingReplies.length) {
-        const { replyItems } = buildSourceReplyPayloadState({
-          payloads: precedingReplies,
-          sessionKey: callbacks.sessionKey ?? callbacks.sessionId,
-          agentId: callbacks.agentId,
-          runId: `${callbacks.runId}:preceding`,
-        });
-        for (const reply of replyItems) {
-          setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
-        }
-        result.payloads = [...replyItems, ...(result.payloads ?? [])];
+        result.payloads = [...precedingReplies, ...(result.payloads ?? [])];
       }
       const receipt = result.meta.agentMeta?.terminalReceipt;
       if (receipt && successfulToolNames.size > 0) {

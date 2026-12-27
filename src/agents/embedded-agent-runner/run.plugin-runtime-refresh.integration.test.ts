@@ -787,6 +787,7 @@ async function queueAccountRetry(
     if (call?.role !== "assistant") {
       throw new Error("Expected a message tool call");
     }
+    const completed = delivery.assistantTexts?.map(assistant) ?? [];
     const inputs = steer
       ? [{ ...userMessage(steer, 3), __openclaw: { steerTargetRunId: runId } }]
       : [];
@@ -817,14 +818,14 @@ async function queueAccountRetry(
     const sends = afterSteer === "message" ? 1 : 0;
     return emptyAttempt({
       ...delivery,
-      messagesSnapshot: [original, ...batch, ...inputs, ...after, rejected],
+      messagesSnapshot: [original, ...batch, ...completed, ...inputs, ...after, rejected],
       answerSegments: steer
         ? [
             {
-              textEnd: 0,
-              messageEnd: 1,
-              finalMessageStart: 1,
-              lastAssistant: call,
+              textEnd: completed.length,
+              messageEnd: 1 + completed.length,
+              finalMessageStart: 1 + completed.length,
+              lastAssistant: completed.at(-1) ?? call,
               sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
                 ? "delivered"
                 : "missing",
@@ -938,6 +939,80 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
       replyToMode: "off",
     });
     expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
+  },
+);
+
+it.each(["earlier answer", "sent here", "sent elsewhere"] as const)(
+  "recovers a follow-up after its own tool without losing or repeating the %s",
+  async (scenario) => {
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const earlier = "The report is ready.";
+    const answer = "The total is 42.";
+    const sent = "https://example.test/report.pdf";
+    const pending = "https://example.test/totals.pdf";
+    const composed = scenario === "earlier answer";
+    await queueAccountRetry(
+      earlier,
+      {
+        ...(composed
+          ? { assistantTexts: [earlier] }
+          : {
+              ...delivered(
+                { text: earlier, mediaUrls: [sent] },
+                scenario === "sent here" ? "telegram:123" : "telegram:999",
+              ),
+              didDeliverSourceReplyViaMessageTool: scenario === "sent here",
+              toolMediaUrls: [sent, pending],
+            }),
+        sourceReplyDeliveryState: "missing",
+      },
+      "Now check the totals.",
+      "read",
+    );
+    const last = assistant(answer);
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: [answer],
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: 1,
+      }),
+    );
+    const result = await run({
+      sessionKey: "agent:main:telegram:123",
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
+    const replies = result.payloads ?? [];
+    if (composed) {
+      expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
+    }
+    const final = await buildReplyPayloads({
+      payloads: replies,
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    expect(final.replyPayloads.map((payload) => payload.text)).toEqual(
+      composed ? [earlier, answer] : [answer],
+    );
+    expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      composed ? [] : scenario === "sent here" ? [pending] : [sent, pending],
+    );
   },
 );
 

@@ -169,13 +169,13 @@ function mergeSelectedToolMedia(
 export function createPendingToolMediaCarry() {
   const batches: ToolMediaBatch[] = [];
   return {
-    capture(attempt: ToolMediaBatch): void {
-      if (!attempt.toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
+    capture(attempt: ToolMediaBatch, toolMediaUrls = attempt.toolMediaUrls): void {
+      if (!toolMediaUrls?.length && (attempt.toolMediaUrls?.length || !attempt.toolAudioAsVoice)) {
         return;
       }
       batches.push(
         copyCoreTtsAttemptResultProvenance(attempt, {
-          toolMediaUrls: attempt.toolMediaUrls,
+          toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,

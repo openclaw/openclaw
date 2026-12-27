@@ -61,11 +61,7 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
 
   return (
     supersededPreparedRuntime &&
-    !(
-      !promptError &&
-      input.reply.answerSegments?.length &&
-      settledReplyStopReason(input.reply, input.replyOperation)
-    ) &&
+    (Boolean(promptError) || !settledReplyStopReason(input.reply, input.replyOperation)) &&
     input.supersededRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES &&
     !externalAbort &&
     !input.signalOwnedInterruption &&
@@ -137,10 +133,7 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
 
   return canRecoverSupersededPreparedRuntimeAttempt({
     terminal: input.terminal,
-    reply: {
-      answerSegments: input.subscription.answerSegments,
-      sourceReplyDeliveryState: evidence.sourceReplyDeliveryState,
-    },
+    reply: evidence,
     replyOperation: input.attempt.replyOperation,
     terminalInterrupted: isEmbeddedRunTerminalInterrupted(terminalState.outcome),
     signalOwnedInterruption: terminalState.signalOwnedInterruption,

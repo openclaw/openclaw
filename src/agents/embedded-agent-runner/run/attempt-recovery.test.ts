@@ -879,18 +879,14 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
 
     it.each([
-      { label: "a pending answer", retry: false },
-      { label: "a pending answer before a billing rejection", retry: false, billing: true },
-      { label: "a pending answer before an authentication rejection", retry: false, auth: true },
-      { label: "a pending answer after a read", retry: false, replaySafe: true },
-      {
-        label: "a pending attachment",
-        retry: false,
-        text: "MEDIA:https://example.test/result.png",
-      },
-      { label: "a sent answer", retry: true, sent: true },
-      { label: "tool commentary", retry: true, commentary: true },
-    ])("keeps $label with its input before a quota failure", async (scenario) => {
+      { label: "a pending answer" },
+      { label: "a pending answer before a billing rejection", billing: true },
+      { label: "a pending answer before an authentication rejection", auth: true },
+      { label: "a pending answer after a read", replaySafe: true },
+      { label: "a pending attachment", text: "MEDIA:https://example.test/result.png" },
+      { label: "a sent answer", sent: true },
+      { label: "tool commentary", commentary: true },
+    ])("retries the new input after $label", async (scenario) => {
       const text = ("text" in scenario && scenario.text) || "Here is the previous result.";
       const prior = buildEmbeddedRunnerAssistant({
         stopReason: "commentary" in scenario ? "toolUse" : "stop",
@@ -917,15 +913,22 @@ describe("recoverEmbeddedRunAttempt", () => {
         ],
       });
       const outcome = await handleAssistantFailureAfterRecovery(fixture);
-      expect(outcome.action).toBe(scenario.retry ? "retry" : "proceed");
-      if (!scenario.retry) {
-        expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
-        expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
-      }
-      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledTimes(
-        scenario.retry ? 1 : 0,
-      );
-      expect(fixture.onTranscriptContinuation).toHaveBeenCalledTimes(scenario.retry ? 1 : 0);
+      expect(outcome.action).toBe("retry");
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.onTranscriptContinuation).toHaveBeenCalledOnce();
+    });
+
+    it("stops when the latest input has its own delivered answer", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        afterToolMessages: [steer],
+        priorEffects: { sourceReplyDeliveryState: "delivered" },
+      });
+      const outcome = await handleAssistantFailureAfterRecovery(fixture);
+      expect(outcome.action).toBe("proceed");
+      expect(fixture.onTranscriptContinuation).not.toHaveBeenCalled();
+      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
     });
 
     const ordinaryTurn = { ...followUp, __openclaw: { runId } };
@@ -1762,7 +1765,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(failoverRetryController.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
   });
 
-  it("preserves a composed answer when refreshed again before any new tool starts", async () => {
+  it("continues the latest input across a second refresh before any new tool starts", async () => {
     const prior = buildEmbeddedRunnerAssistant({
       stopReason: "stop",
       content: [{ type: "text", text: "The note was saved." }],
@@ -1777,7 +1780,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       afterToolMessages: [prior, { role: "user", content: "Include the totals.", timestamp: 3 }],
       answerSegments: [{ textEnd: 1, messageEnd: 1, finalMessageStart: 1, lastAssistant: prior }],
     });
-    expect(recovery.action).toBe("proceed");
+    expect(recovery.action).toBe("refresh_runtime");
   });
 
   it.each([
