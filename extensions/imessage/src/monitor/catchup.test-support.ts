@@ -238,6 +238,19 @@ describe("catchup", () => {
       await expectCursor({ lastSeenRowid: 9, failureRetries: { A: 1 } });
     });
 
+    it("retries both failures when the higher rowid has an earlier timestamp", async () => {
+      const earlier = now - 10 * 60_000;
+      const rows = [row("A", 10, { date: earlier + 5 * 60_000 }), row("B", 11, { date: earlier })];
+      const fetch: CatchupFetchFn = async ({ sinceMs, sinceRowid }) => ({
+        resolved: true,
+        rows: rows.filter((entry) => entry.date >= sinceMs && entry.rowid > sinceRowid),
+      });
+      const first = await run([], { fetch, dispatch: async () => ({ ok: false }) }).result;
+      expect(first.failed).toBe(2);
+      await expectCursor({ lastSeenRowid: 9, lastSeenMs: earlier - 1 });
+      expect((await run([], { fetch }).result).replayed).toBe(2);
+    });
+
     it("keeps held failure state when a live monitor advances the same cursor mid-pass", async () => {
       const { result } = run([row("A", 10, { date: now - 40_000 })], {
         dispatch: vi.fn<CatchupDispatchFn>(async () => {
