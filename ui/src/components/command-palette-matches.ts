@@ -9,8 +9,6 @@ import { matchesFilter, type PaletteFilter } from "./command-palette-contract.ts
 import { ARCHIVED_SESSION_RESULT_LIMIT } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
 
-export { matchesFilter } from "./command-palette-contract.ts";
-
 type Snapshot = ReturnType<CommandPaletteState["readProps"]>;
 
 function prepare<Inputs extends readonly unknown[], Result>(
