@@ -4,35 +4,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
-import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner-errors.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
-import {
-  createUpdateConfigFailure,
-  resolveUpdateOwnershipFailure,
-} from "./update-command-config-failure.js";
-import { updateMaintenanceError } from "./update-maintenance-error.js";
+import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("update config failure guidance", () => {
-  it("adds no stop advice when the state owner is unconfirmed", () => {
-    const owner = new GatewayStateOwnerContentionError(
-      "/synthetic/openclaw.sqlite",
-      undefined,
-      "recovery steps",
-      { pid: 42, role: "gateway" },
-      "unconfirmed",
-    );
-    const error = new Error("maintenance lock", { cause: new Error("lock", { cause: owner }) });
-
-    expect(String(updateMaintenanceError(error))).toBe(
-      "Error: OpenClaw state database is busy at /synthetic/openclaw.sqlite. recovery steps",
-    );
-    expect(resolveUpdateOwnershipFailure(error)?.message).toBe(
-      "Update refused: Gateway ownership could not be verified. See https://docs.openclaw.ai/gateway/gateway-lock#recovering-an-older-legacy-record, then retry.",
-    );
-  });
-
   it.each([
     {
       kind: "syntax error",

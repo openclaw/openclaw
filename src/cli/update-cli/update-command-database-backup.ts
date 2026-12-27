@@ -4,7 +4,6 @@ import { resolveStateDir } from "../../config/paths.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { collectErrorGraphCandidates, formatErrorMessage } from "../../infra/errors.js";
 import { acquireGatewayLock } from "../../infra/gateway-lock.js";
-import { findUnconfirmedStateOwnerError } from "../../infra/gateway-state-owner-errors.js";
 import { hasActiveGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
@@ -42,7 +41,6 @@ type Progress = MutableUpdateExecutionParams["progress"];
 async function acquireUpdateCaptureOwnership(env: NodeJS.ProcessEnv | undefined) {
   let maintenance: Awaited<ReturnType<typeof acquireGatewayLock>> = null;
   let unavailable: string | undefined;
-  let unconfirmedOwner = false;
   try {
     if (hasActiveGatewayStateOwner(resolveOpenClawStateSqlitePath(env))) {
       throw new Error("This process still owns a running Gateway");
@@ -58,9 +56,8 @@ async function acquireUpdateCaptureOwnership(env: NodeJS.ProcessEnv | undefined)
     }
   } catch (error) {
     unavailable = formatErrorMessage(error);
-    unconfirmedOwner = findUnconfirmedStateOwnerError(error) !== undefined;
   }
-  return { maintenance, unavailable, unconfirmedOwner };
+  return { maintenance, unavailable };
 }
 
 export async function assertUpdatePostgresCaptureOwnership(params: {
@@ -70,14 +67,12 @@ export async function assertUpdatePostgresCaptureOwnership(params: {
   if (!Object.values(resolveDatabaseFamilyEngines(params.config)).includes("postgres")) {
     return;
   }
-  const { maintenance, unavailable, unconfirmedOwner } = await acquireUpdateCaptureOwnership(
-    params.env,
-  );
+  const { maintenance, unavailable } = await acquireUpdateCaptureOwnership(params.env);
   await maintenance?.release();
   if (unavailable !== undefined) {
     throw new UpdatePreMutationError(
       "database-engine-preflight",
-      `Update refused before changing the install: PostgreSQL database backup requires exclusive state ownership (${unavailable}). ${unconfirmedOwner ? "Then" : "Stop the Gateway through its service owner, then"} rerun openclaw update.`,
+      `Update refused before changing the install: PostgreSQL database backup requires exclusive state ownership (${unavailable}). Stop the Gateway through its service owner, then rerun openclaw update.`,
     );
   }
 }

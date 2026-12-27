@@ -31,7 +31,6 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import { findUnconfirmedStateOwnerError } from "../infra/gateway-state-owner-errors.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -252,12 +251,6 @@ async function acquireStateCleanupOwnership(cleanup: StateCleanupPaths) {
       timeoutMs: STATE_CLEANUP_LOCK_TIMEOUT_MS,
     });
   } catch (error) {
-    const unconfirmedOwner = findUnconfirmedStateOwnerError(error);
-    if (unconfirmedOwner) {
-      throw new Error(`Cannot remove OpenClaw state. ${unconfirmedOwner.message}`, {
-        cause: error,
-      });
-    }
     if (error instanceof GatewayLockError) {
       throw new Error(
         "Cannot remove OpenClaw state while the Gateway or another state maintenance command owns this state directory. Stop the Gateway and retry.",

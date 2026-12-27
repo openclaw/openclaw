@@ -1,5 +1,4 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import type { LockPayload } from "./gateway-lock-payload.js";
 
 export function isTransientStateSchemaOwner(
@@ -8,10 +7,7 @@ export function isTransientStateSchemaOwner(
   return holder?.role === "sqlite-maintenance" && holder.stateOwnerKind === "schema";
 }
 
-export type GatewayStateOwnerHolderLock =
-  | "compatibility"
-  | "verified-compatibility"
-  | "unconfirmed";
+export type GatewayStateOwnerHolderLock = "compatibility" | "verified-compatibility";
 
 const GATEWAY_STATE_PROCESS_OWNER_RETIRED_MESSAGE =
   "OpenClaw state process owner is no longer current";
@@ -41,9 +37,7 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
         public readonly holderLock?: GatewayStateOwnerHolderLock,
       ) {
         super(
-          holderLock === "unconfirmed" && holderDetail
-            ? `OpenClaw state database is busy at ${databasePath}. ${holderDetail}`
-            : `OpenClaw state database is busy at ${databasePath}. ${holderDetail ? `${holderDetail} ` : ""}Wait for the other OpenClaw process to finish, then retry. If it persists, run \`openclaw gateway status\` and check for other OpenClaw processes using the same state directory. A running Gateway can hold this ownership until it stops; stop it through its service manager or original terminal before retrying.`,
+          `OpenClaw state database is busy at ${databasePath}. ${holderDetail ? `${holderDetail} ` : ""}Wait for the other OpenClaw process to finish, then retry. If it persists, run \`openclaw gateway status\` and check for other OpenClaw processes using the same state directory. A running Gateway can hold this ownership until it stops; stop it through its service manager or original terminal before retrying.`,
         );
         this.name = "GatewayStateOwnerContentionError";
       }
@@ -65,16 +59,6 @@ export const GatewayStateOwnerContentionError = resolveGlobalSingleton(
 export type GatewayStateOwnerContentionError = InstanceType<
   typeof GatewayStateOwnerContentionError
 >;
-
-export function findUnconfirmedStateOwnerError(
-  error: unknown,
-): GatewayStateOwnerContentionError | undefined {
-  return collectNestedErrorCandidates(error).find(
-    (candidate): candidate is GatewayStateOwnerContentionError =>
-      candidate instanceof GatewayStateOwnerContentionError &&
-      candidate.holderLock === "unconfirmed",
-  );
-}
 
 export const StateDatabaseMaintenanceScopeError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseMaintenanceScopeError"),

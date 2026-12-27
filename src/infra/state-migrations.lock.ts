@@ -5,7 +5,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { formatErrorMessage } from "./errors.js";
 import { formatGatewayLockFailure } from "./gateway-lock-diagnostics.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
-import { findUnconfirmedStateOwnerError } from "./gateway-state-owner-errors.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 import { hasUpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 import { Utf8InputError } from "./utf8-input.js";
@@ -38,8 +37,7 @@ export async function withLegacyMigrationStateLock(
   } catch (error) {
     const detail = options.formatAcquireError?.(error) ?? formatGatewayLockFailure(error);
     const guidance =
-      (findUnconfirmedStateOwnerError(error) ? undefined : options.retryGuidance) ??
-      "Resolve the lock failure, then run `openclaw doctor --fix` again.";
+      options.retryGuidance ?? "Resolve the lock failure, then run `openclaw doctor --fix` again.";
     return {
       changes: [],
       warnings: [`Failed migrating ${options.label}: ${detail}. ${guidance}`],
