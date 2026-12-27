@@ -10,7 +10,10 @@ import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
@@ -33,8 +36,7 @@ import {
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
 import {
   keepsConfiguredThinking,
-  keepsCopiedClear,
-  retainReasoningOptions,
+  prepareCopiedClear,
   streamWithPayloadPatch,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
@@ -474,7 +476,15 @@ export function retainOpenAICompatibleReasoningOptions(
   payload: Record<string, unknown>,
   source: unknown = payload.reasoning,
 ) {
-  retainReasoningOptions(payload, source);
+  const options = { ...asOptionalRecord(source) };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
+  if (Object.keys(options).length) {
+    payload.reasoning = options;
+  } else {
+    delete payload.reasoning;
+  }
 }
 
 /** @internal Shared by bundled providers with a finite set of wire efforts. */
@@ -548,7 +558,7 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     clearsEffort,
-    keepsCopiedClear,
+    prepareCopiedClear,
     configuredThinking: body?.thinking,
     keepsThinking: (payload: Record<string, unknown>, options: Parameters<StreamFn>[2]) =>
       keepsConfiguredThinking(payload, body?.thinking, options),

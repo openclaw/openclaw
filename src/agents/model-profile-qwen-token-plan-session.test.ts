@@ -879,8 +879,12 @@ it.each([
     });
     for (const level of ["high", "off"] as const) {
       const { send } = captureCompletion(model, level);
-      for (const reasoning of [{ enabled: false }, { enabled: false, exclude: true }]) {
-        const body = { ...templateWithClear, reasoning };
+      for (const reasoning of [
+        { exclude: true },
+        { enabled: false },
+        { enabled: false, exclude: true },
+      ]) {
+        const body = { ...("enabled" in reasoning ? templateWithClear : clearEffort), reasoning };
         const stream = configuredTransport(model, level, { [key]: body });
         const original = await send(stream);
         expect(original).toMatchObject(body);
@@ -893,11 +897,7 @@ it.each([
             format === "qwen" ? "enable_thinking" : "chat_template_kwargs.enable_thinking";
           expect(sent).toHaveProperty(path, level !== "off");
           expect(sent).toHaveProperty("reasoning_effort", null);
-          if (reasoning.exclude) {
-            expect(sent).toHaveProperty("reasoning", { exclude: true });
-          } else {
-            expect(sent).not.toHaveProperty("reasoning");
-          }
+          expect(sent).not.toHaveProperty("reasoning");
         }
         expect(await send(stream)).toEqual(original);
       }
@@ -1045,8 +1045,10 @@ it.each(["extra_body", "extraBody"])(
       reasoning: true,
       compat: highOnly,
     });
-    const { send } = captureCompletion(model, "off");
+    const { send, checkCopiedClear } = captureCompletion(model, "off");
     for (const reasoning of [
+      { exclude: true },
+      { enabled: false, exclude: true },
       { enabled: true, effort: "high" },
       { enabled: true, effort: "high", max_tokens: 512, exclude: true },
       { enabled: false, max_tokens: 512, exclude: true },
@@ -1061,16 +1063,75 @@ it.each(["extra_body", "extraBody"])(
           return copy ? structuredClone(source) : { ...source };
         });
         expect(sent).toMatchObject({ ...clearEffort, ...disabledSwitch });
-        if (reasoning.exclude) {
-          expect(sent).toHaveProperty("reasoning", {
-            ...(reasoning.enabled ? {} : { enabled: false }),
-            exclude: true,
-          });
-        } else {
-          expect(sent).not.toHaveProperty("reasoning");
-        }
+        expect(sent).not.toHaveProperty("reasoning");
       }
+      assert(original && typeof original === "object");
+      const validated = { ...original };
+      Reflect.deleteProperty(validated, "reasoning");
+      await checkCopiedClear(stream, validated);
       expect(await send(stream)).toEqual(original);
+    }
+  },
+);
+
+function editFormatting(input: unknown) {
+  assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+  const args = input.chat_template_kwargs;
+  assert(args && typeof args === "object" && "formatting" in args);
+  const formatting = args.formatting;
+  assert(formatting && typeof formatting === "object" && "compact" in formatting);
+  formatting.compact = false;
+  return { input, args, formatting };
+}
+
+it.each([
+  ["qwen", "qwen4-max", "extra_body"],
+  ["qwen-token-plan", "qwen3.8-max", "extraBody"],
+] as const)(
+  "keeps detached template edits before native %s/%s validation",
+  async (providerId, id, key) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const { send } = captureCompletion(model, "high");
+    for (const name of ["chat_template_kwargs", "chatTemplateKwargs", "extra_body"]) {
+      const template = { formatting: { compact: true }, language: "en" };
+      const stream = configuredTransport(
+        model,
+        "high",
+        name === "extra_body"
+          ? { [key]: { ...clearEffort, chat_template_kwargs: template } }
+          : { [key]: clearEffort, [name]: template },
+      );
+      const original = await send(stream);
+      expect(original).toMatchObject({ enable_thinking: true, chat_template_kwargs: template });
+      for (const mode of ["sync", "async", "pin", "budget"]) {
+        const sent = await send(stream, (source) => {
+          const { input } = editFormatting(structuredClone(source));
+          if (mode === "pin") {
+            Object.assign(input, { tool_choice: { type: "function", function: { name: "read" } } });
+          } else if (mode === "budget") {
+            Object.assign(input, { thinking_budget: 512 });
+          }
+          return mode === "sync" ? input : Promise.resolve(input);
+        });
+        expect(sent).toMatchObject({
+          enable_thinking: mode !== "pin",
+          chat_template_kwargs: { formatting: { compact: false }, language: "en" },
+        });
+        if (mode === "pin" || mode === "budget") {
+          expect(sent).not.toHaveProperty("reasoning_effort");
+        } else {
+          expect(sent).toHaveProperty("reasoning_effort", null);
+        }
+        expect(sent).not.toHaveProperty("reasoning");
+        expect(template.formatting.compact).toBe(true);
+        expect(await send(stream)).toEqual(original);
+      }
     }
   },
 );
@@ -1095,15 +1156,6 @@ it.each(["chat_template_kwargs", "chatTemplateKwargs", "extra_body"])(
     const { send } = captureCompletion(model, "high");
     const original = await send(stream);
     expect(original).toMatchObject({ reasoning_effort: null, chat_template_kwargs: template });
-    function editFormatting(input: unknown) {
-      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
-      const args = input.chat_template_kwargs;
-      assert(args && typeof args === "object" && "formatting" in args);
-      const formatting = args.formatting;
-      assert(formatting && typeof formatting === "object" && "compact" in formatting);
-      formatting.compact = false;
-      return { input, args, formatting };
-    }
     for (const result of ["in-place", "shallow", "deep", "edit-copy"]) {
       const edited = await send(stream, async (source) => {
         const { input } = editFormatting(result === "edit-copy" ? structuredClone(source) : source);
@@ -1491,14 +1543,6 @@ it.each([
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
   ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
-  [
-    "deepseek",
-    "deepseek-v4-pro",
-    "off",
-    "extra_body",
-    highOnly,
-    { ...clearEffort, reasoning: { enabled: false, exclude: true } },
-  ],
   [
     "zai",
     "glm-5.2",

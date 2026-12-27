@@ -52,7 +52,7 @@ it("keeps a configured null effort distinct from an omitted or edited scalar", (
       { extra_body: { reasoning_effort: configured } },
     );
     expect(plan.clearsEffort(null)).toBe(configured === null);
-    expect(plan.keepsCopiedClear({ reasoning_effort: null }, undefined)).toBe(false);
+    expect(plan.prepareCopiedClear({ reasoning_effort: null }, undefined)).toBe(false);
     expect(plan.acceptsEdit(null)).toBe(configured === null);
     expect(plan.clearsEffort(undefined)).toBe(false);
     expect(plan.clearsEffort("high")).toBe(false);
@@ -75,7 +75,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
   const controls = {
     acceptsEdit: expect.any(Function),
     clearsEffort: expect.any(Function),
-    keepsCopiedClear: expect.any(Function),
+    prepareCopiedClear: expect.any(Function),
     keepsThinking: expect.any(Function),
     switchDisabled: expect.any(Function),
     applySwitch: expect.any(Function),

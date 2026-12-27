@@ -1,9 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copiedPayloadOverrides,
-  retainReasoningOptions,
   streamWithPayloadPatch,
   wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -65,35 +63,20 @@ function retainsConfiguredKeys(configured: object, copy: Record<string, unknown>
   return Object.keys(configured).every((key) => Object.hasOwn(copy, key));
 }
 
-function prepareCopiedClear(
-  payload: Record<string, unknown>,
+function captureCopiedEdits(
+  original: Record<string, unknown>,
+  merged: Record<string, unknown>,
   body: Record<string, unknown>,
   template: Record<string, unknown> | undefined,
   thinking: WeakMap<object, object> | undefined,
 ) {
   const configured = asOptionalRecord(body.chat_template_kwargs) ?? template;
-  const input = asOptionalRecord(payload.chat_template_kwargs);
-  const returnedThinking = asOptionalRecord(payload.thinking);
-  const reasoning = isDeepStrictEqual(payload.reasoning, body.reasoning)
-    ? payload.reasoning
-    : undefined;
-  const restore = (checked: Record<string, unknown>) => {
-    // The provider owns the whole thinking object. Even when the mode is
-    // unchanged, it may have removed a budget while normalizing replay.
-    const mode = asOptionalRecord(checked.thinking);
-    const validated = asOptionalRecord(checked.chat_template_kwargs);
-    // A removed disable can agree with a disabled native mode. Never add
-    // it alongside a provider's top-level or template switch.
-    if (reasoning !== undefined && !Object.hasOwn(checked, "reasoning")) {
-      const disabled =
-        mode?.type === "disabled" &&
-        checked.enable_thinking === undefined &&
-        validated?.enable_thinking === undefined;
-      retainReasoningOptions(checked, reasoning, disabled);
-    }
-  };
+  const input = asOptionalRecord(merged.chat_template_kwargs);
+  const returnedThinking = asOptionalRecord(merged.thinking);
 
-  return (original: Record<string, unknown>, merged: Record<string, unknown>) => {
+  // Capture the returned fields before reapplying extra_body. Prepare their
+  // detached edits once, before a provider validates the merged request.
+  return () => {
     const issued = asOptionalRecord(original.thinking);
     const saved = issued && thinking?.get(issued);
     if (
@@ -132,7 +115,6 @@ function prepareCopiedClear(
       }
       merged.chat_template_kwargs = edited;
     }
-    return () => restore(merged);
   };
 }
 
@@ -148,7 +130,7 @@ function createCopiedClearPolicy(
     object,
     { body: Record<string, unknown>; template: typeof template }
   >();
-  const copies = new WeakMap<object, { prepare?: ReturnType<typeof prepareCopiedClear> }>();
+  const copies = new WeakMap<object, { prepare?: () => void }>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
   return {
     // Both merges must use the same request-local controls. Cloning again
@@ -192,8 +174,14 @@ function createCopiedClearPolicy(
               controls.set(copy, local);
             }
             // Record the retained clear before the extra body is reapplied to a copy.
-            if (Object.hasOwn(copy, "reasoning_effort") && copy.reasoning_effort === null) {
-              copies.set(copy, { prepare: prepareCopiedClear(copy, body, template, thinking) });
+            if (
+              original &&
+              Object.hasOwn(copy, "reasoning_effort") &&
+              copy.reasoning_effort === null
+            ) {
+              copies.set(copy, {
+                prepare: captureCopiedEdits(original, copy, body, template, thinking),
+              });
             } else {
               copies.delete(copy);
             }

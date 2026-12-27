@@ -87,7 +87,7 @@ function resolveQwenThinking(
       mapped,
       disabled: inferredOff,
       clearsEffort,
-      keepsCopiedClear,
+      prepareCopiedClear,
       configuredSwitch,
       override,
       declared,
@@ -105,7 +105,7 @@ function resolveQwenThinking(
           allowed,
           disabled,
           acceptsEdit,
-          keepsCopiedClear,
+          prepareCopiedClear,
           // Only a declared proxy can use a raw value outside Qwen's tiers.
           override: declared || tiers.some((tier) => tier === override) ? override : undefined,
         };
@@ -507,6 +507,10 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           (originalPayload, value) => {
             const payload = asPayloadRecord(value) ?? asPayloadRecord(originalPayload);
             if (payload) {
+              // Native Qwen skips the SDK patch wrapper. Prepare the same copy
+              // before applying its tool, budget and thinking constraints.
+              const retainedClear =
+                payload !== originalPayload && selection.prepareCopiedClear?.(payload, options);
               const payloadThinking =
                 selection.format === "qwen-chat-template"
                   ? asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking
@@ -549,10 +553,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               setThinkingEnabled(payload, selection, enableThinking);
               if (tokenPlanContract?.family === "qwen") {
-                // The native finalizer must still enforce tool and budget limits.
-                // A merge can put null back even after a hook deleted it.
-                const retainedClear =
-                  payload !== originalPayload && selection.keepsCopiedClear?.(payload, options);
                 patchQwenEffortPayload(
                   payload,
                   normalizeQwenThinkingLevel(rawThinkingLevel),

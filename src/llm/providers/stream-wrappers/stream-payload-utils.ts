@@ -1,10 +1,7 @@
 import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import {
-  asOptionalObjectRecord,
-  asOptionalRecord,
-} from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
@@ -29,52 +26,25 @@ export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverride
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   [copiedPayloadOverrides]?: {
     thinking?: WeakMap<object, object>;
-    copies: WeakMap<
-      object,
-      {
-        prepare?: (
-          original: Record<string, unknown>,
-          merged: Record<string, unknown>,
-        ) => () => void;
-      }
-    >;
+    copies: WeakMap<object, { prepare?: () => void }>;
   };
 };
 
-// Only an own null retained on the copy can survive into a later provider
-// patch. An earlier patch or explicit restore can remove or replace it.
-function copiedClear(payload: Record<string, unknown>, options: PatchOptions | undefined) {
-  const clear = options?.[copiedPayloadOverrides]?.copies.get(payload);
-  return clear && Object.hasOwn(payload, "reasoning_effort") && payload.reasoning_effort === null
-    ? clear
-    : undefined;
-}
-
-export function keepsCopiedClear(
+// Each provider checks that the copy still owns the clear. Replaying nested
+// edits more than once would undo the previous provider's cleanup.
+export function prepareCopiedClear(
   payload: Record<string, unknown>,
   options: Parameters<StreamFn>[2],
 ) {
-  return copiedClear(payload, options) !== undefined;
-}
-
-// Generation controls belong to the provider. A copied clear may also
-// carry an explicit disable that agrees with the provider's cleanup.
-export function retainReasoningOptions(
-  payload: Record<string, unknown>,
-  source: unknown,
-  keepDisabled = false,
-) {
-  const options = { ...asOptionalRecord(source) };
-  if (!keepDisabled || options.enabled !== false) {
-    delete options.enabled;
+  const patchOptions: PatchOptions | undefined = options;
+  const clear = patchOptions?.[copiedPayloadOverrides]?.copies.get(payload);
+  if (!clear || !Object.hasOwn(payload, "reasoning_effort") || payload.reasoning_effort !== null) {
+    return false;
   }
-  delete options.effort;
-  delete options.max_tokens;
-  if (Object.keys(options).length) {
-    payload.reasoning = options;
-  } else {
-    delete payload.reasoning;
-  }
+  const prepare = clear.prepare;
+  delete clear.prepare;
+  prepare?.();
+  return true;
 }
 
 // Providers re-check the same configured object after an in-place callback.
@@ -142,17 +112,12 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            const clear = copiedClear(replacement, patchOptions);
-            if (clear && edited) {
+            if (edited && prepareCopiedClear(replacement, patchOptions)) {
               const before = { ...replacement };
               const validated = { ...before };
-              // The host merges nested edits once. Later providers must keep
-              // earlier cleanup and only carry the retained scalar forward.
-              const restore = clear.prepare?.(edited, validated);
-              delete clear.prepare;
               patchPayload(validated);
+              // Carry only the scalar. A provider can reject the whole reasoning object.
               validated.reasoning_effort = null;
-              restore?.();
               applyValidatedPayload(replacement, validated, before);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
