@@ -63,13 +63,20 @@ export function createChatToolIcons(
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
     let retired = false;
-    const valid = () =>
-      !retired && Boolean(socket()) && sameBinding(current, readBinding(readSource()));
     let loader: ReturnType<typeof start> | undefined;
+    const connection = createMemo(() => {
+      const hello = socket();
+      if (hello && isPresented()) {
+        onCleanup(() => loader?.reconcileKeys(new Set(Object.keys(urls()))));
+      }
+      return hello;
+    });
+    const valid = () =>
+      !retired && Boolean(connection()) && sameBinding(current, readBinding(readSource()));
     const start = ({ createToolArtworkLoader }: Awaited<ReturnType<typeof loadToolArtwork>>) =>
       createToolArtworkLoader(
         () => readSource().context,
-        valid,
+        () => valid() && isPresented(),
         artwork,
         () => setUrls((previous) => ({ ...previous })),
         (next) => {
@@ -114,7 +121,6 @@ export function createChatToolIcons(
     onCleanup(() => {
       disposed = true;
       owner.controller.abort();
-      loader()?.reconcileKeys(new Set(Object.keys(urls())));
     });
 
     function refresh() {

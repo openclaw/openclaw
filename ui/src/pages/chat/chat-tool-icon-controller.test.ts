@@ -189,6 +189,24 @@ describe("chat tool icon ownership", () => {
     expect(owners).toEqual(["meetings", "meetings", "calendar"]);
   });
 
+  it("cancels pending artwork when hidden and reuses the mapping on return", async () => {
+    const [visible, show] = createSignal(true);
+    const { icon, request, fetch, revoke } = setup(visible);
+    const image = createDeferred<string | null>();
+    fetch.mockReturnValueOnce(image.promise);
+    icon("meeting_status");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    show(false);
+    flush();
+    expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    image.resolve("blob:retired");
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
+    show(true);
+    flush();
+    await vi.waitFor(() => expect(icon("meeting_status", "cached")?.url).toBe("blob:plugin-icon"));
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("retires unverifiable artwork without looking up unknown names until opened", async () => {
     const { icon, request, context, update, revoke, setInventory, fetch } = setup();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
