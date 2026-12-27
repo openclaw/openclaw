@@ -473,7 +473,6 @@ impl QuickChatState {
                         || terminal["runId"] != run_id
                         || terminal["sessionId"] != page.session_id
                         || terminal["sourceReplyDelivered"] != true
-                        || terminal["terminalDisposition"] != "visible"
                     {
                         break;
                     }
@@ -3339,6 +3338,7 @@ mod tests {
                 | "message-tool"
                 | "message-tool-error"
                 | "message-tool-explicit-key"
+                | "message-tool-silent-terminal"
                 | "message-tool-marked-final"
                 | "length"
                 | "two-page"
@@ -3370,6 +3370,7 @@ mod tests {
             "message-tool"
                 | "message-tool-error"
                 | "message-tool-explicit-key"
+                | "message-tool-silent-terminal"
                 | "message-tool-no-receipt"
                 | "message-tool-wrong-session"
         ) {
@@ -3382,12 +3383,16 @@ mod tests {
                 "runId": key,
                 "status": if case == "message-tool-error" { "error" } else { "ok" },
                 "error": "The task failed.",
-                "terminalReply": {"disposition": "visible", "text": "Short receipt summary"},
+                "terminalReply": if case == "message-tool-silent-terminal" {
+                    json!({"disposition": "silent"})
+                } else {
+                    json!({"disposition": "visible", "text": "Short receipt summary"})
+                },
                 "terminalReceipt": {
                     "runId": key,
                     "sessionId": if case == "message-tool-wrong-session" { "other" } else { "physical" },
                     "sourceReplyDelivered": case != "message-tool-no-receipt",
-                    "terminalDisposition": "visible",
+                    "terminalDisposition": if case == "message-tool-silent-terminal" { "not-visible" } else { "visible" },
                 },
             }))).unwrap();
         }
@@ -3480,6 +3485,7 @@ mod tests {
             "message-tool",
             "message-tool-error",
             "message-tool-explicit-key",
+            "message-tool-silent-terminal",
             "message-tool-marked-final",
             "length",
             "two-page",
