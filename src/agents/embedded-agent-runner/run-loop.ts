@@ -369,7 +369,7 @@ export async function runPreparedEmbeddedLoop(
             },
             async (attempt, captureContext) => {
               const assistant = resolveCurrentAttemptAssistant(attempt);
-              await refresh.applyDeliveryState(attempt);
+              refresh.applyDeliveryState(attempt);
               attempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
                 attempt,
                 params.replyOperation?.sourceReplyDelivered ? "delivered" : "missing",
@@ -430,7 +430,7 @@ export async function runPreparedEmbeddedLoop(
               `runId=${params.runId} sessionId=${params.sessionId}`,
           );
           return providerReview.finish(
-            await refresh.continueAfterSupersededRuntime(
+            refresh.continueAfterSupersededRuntime(
               {
                 runInput: admittedRunInput,
                 sessionPromptState,
@@ -476,7 +476,7 @@ export async function runPreparedEmbeddedLoop(
         if (dispatchedAttempt.rawAttempt.hasSuccessfulModelResponse) {
           recordRunModelProgress(runRetryBudget);
         }
-        const rawAttempt = await refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
+        const rawAttempt = refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
         attemptCarryover.apply(rawAttempt);
         rawAttempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
           rawAttempt,
@@ -505,7 +505,7 @@ export async function runPreparedEmbeddedLoop(
           turnTaintState.isTainted,
         );
         if (continuation) {
-          return providerReview.finish(await continuation);
+          return providerReview.finish(continuation);
         }
         if (normalizedAttempt.action === "complete") {
           return providerReview.finish(normalizedAttempt.result);
@@ -544,7 +544,7 @@ export async function runPreparedEmbeddedLoop(
           sessionPromptState,
           onTranscriptContinuation: (handoff) => {
             nextHandoff = handoff;
-            return refresh.retainAttempt(attempt, handoff);
+            refresh.retainAttempt(attempt, handoff);
           },
           failoverRetryController,
           compactionRuntime,
@@ -580,7 +580,7 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(recovery.result);
         }
         if (recovery.action === "refresh_runtime") {
-          const supersededContinuation = await refresh.continueAfterSupersededRuntime(
+          const supersededContinuation = refresh.continueAfterSupersededRuntime(
             normalization,
             assertAdmittedActive,
             turnTaintState.isTainted,
@@ -640,7 +640,7 @@ export async function runPreparedEmbeddedLoop(
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
           if (recovery.settledToolContinuation === "same_model") {
-            await refresh.retainAttempt(attempt);
+            refresh.retainAttempt(attempt);
           }
           continue;
         }

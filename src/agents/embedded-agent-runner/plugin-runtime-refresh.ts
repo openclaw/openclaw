@@ -22,6 +22,7 @@ import {
   getProgressPost,
   resolveCurrentSourceMessagingToolPartial,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
+import { serializeAgentCallback } from "../embedded-agent-subscribe.callback.js";
 import {
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
@@ -125,10 +126,36 @@ function splitInputSends(state: InputDelivery) {
   return { previous, current, sends };
 }
 
-async function prepareInputSends(receipts: InputDelivery) {
+function captureInputSends(receipts: InputDelivery) {
   return {
-    ...(await omitRewrittenSentMedia(receipts)),
+    messagingToolSentTargets: receipts.messagingToolSentTargets,
+    sentMediaUrls: receipts.messagingToolSentMediaUrls,
     sentTexts: receipts.messagingToolSentTexts,
+  };
+}
+
+function splitInputMedia(state: {
+  answerSegments?: Attempt["answerSegments"];
+  toolMediaUrls?: readonly string[];
+}) {
+  const segments = state.answerSegments ?? [];
+  const pending = new Set(state.toolMediaUrls);
+  // Snapshots are cumulative. Admit each file with its original answer,
+  // unless a later tool explicitly produced the same URL again.
+  return (i: number) => {
+    const media = segments[i]?.pendingToolMedia;
+    const previous = segments[i - 1];
+    const earlier = new Set(previous?.pendingToolMedia?.mediaUrls);
+    const files = i < segments.length ? media?.mediaUrls : state.toolMediaUrls;
+    return {
+      toolMediaUrls: (files ?? []).filter(
+        (url) =>
+          pending.has(url) && (!earlier.has(url) || previous?.followingInputMediaUrls?.has(url)),
+      ),
+      toolAudioAsVoice: media?.audioAsVoice,
+      toolVoiceMediaUrls: media && getReplyPayloadMetadata(media)?.toolVoiceMediaUrls,
+      toolTrustedLocalMedia: media?.trustedLocalMedia,
+    };
   };
 }
 
@@ -154,7 +181,7 @@ function attachCompletedMedia(
   );
 }
 
-async function currentInputSends(
+function currentInputSends(
   state: InputDelivery,
   precedingReplies: ReplyPayload[],
   params: RunEmbeddedAgentParamsWithSessionFile,
@@ -163,31 +190,7 @@ async function currentInputSends(
   const segments = state.answerSegments ?? [];
   const { previous, current, sends } = splitInputSends(state);
   const automatic = params.sourceReplyDeliveryMode !== "message_tool_only";
-  const pending = new Set(state.toolMediaUrls);
-  // Snapshots are cumulative. Admit each file with the settings that were
-  // current when its answer closed, before a later tool can reuse its URL.
-  const capture = (i: number) => {
-    const media = segments[i]?.pendingToolMedia;
-    const previousSegment = segments[i - 1];
-    const earlier = new Set(previousSegment?.pendingToolMedia?.mediaUrls);
-    const files = (i < segments.length ? media?.mediaUrls : state.toolMediaUrls)?.filter(
-      (url) =>
-        pending.has(url) &&
-        (!earlier.has(url) || previousSegment?.followingInputMediaUrls?.has(url)),
-    );
-    if (files?.length) {
-      pendingToolMedia.capture(
-        media
-          ? {
-              toolAudioAsVoice: media.audioAsVoice,
-              toolVoiceMediaUrls: getReplyPayloadMetadata(media)?.toolVoiceMediaUrls,
-              toolTrustedLocalMedia: media.trustedLocalMedia,
-            }
-          : state,
-        files,
-      );
-    }
-  };
+  const inputMedia = splitInputMedia(state);
   let start = 0;
   for (const [i, receipts] of previous.entries()) {
     const segment = segments[i];
@@ -211,11 +214,14 @@ async function currentInputSends(
     });
     start = end;
     if (automatic) {
-      capture(i);
+      const media = inputMedia(i);
+      if (media.toolMediaUrls.length) {
+        pendingToolMedia.capture(media);
+      }
     }
     const completed = automatic ? attachCompletedMedia(answer, pendingToolMedia) : answer;
     const precedingInputSends = automatic
-      ? (segment?.precedingInputSends ?? (await prepareInputSends(receipts)))
+      ? (segment?.precedingInputSends ?? captureInputSends(receipts))
       : undefined;
     if (automatic && pendingToolMedia.hasMedia) {
       pendingToolMedia.retainSends(receipts);
@@ -227,7 +233,10 @@ async function currentInputSends(
     }
   }
   if (automatic && segments.length) {
-    capture(segments.length);
+    const files = inputMedia(segments.length).toolMediaUrls;
+    if (files.length) {
+      pendingToolMedia.capture(state, files);
+    }
   }
   return {
     ...current,
@@ -270,7 +279,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     refresh.close();
   };
 
-  async function retainAttempt(attempt: Attempt, handoff?: TranscriptHandoff) {
+  function retainAttempt(attempt: Attempt, handoff?: TranscriptHandoff) {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
@@ -285,7 +294,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       attempt.answerSegments?.length
         ? {
             ...attempt,
-            ...(await currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia)),
+            ...currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia),
           }
         : attempt,
     );
@@ -300,7 +309,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     }
   }
 
-  async function buildContinuation(
+  function buildContinuation(
     input: ContinuationInput,
     assertActive: () => void,
     isTurnTainted: () => boolean,
@@ -308,13 +317,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       continueFromTranscript: boolean;
       prompt: string;
     },
-  ): Promise<EmbeddedAgentRunResult> {
+  ): EmbeddedAgentRunResult {
     assertActive();
     const attempt =
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      await retainAttempt(attempt);
+      retainAttempt(attempt);
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
@@ -367,7 +376,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
     isTurnTainted: () => boolean,
-  ): Promise<EmbeddedAgentRunResult> | undefined {
+  ): EmbeddedAgentRunResult | undefined {
     if (
       input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
       !captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
@@ -389,7 +398,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       includeToolFailureInstruction?: boolean;
       prompt?: string;
     },
-  ): Promise<EmbeddedAgentRunResult> {
+  ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
     const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
@@ -412,10 +421,61 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continueAfterAttempt,
     continueAfterSupersededRuntime,
     retainAttempt,
-    mergeToolMedia: pendingToolMedia.merge,
-    applyDeliveryState: async <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
+    mergeToolMedia: (params: Parameters<typeof pendingToolMedia.merge>[0], instance?: object) => {
+      const segments = params.answerSegments;
+      if (!segments?.some((segment) => segment.precedingInputSends)) {
+        return pendingToolMedia.merge(params, instance);
+      }
+      // The first completed answer still owns media from before this retry.
+      // Newer files belong to the input that produced them, even on success.
+      const output: ReplyPayload[] = [];
+      const inputMedia = splitInputMedia(params);
+      let merge = pendingToolMedia.merge;
+      for (const [i, segment] of segments.entries()) {
+        const sends = segment.precedingInputSends;
+        if (!sends) {
+          continue;
+        }
+        const payloads = params.payloads?.filter(
+          (reply) => getReplyPayloadMetadata(reply)?.precedingInputSends === sends,
+        );
+        const media = inputMedia(i);
+        if (!payloads?.length && !media.toolMediaUrls.length) {
+          continue;
+        }
+        for (const reply of merge({ payloads, ...media }, instance) ?? []) {
+          output.push(
+            setReplyPayloadMetadata(reply, {
+              precedingInputAnswer: true,
+              precedingInputSends: sends,
+            }),
+          );
+        }
+        merge = mergeAttemptToolMediaPayloads;
+      }
+      const payloads = params.payloads?.filter(
+        (reply) => !getReplyPayloadMetadata(reply)?.precedingInputSends,
+      );
+      const current = inputMedia(segments.length);
+      output.push(
+        ...(merge(
+          {
+            ...params,
+            payloads,
+            toolMediaUrls: current.toolMediaUrls,
+            toolAudioAsVoice: current.toolMediaUrls.length ? params.toolAudioAsVoice : undefined,
+            toolTrustedLocalMedia: current.toolMediaUrls.length
+              ? params.toolTrustedLocalMedia
+              : undefined,
+          },
+          instance,
+        ) ?? []),
+      );
+      return output;
+    },
+    applyDeliveryState: <T extends Parameters<typeof copyAttemptDeliveryState>[0]>(
       attempt: T,
-    ): Promise<T> => {
+    ): T => {
       if (!delivered) {
         return attempt;
       }
@@ -430,7 +490,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
             ...copyAttemptDeliveryState(normalized, delivered),
           });
           for (const [index, segment] of normalized.answerSegments.entries()) {
-            segment.precedingInputSends ??= await prepareInputSends(previous[index]!);
+            segment.precedingInputSends ??= captureInputSends(previous[index]!);
           }
           // Files can be split from the answer. Retain sends committed both
           // before the retry and during it, up to the first input boundary.
@@ -440,7 +500,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         }
         delivered = {
           ...delivered,
-          ...(await currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia)),
+          ...currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia),
           sourceReplyDeliveryState: undefined,
         };
       }
@@ -485,10 +545,31 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           payload,
           // Tools can rewrite a previously sent file during this very attempt.
           // Recheck its digest at the block boundary, before consuming the file.
+          sentTexts: delivery.messagingToolSentTexts,
           ...(payload.mediaUrl || payload.mediaUrls?.length
-            ? await prepareInputSends(delivery)
-            : { sentTexts: delivery.messagingToolSentTexts }),
+            ? await omitRewrittenSentMedia(delivery)
+            : {}),
         }).filter((next) => next === payload || hasReplyPayloadContent(next));
+      // Reserve emission order before awaiting a digest. Capture input identity
+      // on arrival, since a steer can land while a previous block is waiting.
+      const deliverBlock = serializeAgentCallback(
+        async (
+          original: boolean,
+          ...[payload, context]: Parameters<NonNullable<typeof callbacks.onBlockReply>>
+        ) => {
+          const metadata = getReplyPayloadMetadata(payload);
+          if (!original || metadata?.sourceReplyTranscriptMirror) {
+            await callbacks.onBlockReply?.(payload, context);
+            return;
+          }
+          if (toolOnlySourceDelivered && !metadata?.deliverDespiteSourceReplySuppression) {
+            return;
+          }
+          for (const next of await filter(payload)) {
+            await callbacks.onBlockReply?.(next, context);
+          }
+        },
+      );
 
       return {
         ...params,
@@ -531,19 +612,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
             }
           : undefined,
         onBlockReply: callbacks.onBlockReply
-          ? async (payload, context) => {
-              const metadata = getReplyPayloadMetadata(payload);
-              if (!sameInput() || metadata?.sourceReplyTranscriptMirror) {
-                await callbacks.onBlockReply?.(payload, context);
-                return;
-              }
-              if (toolOnlySourceDelivered && !metadata?.deliverDespiteSourceReplySuppression) {
-                return;
-              }
-              for (const next of await filter(payload)) {
-                await callbacks.onBlockReply?.(next, context);
-              }
-            }
+          ? (...args) => deliverBlock(sameInput(), ...args)
           : undefined,
         onReasoningStream: callbacks.onReasoningStream
           ? (payload) => {

@@ -30,6 +30,7 @@ import {
   hasReplyPayloadSpeechContent,
   isRenderablePayload,
   isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -49,10 +50,41 @@ type MessagingToolDedupeRouteParams = {
   accountId?: string;
 };
 
-export async function omitRewrittenSentMedia(sent: {
+type SentMedia = {
   messagingToolSentTargets?: MessagingToolSend[];
   messagingToolSentMediaUrls?: string[];
-}) {
+};
+
+export async function omitRewrittenSentMedia(sent: SentMedia, payloads?: readonly ReplyPayload[]) {
+  // A retry may replace a file after an earlier answer closed. Check every
+  // input at the same delivery boundary, including synchronous queued replies.
+  for (const payload of payloads ?? []) {
+    const metadata = getReplyPayloadMetadata(payload);
+    const prior = metadata?.precedingInputSends;
+    if (prior && (payload.mediaUrl || payload.mediaUrls?.length)) {
+      const unchanged = await unchangedMedia({
+        messagingToolSentTargets: prior.messagingToolSentTargets,
+        messagingToolSentMediaUrls: prior.sentMediaUrls,
+      });
+      setReplyPayloadMetadata(payload, { precedingInputSends: { ...prior, ...unchanged } });
+    }
+    if (metadata?.carriedMediaSends?.length) {
+      const carriedMediaSends = [];
+      for (const receipt of metadata.carriedMediaSends) {
+        const unchanged = await unchangedMedia(receipt);
+        carriedMediaSends.push({
+          sources: receipt.sources,
+          messagingToolSentTargets: unchanged.messagingToolSentTargets,
+          messagingToolSentMediaUrls: unchanged.sentMediaUrls ?? [],
+        });
+      }
+      setReplyPayloadMetadata(payload, { carriedMediaSends });
+    }
+  }
+  return unchangedMedia(sent);
+}
+
+async function unchangedMedia(sent: SentMedia) {
   const fileName = (url: string) => path.basename(normalizeMediaReferenceForComparison(url));
   const stale = new Set<string>();
   const messagingToolSentTargets: MessagingToolSend[] = [];
@@ -390,28 +422,23 @@ export function filterMessagingToolReplyPayload(
     return remaining;
   };
   const normalize = params.normalizeSentMediaUrls;
-  if (!normalize) {
-    return filterPayload(sentMediaUrls);
+  if (!carried?.length) {
+    return normalize ? normalize(sentMediaUrls).then(filterPayload) : filterPayload(sentMediaUrls);
   }
-  return normalize(sentMediaUrls).then(async (urls) => {
-    if (!carried?.length) {
-      return filterPayload(urls);
-    }
-    // A prior input's send can suppress its own generated files only.
-    // Compare in the same path and thread domain as the outgoing reply.
-    const confirmed = new Set(urls);
-    for (const receipt of carried) {
-      const evidence = await omitRewrittenSentMedia(receipt);
-      const match = resolveMessagingToolPayloadDedupe({
-        ...route,
-        messagingToolSentTargets: evidence.messagingToolSentTargets,
-      });
-      const matches = routeMedia(match, evidence.sentMediaUrls);
-      if (!matches.length) {
-        continue;
-      }
+  // A prior input's send can suppress its own generated files only.
+  // Resolve the same route and source constraints with or without path expansion.
+  const groups = carried.map((receipt) => {
+    const match = resolveMessagingToolPayloadDedupe({
+      ...route,
+      messagingToolSentTargets: receipt.messagingToolSentTargets,
+    });
+    return routeMedia(match, receipt.messagingToolSentMediaUrls);
+  });
+  const filterGroups = ([urls, ...confirmed]: string[][]) => {
+    const files = new Set(urls);
+    for (const [index, receipt] of carried.entries()) {
       const sources = new Set(receipt.sources.map(normalizeMediaReferenceForComparison));
-      for (const file of await normalize(matches)) {
+      for (const file of confirmed[index] ?? []) {
         const key = normalizeMediaReferenceForComparison(file);
         if (
           sources.has(key) ||
@@ -419,10 +446,14 @@ export function filterMessagingToolReplyPayload(
             ?.get(key)
             ?.some((source) => sources.has(normalizeMediaReferenceForComparison(source)))
         ) {
-          confirmed.add(file);
+          files.add(file);
         }
       }
     }
-    return filterPayload([...confirmed]);
-  });
+    return filterPayload([...files]);
+  };
+  const all = [sentMediaUrls, ...groups];
+  return normalize
+    ? Promise.all(all.map((urls) => normalize(urls))).then(filterGroups)
+    : filterGroups(all);
 }

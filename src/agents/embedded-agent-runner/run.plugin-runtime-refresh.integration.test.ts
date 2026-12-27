@@ -980,6 +980,17 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
     });
     expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
     expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+    if (duringRetry) {
+      const { resolveFollowupDeliveryPayloads } =
+        await import("../../auto-reply/reply/followup-delivery-payloads.js");
+      const queued = resolveFollowupDeliveryPayloads({
+        cfg: {},
+        originatingChannel: "telegram",
+        originatingTo: "telegram:123",
+        payloads: result.payloads ?? [],
+      });
+      expect(queued.flatMap((payload) => payload.mediaUrls ?? [])).not.toContain(remote);
+    }
   },
 );
 
@@ -1002,7 +1013,10 @@ it("checks for a rewritten file when the retry streams its reply", async () => {
   attempt.mockImplementationOnce(async (params) => {
     await params.onBlockReply?.({ text: "Original.", mediaUrls: [sent] });
     await writeFile(sent, "v2");
-    await params.onBlockReply?.({ text: "Revised.", mediaUrls: [sent] });
+    await Promise.all([
+      params.onBlockReply?.({ text: "Revised.", mediaUrls: [sent] }),
+      params.onBlockReply?.({ text: "Done." }),
+    ]);
     return makeAttemptResult({ assistantTexts: ["Finished."] });
   });
   buildPayloads.mockReturnValue([{ text: "Finished." }]);
@@ -1017,7 +1031,8 @@ it("checks for a rewritten file when the retry streams its reply", async () => {
     },
   });
   expect(attempt).toHaveBeenCalledTimes(2);
-  expect(blocks.map((block) => block.mediaUrls ?? [])).toEqual([[], [sent]]);
+  expect(blocks.map((block) => block.text)).toEqual(["Original.", "Revised.", "Done."]);
+  expect(blocks.map((block) => block.mediaUrls ?? [])).toEqual([[], [sent], []]);
 });
 
 it.each([
@@ -1028,6 +1043,7 @@ it.each([
   "earlier voice",
   "earlier voice before audio",
   "earlier explicit file",
+  "earlier rewritten file",
   "earlier repeated later",
   "earlier non-final send",
   "earlier other chat",
@@ -1043,7 +1059,8 @@ it.each([
   buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
   const earlier = "The report is ready.";
   const answer = "The total is 42.";
-  const local = scenario === "rewritten file" || scenario === "unchanged file";
+  const revised = scenario === "earlier rewritten file";
+  const local = revised || scenario === "rewritten file" || scenario === "unchanged file";
   const sent = local
     ? path.join(state.workspaceDir, "report.txt")
     : "https://example.test/report.pdf";
@@ -1052,9 +1069,11 @@ it.each([
   const other = scenario === "sent elsewhere" || scenario === "earlier other chat";
   const beforeAudio = scenario === "earlier voice before audio";
   const voice = scenario === "earlier voice" || beforeAudio;
-  const standalone = scenario === "earlier explicit file" || scenario === "earlier repeated later";
+  const standalone =
+    revised || scenario === "earlier explicit file" || scenario === "earlier repeated later";
   const markdown = scenario === "earlier markdown";
-  const progress = scenario === "earlier non-final send" || scenario === "earlier other chat";
+  const progress =
+    revised || scenario === "earlier non-final send" || scenario === "earlier other chat";
   const selected = voice
     ? "https://example.test/voice.opus"
     : markdown
@@ -1108,8 +1127,12 @@ it.each([
   );
   const last = assistant(answer);
   const followupFiles = beforeAudio ? [] : voice || markdown ? [pending] : [];
-  attempt.mockResolvedValueOnce(
-    makeAttemptResult({
+  attempt.mockImplementationOnce(async () => {
+    if (revised) {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(sent, "v2");
+    }
+    return makeAttemptResult({
       ...(scenario === "earlier repeated later"
         ? delivered({ text: earlier, mediaUrls: [selected] })
         : {}),
@@ -1119,8 +1142,8 @@ it.each([
       lastAssistant: last,
       currentAttemptAssistant: last,
       lastAssistantTextMessageIndex: 1,
-    }),
-  );
+    });
+  });
   const result = await run({
     sessionKey: "agent:main:telegram:123",
     modelFallbacksOverride: ["fixture-provider/backup"],
@@ -1150,7 +1173,7 @@ it.each([
     composed ? [earlier, answer] : [answer],
   );
   const expectedMedia = other || scenario === "rewritten file" ? [sent, pending] : [pending];
-  const previousMedia = withAttachment && !(progress && !other) ? [selected] : [];
+  const previousMedia = withAttachment && (revised || !progress || other) ? [selected] : [];
   expect(final.replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
     composed ? [previousMedia, beforeAudio ? [recording] : followupFiles] : [expectedMedia],
   );
@@ -1167,6 +1190,8 @@ it.each([
   "unsent selection",
   "answer before steer",
   "generated before steer",
+  "generated after steer",
+  "sent after steer",
 ] as const)(
   "keeps the original input's send receipts through a successful retry (%s)",
   async (scenario) => {
@@ -1174,7 +1199,9 @@ it.each([
       await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
     buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
     const { createReplyOperation } = await import("../../sessions/session-controller.js");
-    const steered = scenario.endsWith("before steer");
+    const steered = scenario.endsWith("steer");
+    const generated = scenario.endsWith("after steer");
+    const count = scenario === "sent after steer" ? 1 : 0;
     const replyOperation = createReplyOperation({
       sessionId: fixtureRunParams().sessionId,
       sessionKey: "agent:main:retry-test",
@@ -1202,6 +1229,8 @@ it.each([
       }
       return makeAttemptResult({
         sourceReplyDeliveryState: "missing",
+        ...(count ? delivered({ text: "Sending the chart.", mediaUrls: [chart] }) : {}),
+        toolMediaUrls: generated ? [chart] : [],
         assistantTexts: steered ? ["Ready.", answer] : [answer],
         answerSegments: steered
           ? [
@@ -1211,7 +1240,13 @@ it.each([
                 finalMessageStart: 1,
                 lastAssistant: assistant(`Ready.\nMEDIA:${sent}`),
                 sourceReplyDeliveryState: "missing",
-                followingInputSends: { texts: 0, targets: 0, media: 0, sourceReplies: 0 },
+                followingInputMediaUrls: generated ? new Set([chart]) : undefined,
+                followingInputSends: {
+                  texts: count,
+                  targets: count,
+                  media: count,
+                  sourceReplies: 0,
+                },
               },
             ]
           : undefined,
@@ -1242,7 +1277,9 @@ it.each([
       replyToMode: "off",
     });
     expect(replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
-      steered ? [[], []] : [scenario === "unsent selection" ? [draft] : []],
+      steered
+        ? [[], scenario === "generated after steer" ? [chart] : []]
+        : [scenario === "unsent selection" ? [draft] : []],
     );
     expect(replyPayloads.map((payload) => payload.text)).toEqual(
       steered ? ["Ready.", "Checked."] : ["Ready."],

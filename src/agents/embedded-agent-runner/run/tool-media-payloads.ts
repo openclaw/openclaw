@@ -14,6 +14,7 @@ import {
   getCoreTtsAttemptResultMediaUrls,
 } from "../../tools/tts-tool-result-provenance.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 
 type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number];
 
@@ -29,6 +30,7 @@ type ToolMediaBatch = {
 };
 
 type ToolMediaMergeParams = ToolMediaBatch & {
+  answerSegments?: EmbeddedRunAttemptWithReceiptEvidence["answerSegments"];
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };

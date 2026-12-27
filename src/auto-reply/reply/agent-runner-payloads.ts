@@ -207,7 +207,7 @@ export async function buildReplyPayloads(params: {
   if (shouldCheckMessagingToolDedupe) {
     const dedupeRuntime = await replyPayloadsDedupeRuntimeLoader.load();
     const originatingTo = params.originatingTo;
-    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params);
+    const unchangedSent = await dedupeRuntime.omitRewrittenSentMedia(params, threadedPayloads);
     dedupedPayloads = [];
     for (const payload of threadedPayloads) {
       if (getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror) {
