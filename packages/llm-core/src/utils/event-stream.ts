@@ -219,13 +219,11 @@ export class AssistantMessageEventStream
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
 
-  override push(
-    event: AssistantMessageEvent,
-    timing?: { observedAt?: number; snapshotAt?: number },
-  ): void {
+  override push(event: AssistantMessageEvent, timing?: number | { snapshotAt: number }): void {
     if (!this.done && !assistantEventTimes.has(event)) {
-      const now = timing?.observedAt ?? Date.now();
-      assistantEventTimes.set(event, { first: now, last: now, snapshotAt: timing?.snapshotAt });
+      const now = typeof timing === "number" ? timing : Date.now();
+      const snapshotAt = typeof timing === "object" ? timing.snapshotAt : undefined;
+      assistantEventTimes.set(event, { first: now, last: now, snapshotAt });
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];

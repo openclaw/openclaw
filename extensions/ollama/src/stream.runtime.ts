@@ -917,10 +917,7 @@ function createRawOllamaStreamFn(
             }
           }
 
-          stream.push(
-            { type: "done", reason, message: assistantMessage },
-            { observedAt: finalRecordAt },
-          );
+          stream.push({ type: "done", reason, message: assistantMessage }, finalRecordAt);
         } finally {
           try {
             await release();
