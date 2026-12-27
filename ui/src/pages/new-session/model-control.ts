@@ -525,6 +525,22 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
+  override thinkingLevelForSubmission(): string {
+    if (!this.thinkingLevel || this.metadataState.retired) {
+      return "";
+    }
+    return reconcileDraftModelSelection({
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      thinkingLevel: this.thinkingLevel,
+      confirmedThinkingOnly: true,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
+      catalog: this.catalog,
+    }).thinkingLevel;
+  }
+
   private reconcileCurrentThinking() {
     if (this.metadataState.retired) {
       return;

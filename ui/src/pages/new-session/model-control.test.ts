@@ -132,7 +132,7 @@ it.each([
   },
 );
 
-it("keeps last-used thinking when only another provider lists the default model ID", async () => {
+it("keeps last-used thinking saved when only another provider lists the default model ID", async () => {
   const { context, control, changed } = setup([
     testModel("two", "fast-model", { reasoning: false }),
   ]);
@@ -146,7 +146,7 @@ it("keeps last-used thinking when only another provider lists the default model 
     preference: { thinkingLevel: "high" },
   });
   await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
-  expect(control.thinkingLevel).toBe("high");
+  expect(control.thinkingLevel).toBe("");
   expect(changed).not.toHaveBeenCalled();
 });
 
@@ -213,7 +213,10 @@ it("does not borrow a provider for an ambiguous draft target", async () => {
 });
 
 it("waits for selected-agent defaults after catalog hydration", async () => {
-  const { control, context, find, draw } = setup([{ ...luna, reasoning: true }, sol]);
+  const { control, context, find, draw } = setup([
+    { ...luna, reasoning: true },
+    { ...sol, thinkingLevels: levels(["off", "high"]) },
+  ]);
   control.load(context, "main", true);
   await vi.waitFor(() => expect(find("model-option", "openai/gpt-5.6-luna")).not.toBeNull());
   const loading = draw(null);
@@ -312,12 +315,13 @@ function setupRemembered(agent: GatewayAgentRow = rememberedAgent) {
 it.each(["stored", "chosen in this tab"])(
   "withholds a %s effort while a same-connection catalog omits it",
   async (origin) => {
-    const { control, load, publish, choose, stored, save } = setupRemembered();
+    const { control, load, publish, choose, stored, save, offered } = setupRemembered();
     if (origin === "stored") {
       save({ thinkingLevel: "high" });
     }
     load();
     await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    await waitForFast(() => expect(offered().modelCatalog).toHaveLength(1));
     if (origin !== "stored") {
       choose("high");
     }
@@ -422,7 +426,7 @@ it.each([
     control.selectModel(through);
 
     expect(control.selected).toBe(through);
-    expect(control.thinkingLevel).toBe("");
+    expect(control.thinkingLevelForSubmission()).toBe("");
     expect(stored()).toBe("high");
 
     control.selectModel("demo/deep");
@@ -488,6 +492,84 @@ it.each(["agent roster", "session defaults"])(
   },
 );
 
+it.each(["before the first restore", "before a later preference write"])(
+  "never writes a withdrawn effort over one saved elsewhere %s",
+  async (moment) => {
+    const { control, load, request, publish, stored, save, offered } = setupRemembered({
+      ...rememberedAgent,
+      thinkingLevels: levels(["low", "high"]),
+    });
+    save({ thinkingLevel: "high" });
+    const read = deferred<{ models: ModelCatalogEntry[] }>();
+    if (moment === "before the first restore") {
+      request.mockReturnValueOnce(read.promise);
+      load();
+      save({ thinkingLevel: "medium" });
+      read.resolve({ models: rememberedCatalog(["low", "medium"]) });
+      await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    } else {
+      load();
+      await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+      await publish(rememberedCatalog(["low", "medium"]));
+      await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+      save({ thinkingLevel: "medium" });
+      offered().onFastModeSelect?.("on", "new-session:main");
+    }
+
+    await waitForFast(() => expect(offered().modelCatalog).toHaveLength(1));
+    flush();
+
+    expect(control.thinkingLevelForSubmission()).toBe("");
+    expect(stored()).toBe("medium");
+  },
+);
+
+it.each(["unconfirmed row", "missing row", "failed first read"])(
+  "neither offers nor sends a cached roster effort for an %s",
+  async (state) => {
+    const { control, load, request, publish, stored, save, offered } = setupRemembered({
+      ...rememberedAgent,
+      agentRuntime: { id: "openclaw", source: "implicit" },
+      thinkingLevels: levels(["low", "high"]),
+      thinkingDefault: "high",
+    });
+    save({ thinkingLevel: "high" });
+    if (state === "failed first read") {
+      request.mockRejectedValueOnce(new Error("unavailable"));
+    } else {
+      request.mockResolvedValueOnce({
+        models:
+          state === "missing row"
+            ? effortModels
+            : [testModel("openai", "gpt-5.6-sol", { reasoning: true })],
+      });
+    }
+    load();
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    await waitForFast(() => expect(offered().modelCatalogState?.status).not.toBe("loading"));
+    flush();
+
+    expect(offered().thinkingDefaults?.thinkingLevels).toBeUndefined();
+    expect(control.thinkingLevelForSubmission()).toBe("");
+    expect(stored()).toBe("high");
+
+    await publish(rememberedCatalog(["low", "high"]));
+    await waitForFast(() => expect(control.thinkingLevelForSubmission()).toBe("high"));
+  },
+);
+
+it("does not send a restored draft effort before the catalog confirms it", () => {
+  const { control, context, load, request } = setupRemembered();
+  context.config.current.newSessionModelDefaults = "configured";
+  request.mockReturnValue(deferred<never>().promise);
+  load();
+
+  control.restoreDraftSelection({ agentId: "main", model: "", thinkingLevel: "high" });
+
+  expect(control.thinkingLevelForSubmission()).toBe("");
+  expect(control.draftSelection("main")?.thinkingLevel).toBe("high");
+});
+
 it("drops a stale roster default that the refreshed row no longer confirms", async () => {
   const { load, publish, offered } = setupRemembered({
     ...rememberedAgent,
@@ -517,7 +599,7 @@ it.each(["demo/low", ""])(
 
     control.selectModel(through);
 
-    expect(control.thinkingLevel).toBe("");
+    expect(control.thinkingLevelForSubmission()).toBe("");
     expect(stored()).toBe("high");
 
     control.selectModel("demo/deep");
@@ -625,7 +707,7 @@ it.each(["switch", "failed refresh", "roster reload"])(
     }
     flush();
 
-    expect(control.thinkingLevel).toBe("");
+    expect(control.thinkingLevelForSubmission()).toBe("");
     expect(stored()).toBe("high");
   },
 );
@@ -849,7 +931,7 @@ it("keeps xhigh remembered while a switched profile ending at high omits it", as
   flush();
   find("model-option", "demo/limited")!.click();
   expect(control).toMatchObject({ selected: "demo/limited", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "xhigh" });
+  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited" });
   control.selectModel("kimi/k3");
   expect(control.thinkingLevel).toBe("xhigh");
 });

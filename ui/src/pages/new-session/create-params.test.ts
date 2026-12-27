@@ -57,6 +57,9 @@ function expectParams(input: Partial<Draft>, output: object) {
     input.projectGitUrl ? { identity: "fixture", cloneUrl: input.projectGitUrl } : null,
   );
   vi.spyOn(state.modelControl, "modelForSubmission").mockReturnValue(input.model ?? "");
+  vi.spyOn(state.modelControl, "thinkingLevelForSubmission").mockReturnValue(
+    input.thinkingLevel ?? "",
+  );
   Object.assign(state.modelControl, {
     agentRuntime: input.agentRuntime,
     contextWindow: input.contextWindow ?? "",

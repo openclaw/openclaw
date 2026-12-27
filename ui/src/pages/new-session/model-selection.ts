@@ -334,10 +334,7 @@ export abstract class NewSessionModelSelection {
     model = this.selected,
   ): void {
     const remembered = this.rememberedThinkingLevel;
-    const unlisted =
-      model &&
-      !resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)?.entry;
-    if (!remembered || unlisted) {
+    if (!remembered) {
       return;
     }
     const { thinkingLevel } = reconcileDraftModelSelection({
@@ -408,11 +405,16 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
+  thinkingLevelForSubmission(): string {
+    return this.thinkingLevel;
+  }
+
   protected persistSelection(agentRuntime = this.agentRuntime) {
+    const thinkingLevel = this.thinkingLevelForSubmission();
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      thinkingLevel: this.rememberedThinkingLevel,
+      ...(thinkingLevel || !this.rememberedThinkingLevel ? { thinkingLevel } : {}),
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}

@@ -241,7 +241,7 @@ it.each(["empty", "rejection"])(
       expect(savePreference).not.toHaveBeenCalled();
       expect(remounted).toMatchObject({
         selected: preference.model,
-        thinkingLevel: preference.thinkingLevel,
+        thinkingLevel: "",
       });
       modelOption(container, "fixture/second")?.click();
       expect(remounted.selected).toBe("fixture/second");
