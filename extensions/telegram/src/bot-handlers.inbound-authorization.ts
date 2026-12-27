@@ -85,6 +85,7 @@ export interface TelegramHandlerAuthorization {
     senderId: string;
     requireConfiguredGroup: boolean;
     dmAccess: "challenge" | "silent";
+    replyToDeniedCommand?: boolean;
   }) => Promise<TelegramInboundGate>;
 }
 
@@ -345,6 +346,7 @@ export function createTelegramHandlerAuthorization({
     } = context;
     const effectiveDmAllow = await resolveEventDmAllow(context, params.senderId);
     const refuseOwnerCommand =
+      params.replyToDeniedCommand === true &&
       params.isGroup &&
       context.nativeCommandAccess?.senderIsOwner === true &&
       !context.nativeCommandAccess.authorized;

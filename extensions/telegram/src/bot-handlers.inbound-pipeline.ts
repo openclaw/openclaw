@@ -164,6 +164,7 @@ export function createTelegramInboundPipeline({
         senderId,
         requireConfiguredGroup: isChannelPost,
         dmAccess: "challenge",
+        replyToDeniedCommand: true,
       });
       if (!gate.allowed) {
         if (gate.refusal) {
