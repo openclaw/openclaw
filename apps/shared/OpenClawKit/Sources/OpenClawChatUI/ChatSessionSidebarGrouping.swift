@@ -18,7 +18,7 @@ extension ChatSessionSidebarModel {
         var titles: [String: String] = [:]
         var people: [String: OpenClawChatSessionEntry.CreatedActor] = [:]
         var personOrder: [String] = []
-        var projects: [String: String] = [:]
+        var projects: [String: ProjectIdentity] = [:]
         var categories = grouping == .category ? known : []
         var returnToGroups = false
         // ui/src/components/app-sidebar-session-tree.ts:102: archived parents never expose descendants, even in All.
@@ -56,10 +56,10 @@ extension ChatSessionSidebarModel {
                 id = "pinned"
             } else if grouping == .none {
                 id = "recent"
-            } else if grouping == .project, let path = self.projectPath(row) {
-                id = "project:\(path)"
-                projects[id] = path
-                titles[id] = self.projectName(fromPath: path)
+            } else if grouping == .project, let project = self.projectIdentity(for: row) {
+                id = "project:\(project.path)"
+                projects[id] = project
+                titles[id] = project.name
             } else if grouping == .person, let actor = row.owner?.actor,
                       let identity = actor.identity, let ownerID = self.identityField(identity, "id"), !ownerID.isEmpty
             {
@@ -102,11 +102,7 @@ extension ChatSessionSidebarModel {
             return comparison == .orderedSame ? leftID.localizedCompare(rightID) == .orderedAscending :
                 comparison == .orderedAscending
         }
-        let projectIDs = projects.keys.sorted {
-            let comparison = (titles[$0] ?? "").localizedCompare(titles[$1] ?? "")
-            return comparison == .orderedSame ? $0
-                .localizedCompare($1) == .orderedAscending : comparison == .orderedAscending
-        }
+        let projectIDs = projects.sorted { $0.value < $1.value }.map(\.key)
         categories = categories.filter { known.contains($0) } + categories.filter { !known.contains($0) }
             .sorted { $0.localizedCompare($1) == .orderedAscending }
         let zones = self.orderedZones(sectionOrder, categories: categories)
@@ -180,21 +176,48 @@ extension ChatSessionSidebarModel {
             .hasPrefix("acp:")
     }
 
+    /// Canonical grouping key, ordered by its displayed name and then its full identity.
+    public struct ProjectIdentity: Hashable, Comparable, Sendable {
+        public let path: String
+        public let deviceID: String?
+
+        public var name: String {
+            self.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? self.path
+        }
+
+        public static func < (lhs: Self, rhs: Self) -> Bool {
+            let names = lhs.name.localizedCompare(rhs.name)
+            if names != .orderedSame { return names == .orderedAscending }
+            let paths = lhs.path.localizedCompare(rhs.path)
+            if paths != .orderedSame { return paths == .orderedAscending }
+            return (lhs.deviceID ?? "") < (rhs.deviceID ?? "")
+        }
+    }
+
+    public static func projectIdentity(
+        for session: OpenClawChatSessionEntry,
+        preferDeviceFolder: Bool = false) -> ProjectIdentity?
+    {
+        let folder = preferDeviceFolder ? session.deviceFolder : nil
+        let devicePath = ChatPayloadDecoding.trimmedNonEmptyString(folder?.path)
+        let deviceID = devicePath == nil ? nil : folder?.deviceId
+        return self.projectPath(session, devicePath: devicePath).map {
+            ProjectIdentity(path: $0, deviceID: deviceID)
+        }
+    }
+
     /// The same project label shown when grouping sessions in the sidebar.
     public static func projectName(for session: OpenClawChatSessionEntry) -> String? {
-        self.projectPath(session).map(self.projectName(fromPath:))
+        self.projectIdentity(for: session)?.name
     }
 
-    private static func projectName(fromPath path: String) -> String {
-        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
-    }
-
-    static func projectPath(_ row: OpenClawChatSessionEntry) -> String? {
+    private static func projectPath(_ row: OpenClawChatSessionEntry, devicePath: String?) -> String? {
         // ui/src/lib/session-display.ts:91 and sessions/catalog-project-grouping.ts:32 share repo/worktree identity.
         let repository = (row.repository?["url"]?.value as? String).map {
             $0.hasSuffix(".git") ? String($0.dropLast(4)) : $0
         }
-        let path = ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
+        let path = devicePath ??
+            ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
             (row.execNode == nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.worktree?.repoRoot) : nil) ??
             (row.execNode != nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.execCwd) :
                 ChatPayloadDecoding.trimmedNonEmptyString(row.spawnedWorkspaceDir) ??

@@ -578,6 +578,11 @@ public struct OpenClawChatSessionGroupsMutationResponse: Codable, Sendable, Equa
 }
 
 public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashable {
+    public struct DeviceFolder: Codable, Sendable, Hashable {
+        public let deviceId: String
+        public let path: String
+    }
+
     public struct CreatedActor: Codable, Sendable, Hashable {
         public let type: String
         public let id: String?
@@ -631,6 +636,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var archiveReason: String?
     public var projectId: String?
     public var workspaceDir: String?
+    public var deviceFolder: DeviceFolder?
     public var spawnedWorkspaceDir: String?
     public var spawnedCwd: String?
     public var repositoryWorkspaceId: String?

@@ -102,6 +102,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         row.spawnedCwd = nil
         row.repositoryWorkspaceId = nil
         row.repository = nil
+        row.deviceFolder = nil
         row.execNode = nil
         row.execCwd = nil
         row.forkedFromParent = nil

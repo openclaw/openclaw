@@ -166,16 +166,18 @@ Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-
 
 ## Sessions
 
-The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
+The sidebar shows up to 15 recent top-level chats plus pins. Recent transcripts are readable offline.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
+**All Sessions…** shows **Active**, **Snoozed**, **Automations**, and **Archived**. Automation-created sessions appear only under **Automations** and in search. Archive the open chat via **Chat actions** (•••) → **Archive**.
 
-Long-press a session for these actions:
+In the **Active** filter, toggle **Group by Project**. The device remembers your choice. Turn it off for manual groups. **Needs you**, **Working**, and **Pinned** stay above projects.
 
-- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than one hour away), **Tomorrow** (09:00 next day), or **Next week** (next Monday at 09:00, omitted on Sundays). A session wakes at its deadline, on a real inbound message, when a run completes, or with **Wake session**. Protected main sessions and archived sessions cannot be snoozed. Snooze only hides a session; it never stops runs or automations.
-- **Color**: red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears it.
+Long-press a session:
 
-Open **Automations** in the sidebar to create, edit, pause, run, or delete scheduled tasks for the selected agent. **Open in Dashboard** has advanced options such as delivery and event triggers.
+- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if over an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, hidden Sundays). Sessions wake at the deadline, on a real inbound message, when a run completes, or via **Wake session**. Protected main and archived sessions cannot be snoozed. Runs and automations continue.
+- **Color**: red, blue, green, yellow, purple, orange, pink, cyan, or **Default** to clear.
+
+Use sidebar **Automations** to create, edit, pause, run, or delete the selected agent’s tasks. **Open in Dashboard** offers delivery and event trigger options.
 
 ## Settings
 

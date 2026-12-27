@@ -36,6 +36,7 @@ extension ChatSessionSidebarModel {
         merge("archiveReason", \.archiveReason)
         merge("projectId", \.projectId)
         merge("workspaceDir", \.workspaceDir)
+        merge("deviceFolder", \.deviceFolder)
         merge("spawnedWorkspaceDir", \.spawnedWorkspaceDir)
         merge("spawnedCwd", \.spawnedCwd)
         merge("repositoryWorkspaceId", \.repositoryWorkspaceId)
