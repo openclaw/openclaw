@@ -74,20 +74,6 @@ type RunCommand = (
   },
 ) => Promise<{ stdout: Buffer }>;
 
-// Host metadata narrows the search; only the live guest can confirm a match.
-// A detached bind may have lost its host name, so keep it eligible.
-async function directoryBackingKey(directory: string): Promise<string | undefined> {
-  try {
-    const stat = await fs.promises.stat(directory, { bigint: true });
-    return stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return undefined;
-    }
-    throw new Error("Cannot verify directory identity", { cause: error });
-  }
-}
-
 export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
@@ -306,25 +292,25 @@ export class SandboxFsPathGuard {
     physical: string,
     signal?: AbortSignal,
   ) {
-    const projections = new Set<string>([physical, ...paths]);
-    const roots = await Promise.all(
-      this.mountsByContainer.map(async (mount) => ({
-        mount,
-        key: await directoryBackingKey(mount.canonicalHostRoot),
-      })),
+    // A host pathname can be replaced while its old bind stays attached.
+    // Ask the guest which roots are searchable before projecting descendants.
+    const mounts = this.mountsByContainer.filter(
+      (mount) => this.mapCanonicalEndpoint(mount.containerRoot, true).mount === mount,
     );
-    const detached = (await directoryBackingKey(identity)) === undefined;
+    const direct = [
+      ...new Set([physical, ...paths, ...mounts.map((mount) => mount.containerRoot)]),
+    ];
+    const observed = await this.probeDirectoryNames(physical, direct, signal);
+    const searchable = mounts.filter((mount) => observed.get(mount.containerRoot) === "r");
+    const projections = new Set<string>();
     for (let cursor = identity; ; cursor = path.dirname(cursor)) {
       const relative = path.relative(cursor, identity).split(path.sep);
-      const ancestor =
-        detached || cursor === identity ? undefined : await directoryBackingKey(cursor);
-      for (const { mount, key } of roots) {
-        // Probe direct roots, but do not descend into an unrelated mount.
-        if (ancestor && key && ancestor !== key) {
-          continue;
-        }
+      for (const mount of searchable) {
         const candidate = path.posix.join(mount.containerRoot, ...relative);
-        if (this.mapCanonicalEndpoint(candidate, true).mount === mount) {
+        if (
+          !observed.has(candidate) &&
+          this.mapCanonicalEndpoint(candidate, true).mount === mount
+        ) {
           projections.add(candidate);
         }
       }
@@ -332,7 +318,21 @@ export class SandboxFsPathGuard {
         break;
       }
     }
-    const candidates = [...projections];
+    if (projections.size) {
+      const extra = await this.probeDirectoryNames(physical, [physical, ...projections], signal);
+      for (const [candidate, match] of extra) {
+        observed.set(candidate, match);
+      }
+    }
+    paths.clear();
+    for (const [candidate, match] of observed) {
+      if (match === "y") {
+        paths.add(candidate);
+      }
+    }
+  }
+
+  private async probeDirectoryNames(physical: string, candidates: string[], signal?: AbortSignal) {
     let result;
     try {
       result = await this.runCommand(
@@ -342,6 +342,7 @@ export class SandboxFsPathGuard {
           '[ -d "$target" ] && [ "$target" -ef "$target" ] || exit 1',
           'for candidate in "$@"; do',
           '  if [ "$candidate" -ef "$target" ]; then printf y',
+          '  elif [ -d "$candidate" ] && [ -x "$candidate" ]; then printf r',
           '  elif [ -e "$candidate" ]; then printf n',
           "  else",
           "    parent=${candidate%/*}",
@@ -358,17 +359,11 @@ export class SandboxFsPathGuard {
       throw new Error("Cannot verify directory identity", { cause: error });
     }
     const matches = result.stdout.toString("utf8");
-    if (matches[0] !== "y" || matches.length !== candidates.length || /[^yn]/u.test(matches)) {
+    if (matches[0] !== "y" || matches.length !== candidates.length || /[^ynr]/u.test(matches)) {
       throw new Error("Cannot verify directory identity");
     }
 
-    // The live guest, not the current host pathname, owns the mounted view.
-    paths.clear();
-    for (const [index, candidate] of candidates.entries()) {
-      if (matches[index] === "y") {
-        paths.add(candidate);
-      }
-    }
+    return new Map(candidates.map((candidate, index) => [candidate, matches.charAt(index)]));
   }
 
   private policyPathForCanonicalHostIdentity(

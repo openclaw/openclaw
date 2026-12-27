@@ -295,6 +295,73 @@ describe("sandbox effective filesystem mounts", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "uses live alias roots after host replacement without descending into detached unrelated binds",
+    async () => {
+      await withTempDir("directory-live-alias-", async (root) => {
+        const base = await fs.realpath(root);
+        const workspace = path.join(base, "workspace");
+        const alias = path.join(base, "alias");
+        const locked = path.join(base, "locked");
+        const reports = path.join(workspace, "reports");
+        await fs.mkdir(reports, { recursive: true });
+        await fs.mkdir(alias);
+        await fs.mkdir(locked, { mode: 0o000 });
+        const probes: string[] = [];
+        const guard = new SandboxFsPathGuard({
+          mountsByContainer: [
+            {
+              hostRoot: workspace,
+              containerRoot: "/workspace",
+              source: "workspace",
+              writable: true,
+            },
+            { hostRoot: alias, containerRoot: "/alias", source: "bind", writable: false },
+            { hostRoot: locked, containerRoot: "/locked", source: "bind", writable: false },
+          ],
+          runCommand: async (script, options) => {
+            if (!script.includes(" -ef ")) {
+              return { stdout: Buffer.from("/workspace/reports\n") };
+            }
+            const args = (options?.args ?? []).map((name) => {
+              probes.push(name);
+              return name
+                .replace(/^\/(workspace|alias)(?=\/|$)/u, workspace)
+                .replace(/^\/locked(?=\/|$)/u, locked + "-live");
+            });
+            const { stdout } = await promisify(execFile)(
+              "/bin/sh",
+              ["-c", script, "guest", ...args],
+              { encoding: "buffer" },
+            );
+            return { stdout };
+          },
+        });
+        await fs.rename(locked, locked + "-live");
+        await fs.rename(alias, alias + "-old");
+        await fs.mkdir(alias);
+        try {
+          await expect(
+            guard.resolveDirectoryReadPolicyPath({
+              containerPath: "/workspace/reports",
+              hostPath: reports,
+              relativePath: "reports",
+              writable: true,
+            }),
+          ).resolves.toEqual({
+            policyPath: "/workspace/reports",
+            pinnedPath: "/workspace/reports",
+            additionalPolicyPaths: ["/alias/reports"],
+          });
+          expect(probes).toContain("/alias/reports");
+          expect(probes.some((name) => name.startsWith("/locked/"))).toBe(false);
+        } finally {
+          await fs.chmod(locked + "-live", 0o700);
+        }
+      });
+    },
+  );
+
   it("checks equivalent visible directory mappings but excludes shadowed paths", async () => {
     await withTempDir("openclaw-directory-mappings-", async (root) => {
       const workspace = path.join(root, "workspace");
