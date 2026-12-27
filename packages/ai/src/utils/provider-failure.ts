@@ -464,6 +464,11 @@ export function apiErrorInfo(
     }
     // The deepest attempt owns the rejected field. An enclosing selected
     // attempt can still set a quota or wait beside its nested details.
+    if (purpose === "rejection" && !rejectedAttempt && selectedAttempts) {
+      // An enclosing diagnostic on the selected path can veto a replay.
+      // Ignore the outer proxy headline and all superseded siblings.
+      attemptLabels.push(payload.code, payload.type, error?.code, error?.type);
+    }
     retryRoot ??= finalAttempt;
     selectedAttempts = records;
     // A proxy may serialize the final diagnostic. Keep its type and code

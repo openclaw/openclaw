@@ -1,6 +1,7 @@
 import {
   MAX_GOOGLE_ERROR_DETAILS,
   ownDataValue,
+  readClippedGoogleRetryDetails,
   visitRetryDetails,
 } from "../utils/provider-failure.js";
 
@@ -430,6 +431,7 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   headers: unknown;
   status?: number;
   bodyText?: string;
+  bodyTruncated?: boolean;
   nowMs?: number;
 }): number | undefined {
   const nowMs = params.nowMs ?? Date.now();
@@ -438,7 +440,14 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   try {
     body = params.bodyText ? JSON.parse(params.bodyText) : undefined;
   } catch {
-    body = undefined;
+    // A transport may stop reading inside a later quota detail. Never
+    // repair a malformed full response or an unfinished delay.
+    if (params.bodyTruncated && params.bodyText && params.status && params.status >= 400) {
+      const details = readClippedGoogleRetryDetails(params.bodyText, params.status);
+      if (details?.length) {
+        body = { details };
+      }
+    }
   }
   const message =
     ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");

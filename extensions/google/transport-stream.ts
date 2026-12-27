@@ -14,7 +14,6 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
-  readResponseTextLimited,
   resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
@@ -43,6 +42,7 @@ import {
   prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   resolveHttpResponseRetryFloorSeconds,
   sleepWithAbort,
@@ -368,16 +368,20 @@ async function resolveGoogleVertexStreamRetryDelayMs(
   maxDelayMs: number,
   signal?: AbortSignal,
 ): Promise<number | undefined> {
-  let bodyText: string | undefined;
+  let prefix: Awaited<ReturnType<typeof readResponseTextPrefix>> | undefined;
   try {
-    bodyText = await readResponseTextLimited(response.clone(), 16 * 1024, { signal });
+    prefix = await readResponseTextPrefix(response.clone(), 16 * 1024, {
+      signal,
+      chunkTimeoutMs: 10_000,
+    });
   } catch {
     signal?.throwIfAborted();
   }
   const floorSeconds = resolveHttpResponseRetryFloorSeconds({
     headers: response.headers,
     status: response.status,
-    bodyText,
+    bodyText: prefix?.text,
+    bodyTruncated: prefix?.truncated,
   });
   if (floorSeconds !== undefined) {
     const floorMs = Math.ceil(floorSeconds * 1_000);

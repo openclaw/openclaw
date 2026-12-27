@@ -212,12 +212,15 @@ describe("formatAssistantErrorText", () => {
         param: "reasoning.effort",
         message: "Invalid value for 'reasoning.effort': \"high\". Supported values are: low.",
       };
-      const details = { error: { attempts: [veto, { status: 422, details: rejection }] } };
-      for (const [labels, expected] of [
-        [veto, undefined],
-        [{ type: "insufficient_balance" }, undefined],
-        [{ type: "rate_limit_error" }, undefined],
-        [{}, "low"],
+      const attempts = [veto, { status: 422, details: rejection }];
+      const plain = { error: { attempts } };
+      for (const [labels, details, expected] of [
+        [veto, plain, undefined],
+        [{ type: "insufficient_balance" }, plain, undefined],
+        [{ type: "rate_limit_error" }, plain, undefined],
+        [{}, { ...veto, error: { attempts } }, undefined],
+        [{}, { error: { ...veto, attempts } }, undefined],
+        [{}, plain, "low"],
       ] as const) {
         const last = { ...labels, details: serialized ? JSON.stringify(details) : details };
         const body = { message: "Invalid request", attempts: [veto, last] };

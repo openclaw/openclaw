@@ -251,7 +251,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     expect(result.errorMessage).toContain("429");
   });
 
-  it.each(["json", "event"])(
+  it.each(["json", "event", "clipped JSON", "clipped event"])(
     "defers 429 responses with a long RetryInfo delay in %s",
     async (format) => {
       await makeAuthorizedUserAdcEnv();
@@ -268,12 +268,23 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
               "@type": "type.googleapis.com/google.rpc.RetryInfo",
               retryDelay: format === "json" ? "32s" : "75s",
             },
+            ...(format.startsWith("clipped")
+              ? [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    description: "x".repeat(17 * 1024),
+                  },
+                ]
+              : []),
           ],
         },
       });
       guardedFetch.mockResolvedValueOnce(
-        format === "json"
-          ? new Response(error, { status: 429, headers: { "content-type": "application/json" } })
+        format === "json" || format === "clipped JSON"
+          ? new Response(error, {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "1" },
+            })
           : new Response("event: error\ndata: " + error + "\n\n", {
               status: 429,
               headers: { "content-type": "text/event-stream", "retry-after": "1" },

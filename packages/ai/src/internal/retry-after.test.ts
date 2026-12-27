@@ -296,6 +296,20 @@ describe("resolveHttpResponseRetryFloorSeconds", () => {
       },
     });
 
+  it("recovers only complete typed waits from a bounded error response", () => {
+    const headers = new Headers({ "retry-after": "1" });
+    const clipped = retryInfo("75s").slice(0, -3) + ',{"message":"quota';
+    const read = (bodyText: string, bodyTruncated = true, status = 429) =>
+      responseFloor({ headers, status, bodyText, bodyTruncated });
+    expect(read(clipped)).toBe(75);
+    expect(read("event: error\ndata: " + clipped, true, 503)).toBe(75);
+    expect(read(clipped, false)).toBe(1);
+    expect(read(clipped, true, 200)).toBe(1);
+    expect(read(clipped.slice(0, clipped.indexOf("75s") + 3))).toBe(1);
+    expect(read(clipped.replace("google.rpc.RetryInfo", "google.rpc.QuotaFailure"))).toBe(1);
+    expect(read('{"request":' + clipped)).toBe(1);
+  });
+
   it("uses the HTTP response status for a single framed retry instruction", () => {
     const headers = new Headers({ "retry-after": "1" });
     const frame = "event: error\r\ndata: " + retryInfo("75s") + "\r\n\r\n";
