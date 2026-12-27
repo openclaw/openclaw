@@ -223,6 +223,8 @@ internal data class WearUiState(
     get() = controlBusy || talkBusy || realtimeTalk.active || realtimeCapturing || realtimePlaying
 }
 
+private fun WearUiState.recoverableTalkStart(): WearRealtimeTalkSnapshot? = talkStartToRestore ?: realtimeTalk.takeIf { talkStartFailed && !it.active && it.status == WearRealtimeTalkStatus.ERROR }
+
 internal fun WearUiState.resetForPhoneChange(
   nodeId: String?,
   unansweredStart: WearRealtimeTalkSnapshot? = null,
@@ -234,7 +236,7 @@ internal fun WearUiState.resetForPhoneChange(
   return WearUiState(
     draftNotice = draftNotice,
     sessionToRestore = restore,
-    talkStartToRestore = (unansweredStart ?: talkStartToRestore)?.takeIf { restore != null },
+    talkStartToRestore = (unansweredStart ?: recoverableTalkStart())?.takeIf { restore != null },
   )
 }
 
@@ -243,7 +245,7 @@ internal fun WearUiState.retainTalkStartFor(
   phoneNodeId: String,
   connected: Boolean = true,
 ): WearUiState {
-  val recovery = talkStartToRestore ?: realtimeTalk.takeIf { talkStartFailed } ?: return this
+  val recovery = recoverableTalkStart() ?: return this
   val target = selectedSession ?: sessionToRestore
   val matches = connected && target != null && wearTranscriptRequestIsCurrent(target, session, phoneNodeId)
   return copy(
@@ -1938,6 +1940,7 @@ internal class WearViewModel(
   private fun WearUiState.disconnected(): WearUiState =
     withoutSessionRoster().clearReplyState().copy(
       realtimeTalk = WearRealtimeTalkSnapshot(),
+      talkStartToRestore = recoverableTalkStart()?.takeIf { (selectedSession ?: sessionToRestore)?.gatewayRoute != null },
       talkStartFailed = false,
       talkBusy = false,
       talkStopping = false,

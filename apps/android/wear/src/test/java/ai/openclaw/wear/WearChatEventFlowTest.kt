@@ -593,6 +593,31 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun displayedLiveRefusalSurvivesRediscoveryOnlyInTheOriginalChat() =
+    withFlow { flow ->
+      val refusal =
+        WearRealtimeTalkSnapshot(
+          attemptId = "refused",
+          status = WearRealtimeTalkStatus.ERROR,
+          statusText = "Stop Talk on your phone.",
+          conversation = listOf(WearRealtimeTalkEntry("prior", WearRealtimeTalkRole.ASSISTANT, "Earlier reply")),
+        )
+      val state = ReflectionHelpers.getField<MutableStateFlow<WearUiState>>(flow.vm, "mutableState")
+      state.value = flow.state.copy(realtimeTalk = refusal, talkStartFailed = true)
+      flow.changeReachablePhone(null)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+      flow.changeReachablePhone("phone-a")
+      assertEquals(refusal, flow.state.realtimeTalk)
+      assertTrue(flow.state.talkStartFailed)
+      assertFalse(flow.state.realtimeCapturing)
+      flow.changeReachablePhone(null)
+      flow.gatewayRoute = "other-gateway"
+      flow.changeReachablePhone("phone-a")
+      assertFalse(flow.state.talkStartFailed)
+      assertEquals(WearRealtimeTalkSnapshot(), flow.state.realtimeTalk)
+    }
+
+  @Test
   fun liveStartRecoveryWaitsForTheOriginalGatewayRoster() =
     withFlow { flow ->
       val original = checkNotNull(flow.state.selectedSession)
