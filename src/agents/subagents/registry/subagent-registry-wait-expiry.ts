@@ -20,6 +20,7 @@ export type ReportSubagentWaitExpiryParams = {
   startedAt?: number;
   lifecycleGeneration: string;
   announceTimeoutMs: number;
+  settleDeadlineTimeout: (entry: SubagentRunRecord) => boolean;
 };
 
 /**
@@ -38,6 +39,7 @@ export async function reportSubagentWaitExpiry({
   startedAt,
   lifecycleGeneration,
   announceTimeoutMs,
+  settleDeadlineTimeout,
 }: ReportSubagentWaitExpiryParams): Promise<void> {
   // A restart may retain the run, but must retire the original wait's writes
   // and delivery authority across both the grace timer and the announcement.
@@ -55,6 +57,10 @@ export async function reportSubagentWaitExpiry({
     const timer = setTimeout(resolve, SUBAGENT_WAIT_EXPIRY_TERMINAL_GRACE_MS);
     timer.unref?.();
   });
+  const currentRun = liveRun();
+  if (!currentRun || settleDeadlineTimeout(currentRun)) {
+    return;
+  }
   // The observation becomes a fact only once the registry worker acknowledges
   // it; the published postimage is what every later owner check reads.
   const observed = await mutateSubagentRuns([entry.runId], (rows) => {

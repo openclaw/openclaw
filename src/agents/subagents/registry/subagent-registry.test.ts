@@ -724,6 +724,11 @@ describe("subagent registry seam flow", () => {
       emitLifecycle(runId, terminal);
       await vi.advanceTimersByTimeAsync(5_000);
       await waitForFast(() => expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      expect(findRequesterRun(runId)?.execution).toMatchObject({
+        status: "terminal",
+        endedAt: startedAt + 1_000,
+        outcome: { status: "timeout" },
+      });
       emitLifecycle(runId, { phase: "end", startedAt, endedAt: Date.now() });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
@@ -741,64 +746,77 @@ describe("subagent registry seam flow", () => {
     }
   });
 
-  it("settles from the child's real end after a provisional wait expiry", async () => {
-    const runId = "run-timeout-late-lifecycle-predeadline-ok";
-    const startedAt = Date.now();
-    mockAgentWait({ status: "timeout" });
-    mocks.entries = {
-      "agent:main:subagent:child": createSessionEntry({
-        updatedAt: startedAt,
-        status: undefined,
-      }),
-    };
-    const settleRootWork = observeRootWork();
-    await mod.registerSubagentRun({
-      runId,
-      runTimeoutSeconds: 1,
-    });
-
-    await waitForFast(() =>
-      expect(mocks.callGateway).toHaveBeenCalledWith(
-        expect.objectContaining({ method: "agent.wait" }),
-      ),
-    );
-    expectUnsettled(findRequesterRun(runId));
-
-    await vi.advanceTimersByTimeAsync(5_000);
-    // The stored deadline elapsed on our own clock and `agent.wait` returned no
-    // terminal snapshot, so the expiry is published provisionally: the run stays
-    // live and keeps its session until its lifecycle owner reports the end.
-    await waitForFast(() => {
-      const observed = findRequesterRun(runId);
-      expect(observed?.execution.status).toBe("running");
-      expect(observed?.execution.endedAt).toBeUndefined();
-      expect(observed?.waitExpiryObservedAt).toBe(startedAt + 1_000);
-    });
-    await settleRootWork();
-    emitLifecycle(runId, { phase: "end", startedAt: startedAt + 10, endedAt: startedAt + 500 });
-    await waitForFast(() => {
-      const run = findRequesterRun(runId);
-      expect(run?.execution.endedAt).toBe(startedAt + 500);
-      expect(run?.execution.outcome).toEqual(
-        expect.objectContaining({
-          status: "ok",
-          startedAt: startedAt + 10,
-          endedAt: startedAt + 500,
-          elapsedMs: 490,
+  it.each([false, true])(
+    "settles from the child's real end after a provisional wait expiry (pending predeadline timeout: %s)",
+    async (pendingTimeout) => {
+      const runId = "run-timeout-late-lifecycle-predeadline-ok";
+      const startedAt = Date.now();
+      mockAgentWait({ status: "timeout" });
+      mocks.entries = {
+        "agent:main:subagent:child": createSessionEntry({
+          updatedAt: startedAt,
+          status: undefined,
         }),
-      );
-      // The wait expired on our own clock while the child session was still
-      // live, so the parent is woken provisionally first and terminally second.
-      // Assert the phases rather than a bare count: two *terminal* publications
-      // would be the regression this PR removes.
-      expect(
-        (mocks.runSubagentAnnounceFlow.mock.calls as unknown as Record<string, unknown>[][]).map(
-          ([announceParams]) => announceParams?.deliveryPhase,
+      };
+      const settleRootWork = observeRootWork();
+      await mod.registerSubagentRun({
+        runId,
+        runTimeoutSeconds: 1,
+      });
+
+      await waitForFast(() =>
+        expect(mocks.callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({ method: "agent.wait" }),
         ),
-      ).toEqual(["wait-expiry", undefined]);
-    });
-    expect(mocks.captureSubagentCompletionReply).toHaveBeenCalledTimes(1);
-  });
+      );
+      expectUnsettled(findRequesterRun(runId));
+      if (pendingTimeout) {
+        emitLifecycle(runId, {
+          phase: "error",
+          startedAt,
+          endedAt: startedAt + 400,
+          aborted: true,
+          stopReason: "timeout",
+          error: "provider timeout",
+        });
+      }
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      // The stored deadline elapsed on our own clock and `agent.wait` returned no
+      // terminal snapshot, so the expiry is published provisionally: the run stays
+      // live and keeps its session until its lifecycle owner reports the end.
+      await waitForFast(() => {
+        const observed = findRequesterRun(runId);
+        expect(observed?.execution.status).toBe("running");
+        expect(observed?.execution.endedAt).toBeUndefined();
+        expect(observed?.waitExpiryObservedAt).toBe(startedAt + 1_000);
+      });
+      await settleRootWork();
+      emitLifecycle(runId, { phase: "end", startedAt: startedAt + 10, endedAt: startedAt + 500 });
+      await waitForFast(() => {
+        const run = findRequesterRun(runId);
+        expect(run?.execution.endedAt).toBe(startedAt + 500);
+        expect(run?.execution.outcome).toEqual(
+          expect.objectContaining({
+            status: "ok",
+            startedAt: startedAt + 10,
+            endedAt: startedAt + 500,
+            elapsedMs: 490,
+          }),
+        );
+        // The wait expired on our own clock while the child session was still
+        // live, so the parent is woken provisionally first and terminally second.
+        // Assert the phases rather than a bare count: two *terminal* publications
+        // would be the regression this PR removes.
+        expect(
+          (mocks.runSubagentAnnounceFlow.mock.calls as unknown as Record<string, unknown>[][]).map(
+            ([announceParams]) => announceParams?.deliveryPhase,
+          ),
+        ).toEqual(["wait-expiry", undefined]);
+      });
+      expect(mocks.captureSubagentCompletionReply).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("refreshes unpublished timeout delivery payloads after lifecycle correction", async () => {
     const createdAt = Date.parse("2026-03-24T11:59:00Z");

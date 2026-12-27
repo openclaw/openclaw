@@ -170,7 +170,8 @@ async function runSubagentAnnounceFlowBound(
   const obligation = createSubagentAnnounceObligation(params.onDeliveryResult);
   const reportDeliveryResult = obligation.report;
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
-  let shouldDeleteChildSession = params.cleanup === "delete";
+  const stillRunning = isSubagentRunStillRunning(params.outcome);
+  let shouldDeleteChildSession = params.cleanup === "delete" && !stillRunning;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -389,13 +390,6 @@ async function runSubagentAnnounceFlowBound(
       workerStatus === "unknown" || workerStatus === "interrupted"
         ? undefined
         : resolveSubagentRunDisposition(outcome);
-    const stillRunning = isSubagentRunStillRunning(outcome);
-    if (stillRunning) {
-      // The child owns this session until it actually ends; deleting it under a
-      // live run is the collision this event exists to prevent.
-      shouldDeleteChildSession = false;
-    }
-
     const taskLabel = params.label || params.task || "task";
     const statusLabel = stillRunning
       ? outcome.error

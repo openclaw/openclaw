@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -8,6 +9,8 @@ import {
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { resolveSubagentRunDeadlineMs } from "./subagent-run-timeout.js";
 
 const PENDING_LIFECYCLE_TERMINAL_TTL_MS = 5 * 60_000;
 
@@ -26,6 +29,7 @@ type PendingLifecycleParams = {
 type PendingLifecycleTerminal = PendingLifecycleParams & {
   kind: PendingLifecycleKind;
   timer: NodeJS.Timeout;
+  dispatch: () => boolean;
 };
 
 export function createPendingLifecycleScheduler(params: {
@@ -60,15 +64,15 @@ export function createPendingLifecycleScheduler(params: {
       return;
     }
     clearKind(scheduleParams.runId);
-    const timer = setTimeout(() => {
+    const dispatch = () => {
       const pending = pendingByRunId.get(scheduleParams.runId);
-      if (!pending || pending.timer !== timer) {
-        return;
+      if (!pending || pending.dispatch !== dispatch) {
+        return false;
       }
-      pendingByRunId.delete(scheduleParams.runId);
+      clearKind(scheduleParams.runId);
       const entry = getCurrentSubagentRunOwner(params.runs, pending.expectedEntry);
       if (!entry || !canComplete(kind, entry, pending.expectedEntry)) {
-        return;
+        return false;
       }
       let publication: Pick<SubagentRunRecord, "execution" | "endedReason"> | undefined;
       const isCurrent = () => {
@@ -114,13 +118,27 @@ export function createPendingLifecycleScheduler(params: {
         },
         pending.cancellation ? "lifecycle-cancellation-grace" : `lifecycle-${kind}-grace`,
       );
-    }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+      return true;
+    };
+    const timer = setTimeout(dispatch, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
     timer.unref();
-    pendingByRunId.set(scheduleParams.runId, { ...scheduleParams, kind, timer });
+    pendingByRunId.set(scheduleParams.runId, { ...scheduleParams, kind, timer, dispatch });
   }
 
   return {
     clear: clearKind,
+    settleDeadlineTimeout(this: void, entry: SubagentRunRecord) {
+      const pending = pendingByRunId.get(entry.runId);
+      if (
+        pending?.kind !== "timeout" ||
+        !isSameSubagentRunOwner(entry, pending.expectedEntry) ||
+        findSessionControllerOperationByRunId(entry.runId)?.key === entry.childSessionKey
+      ) {
+        return false;
+      }
+      const deadline = resolveSubagentRunDeadlineMs(entry, pending.startedAt);
+      return deadline !== undefined && pending.endedAt >= deadline && pending.dispatch();
+    },
     clearPriorAttempt: (runId: string) => {
       const pending = pendingByRunId.get(runId);
       const current = params.runs.get(runId);

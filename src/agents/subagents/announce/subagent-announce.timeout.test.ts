@@ -403,19 +403,22 @@ describe("subagent announce still-running disposition", () => {
     expect(triggerMessage()).toContain("disposition: exited");
   });
 
-  it("never submits delete cleanup for a session the live child still owns", async () => {
-    // onBeforeDeleteChildSession is the delete-submission fence; reaching it at
-    // all means the flow was about to remove a running child's session.
-    const onBeforeDeleteChildSession = vi.fn(() => true);
+  it.each([undefined, "NO_REPLY"])(
+    "never submits delete cleanup for a session the live child still owns (reply: %s)",
+    async (roundOneReply) => {
+      const deleteChildSession = vi.fn(async () => {});
 
-    await timeout("run-wait-expiry-no-delete", {
-      outcome: { status: "timeout", disposition: "still-running" },
-      cleanup: "delete",
-      onBeforeDeleteChildSession,
-    });
+      const result = await timeout("run-wait-expiry-no-delete", {
+        outcome: { status: "timeout", disposition: "still-running" },
+        cleanup: "delete",
+        roundOneReply,
+        deleteChildSession,
+      });
 
-    expect(onBeforeDeleteChildSession).not.toHaveBeenCalled();
-  });
+      expect(result).toBe("delivered");
+      expect(deleteChildSession).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps a terminal timeout exited when the embedded active map lags", async () => {
     isActive.mockReset().mockReturnValue(true);

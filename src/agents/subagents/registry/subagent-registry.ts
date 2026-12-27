@@ -493,7 +493,11 @@ const subagentRunManager = createSubagentRunManager({
     await completionRuntime.completeSubagentRunWithRecovery(params, "subagent-wait");
   },
   reportSubagentWaitExpiry: (params) =>
-    reportSubagentWaitExpiry({ ...params, announceTimeoutMs: SUBAGENT_ANNOUNCE_TIMEOUT_MS }),
+    reportSubagentWaitExpiry({
+      ...params,
+      announceTimeoutMs: SUBAGENT_ANNOUNCE_TIMEOUT_MS,
+      settleDeadlineTimeout: pendingLifecycle.settleDeadlineTimeout,
+    }),
 });
 
 export const replaceSubagentRunAfterSteerCore = subagentRunManager.replaceSubagentRunAfterSteer;
