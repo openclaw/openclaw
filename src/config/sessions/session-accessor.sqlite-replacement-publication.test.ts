@@ -24,6 +24,7 @@ import { retainConversationBindingFacts } from "./conversation-binding-facts.js"
 import { buildConversationIdentity } from "./conversation-identity.js";
 import { captureConversationBindingFacts } from "./conversation-registry.js";
 import { conversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
+import { recordCommittedSessionEntryPublication } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { readPreparedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication.js";
 import {
   projectSessionSharingEntry,
@@ -164,6 +165,55 @@ it("publishes full replacement snapshots without copying sharing facts or return
     } finally {
       delivery.afterResult = undefined;
       stop();
+    }
+  });
+});
+
+it("snapshots worker rows before notifications and identities after a successor write", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { database, scope } = setup("snapshot-order");
+    const source = readOpenClawAgentDatabaseIdentity(database);
+    const keys = ["z", "early", "late", "unavailable", "a"];
+    const current = new Map(keys.map((key) => [key, makeEntry(key, {})]));
+    const previous = new Map(current);
+    const publication = retainSessionEntryWorkerPublication({
+      ...scope,
+      databaseIdentity: source.identity,
+    });
+    using pairs = vi.spyOn(current, Symbol.iterator);
+    const stop = sessionChanges.subscribe((change) => {
+      if ("sessionKey" in change && change.sessionKey === "z") {
+        recordCommittedSessionEntryPublication(source.identity, "late");
+      }
+    });
+    try {
+      publication.begin(keys, []);
+      recordCommittedSessionEntryPublication(source.identity, "early");
+      const result = publication.settle(
+        {
+          kind: "session-entry-replacements",
+          source,
+          previous,
+          current,
+          changedKeys: keys,
+          unavailableParticipantKeys: ["unavailable"],
+          membershipInvalidatedKeys: [],
+          sharingUnchangedKeys: [],
+          generationUnchangedKeys: [],
+          ageChanges: [],
+          pendingArchiveRecovery: false,
+        },
+        false,
+      );
+      expect(pairs).not.toHaveBeenCalled();
+      previous.clear();
+      current.clear();
+      expect([...(result?.prepared?.entries.keys() ?? [])]).toEqual(["z", "late", "a"]);
+      expect([...(result?.previous.keys() ?? [])]).toEqual(["z", "unavailable", "a"]);
+      expect([...(result?.current.keys() ?? [])]).toEqual(["z", "unavailable", "a"]);
+    } finally {
+      stop();
+      publication.settle(undefined, false);
     }
   });
 });
