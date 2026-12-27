@@ -430,6 +430,21 @@ function doctorConfigFlowPendingInputs(
         }),
     },
     {
+      id: "former-agent-databases",
+      check: () =>
+        withMigrationConfig(async ({ cfg }) => {
+          const { findFormerAgentDatabasePaths, hasFormerAgentDatabaseWork } =
+            await import("./doctor-former-agent-database.js");
+          const { decideDoctorPendingFromLiveStores } =
+            await import("./doctor-live-store-pending.js");
+          return decideLive([], () =>
+            decideDoctorPendingFromLiveStores(findFormerAgentDatabasePaths(cfg, env), () =>
+              hasFormerAgentDatabaseWork(cfg, env) ? "work" : "none",
+            ),
+          );
+        }),
+    },
+    {
       id: "relative-session-stores",
       check: () =>
         withMigrationConfig(async ({ cfg }) => {

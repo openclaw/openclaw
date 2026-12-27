@@ -1,0 +1,525 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import "../flows/doctor-health.test-support.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combined-store-gateway.native.js";
+import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
+import { writeOpenClawConfig } from "../config/test-helpers.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runDoctorHealthFlow } from "../flows/doctor-health.js";
+import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
+import {
+  registerOpenClawAgentDatabase,
+  unregisterOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db-registry.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
+import * as configFlow from "./doctor-config-flow.js";
+import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
+import {
+  archiveFormerAgentDatabases,
+  findFormerAgentDatabasePaths,
+} from "./doctor-former-agent-database.js";
+
+const { mocks } = await import("../flows/doctor-health.test-support.js");
+
+beforeEach(async () => {
+  mocks.packageRoot.mockReturnValue(undefined);
+  mocks.runContributions.mockReset().mockResolvedValue(undefined);
+  const actual =
+    await vi.importActual<typeof import("./doctor-config-flow.js")>("./doctor-config-flow.js");
+  vi.spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig").mockImplementation(
+    actual.loadAndMaybeMigrateDoctorConfig,
+  );
+});
+
+afterEach(async () => {
+  await cleanupSessionStateForTest();
+  vi.restoreAllMocks();
+});
+
+async function repair() {
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
+  expect(runtime.error.mock.calls.flat().join("\n")).toBe("");
+  expect(runtime.exit).not.toHaveBeenCalled();
+}
+
+const databaseAt = (stateDir: string, directory: string) =>
+  path.join(stateDir, "agents", directory, "agent", "openclaw-agent.sqlite");
+
+async function withFormerStore(
+  run: (fixture: { stateDir: string; current: string; former: string }) => Promise<void>,
+) {
+  await withDoctorConfigPreflightHome(async (home) => {
+    fs.writeFileSync(path.join(home, "package.json"), '{"name":"openclaw"}');
+    mocks.packageRoot.mockReturnValue(home);
+    const stateDir = path.join(home, ".openclaw");
+    const workspace = path.join(stateDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    await writeOpenClawConfig(home, {
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: { ownership: "explicit", entries: { scribe: { workspace } } },
+    });
+    await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
+      const current = databaseAt(stateDir, "scribe");
+      const former = databaseAt(stateDir, "former");
+      seedClaim({ databaseAgentId: "scribe", databasePath: current, key: "agent:scribe:now" });
+      seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:retained" });
+      await run({ stateDir, current, former });
+    });
+  });
+}
+
+const registeredPaths = () => listOpenClawRegisteredAgentDatabases().map((row) => row.path);
+const archiveOf = (stateDir: string, version: number) =>
+  path.join(stateDir, "archive", "agents", "former", String(version));
+
+function recordMove(stateDir: string, former: string) {
+  const target = archiveOf(stateDir, 1);
+  const sha256 = createHash("sha256").update(fs.readFileSync(former)).digest("hex");
+  const file = String(fs.statSync(former, { bigint: true }).ino);
+  fs.mkdirSync(target, { recursive: true });
+  fs.writeFileSync(
+    path.join(target, "archive.json"),
+    JSON.stringify({ agentId: "scribe", from: former, sha256, file, state: "moving" }),
+  );
+  return target;
+}
+
+async function archive(cfg: OpenClawConfig) {
+  await closeOpenClawAgentDatabasesAsync();
+  const maintenance = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    assertOwnerCurrent: () => {},
+  });
+  try {
+    return await maintenance.run(() => archiveFormerAgentDatabases(cfg, { ...process.env }));
+  } finally {
+    await maintenance.close();
+  }
+}
+
+const config = (
+  entries: Record<
+    string,
+    { agentDir?: string; cwd?: string; identity?: { avatar: string }; workspace?: string }
+  >,
+) => ({ agents: { ownership: "explicit", entries } }) as OpenClawConfig;
+
+function sessionKeys(pathname: string) {
+  const database = new DatabaseSync(pathname, { readOnly: true });
+  try {
+    return database.prepare("SELECT session_key FROM session_nodes").all();
+  } finally {
+    database.close();
+  }
+}
+
+it("archives the former database and session files, and leaves other files", async () => {
+  await withFormerStore(async ({ stateDir, current, former }) => {
+    const root = path.join(stateDir, "agents", "former");
+    fs.mkdirSync(path.join(root, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(root, "sessions", "sessions.json"), "{}");
+    fs.writeFileSync(path.join(root, "notes.txt"), "mine");
+    await repair();
+    const target = archiveOf(stateDir, 1);
+    expect(sessionKeys(path.join(target, "agent", "openclaw-agent.sqlite"))).toEqual([
+      { session_key: "agent:scribe:retained" },
+    ]);
+    expect(fs.existsSync(path.join(target, "sessions", "sessions.json"))).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(["notes.txt"]);
+    expect(registeredPaths()).toEqual([current]);
+    await repair();
+    expect(fs.existsSync(former)).toBe(false);
+    expect(fs.existsSync(archiveOf(stateDir, 2))).toBe(false);
+  });
+});
+
+it("leaves nothing at the old place after listing sessions and running Doctor again", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const root = path.join(stateDir, "agents", "former");
+    await repair();
+    await closeOpenClawAgentDatabasesAsync();
+    const listed = loadCombinedSessionStoreForGatewayCore(config({ scribe: {} }));
+    expect(Object.keys(listed.store)).toEqual(["agent:scribe:now"]);
+    await repair();
+    expect(fs.existsSync(root)).toBe(false);
+    expect(fs.existsSync(archiveOf(stateDir, 2))).toBe(false);
+  });
+});
+
+it("keeps the emptied former folder that is an agent working directory", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const root = path.join(stateDir, "agents", "former");
+    await archive(config({ scribe: { cwd: root } }));
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+});
+
+it("copies across devices before removing the source", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === path.dirname(former)) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      rename(from, to);
+    });
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(path.dirname(former))).toBe(false);
+    expect(
+      sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
+    ).toEqual([{ session_key: "agent:scribe:retained" }]);
+  });
+});
+
+it("finishes an interrupted archive on the next run", async () => {
+  await withFormerStore(async ({ stateDir, current, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    await repair();
+    expect(registeredPaths()).toEqual([current]);
+  });
+});
+
+it("applies the same safeguards to an interrupted archive", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    await archive(config({ scribe: {}, clerk: { agentDir: path.dirname(former) } }));
+    await archive(config({ scribe: {}, former: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("keeps the registration when an interrupted archive has no database", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    fs.rmSync(former);
+    await archive(config({ scribe: {} }));
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("keeps the registration when the moved database has no readable owner", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    const moved = path.join(target, "agent", "openclaw-agent.sqlite");
+    fs.writeFileSync(`${moved}.empty`, "");
+    fs.renameSync(`${moved}.empty`, moved);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("owner could not be read");
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it.each([
+  ["no source path", { agentId: "scribe", state: "moving" }],
+  ["a numeric source path", { agentId: "scribe", from: 1, state: "moving" }],
+  ["no content", null],
+])("ignores an archive manifest with %s", async (_label, manifest) => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });
+    fs.writeFileSync(path.join(archiveOf(stateDir, 1), "archive.json"), JSON.stringify(manifest));
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+  });
+});
+
+it("keeps the registration when the archived database is not the recorded one", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
+    await closeOpenClawAgentDatabasesAsync();
+    fs.renameSync(former, path.join(target, "agent", "openclaw-agent.sqlite"));
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("not the one recorded");
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("checks the archived database for pending work when the source has moved", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    expect(findFormerAgentDatabasePaths(config({ scribe: {} }), { ...process.env })).toEqual([
+      path.join(target, "agent", "openclaw-agent.sqlite"),
+    ]);
+  });
+});
+
+it.each(["archive", path.join("archive", "agents")])(
+  "keeps repairing when %s is a file",
+  async (location) => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      fs.mkdirSync(path.dirname(path.join(stateDir, location)), { recursive: true });
+      fs.writeFileSync(path.join(stateDir, location), "x");
+      const result = await archive(config({ scribe: {} }));
+      expect(result.warnings.join("\n")).toContain("Could not archive");
+      expect(fs.existsSync(former)).toBe(true);
+    });
+  },
+);
+
+it("retries a move that failed before the database left its folder", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:later" });
+    await archive(config({ scribe: {} }));
+    const moved = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    expect(fs.existsSync(former)).toBe(false);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(archiveOf(stateDir, 1), "archive.json"), "utf8")),
+    ).toMatchObject({
+      sha256: createHash("sha256").update(fs.readFileSync(moved)).digest("hex"),
+      state: "archived",
+    });
+  });
+});
+
+it("leaves a different database that appeared before the move", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    recordMove(stateDir, former);
+    fs.renameSync(former, `${former}.original`);
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("not the database recorded");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("leaves a folder that memory search indexes as a whole", async () => {
+  await withFormerStore(async ({ former }) => {
+    const cfg = config({ scribe: {} });
+    cfg.memory = { search: { extraPaths: [path.dirname(path.dirname(former))] } };
+    await archive(cfg);
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("leaves a database that is a symbolic link", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const retained = path.join(path.dirname(path.dirname(former)), "retained.sqlite");
+    fs.renameSync(former, retained);
+    fs.symlinkSync("../retained.sqlite", former);
+    await archive(config({ scribe: {} }));
+    expect(fs.lstatSync(former).isSymbolicLink()).toBe(true);
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("does not archive a database put back over an interrupted move", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const target = recordMove(stateDir, former);
+    fs.renameSync(path.dirname(former), path.join(target, "agent"));
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("changed after it was copied");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(registeredPaths()).toContain(former);
+  });
+});
+
+it("leaves a folder used by a setting relative to a workspace", async () => {
+  await withFormerStore(async ({ former }) => {
+    const cfg = config({ scribe: { workspace: path.join(path.dirname(former), "../../../ws") } });
+    cfg.memory = { search: { extraPaths: ["../agents/former/sessions"] } };
+    await archive(cfg);
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it.each(["configured", "written in IDENTITY.md"])(
+  "leaves a folder holding the avatar %s relative to a parent workspace",
+  async (source) => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const workspace = path.dirname(stateDir);
+      const avatar = ".openclaw/agents/former/agent/avatar.png";
+      fs.writeFileSync(path.join(workspace, avatar), "x");
+      if (source !== "configured") {
+        fs.writeFileSync(path.join(workspace, "IDENTITY.md"), `- Avatar: ${avatar}\n`);
+      }
+      const identity = source === "configured" ? { avatar } : undefined;
+      await archive(config({ scribe: { workspace, identity } }));
+      expect(fs.existsSync(former)).toBe(true);
+    });
+  },
+);
+
+it("keeps repairing when an archive record points through a file", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const blocked = databaseAt(stateDir, "gone");
+    fs.mkdirSync(path.dirname(path.dirname(blocked)), { recursive: true });
+    fs.writeFileSync(path.dirname(blocked), "x");
+    fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });
+    fs.writeFileSync(
+      path.join(archiveOf(stateDir, 1), "archive.json"),
+      JSON.stringify({ agentId: "scribe", from: blocked, state: "moving" }),
+    );
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+  });
+});
+
+it("leaves a database whose owner cannot be read", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    fs.writeFileSync(`${former}.empty`, "");
+    fs.renameSync(`${former}.empty`, former);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("treats any spelling of the main folder as main", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const main = databaseAt(stateDir, "Main");
+    seedClaim({ databaseAgentId: "scribe", databasePath: main, key: "agent:scribe:main-folder" });
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(main)).toBe(true);
+  });
+});
+
+it("leaves a folder used by a workspace relative to the working directory", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const cwd = process.cwd();
+    process.chdir(path.dirname(stateDir));
+    try {
+      const workspace = path.join(".openclaw", "agents", "former", "agent", "workspace");
+      await archive(config({ scribe: { workspace } }));
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("ignores stray and unreadable files in the archive", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    fs.mkdirSync(archiveOf(stateDir, 1), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "archive", "agents", ".DS_Store"), "x");
+    fs.writeFileSync(path.join(archiveOf(stateDir, 1), "archive.json"), "{");
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+    expect(fs.existsSync(path.join(archiveOf(stateDir, 2), "agent"))).toBe(true);
+  });
+});
+
+it("leaves a symlinked former folder", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const root = path.join(stateDir, "agents", "former");
+    fs.renameSync(root, `${root}-real`);
+    fs.symlinkSync(`${root}-real`, root);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("keeps the registry entry of a missing database that Doctor did not move", async () => {
+  await withFormerStore(async ({ current, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    fs.renameSync(former, `${former}.elsewhere`);
+    await repair();
+    expect(registeredPaths()).toEqual(expect.arrayContaining([current, former]));
+  });
+});
+
+it.each([
+  [
+    "an agent working directory",
+    (former: string) => config({ scribe: { cwd: path.dirname(former) } }),
+  ],
+  [
+    "the default working directory",
+    (former: string) => {
+      const cfg = config({ scribe: {} });
+      cfg.agents!.defaults = { cwd: path.relative(process.cwd(), path.dirname(former)) };
+      return cfg;
+    },
+  ],
+  [
+    "a workspace that is its former folder",
+    (former: string) => config({ scribe: { workspace: path.dirname(path.dirname(former)) } }),
+  ],
+  [
+    "a workspace that is the agents folder",
+    (former: string) =>
+      config({ scribe: { workspace: path.dirname(path.dirname(path.dirname(former))) } }),
+  ],
+  [
+    "another agent directory setting",
+    (former: string) => config({ scribe: {}, clerk: { agentDir: path.dirname(former) } }),
+  ],
+  [
+    "a workspace inside its agent folder",
+    (former: string) =>
+      config({ scribe: { workspace: path.join(path.dirname(former), "workspace") } }),
+  ],
+])("leaves a database used by %s", async (_label, buildConfig) => {
+  await withFormerStore(async ({ former }) => {
+    await archive(buildConfig(former));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("leaves a database that two agents have registered", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    registerOpenClawAgentDatabase({ agentId: "clerk", path: former });
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("clerk");
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("leaves a hard-linked database", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    fs.linkSync(former, `${former}.link`);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
+it("leaves the main agent folder", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const main = databaseAt(stateDir, "main");
+    seedClaim({ databaseAgentId: "scribe", databasePath: main, key: "agent:scribe:main-folder" });
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(main)).toBe(true);
+  });
+});
+
+it("does not move a database whose own owner differs from its registry entry", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    unregisterOpenClawAgentDatabase({ agentId: "scribe", path: former });
+    registerOpenClawAgentDatabase({ agentId: "clerk", path: former });
+    const cfg = config({ clerk: {} });
+    expect(findFormerAgentDatabasePaths(cfg, { ...process.env })).toEqual([former]);
+    await archive(cfg);
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});

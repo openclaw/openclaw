@@ -67,6 +67,33 @@ For an older schema, run `openclaw doctor --fix` first. For a newer one, upgrade
 OpenClaw or restore a compatible backup. See
 [Database schemas](/reference/database-schemas).
 
+## Former agent databases
+
+A database registered to a configured agent can remain in another agent's default
+folder, for example after the agent was renamed or moved. `openclaw doctor --fix`,
+including the Doctor run during an update, moves that folder's `agent/` and
+`sessions/` directories to `archive/agents/<folder>/<number>/` in the state
+directory and removes the database from the agent database registry. **The chats
+in it are no longer shown.** Other files in the folder stay where they are.
+
+Nothing is deleted, and an existing archive is never overwritten. The archive can
+contain authorization data; delete it if you do not need it. `archive.json` in
+each version records where the files came from. Do not copy the files back into
+the old folder: Doctor then reports the original ownership error.
+
+Doctor leaves the folder in place, and reports why, when a setting,
+`OPENCLAW_AGENT_DIR`, or `PI_CODING_AGENT_DIR` points into `agent/` or
+`sessions/`, when another agent registered the same file or another database
+there is registered, when the file is hard linked, when the folder or either
+directory or the database file is a symbolic link, when memory search indexes a
+folder that contains them, when an agent workspace inside `agents/` contains
+the folder, when the database records a different owner or cannot be read, when
+an interrupted move does not match the database recorded in `archive.json`
+(if `agent/` is still in the old folder, you can delete that file to archive the
+database that is there now), or
+when the folder belongs to a deleted agent. The `main` folder
+is never archived.
+
 ## Session SQLite migration
 
 Sessions and transcripts live in SQLite, by default at
