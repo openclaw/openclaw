@@ -1,13 +1,16 @@
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import type { PersistentDedupeEntry } from "openclaw/plugin-sdk/persistent-dedupe";
 import { z } from "zod";
+import { buildNextcloudTalkReactionEventId } from "./reaction-event-id.js";
 import type {
   NextcloudTalkInboundAttachment,
   NextcloudTalkInboundMessage,
   NextcloudTalkInboundQuote,
+  NextcloudTalkInboundReaction,
 } from "./types.js";
 
 export const NEXTCLOUD_TALK_INGRESS_PAYLOAD_VERSION = 1;
+const NEXTCLOUD_TALK_REACTION_MAX_LENGTH = 32;
 
 export type NextcloudTalkIngressPayload = {
   version: 1;
@@ -72,27 +75,8 @@ function parseNextcloudTalkQuotedReply(
     return undefined;
   }
 
-  let body = parent.content;
-  let structured: unknown;
-  try {
-    structured = JSON.parse(body);
-  } catch {}
-  if (isRecord(structured)) {
-    const parameters: Record<string, unknown> | undefined = isRecord(structured.parameters)
-      ? structured.parameters
-      : Array.isArray(structured.parameters) && structured.parameters.length === 0
-        ? {}
-        : undefined;
-    if (typeof structured.message !== "string" || !parameters) {
-      return undefined;
-    }
-    body = structured.message.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
-      const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
-      return isRecord(parameter) && typeof parameter.name === "string"
-        ? parameter.name
-        : placeholder;
-    });
-  } else if (Array.isArray(structured)) {
+  const body = renderNextcloudTalkNoteContent(parent.content);
+  if (body === undefined) {
     return undefined;
   }
   return {
@@ -100,6 +84,86 @@ function parseNextcloudTalkQuotedReply(
     senderId: actor.id.trim(),
     senderName: actor.name,
     body,
+  };
+}
+
+function renderNextcloudTalkNoteContent(content: string): string | undefined {
+  let structured: unknown;
+  try {
+    structured = JSON.parse(content);
+  } catch {}
+  if (Array.isArray(structured)) {
+    return undefined;
+  }
+  if (!isRecord(structured)) {
+    return content;
+  }
+  const parameters: Record<string, unknown> | undefined = isRecord(structured.parameters)
+    ? structured.parameters
+    : Array.isArray(structured.parameters) && structured.parameters.length === 0
+      ? {}
+      : undefined;
+  if (typeof structured.message !== "string" || !parameters) {
+    return undefined;
+  }
+  return structured.message.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
+    const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
+    return isRecord(parameter) && typeof parameter.name === "string" ? parameter.name : placeholder;
+  });
+}
+
+type ParsedNextcloudTalkReaction = {
+  eventId: string;
+  roomToken: string;
+  roomName: string;
+  senderId: string;
+  senderName: string;
+  reaction: NextcloudTalkInboundReaction;
+};
+
+function parseNextcloudTalkReaction(
+  envelope: Record<string, unknown>,
+): ParsedNextcloudTalkReaction | null {
+  if (envelope.type !== "Like") {
+    return null;
+  }
+  const actor = isRecord(envelope.actor) ? envelope.actor : null;
+  const object = isRecord(envelope.object) ? envelope.object : null;
+  const target = isRecord(envelope.target) ? envelope.target : null;
+  const actorId = typeof actor?.id === "string" ? actor.id.trim() : "";
+  const messageId = typeof object?.id === "string" ? object.id.trim() : "";
+  const roomToken = typeof target?.id === "string" ? target.id.trim() : "";
+  const emoji = typeof envelope.content === "string" ? envelope.content.trim() : "";
+  const published = typeof envelope.published === "string" ? envelope.published.trim() : "";
+  if (
+    actor?.type !== "Person" ||
+    !actorId ||
+    actorId.startsWith("bots/") ||
+    object?.type !== "Note" ||
+    !/^[1-9]\d*$/u.test(messageId) ||
+    target?.type !== "Collection" ||
+    !roomToken ||
+    !emoji ||
+    emoji.length > NEXTCLOUD_TALK_REACTION_MAX_LENGTH ||
+    !published
+  ) {
+    return null;
+  }
+  const body =
+    typeof object.content === "string" ? renderNextcloudTalkNoteContent(object.content) : undefined;
+  return {
+    eventId: buildNextcloudTalkReactionEventId({
+      messageId,
+      roomToken,
+      actorId,
+      emoji,
+      published,
+    }),
+    roomToken,
+    roomName: typeof target.name === "string" ? target.name : "",
+    senderId: actorId,
+    senderName: typeof actor.name === "string" ? actor.name : "",
+    reaction: { emoji, messageId, ...(body ? { body } : {}) },
   };
 }
 
@@ -190,8 +254,13 @@ function parseNextcloudTalkFileSharedActivity(
 
 export function inspectNextcloudTalkWebhookEnvelope(
   rawEvent: string,
+  options?: { reactions?: boolean },
 ): { eventId: string; laneKey: string } | null {
   const envelope = parseRawObject(rawEvent);
+  if (envelope.type === "Like") {
+    const reaction = options?.reactions ? parseNextcloudTalkReaction(envelope) : null;
+    return reaction ? { eventId: reaction.eventId, laneKey: `room:${reaction.roomToken}` } : null;
+  }
   const isCreateMessage = envelope.type === "Create";
   const isFileShare = parseNextcloudTalkFileSharedActivity(envelope) !== null;
   if (!isCreateMessage && !isFileShare) {
@@ -232,8 +301,31 @@ const NextcloudTalkWebhookPayloadSchema = z.object({
   }),
 });
 
-export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claimedId: string) {
+export function parseClaimedMessage(
+  payload: NextcloudTalkIngressPayload,
+  claimedId: string,
+): NextcloudTalkInboundMessage {
   const rawEnvelope = parseRawObject(payload.rawEvent);
+  const reaction = parseNextcloudTalkReaction(rawEnvelope);
+  if (reaction) {
+    if (reaction.eventId !== claimedId) {
+      throw new NextcloudTalkWebhookPayloadError(
+        `Nextcloud Talk ingress row ${claimedId} has invalid message identity.`,
+      );
+    }
+    return {
+      messageId: reaction.eventId,
+      roomToken: reaction.roomToken,
+      roomName: reaction.roomName,
+      senderId: reaction.senderId,
+      senderName: reaction.senderName,
+      text: `[reacted with ${reaction.reaction.emoji} to message ${reaction.reaction.messageId}]`,
+      mediaType: "text/plain",
+      timestamp: payload.receivedAt,
+      isGroupChat: true,
+      reaction: reaction.reaction,
+    };
+  }
   const result = NextcloudTalkWebhookPayloadSchema.safeParse(rawEnvelope);
   const fileShare = parseNextcloudTalkFileSharedActivity(rawEnvelope);
   if (!result.success) {

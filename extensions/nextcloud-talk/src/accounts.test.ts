@@ -51,15 +51,23 @@ describe("Nextcloud Talk account resolution", () => {
     });
   });
 
-  it("inherits and overrides inbound media config through normal account resolution", () => {
-    const media = { mediaAllowFrom: ["nextcloud-talk:alice"], mediaMaxMb: 20 };
-    const restricted = { mediaAllowFrom: ["*"], mediaMaxMb: 5 };
+  it("inherits and overrides inbound config through normal account resolution", () => {
+    const root = {
+      mediaAllowFrom: ["nextcloud-talk:alice"],
+      mediaMaxMb: 20,
+      reactionNotifications: "all" as const,
+    };
+    const restricted = {
+      mediaAllowFrom: ["*"],
+      mediaMaxMb: 5,
+      reactionNotifications: "off" as const,
+    };
     const cfg = accountConfig({
-      ...media,
+      ...root,
       accounts: { inherited: {}, restricted },
     });
     for (const accountId of ["default", "inherited"]) {
-      expect(resolveNextcloudTalkAccount({ cfg, accountId }).config).toMatchObject(media);
+      expect(resolveNextcloudTalkAccount({ cfg, accountId }).config).toMatchObject(root);
     }
     expect(resolveNextcloudTalkAccount({ cfg, accountId: "restricted" }).config).toMatchObject(
       restricted,

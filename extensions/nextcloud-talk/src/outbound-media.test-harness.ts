@@ -87,6 +87,7 @@ export async function withNextcloudTalkOutboundFixture(
     let uploadedPath = "";
     let referenceId = "";
     let messageType = "comment";
+    let replyTo: number | undefined;
     const respond = async (request: IncomingMessage, response: ServerResponse) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) {
@@ -133,14 +134,16 @@ export async function withNextcloudTalkOutboundFixture(
       } else if (recorded.url.pathname === "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares") {
         const share = new URLSearchParams(recorded.body.toString());
         referenceId = share.get("referenceId") ?? "";
-        messageType = JSON.parse(share.get("talkMetaData") ?? "{}").messageType ?? "comment";
+        const metadata = JSON.parse(share.get("talkMetaData") ?? "{}");
+        messageType = metadata.messageType ?? "comment";
+        replyTo = metadata.replyTo;
         data = { id: "700", file_source: 81 };
       } else if (recorded.url.pathname === "/cloud/ocs/v2.php/apps/spreed/api/v1/chat/allowed") {
         data = [
           {
             ...chatFile(referenceId),
             messageType,
-            parent: { id: 41 },
+            ...(replyTo ? { parent: { id: replyTo } } : {}),
             messageParameters: { file: { id: "81", path: uploadedPath.slice(1) } },
           },
         ];

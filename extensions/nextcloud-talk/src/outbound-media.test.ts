@@ -36,6 +36,9 @@ vi.mock("../runtime-api.js", async (original) => {
   };
 });
 
+const REACTION_EVENT_ID = "4243:reaction:ab20ea7273275003362ba906291a4cf0";
+const OTHER_REACTION_EVENT_ID = "9876:reaction:e9617107d6b25bd04e743c9de8a809c6";
+
 let clock = 1_800_000_000_000;
 beforeEach(() => {
   clock += 60_000;
@@ -174,19 +177,40 @@ it("explains that 401 sends can mean the response feature is missing", async () 
   });
 });
 
-it("uses provided cfg and posts the signed reaction payload", async () => {
+it("replies to the reacted message when the target is a reaction event", async () => {
   await withTalk(async (fixture) => {
-    await sendReactionNextcloudTalk("room:ops", "m-1", "👍", {
+    const result = await sendMessageNextcloudTalk("room:allowed", "hello", {
       cfg: botOnlyConfig(fixture.ctx),
       accountId: "work",
+      replyTo: OTHER_REACTION_EVENT_ID,
     });
-    expectBotRequest(fixture, "ops/reaction/m-1", "👍", { reaction: "👍" });
+    expectBotRequest(fixture, "allowed/message", "hello", { message: "hello", replyTo: "9876" });
+    expect(result.receipt.replyToId).toBe("9876");
   });
 });
 
-it.each(["The report", ""])("delivers a real file share with caption %j", async (text) => {
+it.each([
+  ["m-1", "m-1"],
+  [REACTION_EVENT_ID, "4243"],
+  [OTHER_REACTION_EVENT_ID, "9876"],
+])("uses provided cfg and posts the signed reaction payload for %s", async (target, nativeId) => {
+  await withTalk(async (fixture) => {
+    await sendReactionNextcloudTalk("room:ops", target, "👍", {
+      cfg: botOnlyConfig(fixture.ctx),
+      accountId: "work",
+    });
+    expectBotRequest(fixture, `ops/reaction/${nativeId}`, "👍", { reaction: "👍" });
+  });
+});
+
+it.each([
+  { text: "The report", replyToId: "41", replyTo: 41, receiptReplyToId: "41" },
+  { text: "", replyToId: "41", replyTo: 41, receiptReplyToId: "41" },
+  { text: "The report", replyToId: REACTION_EVENT_ID, replyTo: 4243, receiptReplyToId: "4243" },
+])("delivers a real file share with caption $text in reply to $replyToId", async (row) => {
+  const { text, replyToId, replyTo, receiptReplyToId } = row;
   await withTalk(async ({ ctx, requests, bytes }) => {
-    const result = await send({ ...ctx, text });
+    const result = await send({ ...ctx, text, replyToId });
     const upload = requests.find(({ method }) => method === "PUT");
     expect(upload?.body).toEqual(bytes);
     expect(upload?.url.pathname).toMatch(/^\/cloud\/remote.php\/dav\/files\/canonical-user\//);
@@ -201,12 +225,12 @@ it.each(["The report", ""])("delivers a real file share with caption %j", async 
     const share = new URLSearchParams(shareRequest?.body.toString());
     expect(share.get("shareType")).toBe("10");
     expect(share.get("shareWith")).toBe("allowed");
-    expect(JSON.parse(share.get("talkMetaData") ?? "{}")).toEqual({ caption: text, replyTo: 41 });
+    expect(JSON.parse(share.get("talkMetaData") ?? "{}")).toEqual({ caption: text, replyTo });
     expect(share.get("permissions")).toBe("1");
     expect(requests.some(({ url }) => url.pathname.includes("/bot/"))).toBe(false);
     expect(result).toMatchObject({
       messageId: "42",
-      receipt: { platformMessageIds: ["42"], replyToId: "41" },
+      receipt: { platformMessageIds: ["42"], replyToId: receiptReplyToId },
     });
     const history = requests.find(({ url }) => url.pathname.includes("/chat/"))!.url;
     expect(history.searchParams.get("setReadMarker")).toBe("0");
@@ -362,6 +386,15 @@ it("cancels a bot-only URL send after dispatch admission but before HTTP", async
         },
       }),
     ).rejects.toThrow("URL send stopped");
+    expect(requests).toEqual([]);
+  });
+});
+
+it("rejects a malformed attachment reply target before any request", async () => {
+  await withTalk(async ({ ctx, requests }) => {
+    await expect(send({ ...ctx, replyToId: "4243:reaction:not-an-event" })).rejects.toThrow(
+      "must be a positive message ID",
+    );
     expect(requests).toEqual([]);
   });
 });

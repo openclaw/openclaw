@@ -24,6 +24,7 @@ import { resolveNextcloudTalkAccount } from "./accounts.js";
 import { resolveNextcloudTalkApiCredentialsResult } from "./api-credentials.js";
 import { releaseNextcloudTalkGuardedResponse } from "./guarded-response.js";
 import { stripNextcloudTalkTargetPrefix } from "./normalize.js";
+import { resolveNextcloudTalkNativeMessageId } from "./reaction-event-id.js";
 import { getOptionalNextcloudTalkRuntime } from "./runtime.js";
 import type { NextcloudTalkInboundMessage, NextcloudTalkSendResult } from "./types.js";
 import { parseWebDavFileId } from "./webdav.js";
@@ -251,7 +252,10 @@ export async function sendMediaNextcloudTalk(
   if (!roomToken) {
     throw new Error("Room token is required for Nextcloud Talk attachments.");
   }
-  if (ctx.replyToId && !/^[1-9]\d*$/u.test(ctx.replyToId)) {
+  const requestedReplyToId = ctx.replyToId
+    ? resolveNextcloudTalkNativeMessageId(ctx.replyToId)
+    : undefined;
+  if (requestedReplyToId && !/^[1-9]\d*$/u.test(requestedReplyToId)) {
     throw new Error("Nextcloud Talk attachment replyTo must be a positive message ID.");
   }
   const client = createFileClient(account);
@@ -404,7 +408,7 @@ export async function sendMediaNextcloudTalk(
         caption,
         ...(asVoice ? { messageType: "voice-message" } : {}),
         ...(ctx.silent ? { silent: true } : {}),
-        ...(ctx.replyToId ? { replyTo: Number(ctx.replyToId) } : {}),
+        ...(requestedReplyToId ? { replyTo: Number(requestedReplyToId) } : {}),
       }),
     });
     await ctx.onPlatformSendDispatch?.();
@@ -460,8 +464,8 @@ export async function sendMediaNextcloudTalk(
     }
     const messageId = String(message.id);
     const replyToId =
-      isRecord(message.parent) && String(message.parent.id) === ctx.replyToId
-        ? ctx.replyToId
+      isRecord(message.parent) && String(message.parent.id) === requestedReplyToId
+        ? requestedReplyToId
         : undefined;
     recordOutboundMessageIdentity({
       channel: "nextcloud-talk",

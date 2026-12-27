@@ -99,3 +99,53 @@ export function createVoiceMessageActivityBody() {
   };
   return JSON.stringify(payload);
 }
+
+export const reactedNote = {
+  type: "Note",
+  id: "4243",
+  name: "",
+  content: JSON.stringify({
+    message: "Proposal: archive the three receipts and file the fourth for review.",
+    parameters: [],
+  }),
+  mediaType: "text/markdown",
+};
+
+export function createReactionAddedBody(overrides?: {
+  actor?: { type: string; id: string; name: string };
+  object?: typeof reactedNote;
+  target?: { type: string; id: string; name: string };
+  content?: string;
+  published?: string;
+}) {
+  return JSON.stringify({
+    type: "Like",
+    actor: { type: "Person", id: "users/alice", name: "Alice" },
+    object: reactedNote,
+    target: { type: "Collection", id: "redacted-room-token", name: "Receipts" },
+    content: "👍",
+    published: "2026-12-26T05:41:08+00:00",
+    ...overrides,
+  });
+}
+
+export function createReactionRemovedBody() {
+  const target = { type: "Collection", id: "redacted-room-token", name: "Receipts" };
+  return JSON.stringify({
+    type: "Undo",
+    actor: { type: "Person", id: "users/alice", name: "Alice" },
+    object: {
+      type: "Like",
+      actor: {
+        type: "Person",
+        id: "bots/bot-0123456789abcdef0123456789abcdef01234567",
+        name: "OpenClaw (Bot)",
+      },
+      object: reactedNote,
+      target,
+      content: "👍",
+    },
+    target,
+    published: "2026-12-26T05:41:10+00:00",
+  });
+}

@@ -64,6 +64,11 @@ afterAll(async () => {
   await portClaim?.release();
 });
 
+export function resolveWebhookUrl(path: string) {
+  const address = server.address() as AddressInfo;
+  return `http://127.0.0.1:${address.port}${path}`;
+}
+
 type StartWebhookServerParams = Omit<NextcloudTalkWebhookTarget, "onWebhook" | "secret"> & {
   secret?: string;
   onWebhook?: NextcloudTalkWebhookTarget["onWebhook"];
@@ -86,13 +91,12 @@ export async function startWebhookServer(params: StartWebhookServerParams) {
       }),
   });
   unregisterTargets.push(unregister);
-  const address = server.address() as AddressInfo;
   return {
     server,
     waitForIdle: async () => {
       await Promise.all(pending);
     },
-    webhookUrl: `http://127.0.0.1:${address.port}${params.path}`,
+    webhookUrl: resolveWebhookUrl(params.path),
     stop: async () => unregister(),
   };
 }
