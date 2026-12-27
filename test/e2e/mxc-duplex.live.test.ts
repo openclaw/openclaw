@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import mxc from "../../extensions/mxc/index.js";
 import { requireSandboxBackendFactory } from "../../src/agents/sandbox/backend.js";
 import { resolveSandboxConfigForAgent } from "../../src/agents/sandbox/config.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../src/process/supervisor/cancellation-policy.js";
 import { createProcessSupervisor } from "../../src/process/supervisor/supervisor.js";
 import type { ManagedRunStdin, RunExit } from "../../src/process/supervisor/types.js";
 import { isPidAlive, isPidDefinitelyDead } from "../../src/shared/pid-alive.js";
@@ -72,12 +73,23 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
       const finishScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" });
       let exit: RunExit | undefined;
       let guestPid: number;
-      const dirs = spec.finalizeToken as { payloadDir: string; sandboxTempDir: string };
+      const token = spec.finalizeToken as {
+        payloadFile: string;
+        payloadDir: string;
+        sandboxTempDir: string;
+      };
       try {
         expect(spec.stdinMode).toBe("pipe-open");
-        expect(existsSync(dirs.payloadDir)).toBe(true);
-        expect(existsSync(dirs.sandboxTempDir)).toBe(true);
+        expect(existsSync(token.payloadDir)).toBe(true);
+        expect(existsSync(token.sandboxTempDir)).toBe(true);
+        const guestTimeoutMs = (
+          JSON.parse(readFileSync(token.payloadFile, "utf8")) as {
+            config: { process: { timeout: number } };
+          }
+        ).config.process.timeout;
         let stdout = "";
+        const timeoutMs = 30_000;
+        const launchStarted = performance.now();
         const run = await supervisor.spawn({
           mode: "child",
           scopeKey,
@@ -86,7 +98,7 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
           env: spec.env,
           exactEnv: true,
           stdinMode: spec.stdinMode,
-          timeoutMs: 30_000,
+          timeoutMs,
           maxCapturedOutputChars: 2048,
           onStdout: (chunk) => {
             stdout += chunk.slice(0, 256 - stdout.length);
@@ -114,7 +126,16 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
         } else if (outcome === "disconnect") {
           stdin.end();
         } else {
+          const cancelBudget = GRACEFUL_CANCEL_TIMEOUT_MS + 3_000;
+          const cancelledAt = performance.now();
+          expect(cancelledAt - launchStarted + cancelBudget).toBeLessThan(
+            Math.min(timeoutMs, guestTimeoutMs),
+          );
           run.cancel("manual-cancel");
+          await expect
+            .poll(() => isPidDefinitelyDead(guestPid), { timeout: cancelBudget })
+            .toBe(true);
+          expect(performance.now() - cancelledAt).toBeLessThan(cancelBudget);
         }
         exit = await run.wait();
         expect(exit.stdout, exit.stderr).toBe(transcript);
@@ -142,8 +163,8 @@ describe.runIf(process.env.OPENCLAW_E2E_MXC === "1")("Windows MXC duplex transpo
         }
       }
       expect(isPidDefinitelyDead(guestPid)).toBe(true);
-      expect(existsSync(dirs.payloadDir)).toBe(false);
-      expect(existsSync(dirs.sandboxTempDir)).toBe(false);
+      expect(existsSync(token.payloadDir)).toBe(false);
+      expect(existsSync(token.sandboxTempDir)).toBe(false);
     },
     60_000,
   );
