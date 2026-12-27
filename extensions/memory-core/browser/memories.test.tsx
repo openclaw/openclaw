@@ -321,6 +321,122 @@ it("does not retry an unrelated invalid search request as a provider search", as
   expect(request.mock.calls.filter(([method]) => method === "memory.search")).toHaveLength(1);
 });
 
+it("explains the administrator requirement for a denied native search", async () => {
+  request.mockImplementation(async (method, params) => {
+    if (method === "memory.search") {
+      if (params.version !== 2) {
+        throw providerRuntimeError();
+      }
+      throw Object.assign(
+        new Error(
+          "On a shared Gateway, reading an agent's private memory requires an administrator.",
+        ),
+        { code: "UNAVAILABLE" },
+      );
+    }
+    throw new Error(`unexpected request ${method}`);
+  });
+  search("lancedb");
+  await waitText("requires a Gateway administrator");
+  expect(element.textContent).toContain("Ask a Gateway administrator for access.");
+  expect(element.textContent).not.toContain("Couldn’t search memories.");
+  expect(findButton(element, /^Retry$/)).toBeUndefined();
+});
+
+it.each(["open", "load-more"] as const)(
+  "offers a fresh search when a provider record revision changes (%s)",
+  async (kind) => {
+    const reference = { providerId: "knowledge", id: "record-rev", revision: "7:abc@vault" };
+    let searches = 0;
+    const staleError = Object.assign(
+      new Error("Knowledge record changed; search again before reading this revision."),
+      { code: "UNAVAILABLE" },
+    );
+    request.mockImplementation(async (method, params) => {
+      if (method === "memory.search") {
+        if (params.version !== 2) {
+          throw providerRuntimeError();
+        }
+        searches += 1;
+        return {
+          version: 2,
+          agentId: "main",
+          providerId: "knowledge",
+          hits: searches === 1 ? [{ reference, excerpt: "Revisioned Knowledge hit" }] : [],
+        };
+      }
+      if (method === "memory.get") {
+        if (kind === "open") {
+          throw staleError;
+        }
+        if (params.from === undefined) {
+          return { version: 2, status: "ok", text: "first page", truncated: true, nextFrom: 2 };
+        }
+        throw staleError;
+      }
+      throw new Error(`unexpected request ${method}`);
+    });
+    search("Ada");
+    await openResult();
+    if (kind === "load-more") {
+      await waitText("first page");
+      findButton(element, /^Load more$/)?.click();
+    }
+    await waitText("This memory record changed.");
+    expect(element.textContent).not.toContain("Couldn’t load more of this record.");
+    expect(element.textContent).not.toContain("Couldn’t open this memory file.");
+    findButton(element, /^Search again$/)?.click();
+    await waitText("No memories matched");
+    expect(searches).toBe(2);
+  },
+);
+
+it("keeps a blank continuation line when appending provider pages", async () => {
+  const reference = { providerId: "knowledge", id: "record-blank" };
+  providerSearchMock([{ reference, excerpt: "Blank line hit" }], (params) =>
+    params.from === 3
+      ? { version: 2, status: "ok", text: "", truncated: false }
+      : { version: 2, status: "ok", text: "line 1\nline 2", truncated: true, nextFrom: 3 },
+  );
+  search("Ada");
+  await openResult();
+  await waitText("line 1\nline 2");
+  findButton(element, /^Load more$/)?.click();
+  await waitForSolid(() =>
+    expect(element.querySelector(".memory-memories__file")?.textContent).toBe("line 1\nline 2\n"),
+  );
+  expect(element.textContent).not.toContain("More of this record is available.");
+  const calls = request.mock.calls.filter(([method]) => method === "memory.get");
+  expect(calls[1]?.[1]).toEqual({ agentId: "main", reference, from: 3 });
+});
+
+it("retains the first provider detail page when a continuation fails and retries", async () => {
+  const reference = { providerId: "knowledge", id: "record-retry" };
+  let continuations = 0;
+  providerSearchMock([{ reference, excerpt: "Continuation retry hit" }], (params) => {
+    if (params.from !== undefined) {
+      continuations += 1;
+      if (continuations === 1) {
+        throw Object.assign(new Error("temporary provider read failure"), {
+          code: "UNAVAILABLE",
+        });
+      }
+      return { version: 2, status: "ok", text: "line 3", truncated: false };
+    }
+    return { version: 2, status: "ok", text: "line 1\nline 2", truncated: true, nextFrom: 3 };
+  });
+  search("Ada");
+  await openResult();
+  await waitText("line 1\nline 2");
+  findButton(element, /^Load more$/)?.click();
+  await waitText("Couldn’t load more of this record.");
+  expect(element.querySelector(".memory-memories__file")?.textContent).toBe("line 1\nline 2");
+  findButton(element, /^Load more$/)?.click();
+  await waitText("line 1\nline 2\nline 3");
+  expect(element.textContent).not.toContain("Couldn’t load more of this record.");
+  expect(continuations).toBe(2);
+});
+
 it.each(["search", "detail", "resolve", "reject"])(
   "ignores retired/replaced %s completions",
   async (kind) => {

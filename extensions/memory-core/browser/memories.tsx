@@ -46,7 +46,7 @@ type SearchResponseData = {
 };
 type SearchResultPage = SearchResponseData & { query: string };
 type DetailPage = {
-  status: "ok" | "not_found" | "unsupported";
+  status: "ok" | "not_found" | "stale" | "unsupported";
   text?: string;
   truncated?: boolean;
   nextFrom?: number;
@@ -96,6 +96,27 @@ function isProviderRuntimeSearchError(error: unknown): boolean {
     code === "INVALID_REQUEST" &&
     typeof message === "string" &&
     message.includes("retry memory.search with version: 2")
+  );
+}
+
+function isSharedGatewayAdminRequiredError(error: unknown): boolean {
+  const record = asNullableRecord(error);
+  const message = error instanceof Error ? error.message : readStringField(record, "message");
+  return typeof message === "string" && message.includes("requires an administrator");
+}
+
+function requiresFreshProviderSearchError(error: unknown): boolean {
+  const record = asNullableRecord(error);
+  const message = error instanceof Error ? error.message : readStringField(record, "message");
+  if (typeof message !== "string") {
+    return false;
+  }
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes("search again") &&
+    (normalized.includes("revision") ||
+      normalized.includes("record changed") ||
+      normalized.includes("different store"))
   );
 }
 
@@ -391,6 +412,12 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         if (detailRequests.get(detailKey) !== request || props.context.signal.aborted) {
           return undefined;
         }
+        if (requiresFreshProviderSearchError(error)) {
+          const stalePage: DetailPage = { status: "stale" };
+          detailRequests.set(detailKey, stalePage);
+          setDetailRevision((revision) => revision + 1);
+          return stalePage;
+        }
         detailRequests.delete(detailKey);
         throw error;
       });
@@ -430,9 +457,7 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         if (page.status === "ok") {
           detailRequests.set(detailKey, {
             status: "ok",
-            text: [currentEntry.text ?? "", page.text ?? ""]
-              .filter((part) => part.length > 0)
-              .join("\n"),
+            text: `${currentEntry.text ?? ""}\n${page.text ?? ""}`,
             truncated: page.truncated,
             ...(page.nextFrom !== undefined ? { nextFrom: page.nextFrom } : {}),
           });
@@ -441,15 +466,16 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         }
         setDetailRevision((revision) => revision + 1);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (detailRequests.get(detailKey) !== pending || props.context.signal.aborted) {
           return;
         }
-        detailRequests.set(detailKey, {
-          ...currentEntry,
-          loadingMore: false,
-          loadMoreFailed: true,
-        });
+        detailRequests.set(
+          detailKey,
+          requiresFreshProviderSearchError(error)
+            ? { status: "stale" }
+            : { ...currentEntry, loadingMore: false, loadMoreFailed: true },
+        );
         setDetailRevision((revision) => revision + 1);
       });
   }
@@ -461,6 +487,20 @@ function MemoryMemories(props: MemoryMemoriesProps) {
           <div class="memory-memories__detail-missing">
             <p class="memory-memories__detail-error" role="alert">
               {t("memoryPage.memories.recordNotFound")}
+            </p>
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => search(searchRead()?.query ?? "")}
+            >
+              {t("memoryPage.memories.searchAgain")}
+            </button>
+          </div>
+        </Match>
+        <Match when={detailBodyProps.state.status === "stale"}>
+          <div class="memory-memories__detail-missing">
+            <p class="memory-memories__detail-error" role="alert">
+              {t("memoryPage.memories.recordChanged")}
             </p>
             <button
               type="button"
@@ -693,20 +733,28 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         fallback={<Empty status>{t("memoryPage.memories.searching")}</Empty>}
       >
         <Errored
-          fallback={(_error, reset) => (
+          fallback={(error, reset) => (
             <div class="settings-group">
               <div class="settings-row memory-memories__error" role="alert" data-settings-info>
-                <p>{t("memoryPage.memories.searchFailed")}</p>
-                <button
-                  class="btn btn--sm"
-                  disabled={!props.snapshot.connected || !props.snapshot.agentId}
-                  onClick={() => {
-                    search(searchRead()?.query ?? "");
-                    reset();
-                  }}
-                >
-                  {t("memoryPage.memories.retry")}
-                </button>
+                <p>
+                  {t(
+                    isSharedGatewayAdminRequiredError(error())
+                      ? "memoryPage.memories.searchRequiresAdmin"
+                      : "memoryPage.memories.searchFailed",
+                  )}
+                </p>
+                <Show when={!isSharedGatewayAdminRequiredError(error())}>
+                  <button
+                    class="btn btn--sm"
+                    disabled={!props.snapshot.connected || !props.snapshot.agentId}
+                    onClick={() => {
+                      search(searchRead()?.query ?? "");
+                      reset();
+                    }}
+                  >
+                    {t("memoryPage.memories.retry")}
+                  </button>
+                </Show>
               </div>
             </div>
           )}
