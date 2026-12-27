@@ -804,15 +804,12 @@ it("keeps the canonical session id when the persisted header carries a foreign i
     await seedHistory(target, "hello");
     const seeded = await SessionManager.openAsync(target);
     const events = seeded.getPersistedEntries();
-    // A June 2026 legacy import left a header whose id differs from the session row.
-    await replaceTranscriptEvents(
-      target,
-      events.map((entry) =>
-        isRecord(entry) && entry.type === "session"
-          ? { ...entry, id: "foreign-header-session-id" }
-          : entry,
-      ),
-    );
+    for (const [index, entry] of events.entries()) {
+      if (isRecord(entry) && entry.type === "session") {
+        events[index] = { ...entry, id: "foreign-header-session-id" };
+      }
+    }
+    await replaceTranscriptEvents(target, events);
     const reopened = await SessionManager.openAsync(target);
     expect(reopened.getHeader()?.id).toBe("foreign-header-session-id");
     expect(reopened.getSessionId()).toBe(target.sessionId);
