@@ -57,7 +57,7 @@ function inventory(member: boolean) {
               role: "viewer",
               grantId: "grant-ash",
               hasKit: true,
-              devices: [],
+              devices: [{ peerKey: "studio", label: "Studio MacBook", enrolledAtMs: now - 1000 }],
             },
           ]),
     ],
@@ -241,6 +241,11 @@ suite.define(() => {
             expect(await surface.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
           }
           if (!member) {
+            const clearKit = surface.getByRole("button", { name: "Clear recovery kit" });
+            await clearKit.click();
+            await surface.getByRole("button", { name: "Disable this recovery kit" }).waitFor();
+            await surface.getByRole("button", { name: "Cancel", exact: true }).click();
+            await clearKit.waitFor();
             await surface.getByRole("button", { name: "Review node", exact: true }).click();
             const dialog = page.locator(".ocid-node-dialog");
             await dialog.getByText("PQRS-2345", { exact: true }).waitFor();

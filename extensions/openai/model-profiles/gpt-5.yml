@@ -8,7 +8,7 @@ metadata:
       revision: 821e5c206fb7775ce25ff4e34dc3c7e8a435958e
 extends: openclaw/gpt-5
 appliesTo:
-  providers: [openai]
+  providers: [openai, clawrouter]
   tasks: [chat]
 spec:
   common:

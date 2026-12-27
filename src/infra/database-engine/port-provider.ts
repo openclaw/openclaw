@@ -49,7 +49,7 @@ export function sqliteDatabasePortProvider(db: DatabaseSync) {
 
 export async function withDatabasePortConnection<T>(
   config: OpenClawConfig,
-  run: (client: Client) => Promise<T>,
+  run: (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>,
   env: NodeJS.ProcessEnv = process.env,
   options?: Parameters<typeof withPostgresConnection>[2],
 ): Promise<T> {

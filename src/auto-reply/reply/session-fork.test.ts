@@ -750,6 +750,7 @@ it.each([undefined, "another-parent"])(
       parentSessionKey,
       sessionEntry: child,
       alreadyForked: false,
+      config: {},
       readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
       warn: () => {},
     });
@@ -782,7 +783,13 @@ it("reuses the recorded thread window and its committed fork on retry", async ()
   const storePath = path.join(root, "sessions.json");
   const parentSessionKey = "agent:main:main";
   const scope = { agentId: "main", sessionKey: "agent:main:thread:child", storePath };
-  const parent = { sessionId: "parent", updatedAt: 1 };
+  const parent = {
+    sessionId: "parent",
+    updatedAt: 1,
+    cliSessionBindings: {
+      "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "checkpoint" },
+    },
+  };
   const child = { sessionId: "recorded-child", updatedAt: 2 };
   await replaceSessionEntry({ ...scope, sessionKey: parentSessionKey }, parent);
   await replaceSessionEntry(scope, child);
@@ -802,11 +809,13 @@ it("reuses the recorded thread window and its committed fork on retry", async ()
       parentSessionKey,
       sessionEntry: child,
       alreadyForked: false,
+      config: {},
       readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
       warn: () => {},
     });
   const forked = await prepare();
   expect(forked.sessionId).toBe(child.sessionId);
+  expect(forked.cliSessionBindings).toBeUndefined();
   const target = { ...scope, sessionId: child.sessionId };
   const copied = await loadTranscriptEvents(target);
   expect(copied).toEqual(expect.arrayContaining(history));
@@ -856,6 +865,7 @@ it("rejects an unavailable parent transcript instead of continuing without it", 
       parentSessionKey,
       sessionEntry: child,
       alreadyForked: false,
+      config: {},
       readEntry: (sessionKey) => loadSessionEntry({ ...scope, sessionKey }),
       warn: () => {},
     }),

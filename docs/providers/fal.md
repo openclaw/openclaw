@@ -60,7 +60,7 @@ The default model is `fal/fal-ai/flux/dev`. Other fal image model ids also work 
 | Size overrides | `1024x1024`, `1024x1536`, `1536x1024`, `1024x1792`, `1792x1024`                         |
 | Aspect ratio   | Supported everywhere except Flux image-to-image                                         |
 | Resolution     | `1K`, `2K`, `4K` (per-model limits below)                                               |
-| Output format  | `png` (default) or `jpeg`; GPT Image 2.5 also supports `webp`; Krea 2 rejects overrides |
+| Output format  | `png` (default) or `jpeg`. GPT Image 2.5 also supports `webp`. Krea 2 ignores overrides |
 
 Edits with reference images have per-model limits:
 
@@ -120,8 +120,10 @@ openclaw infer image edit \
 - `fal/krea/v2/large/text-to-image`: slower; photoreal, raw texture, film grain, and detailed looks
 
 `fal.creativity` accepts `raw`, `low`, `medium` (default), and `high`. Use
-`aspectRatio`; OpenClaw maps `size` to the closest supported ratio. Krea rejects
-`resolution` and `outputFormat`.
+`aspectRatio` to set the shape. OpenClaw maps `size` to the closest supported
+ratio. Krea 2 does not support `resolution` or `outputFormat`. If you request
+an output format, OpenClaw reports the ignored setting and generates the image
+in Krea's default format.
 
 To use Krea 2 Medium:
 

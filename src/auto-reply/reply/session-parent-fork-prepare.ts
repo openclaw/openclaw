@@ -5,11 +5,13 @@ import {
 } from "../../config/sessions/session-entry-codec.js";
 import { buildSessionForkSource } from "../../config/sessions/session-entry-lineage.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { forkSessionFromParent, resolveParentForkDecision } from "./session-fork.js";
 
 export async function prepareReplySessionParentFork(params: {
   agentId: string;
   alreadyForked: boolean;
+  config: OpenClawConfig;
   parentSessionKey?: string;
   readEntry: (sessionKey: string) => SessionEntry | undefined;
   sessionEntry: SessionEntry;
@@ -29,6 +31,7 @@ export async function prepareReplySessionParentFork(params: {
     return params.sessionEntry;
   }
   const forkParams = {
+    config: params.config,
     parentSessionKey: params.parentSessionKey,
     parentEntry,
     agentId: params.agentId,

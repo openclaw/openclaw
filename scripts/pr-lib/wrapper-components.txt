@@ -522,6 +522,7 @@ src/infra/database-engine/sqlite-vector.ts
 src/infra/database-engine/text-bytes.ts
 src/infra/database-engine/vector-contract.ts
 src/infra/doctor-progress.ts
+src/infra/format-time/format-duration.ts
 src/infra/gateway-shutdown-budget.ts
 src/infra/postgres-sync/bridge-prestart.ts
 src/infra/postgres-sync/connection.ts
@@ -544,6 +545,7 @@ src/config/sessions/session-actor-executor.ts
 src/config/sessions/session-actor-sqlite.ts
 src/config/sessions/session-actor-transaction.ts
 src/infra/sqlite-database-write-receipts.ts
+src/sessions/session-controller.watchdog-error.ts
 src/talk/client-voice-session-lifecycle.ts
 src/talk/client-voice-session-source.ts
 src/agents/worktrees/run-lease-owner.ts
@@ -551,6 +553,7 @@ src/agents/worktrees/run-lease-store.kernel.ts
 src/agents/worktrees/run-lease-store.ts
 src/agents/worktrees/run-lease.ts
 src/agents/worktrees/service-preparation.ts
+src/agents/worktrees/source-inspection-failures.ts
 src/agents/worktrees/storage-root.ts
 src/agents/worktrees/snapshot-exact-state.ts
 src/agents/worktrees/snapshot-index-objects.ts
@@ -3133,6 +3136,7 @@ src/shared/provider-rejection-text.ts
 src/shared/provider-run-failure-presentation.ts
 src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
+src/shared/session-search-text.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts
 src/shared/text/assistant-visible-text.ts

@@ -16,11 +16,13 @@ suite.define(() => {
   it("keeps a responsive socket until a lost chat acknowledgment needs one retry", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
+      const sessionId = "schedule-conversation";
       const prompt = "Check the release schedule.";
       const reply = "The next release is on Friday.";
       await page.clock.install();
       const gateway = await installMockGateway(page, {
         sessionKey,
+        sessions: [{ key: sessionKey, sessionId, kind: "direct" }],
         historyMessages: [{ role: "assistant", content: "Ready to check the schedule." }],
         deferredMethods: ["chat.send"],
       });
@@ -43,7 +45,8 @@ suite.define(() => {
       await exactButton(page, "Send message").click();
       const first = requireRecord((await gateway.waitForRequest("chat.send")).params);
       const runId = requireString(first.idempotencyKey, "submission key");
-      expect(first).toMatchObject({ sessionKey, message: prompt });
+      expect(first).toMatchObject({ sessionKey, sessionId, message: prompt });
+      expect(first).not.toHaveProperty("__controlUiReconnectResume");
       const user = page.locator(".chat-group.user").getByText(prompt, { exact: true });
       await expectBrowser(user).toBeVisible();
 
