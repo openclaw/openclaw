@@ -230,6 +230,7 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
+  execCompletion?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
