@@ -4,9 +4,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { prepareChatHistoryResponsePage } from "../../../../../src/gateway/chat-history-response-page.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { sessionListResult } from "../../../test-helpers/chat-model.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
+import { chatHistoryRequests } from "../chat-history-state.ts";
 import { createRefreshChatPane } from "../chat-pane-history.test-support.ts";
 import { createSidebarFullMessageLoader } from "../chat-pane-sidebar-layout.ts";
 import { resetChatViewState } from "../chat-view-state.test-support.ts";
@@ -217,7 +219,10 @@ describe("chat transcript full-message recovery", () => {
   });
 
   it("restores saved oversized prompts alongside replies, not ordinary user previews", async () => {
-    const message = { role: "user", content: "Recovered prompt" };
+    const message = {
+      role: "user",
+      content: `Recovered prompt ${"x".repeat(160_000)} PROMPT_END ![remote](https://example.test/image.png)`,
+    };
     const load = vi.fn<SidebarFullMessageLoader>(async ({ messageId }) =>
       messageId === "prompt" ? { ok: true, message } : fullMessage("Recovered reply"),
     );
@@ -235,26 +240,33 @@ describe("chat transcript full-message recovery", () => {
       { ...user, __openclaw: { id: "legacy", truncated: true } },
     ];
     await shows(pane, "Recovered reply");
-    const row = (id: string) => pane.querySelector(`[data-entry-id="${id}"]`)?.textContent;
-    await vi.waitFor(() => expect(row("prompt")).toContain(message.content));
-    expect(row("legacy")).toContain(user.content);
-    expect(row("ordinary")).toContain("This message is too large to display here.");
+    const row = (id: string) => pane.querySelector(`[data-entry-id="${id}"]`)!;
+    await vi.waitFor(() => expect(row("prompt").textContent).toContain("PROMPT_END"));
+    expect(pane.querySelector('[data-entry-id="prompt"] img')).toBeNull();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const group = row("prompt").closest(".chat-group")!;
+    group.querySelector<HTMLButtonElement>(".chat-copy-btn")!.click();
+    await waitForSolid(() => expect(writeText).toHaveBeenCalledWith(message.content));
+    expect(row("legacy").textContent).toContain(user.content);
+    expect(row("ordinary").textContent).toContain("This message is too large to display here.");
     expect(fact.write).toHaveBeenCalledWith({ recoveredMessage: { source: "Preview", message } });
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["intact", "collapsed", "final", "commentary"])(
+  it.each(["intact", "collapsed", "final", "commentary", "large"])(
     "keeps saved reply parts searchable and copyable: %s",
     async (scenario) => {
       const cap = scenario === "intact" ? 64 : 8;
+      const large = scenario === "large";
       const commentary = "Checking " + "a".repeat(6153);
-      const final = "Finished " + "b".repeat(4985);
+      const final = "Finished " + "b".repeat(large ? 160_000 : 4985) + " FINAL_END";
       const transcriptPosition = { source: "transcript", rawSeq: 2 };
       const meta = { id: "answer", seq: 2, transcriptPosition };
       const base = { role: "assistant", timestamp: 1000, __openclaw: meta };
-      const fallback = { source: "segment", itemId: "progress", replacementText: commentary };
+      const segment = { source: "segment", itemId: "progress", replacementText: commentary };
       const parts = [
-        { ...base, content: commentary, openclawStreamFallback: fallback },
+        { ...base, content: commentary, openclawStreamFallback: segment },
         { ...base, content: final },
       ];
       const { messages } = prepareChatHistoryResponsePage(
@@ -268,9 +280,21 @@ describe("chat transcript full-message recovery", () => {
       }
       const sessionId = "physical-session";
       const target = { sessionKey: "agent:work:main", agentId: "work" };
-      const request = vi.fn((method: string): unknown => {
+      const marker = messages[0];
+      const partial = [parts[0], marker];
+      const block = (text: string) => ({ type: "text", text });
+      const textSignature = JSON.stringify({ v: 1, id: "output", phase: "final_answer" });
+      const signed = { ...block(final), textSignature };
+      const reply = { ...base, content: [block(commentary), signed] };
+      const history = (rows: unknown[]) => ({ sessionId, messages: rows });
+      let page: unknown = history(large ? partial : parts);
+      let exact: FullMessageResult = large ? { ok: true, message: reply } : fullMessage(final);
+      const request = vi.fn((method: string, _params?: unknown): unknown => {
         state.chatHistoryPagination = { hasMore: false };
-        return method === "chat.history" ? { sessionId, messages: parts } : fullMessage(final);
+        if (method !== "chat.history") {
+          return exact;
+        }
+        return page instanceof Error ? Promise.reject(page) : page;
       });
       const client = createGatewayBrowserClientFixture({ request });
       const { state, context } = createRefreshChatPane(client);
@@ -286,7 +310,7 @@ describe("chat transcript full-message recovery", () => {
       const load = createSidebarFullMessageLoader(state, context.gateway);
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
-      for (const mode of ["load", "warm", "offline"]) {
+      for (const mode of large ? ["load", "warm"] : ["load", "warm", "offline"]) {
         const pane = mountTranscript("saved-parts", mode === "offline" ? null : load);
         await render(pane, {
           messages,
@@ -298,6 +322,9 @@ describe("chat transcript full-message recovery", () => {
         });
         await vi.dynamicImportSettled();
         await shows(pane, scenario === "commentary" ? "Checking" : "Finished");
+        if (large) {
+          await shows(pane, "FINAL_END");
+        }
         for (const body of [commentary, final]) {
           const input = await searchTranscript(pane, body.slice(0, 8));
           input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -310,7 +337,7 @@ describe("chat transcript full-message recovery", () => {
         await shows(pane, "Live answer");
         pane.remove();
       }
-      expect(request).toHaveBeenCalledTimes(cap === 8 ? 1 : 0);
+      expect(request).toHaveBeenCalledTimes(large ? 2 : cap === 8 ? 1 : 0);
       if (scenario === "collapsed") {
         const anchor = { sessionKey: target.sessionKey, sessionId, messageId: "answer", limit: 1 };
         expect(request.mock.calls[0]?.slice(0, 2)).toMatchObject(["chat.history", anchor]);
@@ -319,30 +346,60 @@ describe("chat transcript full-message recovery", () => {
         state.chatDisplayedLeafEntryId = "next";
         const moved = { ...transcriptPosition, rawSeq: 3 };
         const wrong = { ...parts[1]!, __openclaw: { ...meta, transcriptPosition: moved } };
-        request.mockReturnValueOnce({ sessionId, messages: [parts[0], wrong] });
-        const read = () => load!({ ...detail, source: messages[0] });
-        expect(await read()).toBeNull();
-        const block = (text: string) => ({ type: "text", text });
+        const read = (next: unknown) => {
+          page = next;
+          request.mockClear();
+          return load!({ ...detail, source: marker });
+        };
+        expect(await read(history([parts[0], wrong]))).toBeNull();
         const combined = { ...base, content: [block(commentary), block(final), block("more")] };
-        const marker = messages[0];
-        const partial = [parts[0], marker];
-        for (const group of [messages, [marker, marker], [marker, parts[1]], partial]) {
-          request.mockReturnValueOnce({ sessionId, messages: group });
-          request.mockReturnValueOnce({ ok: true, message: combined });
-          expect((await read())?.message).toEqual(combined);
-        }
         const media = [{ path: "media://inbound/preview", contentType: "image/png" }];
-        const textSignature = JSON.stringify({ v: 1, id: "output", phase: "final_answer" });
-        const signed = { ...block(final), textSignature };
         const tail = { ...base, __openclaw: { ...meta, media }, content: [signed] };
-        const message = { ...tail, content: [block(commentary), signed] };
-        request.mockReturnValueOnce({ sessionId, messages: partial });
-        request.mockReturnValueOnce({ ok: true, message });
-        expect((await read())?.message).toEqual([parts[0], tail]);
+        const fallback = async (next: unknown, message: unknown = combined) => {
+          exact = { ok: true, message };
+          const result = await read(next);
+          expect(request.mock.calls.map(([method]) => method)).toEqual([
+            "chat.history",
+            "chat.message.get",
+          ]);
+          expect(request.mock.calls[1]?.[1]).toMatchObject({ sessionId, messageId: "answer" });
+          return result?.message;
+        };
+        for (const group of [messages, [marker, marker], [marker, parts[1]], partial]) {
+          expect(await fallback(history(group))).toEqual(combined);
+        }
+        const message = { ...reply, __openclaw: { ...meta, media } };
+        expect(await fallback(history(partial), message)).toEqual([parts[0], tail]);
+        state.chatDisplayedLeafEntryId = "fallback";
+        expect(await fallback(history([]))).toEqual(combined);
+        const invalid = new GatewayRequestError({ code: "INVALID_REQUEST" });
+        expect(await fallback(invalid)).toEqual(combined);
+        for (const denied of [
+          { ...history([]), windowReset: true },
+          { sessionId: "wrong", messages: [] },
+          new GatewayRequestError({ code: "FORBIDDEN" }),
+        ]) {
+          expect(await read(denied)).toBeNull();
+          expect(request).toHaveBeenCalledTimes(1);
+        }
+        chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+        expect(await read(history(parts))).toBeNull();
+        expect(request).not.toHaveBeenCalled();
+        delete chatHistoryRequests(state).windowReset;
+        exact = { ok: true, message: { ...combined, __openclaw: { ...meta, id: "wrong" } } };
+        expect(await read(history([]))).toBeNull();
+        expect(request.mock.calls[1]?.[0]).toBe("chat.message.get");
+        const pending = createDeferred<ReturnType<typeof history>>();
+        const stale = read(pending.promise);
+        await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+        state.chatDisplayedLeafEntryId = "moved";
+        pending.resolve(history(parts));
+        expect(await stale).toBeNull();
+        expect(request).toHaveBeenCalledOnce();
+        state.chatDisplayedLeafEntryId = "fallback";
         const sessionInfo = { sessionId: "successor", activeLeafEntryId: "successor-leaf" };
         state.sessionsResult.sessions[0]!.sessionId = sessionInfo.sessionId;
-        request.mockReturnValueOnce({ sessionId, sessionInfo, messages: parts });
-        expect((await read())?.message).toEqual(parts);
+        expect((await read({ ...history(parts), sessionInfo }))?.message).toEqual(parts);
       }
     },
   );

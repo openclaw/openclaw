@@ -1,10 +1,17 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { CHAT_MESSAGE_MAX_CHARS } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { removePrivateChatDisplay } from "../../../lib/chat/private-command-display.ts";
 import {
-  savedReplyIdentity,
   isOversized,
-  messageRecoveryKey,
+  recoveredPart,
   resolveFullMessageRecovery,
+  savedReplyIdentity,
+  messageRecoveryKey,
+  resolveCappedMessageId,
   type AssistantMessageExpansionState,
 } from "../chat-message-recovery.ts";
+import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
 import {
   getExpansionStateVersion,
   pruneAssistantMessageExpansions,
@@ -16,6 +23,11 @@ import { createTranscriptMemo } from "./chat-transcript-memo.ts";
 const expansionPrunes = createTranscriptMemo<void>();
 const recoveredRows = createTranscriptMemo<unknown[]>();
 const oversizedReplies = createTranscriptMemo<unknown[]>();
+
+function retainMessage(value: unknown) {
+  const { openclawResponsesInputReplay: _replay, ...display } = asNullableRecord(value) ?? {};
+  return removePrivateChatDisplay(display);
+}
 
 export function projectTranscriptRecovery(
   expandedAssistantMessages: Map<string, AssistantMessageExpansionState>,
@@ -59,24 +71,48 @@ export function projectTranscriptRecovery(
     const revision = (current?.revision ?? 0) + 1;
     const pending = { status: "loading", revision } as const;
     setExpansionState(expandedAssistantMessages, key, pending);
-    const currentLoad = () => expandedAssistantMessages.get(key) === pending;
-    const read = async () => {
-      const { recoverTranscriptMessage } = await import("../chat-full-message.ts");
-      return recoverTranscriptMessage(props, messageId, currentLoad);
-    };
-    const completeLoad = (result?: Awaited<ReturnType<typeof read>>) => {
+    const candidates = props.messages.filter((entry) => {
+      const role = asNullableRecord(entry)?.role;
+      return typeof role === "string" && resolveCappedMessageId(entry, role) === messageId;
+    });
+    const oversized = candidates.find(isOversized);
+    const source = oversized ?? candidates[0];
+    const role = asNullableRecord(source)?.role;
+    const persisted = persistedMessageEntryId(source) === messageId;
+    const anchored = oversized && persisted && savedReplyIdentity(source);
+    const completeLoad = (result: Awaited<ReturnType<typeof loader>>) => {
       if (expandedAssistantMessages.get(key) !== pending) {
         return;
       }
+      const body = result?.ok ? result.message : null;
+      const parts = anchored && Array.isArray(body) ? body : undefined;
+      const row = asNullableRecord(parts ? parts.at(-1) : body);
+      const message = role === "user" && row?.role !== role ? null : row;
+      const markdown = message ? (extractTextCached(message) ?? "") : null;
       setExpansionState(
         expandedAssistantMessages,
         key,
-        !result
+        markdown === null
           ? { status: "error", revision: revision + 1 }
-          : { status: "loaded", ...result, revision: revision + 1 },
+          : { status: "loaded", markdown, message: parts ?? message, revision: revision + 1 },
       );
+      const storable = persisted && (role === "user" || role === "assistant");
+      if (message && storable && role === message.role) {
+        props.displayFacts?.forRow(messageId)?.write({
+          recoveredMessage: {
+            source: extractTextCached(source) ?? "",
+            message: parts ? parts.map(retainMessage) : retainMessage(message),
+          },
+        });
+      }
     };
-    void read().then(completeLoad, () => completeLoad());
+    void loader({
+      sessionKey: props.sessionKey,
+      ...(props.fullMessageAgentId ? { agentId: props.fullMessageAgentId } : {}),
+      messageId,
+      ...(oversized ? { maxChars: CHAT_MESSAGE_MAX_CHARS } : {}),
+      ...(anchored ? { source } : {}),
+    }).then(completeLoad, () => completeLoad(null));
   };
   const revision = getExpansionStateVersion(expandedAssistantMessages);
   const get = (messageId: string) => expandedAssistantMessages.get(recoveryKey(messageId));
@@ -100,7 +136,7 @@ export function projectTranscriptRecovery(
           if (group) {
             groups.set(id, []);
           }
-          return group ?? [row];
+          return group ? group.map(recoveredPart) : [row];
         });
       });
   return {

@@ -21,6 +21,7 @@ import {
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
+import { isRecoveredPart } from "../chat-message-recovery.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -273,7 +274,7 @@ export function createMessageMediaOptions(
 
 export function messageMarkdownRenderOptions(
   role: string,
-  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
+  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions" | "message">,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
@@ -281,6 +282,7 @@ export function messageMarkdownRenderOptions(
   >,
 ): MarkdownRenderOptions {
   return {
+    ...(isRecoveredPart(preparation.message) ? { mode: "document", remoteImages: false } : {}),
     assistantTranscriptRoleHeaders: role === "assistant",
     codeBlockChrome: role === "user" ? "none" : "copy",
     codeBlockInteraction:

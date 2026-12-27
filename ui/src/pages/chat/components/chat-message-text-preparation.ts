@@ -32,11 +32,17 @@ export function resolveMessageMarkdownRender(
   const disclosure = opts.assistantMessageDisclosure;
   const isAssistant = opts.role === "assistant";
   const recoverFullMessage =
-    isAssistant || (opts.role === "user" && Boolean(disclosure?.onRetryFullMessage));
+    isAssistant ||
+    (opts.role === "user" && Boolean(disclosure?.expanded || disclosure?.onRetryFullMessage));
   const recovered = recoverFullMessage && disclosure?.expanded;
   const source = recovered ? (disclosure.markdown ?? markdown) : markdown;
   const options: MarkdownRenderOptions = recovered
-    ? { ...markdownRenderOptions, mode: "document" }
+    ? {
+        ...markdownRenderOptions,
+        remoteImages:
+          markdownRenderOptions.remoteImages ?? markdownRenderOptions.mode === "document",
+        mode: "document",
+      }
     : markdownRenderOptions;
   return { source, options, recoverFullMessage, recovered };
 }
