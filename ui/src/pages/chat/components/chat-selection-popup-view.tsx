@@ -131,6 +131,7 @@ export function showChatSelectionToolbar(
           role="toolbar"
           aria-label={t("chat.messages.selectionActions")}
           onPointerDown={(pointerEvent) => pointerEvent.preventDefault()}
+          onMouseDown={(mouseEvent) => mouseEvent.preventDefault()}
         >
           {actions.onAddToChat ? (
             <button
