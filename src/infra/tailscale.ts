@@ -30,6 +30,7 @@ import {
   parsePossiblyNoisyJsonObject,
   waitForTailscaleBackendReady,
 } from "./tailscale-backend-ready.js";
+import { TAILSCALE_CLI_ENV } from "./tailscale-cli-env.js";
 import {
   TAILSCALE_ROUTE_OWNER_ARG,
   type TailscaleRouteOwnerMessage,
@@ -67,6 +68,7 @@ export async function findTailscaleBinary(platform = process.platform): Promise<
     }
     try {
       await runExec(filePath, ["version"], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: resolveTimeoutMs("infra.tailscale.check-binary", 3000),
       });
       return true;
@@ -126,6 +128,7 @@ export async function getTailnetHostname(exec: typeof runExec = runExec, detecte
     }
     try {
       const { stdout } = await exec(candidate, ["status", "--json"], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: resolveTimeoutMs("infra.tailscale", 5000),
         maxBuffer: 16 * 1024 * 1024,
       });
@@ -213,7 +216,7 @@ async function startTailscaleRouteOwner(
     fileURLToPath(workerUrl),
     [TAILSCALE_ROUTE_OWNER_ARG, JSON.stringify({ argv })],
     {
-      env: resolveRuntimeWorkerEnv(workerUrl, process.env),
+      env: { ...resolveRuntimeWorkerEnv(workerUrl, process.env), ...TAILSCALE_CLI_ENV },
       execArgv,
       detached: process.platform !== "win32",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -433,6 +436,7 @@ async function claimTailscaleRouteOwned(
     assertCurrent();
     const exec = (args: string[]) =>
       runExec(bin, [...prefix, ...args], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: resolveTimeoutMs("infra.tailscale.exec", 5000),
         maxBuffer: 400_000,
         signal: params.signal,
@@ -515,6 +519,7 @@ export async function getTailnetHostnameAfterServe(
   const parsed = await retryAsync(
     async () => {
       const { stdout } = await exec(candidate, ["status", "--json"], {
+        env: TAILSCALE_CLI_ENV,
         timeoutMs: resolveTimeoutMs("infra.tailscale", 5000),
         maxBuffer: 16 * 1024 * 1024,
         logOutput: false,
@@ -589,6 +594,7 @@ function tailscalePermissionHint(err: unknown): string | undefined {
 export async function hasTailscaleFunnelRouteForPort(port: number): Promise<boolean> {
   const tailscaleBin = await getTailscaleBinary();
   const { stdout } = await runExec(tailscaleBin, ["funnel", "status", "--json"], {
+    env: TAILSCALE_CLI_ENV,
     maxBuffer: 200_000,
     timeoutMs: resolveTimeoutMs("infra.tailscale.has-tailscale-funnel-route-for-port", 5_000),
   });
@@ -712,6 +718,7 @@ export async function readTailscaleWhoisIdentity(
   try {
     const tailscaleBin = await getTailscaleBinary();
     const result = await exec(tailscaleBin, ["whois", "--json", normalized], {
+      env: TAILSCALE_CLI_ENV,
       timeoutMs: opts?.timeoutMs ?? resolveTimeoutMs("infra.tailscale.whois-identity", 5_000),
       maxBuffer: 200_000,
     });

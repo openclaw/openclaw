@@ -60,8 +60,9 @@ async function resolveTailnetDnsHint(opts?: { enabled?: boolean }): Promise<stri
   }
 
   try {
-    return await getTailnetHostname((command, args) =>
+    return await getTailnetHostname((command, args, options) =>
       runExec(command, args, {
+        ...(typeof options === "object" ? options : {}),
         timeoutMs: resolveTimeoutMs("gateway.server-discovery", 1500),
         maxBuffer: 200_000,
       }),
