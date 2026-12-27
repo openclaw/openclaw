@@ -468,6 +468,9 @@ it("answers the next message as before when the provider counts the output again
     countsOutput = true;
     await send(key, "Third question", 168_000);
     measured = 169_000;
+    if (enabled) {
+      await until(() => expect(refused).toHaveLength(1));
+    }
     await waitForSessionMaintenance(key);
     await settled();
     const ahead = [...refused];

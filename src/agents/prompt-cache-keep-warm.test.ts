@@ -21,7 +21,11 @@ import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -2360,7 +2364,9 @@ describe("keep-warm eligibility", () => {
           reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
         ).toEqual([]);
         if ("persists" in row) {
-          // The held summary is stored on the row, so a Gateway restart holds it again.
+          // The held summary is stored once its notes settle, so a Gateway restart holds it again.
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined();
+          await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const stored = await readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
