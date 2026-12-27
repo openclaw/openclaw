@@ -111,11 +111,21 @@ function matchesStreamStatus(
         models.every((effective) => effective === model);
 }
 
+async function reviewerDiagnostic(stderr: string) {
+  if (!stderr) return "";
+  const { redactSensitiveText } = await import("openclaw/plugin-sdk/logging-core");
+  return redactSensitiveText(stderr, { mode: "tools" }).slice(-4096);
+}
+
 function createStreamTransport(exchange: Exchange): ReviewTransport {
   let terminal: string | undefined;
+  let eof = false;
   const read = async () => {
     const raw = await exchange.readFrame();
-    if (raw === null) throw new Error("Auto Review exited without a final report.");
+    if (raw === null) {
+      eof = true;
+      return undefined;
+    }
     const value: unknown = JSON.parse(raw);
     if (isRecord(value) && Object.hasOwn(value, "code")) {
       if (
@@ -141,10 +151,18 @@ function createStreamTransport(exchange: Exchange): ReviewTransport {
       await exchange.writeFrame(response);
     },
     async finish() {
-      if (terminal === undefined && (await read()) !== undefined)
+      if (terminal === undefined && !eof && (await read()) !== undefined)
         throw new Error("Auto Review emitted an unexpected extra request.");
       const completed = await exchange.finish();
-      return { ...completed, stdout: terminal! };
+      return {
+        code: completed.code,
+        stdout: terminal ?? "",
+        stderr:
+          (await reviewerDiagnostic(completed.stderr)) ||
+          (eof
+            ? "Auto Review exited without a final report. Rerun the review against the current tree."
+            : ""),
+      };
     },
   };
 }
@@ -541,12 +559,8 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     !result.stdoutTruncatedBytes &&
                     result.cleanup !== "uncertain";
                   if (!succeeded) {
-                    const { redactSensitiveText } =
-                      await import("openclaw/plugin-sdk/logging-core");
+                    const detail = await reviewerDiagnostic(result.stderr);
                     scope.assertCurrent();
-                    const detail = redactSensitiveText(result.stderr, { mode: "tools" }).slice(
-                      -4096,
-                    );
                     const failure =
                       result.termination === "timeout"
                         ? `Reviewer process timed out after ${timeoutSeconds} seconds`

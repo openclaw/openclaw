@@ -463,7 +463,12 @@ it("stays pending past its own pace without timeoutSeconds until the caller canc
 });
 
 const windowsRoot = "C:\\protected\\autoreview";
-function windowsExchange(records: unknown[], code: number, receipt = "autoreview-stdio-v1") {
+function windowsExchange(
+  records: unknown[],
+  code: number,
+  receipt = "autoreview-stdio-v1",
+  stderr = "",
+) {
   const sandbox = context.sandbox!;
   sandbox.installedSkillRoots = { autoreview: windowsRoot };
   sandbox.run = vi.fn(async () => ({ code: 0, stdout: receipt, stderr: "" }));
@@ -483,7 +488,7 @@ function windowsExchange(records: unknown[], code: number, receipt = "autoreview
         if (records.length) {
           throw new Error("trailing output");
         }
-        return { code, stderr: "" };
+        return { code, stderr };
       },
     });
   };
@@ -656,6 +661,23 @@ it("returns the Windows timeout while command cleanup is still pending", async (
     release.resolve();
     await left.promise;
   }
+});
+
+it("preserves bounded guest diagnostics and the reviewer failure after Windows EOF", async () => {
+  Object.assign(result, { code: 1, termination: "exit", stderr: "reviewer stopped" });
+  const detail = "source changed; rerun autoreview against the updated tree";
+  windowsExchange(
+    [request],
+    1,
+    "autoreview-stdio-v1",
+    `${"x".repeat(5000)}\nAuthorization: Bearer unrelated-fake-secret-token\n${detail}`,
+  );
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toContain(detail);
+  expect(failure.message).toContain("reviewer stopped");
+  expect(failure.message).not.toContain("unrelated-fake-secret-token");
+  expect(failure.message.length).toBeLessThan(4350);
 });
 
 it("requires the stream receipt before model admission and launch", async () => {
