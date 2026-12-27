@@ -112,7 +112,7 @@ export async function scheduleSelfReset(params: {
           assertCurrent: () => {},
         });
       let outcome: "busy" | "superseded" | "committed" | undefined;
-      let fresh = conversation as SessionConversation;
+      let fresh: SessionConversation = conversation;
       do {
         let working = captureSessionControllerSettlement({ target: chat });
         while (working) {
