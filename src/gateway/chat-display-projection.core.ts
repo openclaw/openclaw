@@ -331,6 +331,7 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
 
 function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
+    asOptionalRecord(message.openclawAbort)?.aborted === true ||
     hasVisibleAssistantReplyText(message) ||
     hasAssistantDisplayableNonTextContent(message) ||
     hasTranscriptMediaFacts(message) ||

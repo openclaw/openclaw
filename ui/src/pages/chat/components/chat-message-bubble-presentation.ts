@@ -20,7 +20,10 @@ import {
   extractToolCardsCached,
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
-import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
+import {
+  assistantMessageHasRecordedAbort,
+  isProviderVoiceTranscript,
+} from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -423,7 +426,8 @@ export function prepareGroupedMessage(
     !hasMediaContent &&
     clawHubCards.length === 0 &&
     templatePluginCards.length === 0 &&
-    !normalizedMessage.replyTarget;
+    !normalizedMessage.replyTarget &&
+    !(normalizedRole === "assistant" && assistantMessageHasRecordedAbort(message));
 
   const toolMessageDisclosureId = `toolmsg:${messageKey}`;
   const toolMessageExpanded =

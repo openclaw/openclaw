@@ -3,8 +3,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { handleChatGatewayEvent } from "../chat-gateway.ts";
 import type { ChatState } from "../chat-state-contract.ts";
+import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
-import { createAssistantMessage, createMessageGroup } from "./chat-message.test-support.ts";
+import { buildItems } from "./chat-message-render.test-support.tsx";
+import {
+  createAssistantMessage,
+  createMessageGroup,
+  createUserMessage,
+} from "./chat-message.test-support.ts";
 
 const container = document.createElement("div");
 const view = createMessageGroupHarness(container);
@@ -36,6 +42,55 @@ describe("interrupted assistant replies", () => {
     expect(container.querySelector(".chat-bubble [role=status]")?.textContent?.trim() ?? null).toBe(
       interrupted ? "Interrupted" : null,
     );
+  });
+
+  it.each([
+    ["an uncovered tail", [{ type: "text", text: "Example Noo" }]],
+    ["nothing uncovered", []],
+  ])("keeps the stopped row with %s in the thread and draws its label", (_name, content) => {
+    const stopped = createAssistantMessage(content, {
+      timestamp: 2,
+      openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      stopReason: "stop",
+    });
+    const items = buildItems({
+      messages: [
+        createUserMessage("Check the orders.", { timestamp: 0 }),
+        createAssistantMessage("Checking orders.", { timestamp: 1 }),
+        stopped,
+      ],
+    });
+    const rows = items.flatMap((item) => (item.kind === "group" ? item.messages : []));
+    expect(
+      rows.filter(({ message }) => Object.hasOwn(message as object, "openclawAbort")),
+    ).toHaveLength(1);
+
+    renderReply(stopped);
+    expect(container.querySelector(".chat-bubble [role=status]")?.textContent?.trim()).toBe(
+      "Interrupted",
+    );
+  });
+
+  it.each([
+    ["timed out", () => createAssistantMessage([], { timestamp: 2, stopReason: "timeout" })],
+    [
+      "live error",
+      () => rememberLiveTerminalRun(createAssistantMessage([], { timestamp: 2 }), "run-1", "error"),
+    ],
+  ])("does not keep an empty %s row as a marker-only bubble", (_name, create) => {
+    const empty = create();
+    const items = buildItems({
+      messages: [
+        createUserMessage("Check the orders.", { timestamp: 0 }),
+        createAssistantMessage("Checking orders.", { timestamp: 1 }),
+        empty,
+      ],
+    });
+    const rows = items.flatMap((item) => (item.kind === "group" ? item.messages : []));
+    expect(rows.some(({ message }) => message === empty)).toBe(false);
+
+    renderReply(empty);
+    expect(container.querySelector(".chat-bubble")).toBeNull();
   });
 
   it.each([

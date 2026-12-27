@@ -15,6 +15,7 @@ import {
   extractToolPreview,
   type CanvasToolPreview,
 } from "../../lib/chat/tool-cards.ts";
+import { assistantMessageHasRecordedAbort } from "./chat-assistant-reply.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
@@ -349,7 +350,8 @@ export function hasRenderableNormalizedMessage(
     normalized.replyTarget ||
     label ||
     hasVisiblePreparedActivity(message) ||
-    readTranscriptMediaEntries(message).length,
+    readTranscriptMediaEntries(message).length ||
+    (role === "assistant" && assistantMessageHasRecordedAbort(message)),
   );
 }
 
