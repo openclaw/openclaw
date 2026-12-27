@@ -228,12 +228,7 @@ function preparedOutcome(
 
 it("admits artwork only for rows revealed by each activity disclosure", async () => {
   const runId = "nested-artwork";
-  const parents = {
-    parent_tool: "",
-    child_tool: "parent_tool",
-    grandchild_tool: "child_tool",
-    sibling_tool: "",
-  };
+  const parents = { parent: "", child: "parent", leaf: "child", sibling: "" };
   const blocks = Object.entries(parents).map(([id, parentToolCallId]) =>
     createToolCall(id, id, {}, { runId, parentToolCallId: parentToolCallId || undefined }),
   );
@@ -255,21 +250,21 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
     });
     await settleToolBridges(summaryContainer);
     const row = name
-      ? summaryContainer.querySelector(`[aria-label="${name}"]`)?.closest(".chat-tool-row")
-      : summaryContainer.querySelector(".chat-activity-group__summary");
-    if (!(row instanceof HTMLButtonElement)) {
-      throw new Error("Expected an expandable tool row");
-    }
+      ? summaryContainer
+          .querySelector(`[aria-label="${name}"]`)
+          ?.closest<HTMLButtonElement>(".chat-tool-row")
+      : summaryContainer.querySelector<HTMLButtonElement>(".chat-activity-group__summary");
+    expect(row).toBeInstanceOf(HTMLButtonElement);
     get.mockClear();
-    row.click();
+    row!.click();
     return get.mock.calls
       .filter(([, mode]) => mode !== "cached")
       .map(([tool]) => tool)
       .toSorted();
   }
-  expect(await open()).toEqual(["parent_tool", "sibling_tool"]);
-  expect(await open("parent_tool")).toEqual(["child_tool", "parent_tool"]);
-  expect(await open("child_tool")).toEqual(["child_tool", "grandchild_tool"]);
+  expect(await open()).toEqual(["parent", "sibling"]);
+  expect(await open("parent")).toEqual(["child", "parent"]);
+  expect(await open("child")).toEqual(["child", "leaf"]);
 });
 
 it.each([

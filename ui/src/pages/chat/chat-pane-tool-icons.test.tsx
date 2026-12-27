@@ -153,11 +153,8 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
   flush();
 }
 
-function missingInventory(result: string) {
-  return result === "empty"
-    ? Promise.resolve({ groups: [] })
-    : Promise.reject(new Error("Unavailable"));
-}
+const missingInventory = (result: string) =>
+  result === "empty" ? Promise.resolve({ groups: [] }) : Promise.reject(new Error("Unavailable"));
 
 it.each(["empty", "rejected"])("rechecks artwork outside the roster: %s", async (result) => {
   const history = mountHistory([namedTool]);
@@ -188,21 +185,18 @@ it.each(["empty", "rejected"])("rechecks artwork outside the roster: %s", async 
   });
 });
 
-it.each(["rejected", "empty"])(
-  "retries %s discovery only when the tool is reopened",
-  async (result) => {
-    const { request, openTool, reads, artworkRequested } = mountHistory([namedTool]);
-    await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).toBeTruthy());
-    request.mockImplementationOnce(() => missingInventory(result));
-    await openTool();
-    await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
-    await openTool(1, 0);
-    await artworkRequested.promise;
-    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledOnce();
-    expect(reads("tools.effective")).toHaveLength(2);
-    expect(reads("plugins.list")).toHaveLength(result === "empty" ? 2 : 1);
-  },
-);
+it.each(["rejected", "empty"])("retries %s discovery only on reopen", async (result) => {
+  const { request, openTool, reads, artworkRequested } = mountHistory([namedTool]);
+  await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).toBeTruthy());
+  request.mockImplementationOnce(() => missingInventory(result));
+  await openTool();
+  await waitForSolid(() => expect(reads("tools.effective")).toHaveLength(1));
+  await openTool(1, 0);
+  await artworkRequested.promise;
+  expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledOnce();
+  expect(reads("tools.effective")).toHaveLength(2);
+  expect(reads("plugins.list")).toHaveLength(result === "empty" ? 2 : 1);
+});
 
 it.each(["retained pane", "hidden document", "covered conversation"])(
   "retires settled artwork on reconnect and waits for demand after a %s",

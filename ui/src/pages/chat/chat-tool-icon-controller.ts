@@ -87,11 +87,6 @@ export function createChatToolIcons(
         pending.clear();
         return;
       }
-      if (owner.generation === undefined && toolKeys()) {
-        const retained = new Map(toolKeys());
-        pending.forEach((name) => retained.delete(name));
-        setToolKeys(retained);
-      }
       for (const name of pending) {
         known.add(name);
       }
@@ -160,9 +155,13 @@ export function createChatToolIcons(
         }
         requested.add(name);
         const retry = mode === "open" && !owner.loading;
-        const revalidate = retry && keys && owner.generation === undefined;
+        const revalidate = mode === "open" && keys && owner.generation === undefined;
         if (revalidate || (!cached && !keys?.has(name) && (retry || !known.has(name)))) {
           if (revalidate) {
+            setToolKeys((previous) => new Map(previous).set(name, []));
+            if (owner.loading) {
+              return undefined;
+            }
             owner.plugins = undefined;
           }
           const scheduled = pending.size > 0;

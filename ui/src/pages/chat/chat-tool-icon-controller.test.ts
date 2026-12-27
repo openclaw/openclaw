@@ -121,7 +121,7 @@ function setup(isPresented?: () => boolean) {
           : { ...catalog, groups: [{ ...group, tools }] },
       );
     },
-    icon: (name: string, mode?: "cached") => untrack(() => icons.get(name, mode)),
+    icon: (name: string, mode?: "cached" | "open") => untrack(() => icons.get(name, mode)),
     update,
     dispose,
     context,
@@ -137,6 +137,23 @@ function setup(isPresented?: () => boolean) {
 useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
+  it("keeps both reopened tools neutral if their shared refresh fails", async () => {
+    const { icon, request } = setup();
+    const tools = ["meeting_status", "unseen_status"];
+    await vi.waitFor(() =>
+      expect(tools.map((id) => icon(id)?.url)).toEqual(["blob:plugin-icon", "blob:plugin-icon"]),
+    );
+    const pending = createDeferred<ToolsEffectiveResult>();
+    request.mockReturnValueOnce(pending.promise);
+    icon("meeting_status", "open");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    icon("unseen_status", "open");
+    pending.reject(new Error("Unavailable"));
+    await vi.dynamicImportSettled();
+    expect(tools.map((id) => icon(id, "cached"))).toEqual([undefined, undefined]);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["hidden", "disconnected"])("cancels unfinished images when %s", async (reason) => {
     const [visible, show] = createSignal(true);
     const { icon, request, context, update, fetch, revoke } = setup(visible);
@@ -149,9 +166,7 @@ describe("chat tool icon ownership", () => {
     icon("meeting_status");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     const reconnect = reason === "disconnected";
-    if (reconnect) {
-      snapshot.phase = "reconnecting";
-    }
+    snapshot.phase = reconnect ? "reconnecting" : "connected";
     show(false);
     update();
     expect(fetch.mock.calls[0]?.[0].signal?.aborted).toBe(true);
@@ -176,35 +191,32 @@ describe("chat tool icon ownership", () => {
     expect(request).toHaveBeenCalledTimes(reconnect ? 4 : 2);
   });
 
-  it.each(["socket", "reader", "plugin generation"])(
-    "retires artwork on a %s change until reopened",
-    async (change) => {
-      const { icon, request, context, update, revoke, setInventory, fetch } = setup();
-      const { snapshot } = context.gateway;
-      snapshot.hello!.auth!.recoveryScope = "reader-one";
-      update();
-      await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
-      expect(icon("unseen_status", "cached")).toBeUndefined();
-      await vi.dynamicImportSettled();
-      expect(fetch).toHaveBeenCalledOnce();
-      setInventory([{ ...namedTool("meeting_status"), pluginId: "unused" }]);
-      if (change === "socket") {
-        snapshot.hello = { ...snapshot.hello! };
-      } else if (change === "reader") {
-        snapshot.hello!.auth!.recoveryScope = "reader-two";
-      } else {
-        snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
-      }
-      update();
-      expect(icon("meeting_status", "cached")).toBeUndefined();
-      expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
-      expect(icon("new_tool", "cached")).toBeUndefined();
-      await vi.dynamicImportSettled();
-      expect(request).toHaveBeenCalledTimes(2);
-      await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
-      expect(fetch.mock.calls.map(([params]) => params.pluginId)).toEqual(["meetings", "unused"]);
-    },
-  );
+  it.each(["socket", "reader", "generation"])("retires icons on %s change", async (change) => {
+    const { icon, request, context, update, revoke, setInventory, fetch } = setup();
+    const { snapshot } = context.gateway;
+    snapshot.hello!.auth!.recoveryScope = "reader-one";
+    update();
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(icon("unseen_status", "cached")).toBeUndefined();
+    await vi.dynamicImportSettled();
+    expect(fetch).toHaveBeenCalledOnce();
+    setInventory([{ ...namedTool("meeting_status"), pluginId: "unused" }]);
+    if (change === "socket") {
+      snapshot.hello = { ...snapshot.hello! };
+    } else if (change === "reader") {
+      snapshot.hello!.auth!.recoveryScope = "reader-two";
+    } else {
+      snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
+    }
+    update();
+    expect(icon("meeting_status", "cached")).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
+    expect(icon("new_tool", "cached")).toBeUndefined();
+    await vi.dynamicImportSettled();
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
+    expect(fetch.mock.calls.map(([params]) => params.pluginId)).toEqual(["meetings", "unused"]);
+  });
 
   it("discards discovery that arrives from the old socket after reconnect", async () => {
     const { icon, request, context, update, fetch } = setup();
