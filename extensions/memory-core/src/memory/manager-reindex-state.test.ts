@@ -96,8 +96,7 @@ describe("memory reindex state", () => {
     ]) {
       const state = check(change);
       expect(state).toMatchObject({ status: "mismatched", owner: "configuration", code: "model" });
-      const sources = new Set(change.configuredSources ?? params.configuredSources);
-      expect(canRepairIndexConfiguration(state, params.meta, sources)).toBe(false);
+      expect(canRepairIndexConfiguration(state, params.meta)).toBe(false);
     }
   });
 
@@ -423,21 +422,20 @@ describe("memory reindex state", () => {
   });
 
   it("repairs known vector width drift only for the selected provider identity", () => {
-    const sources = new Set<MemorySource>(["memory"]);
     const provider = { id: "openai", model: "mock-embed-v1", dimensions: 256 };
     const meta = createMeta({ vectorDims: 1024 });
     const mismatch = identity({ provider, meta });
     expect(mismatch).toMatchObject({ status: "mismatched", code: "vector_dims" });
-    expect(canRepairIndexConfiguration(mismatch, meta, sources)).toBe(true);
+    expect(canRepairIndexConfiguration(mismatch, meta)).toBe(true);
     expect(identity({ provider, meta, hasIndexedChunks: false })).toEqual({ status: "valid" });
     expect(identity({ provider, meta, providerKeyKnown: false })).toEqual({ status: "valid" });
     const changed = identity({ provider, meta, providerKey: "other" });
     expect(changed).toMatchObject({ code: "provider_settings" });
-    expect(canRepairIndexConfiguration(changed, meta, sources)).toBe(false);
+    expect(canRepairIndexConfiguration(changed, meta)).toBe(false);
     const missing = createMeta();
     const unknown = identity({ provider, meta: missing, vectorReady: true });
     expect(unknown).toMatchObject({ code: "vector_dims" });
-    expect(canRepairIndexConfiguration(unknown, missing, sources)).toBe(false);
+    expect(canRepairIndexConfiguration(unknown, missing)).toBe(false);
   });
 
   it("does not mark identity dirty for vector dimensions before chunks exist", () => {

@@ -71,7 +71,7 @@ For [oMLX](/providers/omlx), set `provider: "omlx"` and an embedding model ID fr
 Changing the embedding provider, model, provider settings, sources, scope,
 chunking, or tokenizer can make the existing index incompatible.
 
-- Adding chats preserves indexed notes. Switching from chats alone to notes rebuilds the index.
+- Adding chats preserves indexed notes. Switching between notes only and chats only rebuilds the index.
 - After folder changes, search returns in-scope notes during a background rebuild.
   Embeddings may cost extra.
 - Other incompatible changes pause vector search until you rebuild.

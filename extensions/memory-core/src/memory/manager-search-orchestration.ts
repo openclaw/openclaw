@@ -379,8 +379,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         }
       }
       const shouldRepairConfiguration =
-        searchSyncEnabled &&
-        canRepairIndexConfiguration(indexIdentity, indexState.meta, this.sources);
+        searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||

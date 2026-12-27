@@ -10,7 +10,10 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
 export type MemoryIndexIdentityState =
-  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
+  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched" }>
+  | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "configuration" }> & {
+      sourceSwitch?: true;
+    })
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
     });
@@ -275,6 +278,19 @@ function resolveConfigurationIndexIdentityState(
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta, "reuse-notes");
   if (contentIdentity.status !== "valid") {
+    if (contentIdentity.code === "sources") {
+      const saved = normalizeMetaSources(meta);
+      if (saved.some((source) => params.configuredSources.includes(source))) {
+        return contentIdentity;
+      }
+      const previous = resolveConfigurationIndexIdentityState(
+        { ...params, configuredSources: saved },
+        meta,
+      );
+      return previous.status === "valid"
+        ? { ...contentIdentity, sourceSwitch: true }
+        : contentIdentity;
+    }
     return contentIdentity.code === "scope" &&
       meta.scopeHash &&
       resolveConfigurationIndexIdentityState(
@@ -313,7 +329,6 @@ export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean
 export function canRepairIndexConfiguration(
   identity: MemoryIndexIdentityState,
   meta: MemoryIndexMeta | null,
-  sources: ReadonlySet<MemorySource>,
 ): boolean {
   // A known width mismatch is repairable. Keep missing metadata on the
   // explicit reindex path, and never auto-rebuild a different provider key.
@@ -321,10 +336,7 @@ export function canRepairIndexConfiguration(
     identity.status === "mismatched" &&
     identity.owner === "configuration" &&
     (identity.code === "scope" ||
-      (identity.code === "sources" &&
-        !sources.has("sessions") &&
-        meta !== null &&
-        !normalizeMetaSources(meta).includes("memory")) ||
+      identity.sourceSwitch === true ||
       (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
   );
 }
