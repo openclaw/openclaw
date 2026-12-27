@@ -481,8 +481,17 @@ class ChatUnifiedToolActivityTest {
       bridge.update("user", emptyList(), messages = listOf(prompt))
       val retained = bridge.update("next", emptyList(), 1, listOf(prompt, next))
       val pending = timeline(listOf(prompt, next), retained).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-      assertEquals("stale", pending.tools.single().activity.result)
-      assertTrue(pending.tools.single().activity.hasFailedOutcome)
+      assertEquals(
+        "stale",
+        pending.tools
+          .single()
+          .activity.result,
+      )
+      assertTrue(
+        pending.tools
+          .single()
+          .activity.hasFailedOutcome,
+      )
       val group = timeline(listOf(prompt, saved, next), retained).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
       assertEquals("user", group.toolScope)
       val tools = group.tools.map { it.activity }

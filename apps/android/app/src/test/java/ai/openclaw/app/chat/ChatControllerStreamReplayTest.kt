@@ -1358,9 +1358,17 @@ class ChatControllerStreamReplayTest {
       val rows = controller.attachedRows()
       assertEquals("Still running", rows.single { it.toolCallId == "poll" }.result)
       assertEquals("Failed", completedToolResultPresentation(rows.single { it.toolCallId == "failed" }).outcome)
-      assertFalse(controller.toolActivities.value.single { it.toolCallId == "poll" }.showsProgress)
+      assertFalse(
+        controller.toolActivities.value
+          .single { it.toolCallId == "poll" }
+          .showsProgress,
+      )
       controller.attachedFrame("tool", """{"phase":"start","toolCallId":"list","name":"process","args":{"action":"list"}}""")
-      assertTrue(controller.pendingToolCalls.value.single().showsProgress)
+      assertTrue(
+        controller.pendingToolCalls.value
+          .single()
+          .showsProgress,
+      )
     }
 
   @Test
