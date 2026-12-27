@@ -10,6 +10,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import type { TranscriptModelRow } from "../../shared/transcript-model-context.js";
+import { isOpenClawAutomationResultMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { SessionEntry, SessionMessageEntry } from "../sessions/session-manager.js";
 
 type CliTurnKind = "ordinary" | "preserved" | "background";
@@ -129,6 +130,13 @@ export function limitCliForkReplayTurns<T extends CliReplayTurn>(
   const kept = new Set(
     [opener, openerNotice, trailing].filter((turn): turn is T => turn !== undefined),
   );
+  const inputKeys = new Set(
+    turns.flatMap(({ entry }) =>
+      entry !== opener?.entry && entry.message.role === "user" && !steeredPromptKey(entry.message)
+        ? [asOptionalRecord(entry.message)?.idempotencyKey]
+        : [],
+    ),
+  );
   const exchanges = new Map<string | SessionMessageEntry, T[]>();
   for (const turn of turns.toReversed()) {
     if (turn === opener || notices.has(turn)) {
@@ -139,7 +147,7 @@ export function limitCliForkReplayTurns<T extends CliReplayTurn>(
     const inputKey =
       message.role === "assistant"
         ? stoppedPromptKey(message)
-        : steeringKey && exchanges.has(steeringKey)
+        : steeringKey && (exchanges.has(steeringKey) || inputKeys.has(steeringKey))
           ? steeringKey
           : asOptionalRecord(message)?.idempotencyKey;
     const key = typeof inputKey === "string" ? inputKey : turn.entry;
@@ -175,6 +183,7 @@ export function selectCliResumeEntries(
   eligible: ReadonlySet<SessionEntry>,
   isRequesterInput: (entry: SessionMessageEntry) => boolean,
   modelRow: (entry: SessionEntry) => TranscriptModelRow | undefined,
+  currentTurn?: { entryId?: string },
 ): SessionEntry[] {
   const windowStart = resolveResetWindowStart(entries);
   const start =
@@ -195,8 +204,23 @@ export function selectCliResumeEntries(
   }
 
   const stoppedInputs = new Set<string>();
+  const answeredInputs = new Set<string>();
+  for (const entry of entries.slice(start)) {
+    const runId =
+      entry.type === "message" && entry.message.role !== "user"
+        ? readCliTranscriptRunMetadata(entry.message)?.runId
+        : undefined;
+    if (typeof runId === "string") {
+      answeredInputs.add(buildRunUserTurnIdempotencyKey(runId));
+    }
+  }
   const turns: SessionEntry[] = [];
+  const steeredInputs = new Map<string, SessionEntry[]>();
   let followingInputSelected = false;
+  let followingReply = false;
+  let nextInputStarted =
+    currentTurn !== undefined &&
+    !entries.some((entry) => entry.id === currentTurn.entryId && eligible.has(entry));
   for (let i = entries.length - 1; i >= start; i--) {
     const entry = entries[i]!;
     if (entry.type !== "message" || !eligible.has(entry)) {
@@ -210,7 +234,11 @@ export function selectCliResumeEntries(
         turns.push(entry);
       }
       followingInputSelected = false;
-    } else if (message.role === "assistant" && row === "replay") {
+    } else if (message.role === "assistant") {
+      followingReply ||= !isOpenClawAutomationResultMessage(message);
+      if (row !== "replay") {
+        continue;
+      }
       followingInputSelected = false;
       const key = stoppedPromptKey(message);
       if (key !== undefined) {
@@ -218,15 +246,30 @@ export function selectCliResumeEntries(
         turns.push(entry);
       }
     } else if (message.role === "user") {
-      const key = steeredPromptKey(message) ?? asOptionalRecord(message)?.idempotencyKey;
+      const steeringKey = steeredPromptKey(message);
+      const key = steeringKey ?? asOptionalRecord(message)?.idempotencyKey;
+      const answered = followingReply || (typeof key === "string" && answeredInputs.has(key));
+      const unanswered = !steeringKey && !answered && nextInputStarted && typeof key === "string";
       followingInputSelected =
-        isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key));
+        isRequesterInput(entry) ||
+        (typeof key === "string" && (stoppedInputs.has(key) || unanswered));
       if (followingInputSelected) {
-        turns.push(entry);
+        turns.push(
+          entry,
+          ...(unanswered && typeof key === "string" ? (steeredInputs.get(key) ?? []) : []),
+        );
+      } else if (steeringKey) {
+        steeredInputs.set(steeringKey, [...(steeredInputs.get(steeringKey) ?? []), entry]);
+      }
+      if (!steeringKey) {
+        nextInputStarted = answered || followingInputSelected || entry.id === currentTurn?.entryId;
+        followingReply = false;
       }
     } else if (message.role === "toolResult") {
       followingInputSelected = false;
+      followingReply = true;
     }
   }
-  return turns.toReversed();
+  const order = new Map(entries.map((entry, index) => [entry, index]));
+  return turns.toSorted((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
 }

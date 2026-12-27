@@ -19,6 +19,7 @@ import {
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
   AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
   AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS,
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_BOARD_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
@@ -95,6 +96,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const beforeBootstrap = withLegacyWorkspaceBootstrapDeferred(beforeProvisionSource);
   add("state-before-bootstrap-deferred", "state", beforeBootstrap);
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
+  add("agent-before-transcript-report-runs", "agent", AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS);
   add("agent-before-cold-cleanup-marks", "agent", AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
   add(
     "agent-before-optional-references-index",

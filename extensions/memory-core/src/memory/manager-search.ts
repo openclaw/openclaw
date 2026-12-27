@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   extractKeywords,
+  isQueryStopWordToken,
   truncateUtf16Safe,
 } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
@@ -326,10 +327,17 @@ function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
   return state;
 }
 
-function registerSubstringSqlFunction(db: DatabaseSync, terms: readonly string[]): void {
-  resolveSearchSqlFunctions(db).substringMatchers = new Map(
-    terms.map((term) => [term, literalSearchMatcher(term)]),
-  );
+const wholeTermKey = (term: string) => `\u0000${term}`;
+
+function registerSubstringSqlFunction(
+  db: DatabaseSync,
+  terms: readonly string[],
+  wholeTerms: readonly string[] = [],
+): void {
+  resolveSearchSqlFunctions(db).substringMatchers = new Map([
+    ...terms.map((term): [string, RegExp] => [term, literalSearchMatcher(term)]),
+    ...wholeTerms.map((term): [string, RegExp] => [wholeTermKey(term), wholeWordMatcher(term)]),
+  ]);
 }
 
 function buildSubstringFilter(terms: string[], column: string, matchAny = false): string {
@@ -462,6 +470,17 @@ export async function searchKeyword(
     params.boostFallbackRanking === true &&
     plan.matchQuery !== null &&
     plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
+  const typedWords = tokenizeFtsQuery(params.query.normalize("NFC"));
+  const typedStopWords = typedWords.filter((word) => isQueryStopWordToken(word.toLowerCase()));
+  const capitalsMarkAcronyms =
+    /\p{Ll}/u.test(params.query) || typedStopWords.length * 2 <= typedWords.length;
+  const isStopTerm = (term: string) => {
+    const word = term.normalize("NFC");
+    return (
+      !(capitalsMarkAcronyms && /^\p{Lu}{2,}$/u.test(word)) &&
+      isQueryStopWordToken(word.toLowerCase())
+    );
+  };
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const matchesOneShortWord =
     params.ftsTokenizer === "trigram" &&
@@ -474,6 +493,8 @@ export async function searchKeyword(
   ): Array<MemorySearchRow & { rank: number | null }> => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
+    const shortWords =
+      mixedOr && !prioritizeCoverage ? terms.filter((word) => !isStopTerm(word)) : [];
     const useWordMatchers = terms.length > 0 || matchesOneShortWord || wordSearch !== undefined;
     const wholeWordOrder =
       params.boostFallbackRanking && useWordMatchers
@@ -487,14 +508,12 @@ export async function searchKeyword(
         ELSE ${NORMALIZED_CONTAINS_SQL_FUNCTION}(text, ?) END`;
     }
     if (useWordMatchers) {
-      registerSubstringSqlFunction(params.db, terms);
+      registerSubstringSqlFunction(params.db, terms, shortWords);
       if (wholeWordOrder) {
         resolveSearchSqlFunctions(params.db).wholeWords =
           wordSearch?.matchers ??
           queryTokens.map((word) =>
-            params.matchAny && UNSPACED_SCRIPT_WORD.test(word)
-              ? literalSearchMatcher(word)
-              : wholeWordMatcher(word),
+            UNSPACED_SCRIPT_WORD.test(word) ? literalSearchMatcher(word) : wholeWordMatcher(word),
           );
       }
     }
@@ -509,15 +528,32 @@ export async function searchKeyword(
       FROM ${params.ftsTable}
       WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
       ORDER BY ${wholeWordOrder && !mixedOr ? `${wholeWordOrder}, ` : ""}rank ${rankOrder} LIMIT +?`;
-    const substrings = `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
-      WHERE 1=1${filter}${sourceFilter.sql}
-      ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
+    const shortWordClause =
+      shortWords.length > 0 ? " AND id NOT IN (SELECT id FROM short_words)" : "";
+    const selectSubstrings = (where: string, excluded: string) =>
+      `SELECT ${columns}, NULL AS rank FROM memory_index_chunks AS ${params.ftsTable}
+      WHERE 1=1${where}${sourceFilter.sql}
+      ${excluded}
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
+    const substrings = selectSubstrings(
+      filter,
+      mixedOr ? `AND id NOT IN (SELECT id FROM matches)${shortWordClause}` : "",
+    );
     const sql = mixedOr
-      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
+      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}),${
+          shortWords.length > 0
+            ? ` short_words AS MATERIALIZED (
+           ${selectSubstrings(
+             buildSubstringFilter(shortWords.map(wholeTermKey), "text", true),
+             "AND id NOT IN (SELECT id FROM matches)",
+           )} LIMIT ?
+         ),`
+            : ""
+        } substrings AS (
            ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
          )
-         SELECT * FROM matches UNION ALL SELECT * FROM substrings
+         SELECT * FROM matches${shortWords.length > 0 ? " UNION ALL SELECT * FROM short_words" : ""}
+         UNION ALL SELECT * FROM substrings
          ORDER BY rank ${rankOrder} NULLS LAST`
       : matchQuery
         ? ranked
@@ -528,6 +564,9 @@ export async function searchKeyword(
           ...(match?.parameters ?? []),
           ...(wordSearch ? [wordSearch.starts, wordSearch.minimum] : []),
           ...(mixedOr ? [...sourceFilter.params, params.limit] : []),
+          ...(shortWords.length > 0
+            ? [...shortWords.map(wholeTermKey), ...sourceFilter.params, params.limit]
+            : []),
           ...(asciiTerm ? [escapeLikePattern(asciiTerm)] : []),
           ...terms,
           ...sourceFilter.params,
@@ -575,10 +614,12 @@ export async function searchKeyword(
     const text = normalizeWordText(row.text);
     return words.filter(({ matcher }) => !matcher.test(text));
   };
+  const countsForCoverage = (row: { rank: number | null }) =>
+    prioritizeCoverage || row.rank !== null;
   let minimum = 0;
   let rescued: typeof rows = [];
   if (words.length > 0) {
-    const missing = rows.map(missingWords);
+    const missing = rows.filter(countsForCoverage).map(missingWords);
     const fewest = missing.reduce((best, entry) => (entry.length < best.length ? entry : best));
     minimum = params.matchAny ? words.length - fewest.length + 1 : words.length;
     const lookup = (
@@ -587,18 +628,19 @@ export async function searchKeyword(
       .map(({ word }) => word)
       .filter((word) => Array.from(word).length >= 3 && !UNSPACED_SCRIPT_WORD.test(word));
     if (lookup.length > 0) {
-      const ids = new Set(rows.map((row) => row.id));
+      const ids = new Set(rows.filter(countsForCoverage).map((row) => row.id));
       rescued = loadRows(plan.matchQuery, [], {
         starts: wordStartQuery(lookup, params.matchAny),
         matchers: words.map(({ matcher }) => matcher),
         minimum,
       }).filter((row) => !ids.has(row.id));
-      rows.push(...rescued);
+      const recovered = new Set(rescued.map((row) => row.id));
+      rows.splice(0, rows.length, ...rows.filter((row) => !recovered.has(row.id)), ...rescued);
     }
   }
 
   const queryMatchers = queryTokens.map((token) => ({
-    word: literalSearchMatcher(token, !(params.matchAny && UNSPACED_SCRIPT_WORD.test(token))),
+    word: literalSearchMatcher(token, !UNSPACED_SCRIPT_WORD.test(token)),
     substring: literalSearchMatcher(token),
   }));
   const snippetQuery =
@@ -636,7 +678,9 @@ export async function searchKeyword(
   if (rescued.length === 0) {
     return kept;
   }
-  const isWhole = rows.map((row) => words.length - missingWords(row).length >= minimum);
+  const isWhole = rows.map(
+    (row) => countsForCoverage(row) && words.length - missingWords(row).length >= minimum,
+  );
   const partial = Math.max(
     0,
     ...results.filter((_, position) => !isWhole[position]).map((result) => result.score),

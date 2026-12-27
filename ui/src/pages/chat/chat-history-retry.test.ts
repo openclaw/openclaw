@@ -8,7 +8,7 @@ import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/sr
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   getLatestWebSocket,
-  MockWebSocket,
+  HealthRespondingWebSocket,
   stubWindowGlobals,
 } from "../../api/gateway-socket.test-support.ts";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
@@ -17,7 +17,11 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-request.ts";
+import {
+  captureOlderHistoryWindow,
+  readOlderHistoryWindow,
+  requestSharedHistory,
+} from "./chat-history-request.ts";
 import { isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
@@ -93,7 +97,7 @@ function queuedPair() {
 
 async function connectHistoryClient({ holdOwn = false } = {}) {
   stubWindowGlobals();
-  vi.stubGlobal("WebSocket", MockWebSocket);
+  vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
   vi.stubGlobal("crypto", { randomUUID: () => "history-read-fixture" });
   const timing = vi.fn();
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789", onRequestTiming: timing });
@@ -108,9 +112,6 @@ async function connectHistoryClient({ holdOwn = false } = {}) {
       socket.emitMessage(
         gatewaySuccessFrame(frame.id, { sessionId: "s", pendingInputs: { items: [], total: 0 } }),
       );
-    }
-    if (frame.method === "health") {
-      socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} });
     }
   });
   socket.emitOpen();
@@ -161,7 +162,11 @@ describe("shared chat history transient recovery", () => {
     const isCurrent = () => state.sessionKey !== "agent:main:replacement";
     const reads =
       kind === "older"
-        ? [loadOlderChatHistoryPage(state, { cursor: "older-80" }).then((read) => read?.result)]
+        ? [
+            readOlderHistoryWindow(captureOlderHistoryWindow(state, { cursor: "older-80" })).then(
+              (read) => read?.result,
+            ),
+          ]
         : [
             readHistory(state.client!, "shared", isCurrent),
             readHistory(state.client!, "shared", isCurrent),
@@ -5372,9 +5377,9 @@ describe("shared chat history transient recovery", () => {
   it("keeps an older-page deadline retryable when it expires during backoff", async () => {
     const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
     const state = makeChatHost({ requestHandlers: { "chat.history": request } });
-    const read = loadOlderChatHistoryPage(state, { cursor: "older-80" }).catch(
-      (error: unknown) => error,
-    );
+    const read = readOlderHistoryWindow(
+      captureOlderHistoryWindow(state, { cursor: "older-80" }),
+    ).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(isRetryableChatReadError(await read, "chat.history")).toBe(true);
     expect(request).toHaveBeenCalledOnce();

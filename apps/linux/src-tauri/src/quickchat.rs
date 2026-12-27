@@ -1265,6 +1265,8 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     .visible(false)
     .build()
     .map_err(|error| format!("Could not create Quick Chat window: {error}"))?;
+    #[cfg(target_os = "linux")]
+    crate::quickchat_widgets::install_widget_escape_handler(&window)?;
     app.state::<GatewayClient>().activate(app.clone());
     Ok(window.as_ref().window())
 }

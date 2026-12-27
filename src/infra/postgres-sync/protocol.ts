@@ -43,7 +43,7 @@ export type BridgeCommand =
     }
   | {
       operation: "query";
-      trace?: PostgresTrace & { remaining: number };
+      trace?: PostgresTrace & { remaining: number; store?: string };
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];

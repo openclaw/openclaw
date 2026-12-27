@@ -216,8 +216,10 @@ The `session.*` states appear when diagnostics are enabled.
 
 When a stalled turn is stopped before it replied, OpenClaw makes one attempt to
 continue the request from the saved transcript. A next queued message from the same
-sender and route takes over that work. If the attempt also fails, you get the
-"stopped making progress" notice. Send the request again.
+sender and route takes over that work. If the attempt also stalls, you get the
+"stopped making progress" notice. Send the request again. If the attempt runs out
+of time, the notice says the request took too long. Check the conversation for
+completed work before you try again.
 
 If a session stays blocked, continue in another session, or
 [restart the Gateway](/gateway/restart-recovery).

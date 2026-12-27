@@ -7,6 +7,7 @@ import type {
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { SECURITY_TARGET_NAME_VALUE_RE } from "./service-constants.js";
 import { normalizeOtelLogString } from "./service-content-normalization.js";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { SecuritySeverityText } from "./service-types.js";
 
 const DROPPED_OTEL_ATTRIBUTE_KEYS = new Set([
@@ -40,6 +41,16 @@ const MAX_OTEL_LOG_ATTRIBUTE_VALUE_CHARS = 4 * 1024;
 const OTEL_LOG_RAW_ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
 const OTEL_LOG_ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,96}$/u;
 const BLOCKED_OTEL_LOG_ATTRIBUTE_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
+export function cronJobSpanAttributes(job: OtelDiagnosticEventPrivateData["cronJob"]) {
+  if (!job) {
+    return {};
+  }
+  return {
+    "openclaw.cron.job_id": normalizeDiagnosticValue(job.id),
+    ...(job.name && job.name.length <= 200 ? { "openclaw.cron.job_name": job.name } : {}),
+  };
+}
 
 export function assignOptionalNumberAttrs(
   attributes: Record<string, string | number | boolean>,

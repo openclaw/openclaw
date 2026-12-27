@@ -7,6 +7,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { observeWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -151,6 +152,44 @@ async function dispatchPluginUpgrade(
     socket.destroy();
   }
 }
+
+it.each([false, true])(
+  "settles plugin upgrade traces at handoff unless acceptance is deferred (%s)",
+  async (deferred) => {
+    let accepted: (() => void) | undefined;
+    const registry = createGatewayTestRegistry({
+      httpRoutes: [
+        {
+          ...route,
+          source: "fixture",
+          auth: "plugin",
+          handler: () => false,
+          reportsUpgradeAcceptance: deferred,
+          handleUpgrade: (_req, _socket, _head, onAccepted) => {
+            accepted = onAccepted;
+            return true;
+          },
+        },
+      ],
+    });
+    const upgrade = createGatewayPluginUpgradeHandler({
+      registry,
+      log: createSubsystemLogger("test/plugin-upgrade"),
+    });
+    const socket = new PassThrough();
+    const statuses: (number | undefined)[] = [];
+    const complete = observeWebSocketUpgrade(socket, (status) => statuses.push(status));
+    try {
+      expect(await upgrade(createRequest({ path: routePath }), socket, Buffer.alloc(0))).toBe(true);
+      complete();
+      expect(statuses).toEqual(deferred ? [] : [undefined]);
+      accepted?.();
+      expect(statuses).toEqual(deferred ? [101] : [undefined]);
+    } finally {
+      socket.destroy();
+    }
+  },
+);
 
 it.each(roleCases)(
   "caps %s HTTP and upgrade clients for %s",

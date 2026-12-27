@@ -96,10 +96,15 @@ describe("sendMessageSignal receipts", () => {
     }
   });
 
-  it("sends username aliases through the canonical username parameter", async () => {
+  it.each([
+    ["group:GroupAbC123=", { groupId: "GroupAbC123=" }, { chatId: "group:GroupAbC123=" }],
+    ["signal:u:ALICE.42", { username: ["alice.42"] }, { toJid: "username:alice.42" }],
+    [recipient, { recipient: [recipient] }, { toJid: recipient }],
+  ])("reports the full target of a send to %s", async (to, params, reported) => {
     signalRpcRequestMock.mockResolvedValueOnce({ timestamp: 1234567890 });
-    await sendMessageSignal("signal:u:ALICE.42", "hello", { cfg: SIGNAL_TEST_CFG });
-    expectSend({ username: ["alice.42"] });
+    const result = await sendMessageSignal(to, "hello", { cfg: SIGNAL_TEST_CFG });
+    expectSend(params);
+    expect(result.receipt.raw).toMatchObject([reported]);
   });
 
   it("attaches a media receipt for attachment sends", async () => {
@@ -121,7 +126,7 @@ describe("sendMessageSignal receipts", () => {
     expect(result.receipt).toMatchObject({
       platformMessageIds: ["1234567891"],
       parts: [{ kind: "media", platformMessageId: "1234567891" }],
-      raw: [{ chatId: "group-1", meta: { targetType: "group" } }],
+      raw: [{ chatId: "group:group-1", meta: { targetType: "group" } }],
     });
     expect(result.receipt.sentAt).toBeGreaterThan(0);
   });
