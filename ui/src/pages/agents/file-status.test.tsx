@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -100,11 +101,13 @@ describe("agent file native status", () => {
 
   it("keeps conflict recovery available after a successful refresh retains the dirty draft", async () => {
     const mounted = mountFiles();
+    const conflictError = "Synthetic file conflict";
     mounted.state.agentFileConflict = "AGENTS.md";
-    mounted.state.agentFileOutcome = Promise.resolve({ error: "Synthetic file conflict" });
-    await waitForSolid(() =>
-      expect(mounted.view.getByRole("button", { name: "Overwrite" })).toBeTruthy(),
-    );
+    mounted.state.agentFileOutcome = Promise.resolve({ error: conflictError });
+    await waitForSolid(() => {
+      expect(mounted.view.getByRole("button", { name: "Overwrite" })).toBeTruthy();
+      expect(mounted.view.getByRole("alert").textContent).toContain(conflictError);
+    });
 
     const read = createDeferred<AgentFileOutcome>();
     const list = mounted.state.agentFilesList!;
@@ -118,6 +121,9 @@ describe("agent file native status", () => {
     for (const getting of [false, true]) {
       mounted.state.agentFilesLoading = getting;
       await waitForSolid(() => {
+        const alertText = mounted.view.getByRole("alert").textContent;
+        expect(alertText).toContain(t("agents.files.conflictHint"));
+        expect(alertText).not.toContain(conflictError);
         mounted.button(/^Save$/, true);
         for (const name of ["Reload", "Overwrite"]) {
           const button = mounted.view.getByRole("button", { name });
@@ -132,7 +138,7 @@ describe("agent file native status", () => {
     mounted.state.agentFilesLoading = false;
     read.resolve({ result: true });
     await waitForSolid(() =>
-      expect(mounted.view.container.textContent).not.toContain("Synthetic file conflict"),
+      expect(mounted.view.container.textContent).not.toContain(conflictError),
     );
     expect(mounted.view.getByRole("button", { name: /^Reload$/ })).toBeTruthy();
     mounted.button(/^Overwrite$/, false);

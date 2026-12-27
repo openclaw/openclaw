@@ -390,7 +390,7 @@ export function AgentFiles(
         {(name) => (
           <InlineAlert tone="danger" role="alert">
             <AgentFileStatus
-              request={params.readData().agentFileOutcome}
+              request={restoring() ? null : params.readData().agentFileOutcome}
               fallback={(message) => <span>{message}</span>}
             >
               <span>{t("agents.files.conflictHint")}</span>
