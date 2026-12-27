@@ -90,6 +90,8 @@ async function prepareAutomaticConfigRepairWrite(
     applyUnsetPathsForWrite(topology.nextConfig, unsetPaths),
     undefined,
     snapshot.parsed,
+    undefined,
+    { resolvedPreviousConfig: snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig },
   );
 }
 
