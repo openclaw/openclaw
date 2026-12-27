@@ -75,7 +75,6 @@ export async function prepareSessionModelsList({
   const turnModel = match ? { provider: match.provider, model: match.id } : ref;
   const owner = runtimeOwnership && { ...runtimeOwnership, modelRef: turnModel };
   return (currentConfig: OpenClawConfig) => {
-    const owned = !scope?.turnModel?.unsupportedChat && (auth === "native" || turnModel);
     const projected =
       params.view !== "provider-config"
         ? {
@@ -119,17 +118,18 @@ export async function prepareSessionModelsList({
         request.includeManualSelection ||
         currentConfig.gateway?.controlUi?.experimental?.audioRecordings)
     ) {
+      const allowed = ref && presentation?.modelPolicy?.allows(ref) !== false;
       const { recording, ...selection } = recordingDecision({
         present: (m) => {
           const rows = projectSessionModelCatalog(scope ?? { agentId }, [m], currentConfig, owner);
           return (policy ? policy.catalog({ models: rows }).models : rows)[0];
         },
-        nativeAuth: auth === "native",
+        nativeOwner: owner && (allowed && !scope?.turnModel?.unsupportedChat ? auth : "blocked"),
         waiting: projected.pendingProviders,
         discovered,
         cfg: currentConfig,
         agentId,
-        scope: scope && owned ? { ...scope, turnModel } : scope,
+        scope: scope && turnModel ? { ...scope, turnModel } : scope,
         draft: params.sessionKey ? undefined : params.recordingTarget,
         operatorModelPolicy: presentation?.modelPolicy,
         result,
