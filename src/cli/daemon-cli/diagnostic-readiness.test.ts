@@ -136,13 +136,20 @@ it.each<{ envUrl?: string; url?: string; config?: OpenClawConfig }>([
   expectNoCalls(readRuntime, inspectPortUsage, callGateway);
 });
 
-it.each(["local", "remote"])(
-  "checks the stopped service's resolved %s mode for start advice",
-  async (mode) => {
-    readCommand.mockResolvedValue({ ...nativeCommand, environment: { GATEWAY_MODE: mode } });
+it.each([
+  ["local", [], true],
+  ["remote", [], false],
+  ["local", ["--bind=lan"], false],
+] as const)(
+  "checks the stopped service's resolved %s mode and %j arguments for start advice",
+  async (mode, args, expected) => {
+    readCommand.mockResolvedValue({
+      programArguments: [...nativeCommand.programArguments, ...args],
+      environment: { GATEWAY_MODE: mode },
+    });
     const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
     expect(result?.waitOutcome).toBe("stopped-free");
-    expect(Boolean(result?.canStartService)).toBe(mode === "local");
+    expect(Boolean(result?.canStartService)).toBe(expected);
   },
 );
 

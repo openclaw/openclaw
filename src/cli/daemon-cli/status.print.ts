@@ -99,7 +99,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     serviceTargetsProbe && runtimeStatus !== "running" && !rpc?.ok && !rpc?.gatewayReached
       ? systemd?.startRefusal
       : undefined;
-  const targetServiceRunning = serviceTargetsProbe && serviceLoaded && runtimeStatus === "running";
+  const targetServiceRunning = serviceTargetsProbe && runtimeStatus === "running";
   const serviceText = serviceLoaded
     ? service.loadedText
     : service.loadState.status === "not-loaded"
@@ -327,7 +327,9 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   const runtimeLine = formatRuntimeStatus(
     service.inspectionReason ||
-      (systemd?.startRefusal && service.runtime?.detail === systemd.startRefusal.message)
+      ((serviceTargetsProbe || runtimeStatus === "running") &&
+        systemd?.startRefusal &&
+        service.runtime?.detail === systemd.startRefusal.message)
       ? { ...service.runtime, detail: undefined }
       : service.runtime,
   );

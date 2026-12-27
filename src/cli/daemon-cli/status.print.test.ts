@@ -418,24 +418,25 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("Start it with");
   });
 
-  it.each(["stopped", "unknown"] as const)(
-    "keeps refusal guidance for a %s unit without probing",
-    (status) => {
-      const message = "RefuseManualStart=yes";
-      printDaemonStatus({
-        gateway,
-        service: {
-          targetRole: "target",
-          runtime: {
-            status,
-            detail: message,
-            systemd: { startRefusal: { reason: "refuse-manual-start", message } },
-          },
+  it.each([
+    ["stopped", "target"],
+    ["unknown", "target"],
+    ["stopped", "diagnostic-only"],
+  ] as const)("keeps refusal guidance for a %s %s unit without probing", (status, targetRole) => {
+    const message = "RefuseManualStart=yes";
+    printDaemonStatus({
+      gateway,
+      service: {
+        targetRole,
+        runtime: {
+          status,
+          detail: message,
+          systemd: { startRefusal: { reason: "refuse-manual-start", message } },
         },
-      });
-      expect(output() + output(runtime.error)).toContain(message);
-    },
-  );
+      },
+    });
+    expect(output() + output(runtime.error)).toContain(message);
+  });
 
   it("keeps the manual-start restriction off a healthy service report", () => {
     const message = "RefuseManualStart=yes";
@@ -529,6 +530,11 @@ describe("printDaemonStatus", () => {
         daemon: { path: "/tmp/daemon/openclaw.json", exists: true, valid: true },
         mismatch: true,
       },
+    },
+    {
+      name: "disabled but running target",
+      rpc: refusedRpc,
+      service: { ...runningService, targetRole: "target", loadState: { status: "not-loaded" } },
     },
     {
       name: "running target service before its listener opens",

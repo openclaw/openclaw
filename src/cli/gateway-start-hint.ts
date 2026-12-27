@@ -6,7 +6,11 @@ import {
 } from "../infra/gateway-supervision.js";
 import { formatCliCommand } from "./command-format.js";
 
-export function gatewayStartupBind(cfg: OpenClawConfig) {
+export function gatewayStartupBind(cfg: OpenClawConfig, serviceArgs?: readonly string[]) {
+  // A launch override makes config-only bind evidence insufficient for startup advice.
+  if (serviceArgs?.some((arg) => /^--(?:bind|tailscale)(?:=|$)/u.test(arg))) {
+    return undefined;
+  }
   return cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
 }
 
