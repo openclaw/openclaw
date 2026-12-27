@@ -6,6 +6,7 @@ import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transpor
 import { AuthStorage } from "../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../agents/sessions/model-registry.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
@@ -17,6 +18,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
   buildLiveModelProviderConfig,
+  buildOpenAICompatibleLiveModels,
   buildOpenAICompatibleProviderCatalog,
   buildOpenAICompatibleProviderFamilyCatalog,
   clearLiveCatalogCacheForTests,
@@ -196,6 +198,134 @@ describe("strict catalog acquisition", () => {
         budgets.push(params.max_tokens);
       }
       expect(budgets).toEqual(expectedBudgets);
+    },
+  );
+
+  it.each<{
+    label: string;
+    seedBaseUrl?: string;
+    seedLimit?: number;
+    listedLimit?: number;
+    providerLimit?: number;
+    expected: number[];
+  }>([
+    {
+      label: "listed other endpoint",
+      seedBaseUrl: "https://pinned.example.test/v1",
+      listedLimit: 65_536,
+      expected: [32_000, 48_384],
+    },
+    {
+      label: "provider other endpoint",
+      seedBaseUrl: "https://pinned.example.test/v1",
+      providerLimit: 65_536,
+      expected: [32_000, 48_384],
+    },
+    {
+      label: "listed wins over equal exact seed",
+      seedBaseUrl: "https://pinned.example.test/v1",
+      seedLimit: 65_536,
+      listedLimit: 65_536,
+      expected: [32_000, 48_384],
+    },
+    {
+      label: "exact seed wins on its endpoint",
+      seedBaseUrl: "https://pinned.example.test/v1",
+      seedLimit: 65_536,
+      expected: [65_536, 65_536],
+    },
+    { label: "listed same endpoint", listedLimit: 65_536, expected: [65_536, 65_536] },
+    { label: "provider same endpoint", providerLimit: 65_536, expected: [65_536, 65_536] },
+  ])(
+    "keeps account budget ownership for $label",
+    async ({ seedBaseUrl, seedLimit, listedLimit, providerLimit, expected }) => {
+      const providerId = "budget-compatible";
+      const api = "anthropic-messages" as const;
+      const baseUrl = "https://catalog.example.test/v1";
+      const id = "budget-model";
+      const parsed = validateConfigObjectRaw({
+        models: {
+          providers: {
+            [providerId]: {
+              api,
+              baseUrl,
+              ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
+              models: [
+                {
+                  id,
+                  name: id,
+                  reasoning: true,
+                  contextWindow: 128_000,
+                  ...(seedBaseUrl ? { baseUrl: seedBaseUrl } : {}),
+                  ...(seedLimit === undefined ? {} : { maxTokens: seedLimit }),
+                },
+              ],
+            },
+          },
+        },
+      });
+      assert(parsed.ok);
+      const provider = parsed.config.models?.providers?.[providerId];
+      assert(provider);
+      fetchGuard.mockImplementation(async ({ url }) => ({
+        response: Response.json({
+          data: [
+            {
+              id,
+              object: "model",
+              ...(listedLimit === undefined ? {} : { max_tokens: listedLimit }),
+            },
+          ],
+        }),
+        finalUrl: url,
+        release: async () => {},
+      }));
+      const result = await buildOpenAICompatibleProviderCatalog({
+        providerId,
+        discoveryMode: "strict",
+        buildProvider: () => provider,
+        modelDiscovery: {
+          projectRows: (rows, fallback) =>
+            buildOpenAICompatibleLiveModels(rows, fallback, undefined, undefined, "account"),
+        },
+        ctx: {
+          config: {},
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey: "synthetic-key", profileId: "account" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        },
+      });
+      assert(result && "provider" in result);
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory(),
+        "/synthetic/models.json",
+        {
+          modelsJsonContents: null,
+          pluginCatalogs: [],
+          staticProviderConfigs: { [providerId]: result.provider },
+          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
+        },
+      );
+      const model = registry.find(providerId, id);
+      assert(model);
+      expect(model).toMatchObject({ api, baseUrl: seedBaseUrl ?? baseUrl, maxTokens: 65_536 });
+      const budgets: number[] = [];
+      for (const reasoning of ["off", "max"] as const) {
+        const anthropic = { ...model, api };
+        const { params } = await buildAnthropicRequest(
+          anthropic,
+          { messages: [] },
+          resolveAnthropicTransportOptions(anthropic, { reasoning }),
+          "transport",
+          false,
+          false,
+        );
+        assert(params.max_tokens !== undefined);
+        budgets.push(params.max_tokens);
+      }
+      expect(budgets).toEqual(expected);
     },
   );
 

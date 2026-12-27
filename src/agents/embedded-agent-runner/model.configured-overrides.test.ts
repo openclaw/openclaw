@@ -1,3 +1,4 @@
+import path from "node:path";
 import { assert, describe, expect, it } from "vitest";
 import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
@@ -6,6 +7,8 @@ import { cloneConfigWithResolutionFacts } from "../../config/resolution-facts.js
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import { buildOpenAICompatibleLiveModels } from "../../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { buildCatalogModel } from "../../plugin-sdk/provider-catalog.test-support.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { loadPluginManifest } from "../../plugins/manifest.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -225,6 +228,10 @@ it("keeps an exact defaulted row undeclared when live context metadata changes",
 const budgetProvider = "budget-compatible";
 const budgetBaseUrl = "https://budget.example.test/v1";
 const budgetApi = "anthropic-messages" as const;
+const proxyBudgetRoute = {
+  baseUrl: "https://proxy.example.test/v1",
+  expectedBaseUrl: "https://proxy.example.test",
+};
 const budgetRow = () => ({
   ...buildCatalogModel("budget-model", {
     reasoning: true,
@@ -297,55 +304,259 @@ it("retains registered provider metadata and its declared budget through normal 
   expect(await requestBudgets(resolved)).toEqual([65_536, 65_536]);
 });
 
-it("retains an exact catalog declaration materialized into a sparse config overlay", async () => {
-  const provider = { api: budgetApi, baseUrl: budgetBaseUrl, models: [budgetRow()] };
-  const metadata = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: "budget-owner",
-        providers: [budgetProvider],
-        modelCatalog: { providers: { [budgetProvider]: provider } },
-      },
-    ],
-  });
-  const parsed = validateConfigObjectRaw({
-    models: {
-      providers: {
-        [budgetProvider]: {
-          api: budgetApi,
-          baseUrl: budgetBaseUrl,
-          models: [{ id: "budget-model", name: "Configured name" }],
+it.each<{
+  label: string;
+  baseUrl?: string;
+  expectedBaseUrl?: string;
+  catalogBaseUrl?: string;
+  maxTokens?: number;
+  providerLimit?: number;
+  filledProfile?: boolean;
+  inheritApi?: boolean;
+  expected: number[];
+}>([
+  { label: "same route", expected: [65_536, 65_536] },
+  { label: "filled profile", filledProfile: true, expected: [65_536, 65_536] },
+  { label: "normalized route", baseUrl: "https://budget.example.test", expected: [65_536, 65_536] },
+  { label: "inherited API", inheritApi: true, expected: [65_536, 65_536] },
+  {
+    label: "logical route",
+    catalogBaseUrl: "https://api.minimax.io/anthropic",
+    baseUrl: "https://api.minimaxi.com/anthropic",
+    expectedBaseUrl: "https://api.minimaxi.com/anthropic",
+    expected: [65_536, 65_536],
+  },
+  {
+    label: "other route",
+    ...proxyBudgetRoute,
+    expected: [32_000, 48_384],
+  },
+  {
+    label: "other route filled profile",
+    ...proxyBudgetRoute,
+    filledProfile: true,
+    expected: [32_000, 48_384],
+  },
+  {
+    label: "authored model on other route",
+    ...proxyBudgetRoute,
+    maxTokens: 8192,
+    expected: [8192, 8192],
+  },
+  {
+    label: "authored provider on other route",
+    ...proxyBudgetRoute,
+    providerLimit: 65_536,
+    expected: [65_536, 65_536],
+  },
+])(
+  "keeps sparse catalog budget ownership for $label",
+  async ({
+    baseUrl = budgetBaseUrl,
+    expectedBaseUrl = "https://budget.example.test",
+    catalogBaseUrl = budgetBaseUrl,
+    maxTokens,
+    providerLimit,
+    filledProfile,
+    inheritApi,
+    expected,
+  }) => {
+    const provider = { api: budgetApi, baseUrl: catalogBaseUrl, models: [budgetRow()] };
+    const minimaxManifest = loadPluginManifest(
+      path.resolve(import.meta.dirname, "../../../extensions/minimax"),
+    );
+    assert(minimaxManifest.ok);
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "budget-owner",
+          providers: [budgetProvider],
+          modelCatalog: { providers: { [budgetProvider]: provider } },
+        },
+        {
+          id: "minimax",
+          providers: ["minimax"],
+          providerEndpoints: minimaxManifest.manifest.providerEndpoints,
+        },
+      ],
+    });
+    const parsed = validateConfigObjectRaw({
+      models: {
+        providers: {
+          [budgetProvider]: {
+            ...(inheritApi ? {} : { api: budgetApi }),
+            baseUrl,
+            ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
+            models: [
+              {
+                id: "budget-model",
+                name: "Configured name",
+                ...(maxTokens === undefined ? {} : { maxTokens }),
+                ...(filledProfile
+                  ? { compat: budgetRow().compat, thinkingLevelMap: budgetRow().thinkingLevelMap }
+                  : {}),
+              },
+            ],
+          },
         },
       },
-    },
-  });
-  assert(parsed.ok);
-  const cfg = applyModelDefaults(parsed.config, { manifestRegistry: metadata.manifestRegistry });
-  expect(cfg.models?.providers?.[budgetProvider]?.models[0]?.maxTokens).toBe(65_536);
-  const registry = ModelRegistry.fromCapturedSources(
-    AuthStorage.inMemory(),
-    "/synthetic/models.json",
-    {
-      config: cfg,
-      modelsJsonContents: null,
-      pluginCatalogs: [],
-      staticProviderConfigs: { [budgetProvider]: provider },
-      pluginMetadataSnapshot: metadata,
-    },
-  );
-  const resolved = await resolveModelWithPreparedRegistry({
-    provider: budgetProvider,
-    modelId: "budget-model",
-    modelRegistry: registry,
-    cfg,
-    manifestAlias: { provider: budgetProvider },
-    runtimeHooks: budgetHooks(),
-    preparedAuthProfile: {},
-  });
-  assert(resolved);
-  expect(resolved.maxTokens).toBe(65_536);
-  expect(await requestBudgets(resolved)).toEqual([65_536, 65_536]);
-});
+    });
+    assert(parsed.ok);
+    await withPluginMetadataSnapshotScope(metadata, async () => {
+      const cfg = applyModelDefaults(parsed.config, {
+        manifestRegistry: metadata.manifestRegistry,
+      });
+      expect(cfg.models?.providers?.[budgetProvider]?.models[0]?.maxTokens).toBe(
+        maxTokens ?? 65_536,
+      );
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory(),
+        "/synthetic/models.json",
+        {
+          config: cfg,
+          modelsJsonContents: null,
+          pluginCatalogs: [],
+          staticProviderConfigs: { [budgetProvider]: provider },
+          pluginMetadataSnapshot: metadata,
+        },
+      );
+      const resolved = await resolveModelWithPreparedRegistry({
+        provider: budgetProvider,
+        modelId: "budget-model",
+        modelRegistry: registry,
+        cfg,
+        manifestAlias: { provider: budgetProvider },
+        runtimeHooks: budgetHooks(),
+        preparedAuthProfile: {},
+      });
+      assert(resolved);
+      expect(resolved).toMatchObject({
+        api: budgetApi,
+        baseUrl: expectedBaseUrl,
+        maxTokens: maxTokens ?? 65_536,
+      });
+      expect(await requestBudgets(resolved)).toEqual(expected);
+    });
+  },
+);
+
+it.each<{
+  label: string;
+  baseUrl?: string;
+  expectedBaseUrl?: string;
+  authored?: boolean;
+  providerLimit?: number;
+  staticOnly?: boolean;
+  losingStatic?: boolean;
+  expected: number[];
+}>([
+  { label: "same route", expected: [65_536, 65_536] },
+  {
+    label: "other route",
+    ...proxyBudgetRoute,
+    expected: [32_000, 48_384],
+  },
+  {
+    label: "authored root on other route",
+    ...proxyBudgetRoute,
+    authored: true,
+    expected: [65_536, 65_536],
+  },
+  {
+    label: "authored provider on other route",
+    ...proxyBudgetRoute,
+    providerLimit: 65_536,
+    expected: [65_536, 65_536],
+  },
+  {
+    label: "losing same-route static catalog",
+    ...proxyBudgetRoute,
+    losingStatic: true,
+    expected: [32_000, 48_384],
+  },
+  {
+    label: "static fallback on other route",
+    ...proxyBudgetRoute,
+    staticOnly: true,
+    expected: [32_000, 48_384],
+  },
+  { label: "static fallback on same route", staticOnly: true, expected: [65_536, 65_536] },
+])(
+  "keeps connection-only budget ownership for $label",
+  async ({
+    baseUrl = budgetBaseUrl,
+    expectedBaseUrl = "https://budget.example.test",
+    authored,
+    providerLimit,
+    staticOnly,
+    losingStatic,
+    expected,
+  }) => {
+    const provider = { api: budgetApi, baseUrl: budgetBaseUrl, models: [budgetRow()] };
+    const cfg = {
+      models: {
+        providers: {
+          [budgetProvider]: {
+            api: budgetApi,
+            baseUrl,
+            models: [],
+            ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
+          },
+        },
+      },
+    };
+    const metadata = createPluginMetadataSnapshotFixture();
+    const registry = ModelRegistry.fromCapturedSources(
+      AuthStorage.inMemory(),
+      "/synthetic/models.json",
+      {
+        config: cfg,
+        modelsJsonContents: authored
+          ? JSON.stringify({ providers: { [budgetProvider]: provider } })
+          : null,
+        pluginCatalogs: [],
+        staticProviderConfigs: staticOnly || authored ? {} : { [budgetProvider]: provider },
+        pluginMetadataSnapshot: metadata,
+      },
+    );
+    const fallback =
+      staticOnly || losingStatic
+        ? ModelRegistry.fromCapturedSources(
+            AuthStorage.inMemory(),
+            "/synthetic/static-models.json",
+            {
+              modelsJsonContents: null,
+              pluginCatalogs: [],
+              staticProviderConfigs: {
+                [budgetProvider]: losingStatic
+                  ? {
+                      ...provider,
+                      baseUrl,
+                      models: [{ ...budgetRow(), maxTokens: 8192 }],
+                    }
+                  : provider,
+              },
+              pluginMetadataSnapshot: metadata,
+            },
+          )
+        : undefined;
+    const resolved = await resolveModelWithPreparedRegistry({
+      provider: budgetProvider,
+      modelId: "budget-model",
+      modelRegistry: registry,
+      cfg,
+      manifestAlias: { provider: budgetProvider },
+      runtimeHooks: budgetHooks(),
+      preparedAuthProfile: {},
+      ...(fallback
+        ? { getStaticCatalogModel: () => fallback.find(budgetProvider, "budget-model") }
+        : {}),
+    });
+    assert(resolved);
+    expect(resolved).toMatchObject({ api: budgetApi, baseUrl: expectedBaseUrl, maxTokens: 65_536 });
+    expect(await requestBudgets(resolved)).toEqual(expected);
+  },
+);
 
 it.each([
   [

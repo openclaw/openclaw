@@ -559,6 +559,7 @@ export function applyConfiguredProviderOverrides(params: {
     configuredMaxTokens ??
     discoveredModel?.maxTokens ??
     (!discoveredModel ? configuredStaticCatalogModel?.maxTokens : undefined);
+  const outputLimitModel = discoveredModel ?? configuredStaticCatalogModel;
   const normalizedResolvedMaxTokens = clampModelMaxTokensToContextWindow(
     resolvedMaxTokens,
     contextWindow,
@@ -738,9 +739,16 @@ export function applyConfiguredProviderOverrides(params: {
                     ? configuredOutputLimit.maxTokens !== undefined
                       ? (configuredOutputLimit.source ?? "configured")
                       : undefined
-                    : discoveredModel?.maxTokens !== undefined
-                      ? discoveredModel.maxTokensSource
-                      : configuredStaticCatalogModel?.maxTokensSource,
+                    : outputLimitModel?.maxTokensSource === "configured" ||
+                        (discoveredModel
+                          ? matchingDiscovery
+                          : configuredStaticCatalogModel &&
+                            modelTransportRoutesMatch(
+                              configuredStaticCatalogModel,
+                              resolvedTransport,
+                            ))
+                      ? outputLimitModel?.maxTokensSource
+                      : undefined,
               }
             : {}),
           ...(resolvedParams ? { params: resolvedParams } : {}),

@@ -849,7 +849,9 @@ function buildOpenAICompatibleLiveModel(
   return recordModelOutputLimit(
     result,
     declaredMaxTokens !== undefined
-      ? { maxTokens: declaredMaxTokens }
+      ? effectiveRouteMatches
+        ? { maxTokens: declaredMaxTokens }
+        : {}
       : exact
         ? modelOutputLimitSource(exact)
         : {},

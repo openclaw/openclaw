@@ -341,13 +341,16 @@ export function applyModelDefaults(
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
+        const catalogRouteMatches =
+          limits &&
+          modelTransportRoutesMatch(limits, {
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+          });
         const matchingCatalog =
           catalogModel &&
           (raw.compat === undefined || raw.thinkingLevelMap === undefined) &&
-          modelTransportRoutesMatch(catalogModel, {
-            api,
-            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
-          })
+          catalogRouteMatches
             ? catalogModel
             : undefined;
         const authoredMap = raw.thinkingLevelMap;
@@ -424,7 +427,7 @@ export function applyModelDefaults(
             ? modelOutputLimitSource(model)
             : providerMaxTokens !== undefined
               ? { maxTokens: providerMaxTokens, source: "configured" }
-              : limits?.maxTokens !== undefined && (exact || !catalogModel)
+              : limits?.maxTokens !== undefined && (exact || !catalogModel) && catalogRouteMatches
                 ? { maxTokens: limits.maxTokens, source: "discovered" }
                 : {},
         );
