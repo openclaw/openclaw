@@ -267,6 +267,7 @@ async function ensureSandboxBrowserContainer(
   });
   params.assertCurrent?.();
   const expectedHash = computeSandboxBrowserConfigHash({
+    scopeKey: params.scopeKey,
     docker: browserDockerCfg,
     dockerEnvPolicyEpoch: resolveDockerEnvPolicyEpoch(browserDockerCfg.env),
     browser: {

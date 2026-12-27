@@ -58,7 +58,6 @@ export const SANDBOX_BROWSER_SECURITY_HASH_EPOCH = "2026-05-12-cdp-relay-auth";
 export const SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH = "2026-05-12-cdp-relay-auth";
 
 export const SANDBOX_DOCKER_CREATE_ARGS_EPOCH = "2026-11-09-bounded-tmpfs";
-export const SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL = "openclaw.sharedWorkspaceCutover";
 
 export const DEFAULT_SANDBOX_BROWSER_PREFIX = "openclaw-sbx-browser-";
 export const DEFAULT_SANDBOX_BROWSER_CDP_PORT = 9222;

@@ -238,6 +238,7 @@ async function ensureSandboxContainerLifecycle<T>(
   });
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
+    scopeKey: params.scopeKey,
     docker: params.cfg.docker,
     dockerEnvPolicyEpoch: resolveDockerEnvPolicyEpoch(params.cfg.docker.env),
     workspaceAccess: params.cfg.workspaceAccess,

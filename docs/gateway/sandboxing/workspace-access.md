@@ -33,7 +33,8 @@ need to be opened from **Files** after you restore their files.
 
 The Gateway checks the configured Docker and Podman engines and the engines recorded for
 existing sandboxes. It waits for active work in previous shared sandboxes, then stops those
-sandboxes. The next shared chat uses a new sandbox. The stopped containers remain available
+sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
+files stay in place. The next shared chat uses a new sandbox. The stopped containers remain available
 through their original engine until ordinary sandbox pruning removes them. Save any files
 you need from their writable layers before pruning. If they already qualify, save them before
 upgrading.

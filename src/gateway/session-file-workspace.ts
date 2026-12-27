@@ -207,7 +207,7 @@ export async function prepareSessionFileWorkspace(
               throw error;
             }
             assertCurrent();
-            if (administrative && isGatewayAdmin(client ?? null)) {
+            if (administrative) {
               throw error;
             }
             throw new Error(

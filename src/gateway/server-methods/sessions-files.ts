@@ -673,6 +673,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             return;
           }
           if (loaded.entry?.execNode || getAgentWorkspaceAccess(workspaceRoot)) {
+            assertCurrent();
             respond(true, {
               ok: false,
               path: workspaceRoot,
@@ -687,6 +688,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             sessionId: loaded.entry?.sessionId,
           });
           if (isCloudWorkerPlacementState(placement?.state)) {
+            assertCurrent();
             respond(true, {
               ok: false,
               path: workspaceRoot,
@@ -699,9 +701,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           assertCurrent();
           try {
             await execOpenPath(command);
-            assertSourceCurrent();
-            respond(true, { ok: true, path: workspaceRoot });
           } catch (error) {
+            assertCurrent();
             const errorMessage = formatOpenPathError(error);
             const detailedError = isHeadlessOpenPathError(error, command)
               ? `Cannot open path in headless environment. Path: ${workspaceRoot}. This environment appears to lack a graphical or terminal browser handler.`
@@ -710,7 +711,10 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
               `sessions.files.reveal failed path=${sanitizePathForLog(workspaceRoot)}: ${errorMessage}`,
             );
             respond(true, { ok: false, path: workspaceRoot, error: detailedError });
+            return;
           }
+          assertCurrent();
+          respond(true, { ok: true, path: workspaceRoot });
         },
       );
     },

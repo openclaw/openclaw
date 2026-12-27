@@ -42,6 +42,14 @@ function createBrowserHashInput() {
 }
 
 describe("sandbox config hashes", () => {
+  it("marks only the shared generation and preserves private hashes", () => {
+    const input = createHashInput();
+    const existing = computeSandboxConfigHash(input);
+    expect(computeSandboxConfigHash({ ...input, scopeKey: "agent:main" })).toBe(existing);
+    expect(computeSandboxConfigHash({ ...input, scopeKey: "shared" })).toBe(
+      `shared-workspace-v1:${existing}`,
+    );
+  });
   it("ignores object key order", () => {
     const left = computeSandboxConfigHash(
       createHashInput({ env: { LANG: "C.UTF-8", B: "2", A: "1" } }),

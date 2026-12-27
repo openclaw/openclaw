@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
-import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
+import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainer,
@@ -105,8 +105,8 @@ async function listShared(selected: Engine, signal: AbortSignal) {
   const { engine } = selected;
   const label =
     engine.id === "podman"
-      ? `{{index .ListContainer.Labels "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}`
-      : `{{.Label "${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}"}}`;
+      ? '{{index .ListContainer.Labels "openclaw.configHash"}}'
+      : '{{.Label "openclaw.configHash"}}';
   const result = await execContainer(
     engine,
     [
@@ -131,7 +131,7 @@ async function listShared(selected: Engine, signal: AbortSignal) {
       if (!id || !/^[a-f0-9]{64}$/u.test(id) || !name) {
         throw new Error("Shared sandbox inventory returned an invalid runtime identity.");
       }
-      return { id, name, current: marker === "1" };
+      return { id, name, current: marker?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) };
     });
 }
 
@@ -203,7 +203,7 @@ async function stopLegacy(
         if (
           state.id !== id ||
           state.sessionKey !== "shared" ||
-          state.sharedWorkspaceCutover ||
+          state.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) ||
           !entry.configHash ||
           state.configHash !== entry.configHash
         ) {
@@ -343,7 +343,9 @@ export async function retireLegacySharedSandboxes(
   }
   for (const selected of engines.values()) {
     assertCurrent();
-    await validateEngine(selected, signal);
+    if (selected.engine.id === "docker") {
+      await validateEngine(selected, signal);
+    }
     let listed = await listShared(selected, signal);
     for (const { id, name, current } of listed) {
       const owner = selected.owners.get(name);
@@ -379,7 +381,11 @@ export async function retireLegacySharedSandboxes(
         strict: true,
         signal: deadline(signal),
       });
-      if (state.exists || owner.kind === "browser" || !owner.entry.backendTarget) {
+      if (
+        state.exists ||
+        (!owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) &&
+          (owner.kind === "browser" || !owner.entry.backendTarget))
+      ) {
         throw recovery(owner, new Error("The original shared runtime cannot be verified."));
       }
     }

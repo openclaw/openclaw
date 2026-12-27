@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { execContainer } from "./container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import * as prune from "./prune.js";
@@ -11,7 +12,7 @@ import {
   prepareSandboxRegistryClose,
   prepareSandboxWorkspaceAdmission,
 } from "./registry-lifecycle.js";
-import { readRegistryEntry, updateRegistry } from "./registry.js";
+import { readRegistryEntry, updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
@@ -39,7 +40,6 @@ let running: boolean;
 let paused: boolean;
 let autoRemove: boolean;
 let restart: string;
-let currentLayout: boolean;
 let listed: boolean;
 let hash: string;
 
@@ -84,7 +84,6 @@ beforeEach(async () => {
   paused = false;
   autoRemove = false;
   restart = "always";
-  currentLayout = false;
   listed = true;
   hash = "legacy-config";
   vi.mocked(execContainer)
@@ -97,7 +96,7 @@ beforeEach(async () => {
       if (args[0] === "ps") {
         if (args.includes("label=openclaw.sessionKey=shared")) {
           expect(args).toContain("label=openclaw.sandbox=1");
-          return result(listed ? `${id}\t${name}\t${currentLayout ? "1" : ""}\n` : "");
+          return result(listed ? `${id}\t${name}\t${hash}\n` : "");
         }
         return result();
       }
@@ -202,6 +201,47 @@ it("keeps Gateway retirement running when the first waiting request is canceled"
     inventory.release();
     await gateway.drain();
   }
+});
+
+it("admits work when a previous Podman target has only private runtimes", async () => {
+  listed = false;
+  const previous = { key: "socket:previous", globalArgs: ["--url", "unix:///tmp/previous.sock"] };
+  await updateRegistry({
+    ...legacy(),
+    backendId: "podman",
+    backendTarget: previous,
+    sessionKey: "agent:main:previous",
+  });
+  await expect(prepare()).resolves.toBeDefined();
+  expect(
+    vi
+      .mocked(execContainer)
+      .mock.calls.some(
+        ([engine, args]) =>
+          engine.id === "podman" &&
+          engine.globalArgs?.[1] === previous.globalArgs[1] &&
+          args[0] === "ps",
+      ),
+  ).toBe(true);
+});
+
+it("admits work after engine cleanup removes current shared containers and browsers", async () => {
+  listed = false;
+  const current = {
+    ...legacy(),
+    backendTarget: undefined,
+    configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`,
+  };
+  await updateRegistry(current);
+  await updateBrowserRegistry({ ...current, containerName: "shared-browser", cdpPort: 0 });
+  await expect(prepare()).resolves.toBeDefined();
+});
+
+it("keeps current shared runtimes running", async () => {
+  hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+  await updateRegistry({ ...legacy(), configHash: hash });
+  await expect(prepare()).resolves.toBeDefined();
+  expect(running).toBe(true);
 });
 
 it.each(["unregistered", "different configuration", "automatic removal"] as const)(
