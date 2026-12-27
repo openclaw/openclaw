@@ -58,6 +58,17 @@ function nestedMirrorExclusions(excludeDirs?: readonly string[]) {
     : undefined;
 }
 
+export async function createMirrorDirectoryEntryMatcher(params: {
+  hostRoot: string;
+  relativeDir: string;
+  rootDirectory: boolean;
+}): Promise<(name: string) => Promise<boolean>> {
+  const excludeDirs = params.rootDirectory
+    ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
+    : NESTED_GIT_EXCLUDE_DIRS;
+  return createExcludeMatcher(params.hostRoot, params.relativeDir, excludeDirs);
+}
+
 export async function isMirrorWorkdir(
   root: string,
   parts: string[],

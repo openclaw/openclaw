@@ -342,3 +342,23 @@ it("resolves mirror copy source policy paths and admitted listings", async () =>
     bridge.readFile({ filePath: "dir/child.txt", expectedPolicyPath: "/sandbox/other.txt" }),
   ).rejects.toThrow("changed after authorization");
 });
+
+it("filters host-only mirror entries from admitted directory listings", async () => {
+  await seedLocal(".git/config", "host-only");
+  await seedLocal("hooks/post-checkout", "host-only");
+  await seedLocal("git-hooks/pre-commit", "host-only");
+  await seedLocal("dir/.git/config", "host-only");
+  await seedLocal("dir/hooks/keep.txt", "nested-hooks-visible");
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox",
+      expectedPolicyPath: "/sandbox",
+    }),
+  ).resolves.toEqual([{ name: "dir", isDirectory: true, isFile: false }]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/dir",
+      expectedPolicyPath: "/sandbox/dir",
+    }),
+  ).resolves.toEqual([{ name: "hooks", isDirectory: true, isFile: false }]);
+});
