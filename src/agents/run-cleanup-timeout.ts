@@ -12,7 +12,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
-  () => new AsyncLocalStorage<{ uncertain: boolean }>(),
+  () => new AsyncLocalStorage<{ uncertain: boolean; onDeadline?: (deadline: number) => void }>(),
 );
 
 export function recordAgentCleanupFailure(): void {
@@ -27,8 +27,11 @@ export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
   return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
 }
 
-export function createAgentCleanupScope() {
-  const receipt = { uncertain: false };
+export function createAgentCleanupScope(onDeadline?: (deadline: number) => void) {
+  const receipt = {
+    uncertain: false,
+    onDeadline: onDeadline ?? oneShotCleanup.getStore()?.onDeadline,
+  };
   return {
     get outcome(): "closed" | "uncertain" {
       return receipt.uncertain ? "uncertain" : "closed";
@@ -135,6 +138,9 @@ async function settleAgentCleanupStep(
       AGENT_CLEANUP_STEP_TIMEOUT_MS;
   }
   const ticket = beginCleanupStep(params.step);
+  // A standalone supervisor must let this actual step use its full configured
+  // allowance. Concurrent steps share the latest deadline, rather than adding waits.
+  oneShotCleanup.getStore()?.onDeadline?.(Date.now() + timeoutMs);
   let timedOut = false;
   const cleanupPromise = Promise.resolve().then(params.cleanup);
   const observedCleanupPromise = cleanupPromise

@@ -62,6 +62,7 @@ export function spawnWindowsJobChild(
   args: string[],
   options: SpawnOptions,
   admitCommand?: (launch: () => void) => void | Promise<void>,
+  parentOwnsConsoleInterrupt = false,
 ): { child: ChildProcess; job: ManagedWindowsJob } | undefined {
   if (process.platform !== "win32") {
     return undefined;
@@ -205,7 +206,11 @@ export function spawnWindowsJobChild(
     if (!stdio.includes("ipc")) {
       stdio.push("ipc");
     }
-    const launched = spawn(process.execPath, [fileURLToPath(launcher), name], {
+    const relayArgs = [fileURLToPath(launcher), name];
+    if (parentOwnsConsoleInterrupt) {
+      relayArgs.push("--parent-console-interrupt");
+    }
+    const launched = spawn(process.execPath, relayArgs, {
       cwd: launch.options.cwd,
       env: Object.fromEntries(
         Object.entries(commandEnv).filter(([key]) => key.toUpperCase() !== "NODE_OPTIONS"),

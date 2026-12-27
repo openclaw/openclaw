@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
 import {
   bindAgentExecParentSignals,
+  publishAgentExecCleanupDeadline,
   requestCliParentTermination,
 } from "../../cli-parent-lifetime.mjs";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -18,12 +19,16 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { AGENT_EXEC_WORKER_ARG, isStandaloneAgentExec } from "./argv-invocation.js";
+import { expectedCliError } from "./expected-cli-error.js";
 import type { AgentExecState, AgentExecSupervisor } from "./one-shot-exit.js";
+import { startSignalObserver } from "./signal-exit-barrier.js";
 
 const readyType = "openclaw.agent-exec.ready";
 const startType = "openclaw.agent-exec.start";
+const acceptedType = "openclaw.agent-exec.accepted";
 const terminalType = "openclaw.agent-exec.terminal";
 const stateType = "openclaw.agent-exec.state";
+const cleanupType = "openclaw.agent-exec.cleanup-deadline";
 const signalType = "openclaw.agent-exec.signal";
 const unhandledSignalType = "openclaw.agent-exec.unhandled-signal";
 
@@ -67,7 +72,44 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
     process.off("disconnect", disconnected);
     process.off("message", admit);
   }
-  process.once("disconnect", requestCliParentTermination);
+  if (process.platform === "win32") {
+    process.once("disconnect", requestCliParentTermination);
+  } else {
+    process.once("disconnect", () => {
+      // A standalone worker leads its own detached group. When its parent dies,
+      // no other owner can finish retiring helpers from that group.
+      const observed = process.emit("SIGTERM");
+      void import("../process/spawn-broker/cleanup.js")
+        .then(async ({ drainCurrentBrokerProcessGroup }) => {
+          if (
+            !(await settlesWithin(drainCurrentBrokerProcessGroup(), AGENT_EXEC_RETIRE_TIMEOUT_MS))
+          ) {
+            throw new Error("Worker group retirement timed out.");
+          }
+        })
+        .catch(() =>
+          process.stderr.write(
+            "Agent exec could not confirm worker-group cleanup after owner disconnect.\n",
+          ),
+        )
+        .finally(() =>
+          requestCliParentTermination(() => {
+            if (!observed) {
+              process.kill(process.pid, "SIGTERM");
+            }
+          }),
+        );
+    });
+  }
+  let consoleInterrupt: "handled" | "unhandled" | undefined;
+  if (process.platform === "win32") {
+    startSignalObserver(() =>
+      process.prependListener("SIGINT", () => {
+        // Keep the worker alive through a second delivery by the console or parent.
+        consoleInterrupt ??= process.listenerCount("SIGINT") > 1 ? "handled" : "unhandled";
+      }),
+    );
+  }
   process.on("message", (message: unknown) => {
     if (
       isRecord(message) &&
@@ -77,20 +119,59 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
     ) {
       // Windows has no cooperative Node child.kill(SIGINT). Route the parent's signal
       // to the real command handlers and let its owner enforce the cancellation deadline.
-      if (!process.emit(message.signal)) {
+      if (message.signal === "SIGINT" && consoleInterrupt === "handled") {
+        return;
+      }
+      if (
+        !process.emit(message.signal) ||
+        (message.signal === "SIGINT" && consoleInterrupt === "unhandled")
+      ) {
         // During bootstrap there may be no command handler to observe the signal yet.
         void deliver({ type: unhandledSignalType, token }).catch(() => {});
       }
     }
   });
+  // The parent renders startup failures until this child commits to running the CLI.
+  await deliver({ type: acceptedType, token });
   process.channel?.unref();
   return {
+    cleanupDeadline: (deadline) => {
+      void deliver({ type: cleanupType, token, deadline }).catch(() => {});
+    },
     state: (state) => deliver({ type: stateType, token, ...state }),
     terminal: (code, drained) => deliver({ type: terminalType, token, code, drained }),
   };
 }
 
-export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
+export async function runStandaloneAgentExec(argv: string[]): Promise<number> {
+  let admitted = false;
+  try {
+    return await runSupervisedAgentExec(argv, () => {
+      admitted = true;
+    });
+  } catch (error) {
+    const [{ formatCliFailureLines, formatCliJsonFailure }, { hasJsonOutputFlag }] =
+      await Promise.all([import("./failure-output.js"), import("./json-output-mode.js")]);
+    // Only the worker writes a command envelope after admission. A later owner
+    // failure remains observable on stderr without appending a second JSON value.
+    if (!admitted && hasJsonOutputFlag(argv)) {
+      process.stdout.write(JSON.stringify(formatCliJsonFailure(error)) + "\n");
+    }
+    for (const line of formatCliFailureLines({
+      title: admitted ? "Agent exec cleanup failed." : "Could not start agent exec.",
+      error,
+      argv,
+    })) {
+      process.stderr.write(line + "\n");
+    }
+    return 1;
+  }
+}
+
+export async function runSupervisedAgentExec(
+  argv: string[],
+  onAdmission?: () => void,
+): Promise<number> {
   const invocation = resolveOpenClawCliInvocation({
     entryPath: argv[1],
     args: [AGENT_EXEC_WORKER_ARG, ...argv.slice(2)],
@@ -109,10 +190,12 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
           invocation.command,
           invocation.args,
           options,
+          undefined,
+          true,
         )
       : undefined;
   if (process.platform === "win32" && !windows) {
-    throw new Error(
+    throw expectedCliError(
       "Agent exec could not acquire its Windows Job. Repair the OpenClaw installation and retry.",
     );
   }
@@ -167,6 +250,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     void stopping.catch((error) => retirementFailure.reject(error));
   };
   const token = randomUUID();
+  let startSent = false;
   let admitted = false;
   let reportedCode: number | undefined;
   let state: Exclude<AgentExecState, { disposition: "removed" }> | undefined;
@@ -174,6 +258,26 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
   let forcedCancel = false;
   let interrupted: NodeJS.Signals | undefined;
   let cancellationTimer: NodeJS.Timeout | undefined;
+  let lastCleanupDeadline = 0;
+  let cancellationStartedAt = 0;
+  const armCancellation = () => {
+    if (!interrupted || stopping || reportedCode !== undefined) {
+      return;
+    }
+    const deadline =
+      Math.max(cancellationStartedAt, lastCleanupDeadline) + AGENT_EXEC_CANCEL_TIMEOUT_MS;
+    publishAgentExecCleanupDeadline(
+      deadline + AGENT_EXEC_RETIRE_TIMEOUT_MS + 2 * RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
+    );
+    clearTimeout(cancellationTimer);
+    cancellationTimer = setTimeout(
+      () => {
+        forcedCancel = true;
+        stop();
+      },
+      Math.min(2 ** 31 - 1, Math.max(1, deadline - Date.now())),
+    );
+  };
   const controlFailure = (error: Error | null) => {
     if (error && !closed) {
       failure ??= error;
@@ -184,9 +288,14 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     if (!isRecord(message) || windows?.job.isControlMessage(message)) {
       return;
     }
-    if (message.type === readyType && !admitted && !interrupted) {
-      admitted = true;
+    if (message.type === readyType && !startSent && !interrupted) {
+      startSent = true;
       child.send({ type: startType, token }, controlFailure);
+      return;
+    }
+    if (message.type === acceptedType && startSent && message.token === token && !admitted) {
+      admitted = true;
+      onAdmission?.();
       return;
     }
     if (!admitted || message.token !== token || reportedCode !== undefined) {
@@ -194,6 +303,15 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     }
     if (interrupted && message.type === unhandledSignalType) {
       stop();
+    } else if (
+      message.type === cleanupType &&
+      typeof message.deadline === "number" &&
+      Number.isSafeInteger(message.deadline) &&
+      message.deadline > lastCleanupDeadline &&
+      message.deadline <= Date.now() + 2 ** 31 - 1
+    ) {
+      lastCleanupDeadline = message.deadline;
+      armCancellation();
     } else if (message.type === stateType) {
       if (message.disposition === "removed") {
         state = undefined;
@@ -239,6 +357,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
         return;
       }
       interrupted = signal;
+      cancellationStartedAt = Date.now();
       if (!admitted) {
         stop();
         return;
@@ -248,12 +367,7 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
       } else {
         child.kill(signal);
       }
-      if (reportedCode === undefined) {
-        cancellationTimer = setTimeout(() => {
-          forcedCancel = true;
-          stop();
-        }, AGENT_EXEC_CANCEL_TIMEOUT_MS);
-      }
+      armCancellation();
     };
     process.on(signal, receive);
     listeners.set(signal, receive);
@@ -281,6 +395,11 @@ export async function runSupervisedAgentExec(argv: string[]): Promise<number> {
     }
     if (failure) {
       throw failure;
+    }
+    if (!admitted) {
+      throw expectedCliError(
+        "Agent exec worker closed before accepting the command. Check the OpenClaw installation and retry.",
+      );
     }
     return (
       (forcedTerminal ? reportedCode : undefined) ??

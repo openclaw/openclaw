@@ -12,7 +12,7 @@ import {
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
-import { reportAgentExecState } from "../cli/one-shot-exit.js";
+import { reportAgentExecState, reportAgentExecCleanupDeadline } from "../cli/one-shot-exit.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -102,7 +102,7 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
-  const runtimeCleanup = createAgentCleanupScope();
+  const runtimeCleanup = createAgentCleanupScope(reportAgentExecCleanupDeadline);
   let temporaryStateDir: string | undefined;
   let sandboxCleanupError: Error | undefined;
   let retireSandbox: LocalWorkRetirement | undefined;

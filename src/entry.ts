@@ -260,8 +260,8 @@ async function runEntryMain(supervisor?: AgentExecSupervisor): Promise<void> {
 
       if (!tryHandleRootVersionFastPath(process.argv)) {
         if (!supervisor && isStandaloneAgentExec(process.argv)) {
-          const { runSupervisedAgentExec } = await import("./cli/agent-exec-process.js");
-          process.exitCode = await runSupervisedAgentExec(process.argv);
+          const { runStandaloneAgentExec } = await import("./cli/agent-exec-process.js");
+          process.exitCode = await runStandaloneAgentExec(process.argv);
           return;
         }
         const run = async (finalize?: () => Promise<void>) => {

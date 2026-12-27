@@ -31,6 +31,11 @@ import {
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
 import { installMxcCandidate } from "./mxc-autoreview-install.test-support.js";
 import {
+  requireReviewerCheck,
+  ReviewerFixtureError,
+  stagedFixtureFinding,
+} from "./mxc-autoreview-reviewer.test-support.js";
+import {
   base,
   sandboxConfig,
   seedGitWorkspace,
@@ -241,46 +246,26 @@ it.runIf(enabled)(
     let delivered = 0;
     async function serveReview(req: IncomingMessage, res: ServerResponse) {
       try {
-        expect(req.method).toBe("POST");
+        requireReviewerCheck(req.method === "POST", "HTTP method");
         const chunks: Buffer[] = [];
         let bytes = 0;
         for await (const chunk of req) {
           bytes += chunk.length;
           if (bytes > 4_000_000) {
-            throw new Error("Oversize reviewer request");
+            throw new ReviewerFixtureError("request size");
           }
           chunks.push(Buffer.from(chunk));
         }
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         const wire = readWireRequest(api, body);
         calls++;
-        expect(body.model).toBe(provider.config.models[0]!.id);
-        expect(wire.tools).toBe("[]");
-        expect(wire.text).not.toContain(marker);
-        expect(wire.text).toContain("+  return total > 100;");
-        expect(phase).not.toBe("denied");
+        requireReviewerCheck(body.model === provider.config.models[0]!.id, "admitted model");
+        requireReviewerCheck(phase !== "denied", "caller model policy");
+        const finding = stagedFixtureFinding(wire, sources, marker);
         if (abortOnRequest) {
           abortOnRequest();
           return;
         }
-        const finding = {
-          title: "Restore the inclusive threshold",
-          body: "An order of exactly 100 loses its discount.",
-          priority: "P2",
-          confidence: 1,
-          category: "regression",
-          code_location: { file_path: "discount.js", line: 3 },
-          source_attribution: {
-            record_id: /record_id=([a-f0-9]{64})/.exec(wire.text)?.[1],
-            target: "index",
-            source_id: /index source_id=([a-f0-9]{64})/.exec(wire.text)?.[1],
-            side: "present",
-            column: 3,
-            excerpt: "return total > 100;",
-          },
-        };
-        expect(finding.source_attribution.record_id).toBeTruthy();
-        expect(finding.source_attribution.source_id).toBeTruthy();
         const report = {
           review_completion: "complete",
           findings: [finding],
@@ -307,10 +292,12 @@ it.runIf(enabled)(
         }
         delivered++;
       } catch (error) {
-        wireFailure =
-          error instanceof Error ? error : new Error("Reviewer fixture failed", { cause: error });
+        wireFailure ??=
+          error instanceof ReviewerFixtureError
+            ? error
+            : new ReviewerFixtureError("request decoding or reply transport");
         res.writeHead(400);
-        res.end("Reviewer fixture rejected this request.");
+        res.end(wireFailure.message);
       }
     }
     server.on("request", (req, res) => {
@@ -342,7 +329,7 @@ it.runIf(enabled)(
       skillsSnapshot: snapshot,
     });
     const specs = vi.spyOn(sandbox.backend, "buildExecSpec");
-    const { git, source } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
+    const { git, source, sources } = await seedGitWorkspace(sandbox.workspaceDir, state.root);
 
     const assertNoPublishedFiles = async () => {
       for (const name of ["report.json", "status.json"]) {
@@ -463,6 +450,9 @@ it.runIf(enabled)(
       );
       if (phase === "allowed") {
         const result = await run.catch(async (error: unknown) => {
+          if (wireFailure) {
+            throw wireFailure;
+          }
           if (
             error instanceof Error &&
             error.message.includes(

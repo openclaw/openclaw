@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -82,5 +83,17 @@ export async function seedGitWorkspace(cwd: string, stateRoot: string) {
   expect((await git("diff", "--cached", "--", "discount.js")).stdout).toContain(
     "+  return total > 100;",
   );
-  return { git, source };
+  const format = (await git("rev-parse", "--show-object-format")).stdout.trim();
+  expect(["sha1", "sha256"]).toContain(format);
+  const stage = /^(100644) ([a-f0-9]+) 0\tdiscount\.js\n$/u.exec(
+    (await git("ls-files", "--stage", "--", "discount.js")).stdout.replaceAll("\r\n", "\n"),
+  );
+  expect(stage?.[2]).toHaveLength(format === "sha1" ? 40 : 64);
+  const workingBytes = await fs.readFile(source);
+  expect(workingBytes).toEqual(Buffer.from(base));
+  const sources = {
+    index: `git:${stage![2]}:${stage![1]}`,
+    working: `sha256:${createHash("sha256").update(workingBytes).digest("hex")}:100644`,
+  };
+  return { git, source, sources };
 }
