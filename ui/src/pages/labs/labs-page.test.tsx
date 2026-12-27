@@ -195,6 +195,19 @@ describe("LabsPage", () => {
     );
   });
 
+  it("shows the required restart before saving the preference", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [] })
+      .mockResolvedValueOnce({ plugin: { enabled: true }, restartRequired: true });
+    const { page, runtimeConfig } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() =>
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain("Restart OpenClaw"),
+    );
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
   it("leaves the setting off when an older plugin lacks embeddings", async () => {
     const request = vi
       .fn()
@@ -206,16 +219,25 @@ describe("LabsPage", () => {
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });
 
-  it("keeps the switch usable when preparation fails and clears the preference on disable", async () => {
-    const request = vi.fn().mockResolvedValue({ state: "failed" });
-    const { page, runtimeConfig } = await mountPage(
+  it.each([
+    ["failed", "Couldn’t prepare the model"],
+    ["damaged", "move the model folder aside"],
+    ["off", "Check that ONNX"],
+  ])("refreshes readiness when the reloaded plugin reports %s", async (state, message) => {
+    const request = vi.fn().mockResolvedValueOnce({ state: "ready" }).mockResolvedValue({ state });
+    const { page, runtimeConfig, connected, publish } = await mountPage(
       {
         agents: { defaults: { experimental: { localEmbeddings: true } } },
       },
       request,
     );
-    await waitForSolid(() => expect(page.textContent).toContain("Couldn’t prepare the model"));
-    expect(request).toHaveBeenCalledTimes(1);
+    await waitForSolid(() => expect(page.textContent).toContain("Model ready."));
+    publish({ ...connected, pluginCapabilities: { ok: true, generation: 2, descriptors: [] } });
+    await waitForSolid(() => expect(page.textContent).toContain(message), {
+      interval: 20,
+      timeout: 3000,
+    });
+    expect(request).toHaveBeenCalledTimes(state === "off" ? 3 : 2);
     changeToggle(labToggle(page, "Local embeddings"), false);
     await expectPatch(
       runtimeConfig,

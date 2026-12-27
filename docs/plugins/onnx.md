@@ -18,9 +18,11 @@ examples, and provider-neutral plugin API.
 
 Turn on **Settings → Labs → Local embeddings** to prepare a model for comparing text by meaning. OpenClaw installs or enables ONNX and downloads [hs-embed-1](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) on the computer running OpenClaw. The model and tokenizer need about 187 MB in addition to the plugin.
 
-**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The model leaves memory when idle. Turning the switch off stops preparation and keeps downloaded files for reuse. The plugin stays available for decision models.
+**Model ready** means the model passed a local check with sample text. This preview reads no conversations and leaves search, Knowledge and memory unchanged. The check runs in a separate process that exits as soon as it finishes. It briefly uses extra memory alongside any decision models you have loaded. Turning the switch off stops preparation and keeps downloaded files for reuse. The plugin stays available for decision models.
 
 If preparation fails, check disk space, access to Hugging Face and the [ONNX requirements](#setup). Turn the switch off and on again to retry.
+
+If the saved model fails its check, turn off **Local embeddings**. Move the `hs-embed-1` folder out of `~/.openclaw/models/onnx/` on the computer running OpenClaw. If you changed the state directory or `modelDir`, use your ONNX model directory instead. Keep the old folder for inspection. Turn the switch back on to download and check a fresh copy.
 
 <a id="current-development-checkout" />
 <a id="packaged-installation" />
@@ -63,7 +65,7 @@ Select the role globally or for one agent:
 | ----------------- | ------- | ------------------------ | -------------------------------------------- |
 | `modelDir`        | string  | `<stateDir>/models/onnx` | Directory for model files, grouped by model. |
 | `threads`         | integer | `2`                      | CPU threads for inference, from 1 to 8.      |
-| `maxLoadedModels` | integer | `2`                      | Models kept in memory, from 1 to 5.          |
+| `maxLoadedModels` | integer | `2`                      | Decision models kept in memory, from 1 to 5. |
 
 The `download`, `verify`, and `probe` commands also accept `--model-dir <path>`.
 

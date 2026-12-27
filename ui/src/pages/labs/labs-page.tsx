@@ -28,6 +28,7 @@ import {
   currentConfigObject,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
+import { UserFacingError } from "../../lib/format-error.ts";
 import {
   loadPluginCatalog,
   runPluginConfigMutation,
@@ -183,8 +184,11 @@ export function LabsPage() {
             if (!sameConnection()) {
               return;
             }
-            if (refreshError || result.restartRequired || !result.plugin.enabled) {
-              throw new Error(t("labsPage.localEmbeddings.unavailable"));
+            if (result.restartRequired) {
+              throw new UserFacingError(t("labsPage.localEmbeddings.restart"));
+            }
+            if (refreshError || !result.plugin.enabled) {
+              throw new UserFacingError(t("labsPage.localEmbeddings.unavailable"));
             }
           }
           const status = await readEmbeddingStatus(client);
@@ -192,7 +196,7 @@ export function LabsPage() {
             return;
           }
           if (!status) {
-            throw new Error(t("labsPage.localEmbeddings.unavailable"));
+            throw new UserFacingError(t("labsPage.localEmbeddings.unavailable"));
           }
         }
         let reported = false;
@@ -256,46 +260,67 @@ export function LabsPage() {
       gateway: { controlUi: { experimental: { composerPredictions: { model } } } },
     });
   }
+  const epoch = createMemo(() => page.epoch);
+  const generation = createMemo(() => page.snapshot?.pluginCapabilities?.generation);
   function EmbeddingStatus() {
-    const [result, setResult] = createSignal<{
-      epoch: number;
-      state: "preparing" | "ready" | "failed" | "unavailable";
-    }>();
-    const status = () => {
-      const current = result();
-      return current?.epoch === page.epoch ? current.state : "preparing";
-    };
-    let pending: number | undefined;
+    const [status, setStatus] = createSignal<
+      "preparing" | "ready" | "failed" | "damaged" | "unavailable"
+    >("preparing");
+    let pending = false;
+    let missed = false;
     async function refresh() {
       const scope = page.capture();
-      if (!scope || pending === scope.epoch) {
+      if (!scope || pending) {
         return;
       }
-      pending = scope.epoch;
+      pending = true;
       const response = await readEmbeddingStatus(scope.client);
+      pending = false;
       if (!page.isCurrent(scope)) {
         return;
       }
-      pending = undefined;
       const state = response?.state;
-      setResult({
-        epoch: scope.epoch,
-        state:
-          state === "ready" || state === "failed" ? state : response ? "preparing" : "unavailable",
-      });
+      if (state === "ready" || state === "failed" || state === "preparing" || state === "damaged") {
+        missed = false;
+        setStatus(state);
+      } else if (missed) {
+        setStatus("unavailable");
+      } else {
+        missed = true;
+      }
     }
     useVisiblePoll(1_000, () => void refresh(), {
-      enabled: () => page.connected && (status() === "preparing" || status() === "unavailable"),
+      enabled: () =>
+        page.connected &&
+        status() === "preparing" &&
+        currentPending()?.featureId !== "localEmbeddings",
       immediate: true,
     });
-    return <span role="status">{t(`labsPage.localEmbeddings.${status()}`)}</span>;
+    return (
+      <span role="status">
+        {t(`labsPage.localEmbeddings.${status()}`)}
+        {status() === "damaged" ? (
+          <>
+            {" "}
+            <LearnMoreLink url="https://docs.openclaw.ai/plugins/onnx#local-embeddings" />
+          </>
+        ) : null}
+      </span>
+    );
   }
   function FeatureRow(props: { feature: LabFeature }) {
     const featureState = () => resolveLabFeatureState(editableConfig(), props.feature);
     const embeddingsEnabled = createMemo(
       () => props.feature.id === "localEmbeddings" && featureState().enabled,
     );
-    const embeddingStatus = createMemo(() => (embeddingsEnabled() ? <EmbeddingStatus /> : null));
+    const embeddingStatus = createMemo(() => {
+      if (!embeddingsEnabled()) {
+        return null;
+      }
+      epoch();
+      generation();
+      return <EmbeddingStatus />;
+    });
     const checked = () => {
       const current = currentPending();
       return current?.featureId === props.feature.id && typeof current.value === "boolean"
@@ -393,6 +418,9 @@ export function LabsPage() {
       </>
     );
   }
+  function saveFailure(error: unknown) {
+    return error instanceof UserFacingError ? error.message : <ErrorDetails error={error} />;
+  }
   function SaveOutcome() {
     const complete = createMemo(() => receipt().completion.then(() => true));
     return <>{complete() && null}</>;
@@ -419,7 +447,7 @@ export function LabsPage() {
                     info
                     role="alert"
                     title={t("labsPage.saveErrorTitle")}
-                    description={<ErrorDetails error={error()} />}
+                    description={saveFailure(error())}
                   />
                 )}
               >
