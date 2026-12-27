@@ -127,7 +127,10 @@ function mayBecomeTaggedSilence(text: string) {
   if (!text.trimStart().startsWith("<")) {
     return false;
   }
-  const visible = stripReasoningTagsFromText(text, { holdPartialTags: true });
+  const visible = stripReasoningTagsFromText(text, {
+    holdPartialTags: true,
+    recoverUnclosed: false,
+  });
   const start = visible.lastIndexOf("<");
   if (start >= 0) {
     const tag = visible.slice(start).toLowerCase();
@@ -673,13 +676,13 @@ export async function runAcpHarnessAttempt(params: {
   };
   let terminalNotice: RegExpExecArray | null = null;
   let heldNotice: { match: RegExpExecArray; messageId?: string; openWord?: boolean } | null = null;
-  const tentativeWord = () => heldNotice?.openWord && /^[a-z]+[.!?]?\s*$/u.test(segmentText);
+  const tentativeWord = () => heldNotice?.openWord && /^[ \t]*[a-z]+[.!?]?\s*$/u.test(segmentText);
   const trailingNotice = (joined: string) => {
     const direct = AGY_NOTICE.exec(joined);
     if (
       !heldNotice ||
       (direct && segmentText.trim()) ||
-      (heldNotice.openWord && !tentativeWord() && !/^[ \t]+[a-z]/u.test(segmentText))
+      (heldNotice.openWord && !tentativeWord())
     ) {
       return direct;
     }

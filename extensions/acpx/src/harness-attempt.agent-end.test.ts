@@ -3883,10 +3883,17 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(onPartialReply).not.toHaveBeenCalled();
   });
 
-  it("releases a tentative first word with the rest of a reply", async () => {
-    const { result, onPartialReply } = await streamNotice([quotedQuota, "all", " checks passed."]);
-    expect(result.assistantTexts).toEqual(["all checks passed."]);
-    expect(onPartialReply).toHaveBeenLastCalledWith({ text: "all checks passed." });
+  it.each([
+    { chunks: ["all", " checks passed."] },
+    { chunks: [" all checks passed."] },
+    { chunks: [" all", " checks passed."] },
+    { chunks: [" ", "all checks passed."] },
+  ])("releases a multiword reply after a diagnostic %#", async ({ chunks }) => {
+    const { result, onPartialReply } = await streamNotice([quotedQuota, ...chunks]);
+    expect(result.assistantTexts?.map((text) => text.trim())).toEqual(["all checks passed."]);
+    expect(onPartialReply).toHaveBeenLastCalledWith({
+      text: expect.stringMatching(/^\s*all checks passed\.$/),
+    });
   });
 
   it.each([exhausted, invalid])(
@@ -3901,6 +3908,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   it.each([
     ["<fin", "al>NO_REPLY</final>"],
+    ["<think>Checking.", "</think><final>NO_REPLY</final>"],
+    ["<think>Checking.</thi", "nk><final>NO_REPLY</final>"],
     ["<antml:thou", "ght>Checking.</antml:thought><final>NO_REPLY</final>"],
   ])(
     "holds tagged silence across a usage update after %s during continuation",
