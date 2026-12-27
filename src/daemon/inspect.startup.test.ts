@@ -517,7 +517,9 @@ it.each([
     const late =
       scenario === "late Startup" ? await startup("9.4", "Synthetic Late", "late") : undefined;
     const held = path.join(root, "pending-login-item");
-    if (late) await fs.rename(late.startupPath, held);
+    if (late) {
+      await fs.rename(late.startupPath, held);
+    }
     const name = "\\Group\\Review";
     const wrapper = "C:\\Fixtures\\review.vbs";
     const scriptPath = "C:\\Fixtures\\review.cmd";
@@ -530,12 +532,24 @@ it.each([
     ]);
     const initial = [command, foreign, multi];
     const current = structuredClone(initial).reverse();
-    if (scenario === "state advanced") current[2]!.state = 4;
-    if (scenario === "added") current.push(taskSnapshot("\\Late", "C:\\C.exe"));
-    if (scenario === "removed") current.pop();
-    if (scenario === "duplicate") current.push({ ...command, taskPath: name.toLowerCase() });
-    if (scenario === "changed arguments") current[2]!.actions[0]!.arguments = "changed";
-    if (scenario === "changed action order") current[0]!.actions.reverse();
+    if (scenario === "state advanced") {
+      current[2]!.state = 4;
+    }
+    if (scenario === "added") {
+      current.push(taskSnapshot("\\Late", "C:\\C.exe"));
+    }
+    if (scenario === "removed") {
+      current.pop();
+    }
+    if (scenario === "duplicate") {
+      current.push({ ...command, taskPath: name.toLowerCase() });
+    }
+    if (scenario === "changed arguments") {
+      current[2]!.actions[0]!.arguments = "changed";
+    }
+    if (scenario === "changed action order") {
+      current[0]!.actions.reverse();
+    }
     let calls = 0;
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -545,7 +559,9 @@ it.each([
       expect(native).toContain("$folder.GetTasks(1)");
       expect(native).not.toContain("$task.LastRunTime");
       expect(options?.timeout).toBe(calls === 1 ? 60_000 : 40_000);
-      if (calls === 2 && late) renameSync(held, late.startupPath);
+      if (calls === 2 && late) {
+        renameSync(held, late.startupPath);
+      }
       if (calls === 2 && scenario === "second list denied") {
         return nativeResult("-2147024891", { status: 2 });
       }
@@ -563,12 +579,15 @@ it.each([
     const readFile = fs.readFile.bind(fs);
     vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
       const file = String(args[0]);
-      if (![wrapper, scriptPath, optional].includes(file)) return readFile(...args);
+      if (![wrapper, scriptPath, optional].includes(file)) {
+        return readFile(...args);
+      }
       const count = (reads.get(file) ?? 0) + 1;
       reads.set(file, count);
       if (file === optional) {
-        if (count === 2 && scenario === "optional launcher appeared")
+        if (count === 2 && scenario === "optional launcher appeared") {
           return Buffer.from(registeredScript(name));
+        }
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
       }
       if (file === wrapper) {
@@ -603,7 +622,9 @@ it.each([
       expect(result.services.map(({ label }) => label)).toEqual(
         late ? [name, late.taskName] : [name],
       );
-      if (late) expect(result.services[1]?.windowsStartupEntry).toBe(late.startupPath);
+      if (late) {
+        expect(result.services[1]?.windowsStartupEntry).toBe(late.startupPath);
+      }
     } else {
       expect(result.errors).toContainEqual({
         source: "schtasks",
