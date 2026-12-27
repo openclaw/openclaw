@@ -5,6 +5,8 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.completedCommandText
+import ai.openclaw.app.ui.chat.completedToolResultPresentation
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1199,6 +1201,82 @@ class ChatControllerStreamReplayTest {
     assertEquals(0, controller.pendingRunCount.value)
     assertTrue(controller.pendingToolCalls.value.isEmpty())
   }
+
+  private fun ChatController.attachedFrame(
+    stream: String,
+    data: String,
+    sessionId: String = "session-1",
+  ) {
+    handleGatewayEvent("agent", """{"sessionKey":"main","agentId":"main","sessionId":"$sessionId","runId":"remote","stream":"$stream","data":$data}""")
+  }
+
+  private fun ChatController.attachedRows(): List<ChatToolActivity> {
+    val visible = selectedActiveRunPresentation.value
+    return prepareChatHistory(messages.value, "main", "main")
+      .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+      .items
+      .filterIsInstance<ChatTimelineItem.ToolActivity>()
+      .flatMap { group -> group.tools.map { it.activity } }
+  }
+
+  @Test
+  fun earlyDispatcherKeepsItsTargetWhenTheResultOmitsArguments() =
+    runTest {
+      for (admitBeforeResult in listOf(false, true)) {
+        val controller = loadSubscribedController()
+        controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"mcp:tracker:GetIssue","args":{"query":"A-1"}}}""")
+        if (admitBeforeResult) controller.handleGatewayEvent("sessions.changed", remoteActive)
+        controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","result":"Open"}""")
+        if (!admitBeforeResult) {
+          assertTrue(controller.attachedRows().isEmpty())
+          controller.handleGatewayEvent("sessions.changed", remoteActive)
+        }
+        val row = controller.attachedRows().single()
+        assertEquals("GetIssue", row.name)
+        assertEquals(JsonPrimitive("A-1"), row.arguments?.get("query"))
+        assertEquals("Open", row.result)
+      }
+    }
+
+  @Test
+  fun hiddenChildFramesLeaveOnlyTheDispatchersCommandAndResult() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"exec","args":{"command":"check report"}}}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:child","toolCallId":"child","phase":"start","title":"Exec","display":false}""")
+      controller.attachedFrame("tool", """{"phase":"start","name":"exec","toolCallId":"child","display":false}""")
+      assertEquals(listOf("call"), controller.pendingToolCalls.value.map { it.toolCallId })
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"child","display":false,"result":"inner"}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:child","toolCallId":"child","phase":"end","title":"Exec","display":false}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","result":"ready"}""")
+      val row = controller.attachedRows().single()
+      assertEquals("call", row.toolCallId)
+      assertEquals("check report", completedCommandText(row))
+      assertEquals("ready", row.result)
+    }
+
+  @Test
+  fun attachedOutcomesKeepTheCommandAndOverrideTheRawErrorOnlyInTheirOwnSession() =
+    runTest {
+      for ((event, outcome) in listOf("agent" to "Blocked", "session.tool" to "Skipped")) {
+        val controller = loadSubscribedController()
+        if (event == "agent") controller.handleGatewayEvent("sessions.changed", remoteActive)
+        controller.handleGatewayEvent(event, remoteResult)
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"${outcome.lowercase()}"}""")
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"failed"}""", "retired")
+        if (event == "session.tool") {
+          assertTrue(controller.attachedRows().isEmpty())
+          controller.handleGatewayEvent("sessions.changed", remoteActive)
+        }
+        val row = controller.attachedRows().single()
+        val display = completedToolResultPresentation(row)
+        assertEquals(outcome, display.outcome)
+        assertNull(display.outputLabel)
+        assertEquals("check report", completedCommandText(row))
+        assertEquals("refused", display.output)
+      }
+    }
 
   @Test
   fun subscribedToolResultsRequireTheActiveRunOfTheSelectedSessionWithoutALocalSend() =

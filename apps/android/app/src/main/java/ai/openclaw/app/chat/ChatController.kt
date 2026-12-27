@@ -7656,7 +7656,7 @@ class ChatController internal constructor(
       return
     }
 
-    if (stream != "tool" && runId != null && !isLocallyOwnedRun(runId)) return
+    if (stream != "tool" && stream != "item" && runId != null && !isLocallyOwnedRun(runId)) return
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
@@ -7665,33 +7665,25 @@ class ChatController internal constructor(
         }
       }
 
-      "item" -> {
-        val activity = data?.let { runCatching { json.decodeFromJsonElement<ChatAgentActivity>(it) }.getOrNull() } ?: return
-        if (activity.kind == "preamble" || activity.suppressChannelProgress) return
-        val toolCallId = activity.toolCallId ?: activity.itemId
-        val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
-        synchronized(gatewayScopeApplyLock) {
-          val owner = liveToolOwner(runId, toolCallId)
-          if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
-          val existing = turnToolCallsById[owner to toolCallId]
-          if (existing?.isComplete == true && activity.phase != "end") return
-          turnToolCallsById[owner to toolCallId] =
-            (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope)).copy(activity = activity, isComplete = activity.phase == "end")
-          publishPendingToolCalls()
-        }
-      }
-
-      "tool" -> {
-        val phase = data?.get("phase")?.asStringOrNull()
-        val name = data?.get("name")?.asStringOrNull()
-        val toolCallId = data?.get("toolCallId")?.asStringOrNull()
-        if (phase.isNullOrEmpty() || name.isNullOrEmpty() || toolCallId.isNullOrEmpty()) return
-
+      "item", "tool" -> {
+        if (data == null || data["display"].asBooleanOrNull() == false) return
+        val activity =
+          if (stream == "item") {
+            val item = runCatching { json.decodeFromJsonElement<ChatAgentActivity>(data) }.getOrNull() ?: return
+            if (item.kind == "preamble" || item.suppressChannelProgress) return
+            item
+          } else {
+            null
+          }
+        val phase = data.nonBlankString("phase") ?: return
+        val name = data.nonBlankString("name") ?: activity?.title ?: return
+        val toolCallId = data.nonBlankString("toolCallId") ?: activity?.itemId ?: return
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
           val owner = liveToolOwner(runId, toolCallId)
           if (owner != null && hasTerminalRunTelemetry(owner.runId)) return
           val remote = runId != null && !isLocallyOwnedRun(runId)
+          if (remote && activity != null && (activity.kind != "tool" || activity.toolCallId.isNullOrBlank())) return
           if ((sessionTool || remote) && (owner == null || !matchesSelectedSession(owner, payload))) return
           val key = owner to toolCallId
           val awaiting = if (remote && owner != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(owner.runId))) owner to toolCallId else null
@@ -7703,8 +7695,13 @@ class ChatController internal constructor(
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
           val updated =
-            when (phase) {
-              "start" -> {
+            when {
+              activity != null -> {
+                if (call.isComplete && phase != "end") return
+                call.copy(activity = activity, isComplete = phase == "end")
+              }
+
+              phase == "start" -> {
                 if (call.isComplete) {
                   call.copy(args = mergeToolArgs(args, call.args))
                 } else {
@@ -7712,7 +7709,7 @@ class ChatController internal constructor(
                 }
               }
 
-              "result" -> {
+              phase == "result" -> {
                 val result = data["result"]
                 val resultError = data["isError"].asBooleanOrNull() ?: result.asObjectOrNull()?.get("isError").asBooleanOrNull()
                 val rawResult =
@@ -7721,7 +7718,7 @@ class ChatController internal constructor(
                     ?: toolResultText(data["output"])
                     ?: result.asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
                 call.copy(
-                  name = name,
+                  name = if (args.isNullOrEmpty()) call.name else name,
                   args = mergeToolArgs(call.args, args),
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   isComplete = true,
@@ -7729,9 +7726,9 @@ class ChatController internal constructor(
                 )
               }
 
-              "input_delta" -> {
+              phase == "input_delta" -> {
                 if (call.isComplete) return
-                call.copy(name = name, liveDiff = parseChatDiffStat(data["diff"]) ?: return)
+                call.copy(liveDiff = parseChatDiffStat(data["diff"]) ?: return)
               }
 
               else -> {
