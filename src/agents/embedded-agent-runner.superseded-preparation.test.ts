@@ -7,6 +7,11 @@ import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -39,6 +44,7 @@ vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
 });
 
 const model = "gpt-5.5";
+const backupModel = "synthetic-backup";
 const profileId = "openai:default";
 const revisionInstruction = "Include the verification result in your answer.";
 
@@ -55,7 +61,13 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
-  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision" | "provider-error";
+  publishDuringInPlaceRetry?:
+    | "silent-error"
+    | "settled-tool"
+    | "revision"
+    | "provider-error"
+    | "account-limit"
+    | "fallback";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
@@ -65,11 +77,20 @@ async function runWithPublicationDuringPreparation(params: {
       });
     }
     const sessionId = "superseded-preparation";
+    const fallback = params.publishDuringInPlaceRetry === "fallback";
+    const usageLimit = fallback || params.publishDuringInPlaceRetry === "account-limit";
     await upsertAuthProfileAsync({
       profileId,
       credential: { type: "api_key", provider: "openai", key: "synthetic-profile-key" }, // pragma: allowlist secret
       agentDir: state.agentDir(),
     });
+    if (usageLimit) {
+      await upsertAuthProfileAsync({
+        profileId: "openai:second",
+        credential: { type: "api_key", provider: "openai", key: "synthetic-second-key" }, // pragma: allowlist secret
+        agentDir: state.agentDir(),
+      });
+    }
     writeTempPlugin({
       dir: state.path("plugins"),
       id: "preparation-proof",
@@ -98,6 +119,12 @@ async function runWithPublicationDuringPreparation(params: {
       contextWindow: 131_072,
     });
     delete config.models!.providers!.openai!.apiKey;
+    if (usageLimit) {
+      const models = config.models!.providers!.openai!.models;
+      assert(models[0]);
+      models.push({ ...models[0], id: backupModel, name: backupModel });
+      config.agents!.defaults!.models![`openai/${backupModel}`] = { params: { transport: "sse" } };
+    }
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     await loadAndActivateRootPluginRegistry({
@@ -114,6 +141,7 @@ async function runWithPublicationDuringPreparation(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
+    const requestAccounts: string[] = [];
     const probe = globalThis as {
       openclawPreparationProbeRuns?: number;
       openclawPreparationRevisionRuns?: number;
@@ -132,11 +160,31 @@ async function runWithPublicationDuringPreparation(params: {
       ...host,
       requiresManagedTransport: () => true,
       buildModelFetch: () => async (input, init) => {
-        const payload: unknown = await new Request(input, init).json();
+        const request = new Request(input, init);
+        if (usageLimit) {
+          const authorization = request.headers.get("authorization");
+          requestAccounts.push(
+            authorization === "Bearer synthetic-profile-key"
+              ? "first"
+              : authorization === "Bearer synthetic-second-key"
+                ? "second"
+                : "unexpected",
+          );
+        }
+        const payload: unknown = await request.json();
         assert(isRecord(payload));
         requests.push(payload);
         const turn = requests.length;
-        const retryScript = params.publishDuringInPlaceRetry === "settled-tool";
+        const retryScript = usageLimit || params.publishDuringInPlaceRetry === "settled-tool";
+        if (usageLimit && turn === 2) {
+          const message = fallback
+            ? "Organization-wide usage limit reached"
+            : "Monthly usage limit reached";
+          return new Response(JSON.stringify({ error: { message, type: "usage_limit_reached" } }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "30" },
+          });
+        }
         if ((retryScript && turn === 2) || params.publishDuringInPlaceRetry === "provider-error") {
           return new Response(
             JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
@@ -161,7 +209,7 @@ async function runWithPublicationDuringPreparation(params: {
         const needsTool = retryScript && !JSON.stringify(payload).includes("function_call_output");
         return providerResponse({
           api: "openai-responses",
-          model,
+          model: String(payload.model),
           id: `response_${turn}`,
           messageId: `msg_${turn}`,
           text: "Children reported.",
@@ -173,14 +221,20 @@ async function runWithPublicationDuringPreparation(params: {
     let attemptBootstraps = 0;
     attemptPreparation.beforeSkills = async () => {
       attemptBootstraps += 1;
-      if (params.publishDuringInPlaceRetry && attemptBootstraps === 2) {
-        await publish("during in-place retry");
+      if (
+        params.publishDuringInPlaceRetry &&
+        (attemptBootstraps === 2 || (attemptBootstraps > 2 && params.republishEveryPreparation))
+      ) {
+        await publish(`during retry ${attemptBootstraps}`);
       }
     };
     const runId = `${sessionId}-wake`;
     const admission = prepareSystemAgentRunAdmission(config, runId, "main", "preparation-proof");
+    if (usageLimit) {
+      registerAgentRunContext(runId, {});
+    }
     try {
-      const outcome = await runEmbeddedAgent({
+      const input: Parameters<typeof runEmbeddedAgent>[0] = {
         ...(params.modelOnlyPrompt
           ? { suppressNextUserMessagePersistence: true }
           : {
@@ -204,7 +258,10 @@ async function runWithPublicationDuringPreparation(params: {
         provider: "openai",
         model,
         authProfileId: profileId,
-        authProfileIdSource: "user",
+        authProfileIdSource: usageLimit ? "auto" : "user",
+        ...(usageLimit
+          ? { modelFallbacksOverride: [`openai/${backupModel}`], isFinalFallbackAttempt: false }
+          : {}),
         agentHarnessRuntimeOverride: "openclaw",
         modelSelectionLocked: true,
         codeModeOverride: false,
@@ -223,18 +280,36 @@ async function runWithPublicationDuringPreparation(params: {
             await publish(String(preparations));
           }
         },
-      }).then(
-        (result) => ({ result, error: undefined }),
-        (error: unknown) => ({ result: undefined, error }),
-      );
+      };
+      const run = (candidate: typeof input) =>
+        runEmbeddedAgent(candidate).then(
+          (result) => ({ result, error: undefined }),
+          (error: unknown) => ({ result: undefined, error }),
+        );
+      let outcome = await run(input);
+      if (fallback) {
+        expect(outcome.error).toMatchObject({ reason: "rate_limit" });
+        expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+        outcome = await run({
+          ...input,
+          model: backupModel,
+          authProfileId: "openai:second",
+          isFinalFallbackAttempt: true,
+          suppressNextUserMessagePersistence: true,
+        });
+      }
       return {
         ...outcome,
         requests,
+        requestAccounts,
         preparations,
         attemptBootstraps,
         toolRuns: probe.openclawPreparationProbeRuns,
       };
     } finally {
+      if (usageLimit) {
+        clearAgentRunContext(runId);
+      }
       attemptPreparation.beforeSkills = undefined;
       admission.close();
       configureAiTransportHost(host);
@@ -330,6 +405,45 @@ it("reprepares a superseded in-place retry without replaying its settled tool", 
   expect(toolRuns).toBe(1);
   expect(requests).toHaveLength(3);
   expect(preparations).toBe(2);
+}, 120_000);
+
+it.each(["account-limit", "fallback"] as const)(
+  "continues a settled tool across a catalog refresh during %s",
+  async (scenario) => {
+    const { result, error, requests, requestAccounts, toolRuns, attemptBootstraps } =
+      await runWithPublicationDuringPreparation({
+        republishEveryPreparation: false,
+        publishDuringInPlaceRetry: scenario,
+      });
+    expect(error).toBeUndefined();
+    expect(result?.meta.error).toBeUndefined();
+    expect(attemptBootstraps).toBe(3);
+    expect(requestAccounts).toEqual(["first", "first", "second"]);
+    expect(requests.map((request) => request.model)).toEqual([
+      model,
+      model,
+      scenario === "fallback" ? backupModel : model,
+    ]);
+    expect(toolRuns).toBe(1);
+    expect(JSON.stringify(requests[2])).toContain("synthetic tool result");
+    expect(
+      userTexts(requests[2]).filter((text) => text.includes("Children finished.")),
+    ).toHaveLength(1);
+    expect(result?.payloads).toEqual([expect.objectContaining({ text: "Children reported." })]);
+  },
+  120_000,
+);
+
+it("bounds fallback preparation without replaying the settled work", async () => {
+  const { error, requestAccounts, toolRuns, attemptBootstraps } =
+    await runWithPublicationDuringPreparation({
+      republishEveryPreparation: true,
+      publishDuringInPlaceRetry: "fallback",
+    });
+  expect(error).toMatchObject({ code: "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED" });
+  expect(attemptBootstraps).toBe(MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES + 2);
+  expect(requestAccounts).toEqual(["first", "first"]);
+  expect(toolRuns).toBe(1);
 }, 120_000);
 
 it("preserves a pending finalize revision across a retry preparation supersede", async () => {

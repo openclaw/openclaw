@@ -24,6 +24,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import {
   classifyRateLimitWindow,
+  hasSharedRateLimitEvidence,
   readErrorRetrySignal,
   resolveRetryAfterMs,
 } from "../../failover/retry-evidence.js";
@@ -82,7 +83,7 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
-export type SettledToolContinuation = "same_model" | "model_fallback";
+export type SettledToolContinuation = "same_model" | "profile_then_model" | "model_fallback";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -885,8 +886,15 @@ export async function recoverEmbeddedRunAttempt(input: {
       recordRecoveryDecision("accepted", "settled_tools_fallback");
       return { action: "proceed", providerRefusalHandoff: true };
     }
+    const rotateProfile =
+      canFallback &&
+      failureReason === "rate_limit" &&
+      rejectedWithoutOutput &&
+      assistantSignal?.errorType === "usage_limit_reached" &&
+      !hasSharedRateLimitEvidence(assistantSignal.message) &&
+      !failoverRetryController.rateLimitProfileRotationExhausted();
     if (
-      (failureReason !== "rate_limit" || Boolean(promptError)) &&
+      (failureReason !== "rate_limit" || Boolean(promptError) || rotateProfile) &&
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
     ) {
       sessionPromptState.markOwnedTranscriptRetry();
@@ -899,7 +907,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
-        settledToolContinuation: canFallback ? "model_fallback" : "same_model",
+        settledToolContinuation: rotateProfile
+          ? "profile_then_model"
+          : canFallback
+            ? "model_fallback"
+            : "same_model",
       };
     }
     keepPromptFailureOnModel = runInput.fallbackConfigured && !canFallback;

@@ -114,6 +114,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     | "maybeMarkAuthProfileFailure"
     | "advanceAuthProfile"
     | "transientRetryCount"
+    | "rateLimitProfileRotations"
     | "overloadProfileRotationLimit"
   >;
   emptyErrorRetries: number;
@@ -303,6 +304,11 @@ export async function handleEmbeddedAssistantFailure(input: {
       ? ("format" as const)
       : assistantFailoverReason;
 
+  let overloadProfileRotations = input.overloadProfileRotations;
+  const profileRotationCount = () =>
+    effectiveFailoverReason === "rate_limit"
+      ? input.failover.rateLimitProfileRotations
+      : overloadProfileRotations;
   const logFailoverDecision = createFailoverDecisionLogger({
     stage: "assistant",
     runId: runInput.runParams.runId,
@@ -319,7 +325,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     timedOut,
     aborted,
     retryCount: input.failover.transientRetryCount,
-    profileRotationCount: input.overloadProfileRotations,
+    profileRotationCount: profileRotationCount(),
     attemptCount: input.traceAttempts.length + 1,
   });
   if (
@@ -372,17 +378,17 @@ export async function handleEmbeddedAssistantFailure(input: {
       listedModelRejected: listedModelRejection,
       profileRotated,
     });
-  const initialDecision = rateLimitHandoff
-    ? ({ action: "fallback_model", reason: "rate_limit" } as const)
-    : exhaustedUnclassifiedSilentError
-      ? ({ action: "fallback_model", reason: "unknown" } as const)
-      : resolveDecision(false);
+  const initialDecision =
+    rateLimitHandoff && continuation !== "profile_then_model"
+      ? ({ action: "fallback_model", reason: "rate_limit" } as const)
+      : exhaustedUnclassifiedSilentError
+        ? ({ action: "fallback_model", reason: "unknown" } as const)
+        : resolveDecision(false);
   const authMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
     : undefined;
   const terminalOutcome = terminalState.outcome;
   const externalAbort = projectedExternalAbort || signalOwnedInterruption;
-  let overloadProfileRotations = input.overloadProfileRotations;
   let decision = initialDecision;
   const logDecision = (
     action: Parameters<typeof logFailoverDecision>[0],
@@ -391,7 +397,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     logFailoverDecision(action, {
       ...extra,
       retryCount: input.failover.transientRetryCount,
-      profileRotationCount: overloadProfileRotations,
+      profileRotationCount: profileRotationCount(),
     });
   const recordTrace = (result: TraceAttempt["result"], status?: number) => {
     input.traceAttempts.push({
@@ -582,7 +588,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       (isTimeoutErrorMessage(message) ? 408 : undefined);
     if (continuation) {
       if (
-        continuation !== "model_fallback" ||
+        continuation === "same_model" ||
         !getAgentRunContext(runInput.runParams.runId)?.transcriptContinuation ||
         decision.action !== "fallback_model"
       ) {

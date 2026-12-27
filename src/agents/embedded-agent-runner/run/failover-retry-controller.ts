@@ -249,11 +249,13 @@ export function createEmbeddedRunFailoverRetryController(input: {
     });
   };
 
+  const rateLimitProfileRotationExhausted = () =>
+    fallbackConfigured && rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS;
   const advanceRateLimitAuthProfile = async (context: RateLimitAuthProfileContext) => {
     if (retries.sharedTpmFallback) {
       return false;
     }
-    if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) {
+    if (rateLimitProfileRotationExhausted()) {
       const status = resolveFailoverStatus("rate_limit");
       log.warn(
         `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,
@@ -332,6 +334,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
 
   return {
     overloadProfileRotationLimit: MAX_OVERLOAD_PROFILE_ROTATIONS,
+    rateLimitProfileRotationExhausted,
+    get rateLimitProfileRotations() {
+      return rateLimitProfileRotations;
+    },
     get transientRetryCount() {
       return retries.transientRetryCount;
     },

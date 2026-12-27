@@ -30,6 +30,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { normalizeUsage } from "../../usage.js";
+import { log } from "../logger.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import {
@@ -829,6 +830,77 @@ describe("recoverEmbeddedRunAttempt", () => {
         transcript: fixture.attempt.messagesSnapshot,
         unsettledTail: true,
       });
+    });
+
+    const exhaustedAccount = {
+      ...overCap,
+      errorMessage: "HTTP 429: Monthly usage limit reached. Retry-After: 30 seconds",
+      errorType: "usage_limit_reached",
+      nextProfileAvailable: true,
+    } satisfies TransportDropScenario;
+
+    it("continues from settled tools on the next account after a usage limit", async () => {
+      const fixture = await recoverAfterTransportDrop(exhaustedAccount);
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledOnce();
+      expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: false,
+      });
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    });
+
+    it("records both exhausted accounts and hands off without trying a third", async () => {
+      using decisions = vi.spyOn(log, "warn").mockImplementation(() => {});
+      const fixture = await recoverAfterTransportDrop(exhaustedAccount);
+      await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+        action: "retry",
+      });
+      const recovery = await fixture.recover();
+      await expect(
+        handleAssistantFailureAfterRecovery({ ...fixture, recovery }, "rate_limit"),
+      ).rejects.toMatchObject({ reason: "rate_limit", status: 429 });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledTimes(2);
+      for (const decision of ["rotate_profile", "fallback_model"]) {
+        expect(decisions).toHaveBeenCalledWith(
+          "embedded run failover decision",
+          expect.objectContaining({ decision, profileRotationCount: 1 }),
+        );
+      }
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    });
+
+    it("hands the same settled tools to the backup when no account remains", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...exhaustedAccount,
+        nextProfileAvailable: false,
+      });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "rate_limit",
+        status: 429,
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(fixture.failoverRetryController.maybeMarkAuthProfileFailure).toHaveBeenCalledOnce();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    });
+
+    it.each([
+      { errorMessage: "429 Organization-wide usage limit reached" },
+      { content: [{ type: "text", text: "Partial answer" }] },
+    ] satisfies TransportDropScenario[])("skips account rotation for %j", async (scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...exhaustedAccount, ...scenario });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        reason: "rate_limit",
+      });
+      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
     });
 
     it.each([

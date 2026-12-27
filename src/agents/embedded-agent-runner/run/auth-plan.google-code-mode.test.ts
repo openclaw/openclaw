@@ -37,24 +37,23 @@ import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
 import { prepareEmbeddedRunAuthPlan } from "./auth-plan.js";
 import { selectEmbeddedRunHarness } from "./model-harness.js";
 
-it("preserves preferred Code Mode through cold Google subscription-route materialization", async () => {
+it("keeps Code Mode and orders Google subscriptions across catalog changes", async () => {
   await withOpenClawTestState({ label: "google-cold-auth-route" }, async (state) => {
     const config: OpenClawConfig = {};
     const provider = "google";
     const modelId = "gemini-4-neon";
     const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
     const profileId = "google:route-fixture";
+    const subscription = {
+      type: "oauth",
+      provider,
+      access: "synthetic-google-access",
+      refresh: "synthetic-google-refresh",
+      expires: Date.now() + 3_600_000,
+    };
     await state.writeAuthProfiles({
       version: 1,
-      profiles: {
-        [profileId]: {
-          type: "oauth",
-          provider,
-          access: "synthetic-google-access",
-          refresh: "synthetic-google-refresh",
-          expires: Date.now() + 3_600_000,
-        },
-      },
+      profiles: { [profileId]: subscription },
     });
     const googleRoot = path.resolve(import.meta.dirname, "../../../../extensions/google");
     const manifest = loadPluginManifest(googleRoot);
@@ -115,7 +114,7 @@ it("preserves preferred Code Mode through cold Google subscription-route materia
       readPublishedModels: () => inventoryOwner.catalogInventory?.runtimeModels,
       readFullModelCatalog: () => inventoryOwner.catalogInventory?.catalog,
     };
-    const prepareTurn = async (index: number) => {
+    const prepareTurn = async (index: number, sessionProfileId?: string) => {
       const admission = prepareSystemAgentRunAdmission(
         config,
         `google-route-${index}`,
@@ -147,6 +146,9 @@ it("preserves preferred Code Mode through cold Google subscription-route materia
             sessionKey: "agent:main:google-cold-route-session",
             runId: `google-route-${index}`,
             agentId: "main",
+            ...(sessionProfileId
+              ? { authProfileId: sessionProfileId, authProfileIdSource: "auto" as const }
+              : {}),
             workspaceDir: state.workspaceDir,
             prompt: "Synthetic route preparation",
             timeoutMs: 5_000,
@@ -183,6 +185,16 @@ it("preserves preferred Code Mode through cold Google subscription-route materia
               }),
           });
           expect(auth.activePreparedAuthPlan.modelRoute?.authRequirement).toBe("subscription");
+          if (sessionProfileId) {
+            expect(
+              auth.preparedAuthAttempts
+                .slice(0, 2)
+                .map(({ profileId: id, plan }) => [id, plan.modelRoute?.authRequirement]),
+            ).toEqual([
+              [sessionProfileId, "subscription"],
+              ["google:second", "subscription"],
+            ]);
+          }
           expect(model).toMatchObject({
             provider,
             api: "google-interactions",
@@ -289,5 +301,15 @@ it("preserves preferred Code Mode through cold Google subscription-route materia
     expect(second.system_instruction, "complete request system bytes").toBe(
       first.system_instruction,
     );
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        [profileId]: subscription,
+        "google:second": { ...subscription, access: "synthetic-second", refresh: "synthetic-2" },
+        "google:key": { type: "api_key", provider, key: "synthetic-key" },
+      },
+      order: { google: ["google:second", profileId, "google:key"] },
+    });
+    await prepareTurn(3, profileId);
   });
 });
