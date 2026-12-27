@@ -78,7 +78,10 @@ export function canRecoverSupersededPreparedRuntimeAttempt(input: {
 }
 
 export function shouldDeferHooksForSupersededPreparedRuntime(input: {
-  attempt: Pick<EmbeddedRunAttemptParams, "abortSignal" | "modelRun" | "promptMode">;
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "abortSignal" | "modelRun" | "promptMode" | "runId" | "replyOperation"
+  >;
   terminal: AgentRunAttemptTerminal;
   currentAttemptAssistant: EmbeddedRunAttemptResult["currentAttemptAssistant"];
   currentAttemptCompletedAssistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
@@ -110,20 +113,24 @@ export function shouldDeferHooksForSupersededPreparedRuntime(input: {
   const evidence = readSubscriptionCompletionEvidence(input.subscription);
   const currentReplay = buildAttemptReplayMetadata(evidence);
   const itemLifecycle = input.subscription.getItemLifecycle();
-  const settledEvidence = resolveSettledToolBatchEvidence({
-    terminal: input.terminal,
-    assistantTexts: [],
-    messagesSnapshot: input.messagesSnapshot,
-    toolMetas: evidence.toolMetas,
-    itemLifecycle,
-    didSendViaMessagingTool: evidence.didSendViaMessagingTool,
-    messagingToolSentTexts: evidence.messagingToolSentTexts,
-    messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
-    messagingToolSentTargets: evidence.messagingToolSentTargets,
-    didDeliverSourceReplyViaMessageTool: false,
-    didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
-    replayMetadata: currentReplay,
-  });
+  const settledEvidence = resolveSettledToolBatchEvidence(
+    {
+      terminal: input.terminal,
+      currentAttemptAssistant: attemptAssistant,
+      assistantTexts: [],
+      messagesSnapshot: input.messagesSnapshot,
+      toolMetas: evidence.toolMetas,
+      itemLifecycle,
+      didSendViaMessagingTool: evidence.didSendViaMessagingTool,
+      messagingToolSentTexts: evidence.messagingToolSentTexts,
+      messagingToolSentMediaUrls: evidence.messagingToolSentMediaUrls,
+      messagingToolSentTargets: evidence.messagingToolSentTargets,
+      didDeliverSourceReplyViaMessageTool: false,
+      didSendDeterministicApprovalPrompt: input.subscription.didSendDeterministicApprovalPrompt(),
+      replayMetadata: currentReplay,
+    },
+    { run: input.attempt },
+  );
   const toolsAllowContinuation =
     !settledEvidence.intentionalTermination &&
     !hasAsyncActivity(evidence.toolMetas) &&

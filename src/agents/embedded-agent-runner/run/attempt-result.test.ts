@@ -523,6 +523,8 @@ describe("attempt result projection", () => {
 
   it.each([
     { name: "settled superseded attempt within retry cap", retries: 0, activeCount: 0, outputs: 0 },
+    { name: "same-run steer", retries: 0, activeCount: 0, steer: "run-1", outputs: 0 },
+    { name: "another run's steer", retries: 0, activeCount: 0, steer: "run-2", outputs: 1 },
     {
       name: "retry cap exhausted",
       retries: MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
@@ -532,7 +534,13 @@ describe("attempt result projection", () => {
     { name: "active unsettled tool", retries: 0, activeCount: 1, outputs: 1 },
   ])(
     "defers llm_output only when supersession recovery will continue ($name)",
-    ({ retries, activeCount, outputs }) => {
+    ({ retries, activeCount, steer, outputs }) => {
+      const followUp = {
+        role: "user" as const,
+        content: "Include the totals.",
+        timestamp: 3,
+        __openclaw: { steerTargetRunId: steer },
+      };
       const toolAssistant = makeAssistantMessageFixture({
         stopReason: "toolUse",
         content: [{ type: "toolCall", id: "call_1", name: "write", arguments: {} }],
@@ -557,6 +565,7 @@ describe("attempt result projection", () => {
             isError: false,
             timestamp: 2,
           } as never,
+          ...(steer ? [followUp] : []),
           supersededAssistant,
         ],
         toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],

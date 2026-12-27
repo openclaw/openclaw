@@ -372,6 +372,8 @@ export function resolveSettledToolBatchEvidence(
   const snapshot = attempt.messagesSnapshot ?? [];
   let assistant = attempt.currentAttemptAssistant;
   let assistantIndex = assistant ? snapshot.indexOf(assistant) : -1;
+  const run =
+    resolveCurrentAttemptAssistant(attempt)?.stopReason === "error" ? options?.run : undefined;
   let latestSteer = -1;
   const latestUserIndex = snapshot.findLastIndex((message, index) => {
     if (
@@ -380,7 +382,7 @@ export function resolveSettledToolBatchEvidence(
     ) {
       return false;
     }
-    if (options?.run && isSteeredInputForRun(message, options.run)) {
+    if (run && isSteeredInputForRun(message, run)) {
       latestSteer = Math.max(latestSteer, index);
       return false;
     }

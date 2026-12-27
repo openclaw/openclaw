@@ -99,14 +99,14 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
     const rotatedProfileId =
-      providerRetries.rateLimitProfileRotations > 0 &&
-      params.authProfileIdSource !== "user" &&
-      params.allowAuthProfileFallback !== false
+      providerRetries.rateLimitProfileRotations > 0 && params.allowAuthProfileFallback !== false
         ? input.preparedRuntime.snapshot().lastProfileId
         : undefined;
     continuation = {
       ...params,
-      ...(rotatedProfileId ? { authProfileId: rotatedProfileId, authProfileIdSource: "auto" } : {}),
+      ...(rotatedProfileId && rotatedProfileId !== params.authProfileId
+        ? { authProfileId: rotatedProfileId, authProfileIdSource: "auto" }
+        : {}),
       sessionId: session.sessionId,
       sessionFile: session.sessionFile,
       sessionTarget: {

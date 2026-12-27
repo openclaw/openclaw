@@ -69,6 +69,7 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
+  userProfileFallback?: boolean;
   modelOnlyPrompt?: string;
   publishDuringInPlaceRetry?:
     | "silent-error"
@@ -293,7 +294,9 @@ async function runWithPublicationDuringPreparation(params: {
         provider: "openai",
         model,
         authProfileId: profileId,
-        authProfileIdSource: usageLimit ? "auto" : "user",
+        authProfileIdSource:
+          usageLimit && params.userProfileFallback === undefined ? "auto" : "user",
+        allowAuthProfileFallback: params.userProfileFallback,
         ...(usageLimit
           ? { modelFallbacksOverride: [`openai/${backupModel}`], isFinalFallbackAttempt: false }
           : {}),
@@ -476,6 +479,26 @@ it.each([
       userTexts(lastRequest).filter((text) => text.includes("Children finished.")),
     ).toHaveLength(1);
     expect(result?.payloads).toEqual([expect.objectContaining({ text: "Children reported." })]);
+  },
+  120_000,
+);
+
+it.each([true, false])(
+  "respects the user-selected account's fallback policy across refresh (%s)",
+  async (userProfileFallback) => {
+    const { result, error, requestAccounts, toolRuns } = await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: "account-limit",
+      userProfileFallback,
+    });
+    expect(toolRuns).toBe(1);
+    if (userProfileFallback) {
+      expect(requestAccounts).toEqual(["first", "first", "second"]);
+      expect(result?.payloads).toEqual([expect.objectContaining({ text: "Children reported." })]);
+    } else {
+      expect(requestAccounts).toEqual(["first", "first"]);
+      expect(error).toMatchObject({ reason: "rate_limit" });
+    }
   },
   120_000,
 );
