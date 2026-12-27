@@ -27,12 +27,17 @@ export function* selectedInstalledSkills(snapshot?: SkillSnapshot) {
   }
 }
 
-export async function attestInstalledSkills(sandbox: SandboxContext, snapshot?: SkillSnapshot) {
+export async function attestInstalledSkills(
+  sandbox: SandboxContext,
+  snapshot?: SkillSnapshot,
+  assertCurrent?: () => void,
+) {
   const attested: NonNullable<SandboxContext["attestedSkills"]> = [];
   const backend = sandbox.backend;
   if (!backend?.attestInstalledSkill || !sandbox.skillUsagePaths?.length) {
     return attested;
   }
+  assertCurrent?.();
   for (const { name, sourceFile, sourceRoot } of selectedInstalledSkills(snapshot)) {
     const usage = sandbox.skillUsagePaths.find(
       (entry) =>
@@ -47,6 +52,7 @@ export async function attestInstalledSkills(sandbox: SandboxContext, snapshot?: 
       synchronizedSourceFile: usage.skillFile,
       materializedFile: usage.readPath,
     });
+    assertCurrent?.();
     if (attestation) {
       attested.push({
         name,
