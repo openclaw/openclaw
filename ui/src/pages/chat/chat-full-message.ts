@@ -6,7 +6,7 @@ import {
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
-import { captureOlderHistoryWindow, readOlderHistoryWindow } from "./chat-history-request.ts";
+import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   savedReplyIdentity,
@@ -19,13 +19,19 @@ import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
 import type { projectTranscriptRecovery } from "./components/chat-transcript-recovery.ts";
 
+const isCapped = (row: unknown) => Boolean(resolveCappedMessageId(row, "assistant"));
+function blockCount(rows: unknown[]) {
+  return rows.flatMap((row) => asOptionalRecord(row)?.content ?? []).length;
+}
+
 export async function loadFullMessage(
   state: ChatPageHost,
   scope: FullMessageCache,
   isCurrent: () => boolean,
   request: Parameters<SidebarFullMessageLoader>[0],
 ): ReturnType<SidebarFullMessageLoader> {
-  const { sessionKey, agentId, messageId, source } = request;
+  const { source, ...params } = request;
+  const { sessionKey, agentId, messageId } = params;
   const client = state.client;
   const leaf = state.chatDisplayedLeafEntryId;
   const current = () =>
@@ -55,19 +61,15 @@ export async function loadFullMessage(
     return cached;
   }
   const identity = savedReplyIdentity(source);
-  if (owned && scope.displayedSessionId && !request.sessionId && identity) {
-    const target = scope.displayedSessionId;
-    const page = await readOlderHistoryWindow(
-      captureOlderHistoryWindow(state, { sessionId: target, messageId }),
-    );
-    if (!page || !current()) {
-      return null;
-    }
-    const { result } = page;
+  let partial: unknown[] | undefined;
+  if (owned && sessionId && !request.sessionId && identity) {
+    const anchor = { sessionId, messageId, maxChars: 500_000 };
+    const result = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
     const rows = result.messages;
     if (
+      !current() ||
       result.windowReset ||
-      historySessionId(result) !== target ||
+      historySessionId(result) !== sessionId ||
       (leaf !== undefined &&
         Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") &&
         (result.sessionInfo?.activeLeafEntryId ?? null) !== leaf) ||
@@ -76,27 +78,38 @@ export async function loadFullMessage(
     ) {
       return null;
     }
-    if (!rows.some((row) => resolveCappedMessageId(row, "assistant"))) {
+    if (!rows.some(isCapped)) {
       return { ok: true, message: rows.length === 1 ? rows[0] : rows };
     }
+    partial = rows;
   }
   const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
     "chat.message.get",
-    {
-      sessionKey,
-      ...(agentId ? { agentId } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      messageId,
-      maxChars,
-    },
+    { ...params, ...(sessionId ? { sessionId } : {}), maxChars },
   );
   if (!current() || Array.isArray(result?.message)) {
     return null;
   }
-  const message = asOptionalRecord(result?.message);
+  const message = result?.ok ? asOptionalRecord(result.message) : undefined;
+  if (partial && partial.length > 1 && Array.isArray(message?.content)) {
+    const before = partial.slice(0, partial.findIndex(isCapped));
+    const after = partial.slice(partial.findLastIndex(isCapped) + 1);
+    const content = message.content.slice(
+      blockCount(before),
+      message.content.length - blockCount(after),
+    );
+    if (!content.length || message.role !== "assistant" || isCapped(message)) {
+      return null;
+    }
+    const first = asOptionalRecord(partial.find(isCapped));
+    const meta = { ...asOptionalRecord(first?.["__openclaw"]) };
+    delete meta.truncated;
+    delete meta.reason;
+    const restored = { ...(after.length ? first : message), content, __openclaw: meta };
+    return { ok: true, message: [...before, restored, ...after] };
+  }
   if (
     key &&
-    result?.ok &&
     message &&
     !asOptionalRecord(message["__openclaw"])?.importedFrom &&
     asOptionalRecord(message["__openclaw"])?.truncated !== true &&

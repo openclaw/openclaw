@@ -82,11 +82,8 @@ export function projectTranscriptRecovery(
   const indexes = oversizedIndexes(props.messages, [], () => {
     const found: number[] = [];
     props.messages.forEach((source, index) => {
-      const record = asNullableRecord(source);
-      if (
-        record?.role === "assistant" &&
-        asNullableRecord(record["__openclaw"])?.reason === "oversized"
-      ) {
+      const meta = asNullableRecord(asNullableRecord(source)?.["__openclaw"]);
+      if (meta?.reason === "oversized" && asNullableRecord(source)?.role === "assistant") {
         found.push(index);
       }
     });

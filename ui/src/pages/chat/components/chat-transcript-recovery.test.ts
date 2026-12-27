@@ -250,11 +250,8 @@ describe("chat transcript full-message recovery", () => {
       const commentary = "Checking " + "a".repeat(6153);
       const final = "Finished " + "b".repeat(4985);
       const transcriptPosition = { source: "transcript", rawSeq: 2 };
-      const base = {
-        role: "assistant",
-        timestamp: 1000,
-        __openclaw: { id: "answer", seq: 2, transcriptPosition },
-      };
+      const meta = { id: "answer", seq: 2, transcriptPosition };
+      const base = { role: "assistant", timestamp: 1000, __openclaw: meta };
       const fallback = { source: "segment", itemId: "progress", replacementText: commentary };
       const parts = [
         { ...base, content: commentary, openclawStreamFallback: fallback },
@@ -267,15 +264,16 @@ describe("chat transcript full-message recovery", () => {
       expect(messages).toHaveLength(cap === 8 ? 1 : 2);
       const sessionId = "physical-session";
       const target = { sessionKey: "agent:work:main", agentId: "work" };
-      const request = vi.fn((method: string) =>
-        method === "chat.history" ? { sessionId, messages: parts } : fullMessage(final),
-      );
+      const request = vi.fn((method: string): unknown => {
+        state.chatHistoryPagination = { hasMore: false };
+        return method === "chat.history" ? { sessionId, messages: parts } : fullMessage(final);
+      });
       const { state, context } = createRefreshChatPane(
         createGatewayBrowserClientFixture({ request }),
       );
       state.sessionKey = target.sessionKey;
       state.currentSessionId = sessionId;
-      state.chatMessages = messages;
+      state.chatMessages = [previewMessage, ...messages];
       const cache = state.chatMessagesBySession;
       cacheChatSessionSnapshot(cache, state, target, {
         messages,
@@ -310,27 +308,22 @@ describe("chat transcript full-message recovery", () => {
       }
       expect(request).toHaveBeenCalledTimes(cap === 8 ? 1 : 0);
       if (cap === 8) {
-        expect(request).toHaveBeenCalledWith(
-          "chat.history",
-          expect.objectContaining({
-            sessionKey: target.sessionKey,
-            sessionId,
-            messageId: "answer",
-            limit: 1,
-          }),
-          expect.objectContaining({ signal: expect.any(AbortSignal) }),
-        );
+        const anchor = { sessionKey: target.sessionKey, sessionId, messageId: "answer", limit: 1 };
+        expect(request.mock.calls[0]?.slice(0, 2)).toMatchObject(["chat.history", anchor]);
         const moved = { ...transcriptPosition, rawSeq: 3 };
-        request.mockReturnValueOnce({
-          sessionId,
-          messages: [
-            parts[0]!,
-            { ...parts[1]!, __openclaw: { ...base["__openclaw"], transcriptPosition: moved } },
-          ],
-        });
-        expect(
-          await load!({ ...target, messageId: "answer", source: messages[0], maxChars: 8_000_000 }),
-        ).toBeNull();
+        const wrong = { ...parts[1]!, __openclaw: { ...meta, transcriptPosition: moved } };
+        request.mockReturnValueOnce({ sessionId, messages: [parts[0], wrong] });
+        const read = () =>
+          load!({ ...target, messageId: "answer", source: messages[0], maxChars: 8_000_000 });
+        expect(await read()).toBeNull();
+        const block = (text: string) => ({ type: "text", text });
+        request
+          .mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] })
+          .mockReturnValueOnce({
+            ok: true,
+            message: { ...base, content: [block(commentary), block(final)] },
+          });
+        expect((await read())?.message).toEqual([parts[0], { ...base, content: [block(final)] }]);
       }
     },
   );
