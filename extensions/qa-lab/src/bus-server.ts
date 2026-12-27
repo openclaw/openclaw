@@ -197,7 +197,10 @@ export async function readQaJsonBody(
   const text = (
     await readRequestBodyWithLimit(req, {
       maxBytes: options?.maxBytes ?? QA_HTTP_JSON_MAX_BODY_BYTES,
-      timeoutMs: QA_HTTP_JSON_BODY_TIMEOUT_MS,
+      timeoutMs: Math.min(
+        QA_HTTP_JSON_BODY_TIMEOUT_MS,
+        resolveTimeoutMs("webhook.body.pre-auth", QA_HTTP_JSON_BODY_TIMEOUT_MS),
+      ),
       destroyOnLimit: false,
     })
   ).trim();
