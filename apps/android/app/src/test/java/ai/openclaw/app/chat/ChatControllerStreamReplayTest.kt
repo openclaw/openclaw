@@ -450,16 +450,24 @@ class ChatControllerStreamReplayTest {
             "agent",
             """{"sessionKey":"${owner.sessionKey}","runId":"a","stream":"assistant","data":{"itemId":"cli-assistant:a","text":${JsonPrimitive(text)}}}""",
           )
-        say("Starting.")
+        say("Starting the check.")
         tool("a", "one")
-        say("Starting.\n\nHalfway.")
+        say("Starting the check.\n\nHalfway.")
         tool("a", "two")
         val notes = checkNotNull(controller.streamingAssistant.value).visibleNotes
-        val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("one", "edit", null, null, false))
-        val first = notes.first().message
-        val saved = first.copy(id = "saved", content = first.content + call)
-        val rows = withStreamingNotes(controller.messages.value + saved, notes)
-        assertEquals(listOf("a", "Starting.", "Halfway."), rows.map { it.content.first().text })
+        gateway.respondWith(
+          "chat.history",
+          """{"sessionId":"session-concurrent","inFlightRun":{"runId":"a","text":"Starting the check.\n\nHalfway."},"sessionInfo":{"hasActiveRun":true,"activeRunIds":["a"]},"messages":[
+            {"role":"user","content":"a","idempotencyKey":"a:user"},
+            {"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting "},{"type":"text","text":"the check."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}
+          ]}""",
+        )
+        controller.refresh()
+        runCurrent()
+        val saved = controller.messages.value
+        assertEquals(notes.first().message.id, saved.single { it.role == "assistant" }.id)
+        val rows = withStreamingNotes(saved, checkNotNull(controller.streamingAssistant.value).visibleNotes)
+        assertEquals(listOf("a", "Starting the check.", "Halfway."), rows.map { row -> row.content.mapNotNull { it.text }.joinToString("") })
       }
     }
 

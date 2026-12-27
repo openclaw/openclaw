@@ -10311,11 +10311,13 @@ internal fun withStreamingNotes(
             .single()
             .text
             .orEmpty()
-        source.content.any { content ->
-          val text = content.text?.trim() ?: return@any false
+        val parts = source.content.filter { it.type == "text" && it.toolActivity == null }.mapNotNull { it.text }
+
+        fun matches(text: String): Boolean {
           val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
-          text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
+          return text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
         }
+        matches(parts.joinToString("").trim()) || (parts.size > 1 && matches(parts.joinToString("\n").trim()))
       }
     if (candidates.isNotEmpty()) segments.getOrPut(candidates) { mutableListOf() }.add(index)
   }
