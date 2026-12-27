@@ -101,6 +101,8 @@ actor OutboxTransportState {
 
     var sessionRoutingContract = "per-sender|main|main"
     var healthy: Bool
+    var withdrawsPendingInput = true
+    var withdrawnRunIDs: [String] = []
     var advertisedMethods: Set<String>?
     var branchListingBehavior: BranchListingBehavior = .unsupportedTransport
     var branchListGate: OutboxTestGate?
@@ -142,6 +144,11 @@ actor OutboxTransportState {
     private var stateWaiters: [(
         condition: @Sendable (isolated OutboxTransportState) -> Bool,
         continuation: CheckedContinuation<Void, Never>)] = []
+
+    func withdraw(_ runID: String) -> Bool {
+        self.withdrawnRunIDs.append(runID)
+        return self.withdrawsPendingInput
+    }
 
     func update(_ operation: @Sendable (isolated OutboxTransportState) -> Void) {
         operation(self)
@@ -590,7 +597,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             },
             sessionRoutingContract: routingContract,
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
-            supportsInputCustody: self.state.supportsInputCustody))
+            supportsInputCustody: self.state.supportsInputCustody,
+            withdrawPendingInput: { _, _, runID in await transport.state.withdraw(runID) }))
     }
 
     /// Gated model patch: `setSessionModel` blocks until `releaseModelPatch`

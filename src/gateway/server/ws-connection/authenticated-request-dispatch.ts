@@ -448,7 +448,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           diagnostics?.response(
             sendResult.kind === "sent" ? (responseOk ? "ok" : "error") : "unavailable",
             sendResult.kind === "sent" ? sendResult.bytes : undefined,
-            { payload, params: req.params },
+            { payload, params: req.params, errorCode: responseError?.code },
           );
           let logMeta = meta;
           if (
