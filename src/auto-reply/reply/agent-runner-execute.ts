@@ -129,6 +129,7 @@ type ExecutePreparedReplyAgentRunInput = Omit<
     applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
     recordPendingDelivery: (delivery: PendingReplyDelivery) => Promise<void>;
     resolveVisibleReplyDelivery: () => Promise<boolean>;
+    observeReplyDelivery?: () => Promise<void>;
     getActiveSessionEntry: () => SessionEntry | undefined;
     onCompactionNoticePayload: (payload: ReplyPayload) => void;
     preflightCompactionApplied: boolean;
@@ -145,6 +146,9 @@ export async function executePreparedReplyAgentRun(
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
   const executionOpts = {
     ...context.opts,
+    ...(context.observeReplyDelivery
+      ? { onObservedReplyDelivery: context.observeReplyDelivery }
+      : {}),
     onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
       terminalOutcome = combineAgentRunTerminalOutcomes(terminalOutcome, outcome);
     },

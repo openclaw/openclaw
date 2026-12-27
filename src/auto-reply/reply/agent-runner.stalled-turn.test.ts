@@ -303,6 +303,76 @@ describe("runReplyAgent stalled turn continuation", () => {
     },
   );
 
+  it("notifies the delivery observer again for a steered input after an earlier final tool send", async () => {
+    const onObservedReplyDelivery = vi.fn().mockResolvedValue(undefined);
+    const midRunCounts: number[] = [];
+    executeAgentTurnMock.mockImplementationOnce(
+      async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+        replyOperation?.markSourceReplyDelivered();
+        midRunCounts.push(onObservedReplyDelivery.mock.calls.length);
+        replyOperation?.markSteeredInputAccepted({ inboundAudio: false });
+        replyOperation?.markSourceReplyDelivered();
+        midRunCounts.push(onObservedReplyDelivery.mock.calls.length);
+        throw new Error("settlement failed");
+      },
+    );
+    const { operation, run } = await createStalledRun({
+      sourceReplyDeliveryMode: "message_tool_only",
+      onObservedReplyDelivery,
+    });
+    try {
+      await expect(run).resolves.toBeUndefined();
+      expect(midRunCounts).toEqual([1, 2]);
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(2);
+    } finally {
+      operation.complete();
+    }
+  });
+
+  it("notifies the delivery observer again when a queued continuation delivers its own final reply", async () => {
+    mocks.executeFollowups = true;
+    const release = createDeferred();
+    const settled = createDeferred();
+    mocks.followupSettled = settled.resolve;
+    const onObservedReplyDelivery = vi.fn().mockResolvedValue(undefined);
+    executeAgentTurnMock
+      .mockImplementationOnce(
+        async ({ replyOperation }: Parameters<typeof AgentRunnerExecution.executeAgentTurn>[0]) => {
+          await release.promise;
+          replyOperation?.markSourceReplyDelivered();
+          throw new Error("settlement failed");
+        },
+      )
+      .mockImplementationOnce(async () => ({
+        runId: "queued-followup-run",
+        outcome: {
+          kind: "settled",
+          status: "ok",
+          result: { payloads: [{ text: "Follow-up answer" }], meta: {} },
+          resolved: { provider: "anthropic", model: "claude" },
+          fallback: { exhausted: false, attempts: [] },
+          autoCompactionCount: 0,
+        },
+      }));
+    const stalled = await createStalledRun({
+      sourceReplyDeliveryMode: "message_tool_only",
+      onObservedReplyDelivery,
+    });
+    const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
+    enqueueFollowupRun(queueKey, queued, settings, "message-id", undefined, false);
+    release.resolve();
+    try {
+      await expect(stalled.run).resolves.toBeUndefined();
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+    } finally {
+      stalled.operation.complete();
+      await stalled.operation.ownerSettlement;
+    }
+    await settled.promise;
+    expect(mocks.routeReply).toHaveBeenCalledOnce();
+    expect(onObservedReplyDelivery).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["settlement failed", "OpenClaw couldn’t finish this reply."],
     ["database is locked", "OpenClaw is busy saving your conversation."],

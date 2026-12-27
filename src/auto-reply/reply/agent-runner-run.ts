@@ -537,17 +537,21 @@ export async function runReplyAgent(
       return hasVisiblePartialReply() || blockReplyPipeline?.didStream() === true;
     };
     bindReplyOperationTyping(replyOperation, typing);
-    let observedReplyDelivery = false;
+    let observedSourceReplyDelivery = false;
     const notifyObservedReplyDelivery = async () => {
-      if (!observedReplyDelivery) {
-        observedReplyDelivery = true;
-        await runOpts.onObservedReplyDelivery?.();
+      if (replyOperation.sourceReplyDelivered) {
+        if (observedSourceReplyDelivery) {
+          return;
+        }
+        observedSourceReplyDelivery = true;
       }
+      await runOpts.onObservedReplyDelivery?.();
     };
     const observeReplyBestEffort = () => {
       void notifyObservedReplyDelivery().catch(logObservedDeliveryError);
     };
     const stopSourceReplyObservation = replyOperation.onSourceReplyDelivered(() => {
+      observedSourceReplyDelivery = false;
       if (followupRun.run.sourceReplyDeliveryMode === "message_tool_only") {
         observeReplyBestEffort();
       }
@@ -622,7 +626,8 @@ export async function runReplyAgent(
           resolveVisibleReplyDelivery,
           activeIsNewSession: isNewSession,
           getActiveSessionEntry: () => activeSessionEntry,
-          opts: { ...runOpts, onObservedReplyDelivery: notifyObservedReplyDelivery },
+          opts: runOpts,
+          observeReplyDelivery: notifyObservedReplyDelivery,
           onCompactionNoticePayload: (payload) => {
             pendingCompactionNotices.push(payload);
           },
