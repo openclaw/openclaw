@@ -251,6 +251,15 @@ suite.define(() => {
           const canonical = await gateway.waitForRequest("sessions.list", {
             match: { ownerFirst: true },
           });
+          await expect
+            .poll(
+              async () => {
+                await page.clock.runFor(20);
+                return (await gateway.getRequests("sessions.list", ownerMatch)).length;
+              },
+              { timeout: controlUiE2eWaitTimeoutMs },
+            )
+            .toBeGreaterThan(0);
           const owned = await gateway.waitForRequest("sessions.list", {
             match: ownerMatch,
           });
