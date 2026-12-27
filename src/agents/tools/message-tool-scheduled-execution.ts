@@ -1,8 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeTrimmedStringList,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
 import type {
   ChannelMessageActionName,
   ChannelThreadingToolContext,
@@ -13,18 +8,10 @@ import type { MessageActionAuthorization } from "../../gateway/message-action-tu
 import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import { hasExternalRouteParam } from "../../infra/outbound/internal-source-reply.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import {
-  projectGatewayQueuedDeliveryResult,
-  projectMessageActionPartialDelivery,
-} from "../../infra/outbound/message-action-execution.js";
+import { projectMessageActionPartialDelivery } from "../../infra/outbound/message-action-execution.js";
 import { normalizeMessageActionInput } from "../../infra/outbound/message-action-normalization.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
-import {
-  attachEmbeddedMessageDeliveryFact,
-  projectPluginMessageDeliveryFact,
-} from "../embedded-agent-message-delivery.js";
-import type { AgentToolResult } from "../runtime/index.js";
-import { jsonResult, readToolStringParam } from "./common.js";
+import { readToolStringParam } from "./common.js";
 
 export async function prepareMessageActionAccount(input: {
   grant?: MessageActionAuthorization["scheduled"];
@@ -112,39 +99,6 @@ export function projectScheduledMessageActionPartialResult(params: {
     payload: partialDelivery,
     dryRun: false,
   };
-}
-
-export function projectMessageActionFailureResult(
-  error: unknown,
-  action: ChannelMessageActionName,
-): AgentToolResult<unknown> | undefined {
-  const queued = projectGatewayQueuedDeliveryResult(error);
-  if (queued) {
-    return jsonResult(queued);
-  }
-  const partial = projectMessageActionPartialDelivery(error);
-  if (!partial) {
-    return undefined;
-  }
-  const { result, ...failure } = partial;
-  const delivery = asOptionalRecord(result);
-  const acceptedMessageIds = uniqueStrings([
-    ...normalizeTrimmedStringList(delivery?.messageIds),
-    ...normalizeTrimmedStringList(asOptionalRecord(delivery?.receipt)?.platformMessageIds),
-  ]);
-  const accepted = acceptedMessageIds.length
-    ? `${acceptedMessageIds.length} message(s)`
-    : "some content";
-  return attachEmbeddedMessageDeliveryFact(
-    jsonResult({
-      ...failure,
-      action,
-      acceptedMessageIds,
-      remainderUnconfirmed: true,
-      message: `Delivered ${accepted} before the send failed. Do not resend what was delivered. Delivery of the rest is unconfirmed.`,
-    }),
-    projectPluginMessageDeliveryFact(failure),
-  );
 }
 
 export function shouldRevalidateCompletedMessageAction(params: {

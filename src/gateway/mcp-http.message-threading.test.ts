@@ -240,12 +240,9 @@ it("shows accepted message ids when a CLI send fails partway", async () => {
   });
   const payload = await sendMessage({ channel: "zulip", target: "stream:18" });
   expect(payload.result?.isError).toBe(true);
-  expect(JSON.parse(payload.result?.content?.[0]?.text ?? "")).toMatchObject({
-    ok: false,
-    deliveryStatus: "partial_failed",
-    acceptedMessageIds: ["accepted-1"],
-    remainderUnconfirmed: true,
-  });
+  expect(payload.result?.content?.[0]?.text).toContain(
+    "Delivered 1 message(s) before the send failed (accepted message ids: accepted-1)",
+  );
   expect(sendText).toHaveBeenCalledOnce();
 });
 

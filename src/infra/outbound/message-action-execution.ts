@@ -1,5 +1,9 @@
 import { asOptionalRecord as asResultRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeTrimmedStringList,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
 import { GatewayErrorDetailCodes } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
@@ -109,6 +113,28 @@ export function projectMessageActionPartialDelivery(error: unknown) {
         error: formatErrorMessage(error),
         result: deliveryResult,
       };
+}
+
+export function describeMessageActionPartialDelivery(error: unknown): unknown {
+  const partial = projectMessageActionPartialDelivery(error);
+  if (!partial || !(error instanceof Error)) {
+    return error;
+  }
+  const delivery = asResultRecord(partial.result);
+  const messageIds = uniqueStrings([
+    ...normalizeTrimmedStringList(delivery?.messageIds),
+    ...normalizeTrimmedStringList(asResultRecord(delivery?.receipt)?.platformMessageIds),
+  ]);
+  const accepted = messageIds.length
+    ? `${messageIds.length} message(s) before the send failed (accepted message ids: ${messageIds.join(", ")})`
+    : "some content before the send failed";
+  return Object.assign(
+    new Error(
+      `Delivered ${accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: ${error.message}`,
+      { cause: error },
+    ),
+    error,
+  );
 }
 
 export function projectGatewayQueuedDeliveryResult(error: unknown) {
