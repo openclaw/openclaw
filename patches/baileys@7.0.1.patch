@@ -1,5 +1,5 @@
 diff --git a/lib/Utils/messages-media.js b/lib/Utils/messages-media.js
-index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654320a928b 100644
+index c4b59e9b25be6e2bb1251a21c273da462cd960c7..2259b7205705b6abe04bbdab9cce5231fd64aed2 100644
 --- a/lib/Utils/messages-media.js
 +++ b/lib/Utils/messages-media.js
 @@ -5,7 +5,7 @@ import { once } from 'events';
@@ -20,7 +20,7 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654
          const samples = 64; // Number of samples we want to have in our final data set
          const blockSize = Math.floor(rawData.length / samples); // the number of samples in each subdivision
          const filteredData = [];
-@@ -512,7 +512,7 @@ export const downloadEncryptedContent = async (downloadUrl, { cipherKey, iv }, {
+@@ -516,7 +516,7 @@ export const downloadEncryptedContent = async (downloadUrl, { cipherKey, iv }, {
              }
          }
      });
@@ -29,7 +29,7 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654
  };
  export function extensionForMediaMessage(message) {
      const getExtension = (mimetype) => mimetype.split(';')[0]?.split('/')[1];
-@@ -527,10 +527,9 @@ export function extensionForMediaMessage(message) {
+@@ -531,10 +531,9 @@ export function extensionForMediaMessage(message) {
      }
      return extension;
  }
@@ -42,7 +42,7 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654
          typeof globalThis.Deno === 'undefined');
  };
  export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent }, redirectCount = 0) => {
-@@ -623,15 +622,12 @@ const uploadWithFetch = async ({ url, filePath, headers, timeoutMs, agent }) =>
+@@ -627,15 +626,12 @@ const uploadWithFetch = async ({ url, filePath, headers, timeoutMs, agent }) =>
   * This causes memory issues with large files (e.g., 1GB file = 1GB+ memory usage).
   * See: https://github.com/nodejs/undici/issues/4058
   *
@@ -62,7 +62,7 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654
          logger?.debug('Using Node.js https module for upload (avoids undici buffering bug)');
          return uploadWithNodeHttp(params);
      }
-@@ -689,7 +685,7 @@ export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, opt
+@@ -693,7 +689,7 @@ export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, opt
              }
              catch (error) {
                  const isLast = hostname === hosts[uploadInfo.hosts.length - 1]?.hostname;
@@ -72,7 +72,7 @@ index a3d2fa6bae6af021a4a50b4270584fed08623f34..816640697fd7fd017aca2f2b4072b654
          }
          if (!urls) {
 diff --git a/package.json b/package.json
-index 473e37b3af1221f4b3813ada01f9ff00e01f9da7..0162a53d0285e361e1f7d4f59ce8466eef7b6e50 100644
+index 188185f433e773741fc257929cfc8ea0f81a7cb9..083b927dc37d282ea73003a9e4053cd18e4e2778 100644
 --- a/package.json
 +++ b/package.json
 @@ -87,7 +87,7 @@
@@ -84,17 +84,3 @@ index 473e37b3af1221f4b3813ada01f9ff00e01f9da7..0162a53d0285e361e1f7d4f59ce8466e
      "jimp": "^1.6.1",
      "link-preview-js": "^3.0.0",
      "sharp": "*"
-diff --git a/lib/Socket/messages-recv.js b/lib/Socket/messages-recv.js
---- a/lib/Socket/messages-recv.js
-+++ b/lib/Socket/messages-recv.js
-@@ -1618,6 +1618,10 @@
-     ws.on('CB:receipt', async (node) => {
-         await processNode('receipt', node, 'handling receipt', handleReceipt);
-     });
-+    // Backport Baileys fd5d862 (upstream #2958).
-+    ws.on('CB:status', async (node) => {
-+        await processNode('message', node, 'processing status', handleMessage);
-+    });
-     ws.on('CB:notification', async (node) => {
-         await processNode('notification', node, 'handling notification', handleNotification);
-     });

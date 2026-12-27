@@ -26,17 +26,23 @@ import {
   CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_ROLE_REFRESH_CAP,
+  SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
+import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { createBrowserGatewaySocket, startGatewayProbe } from "./gateway-browser-socket.ts";
+import {
+  createBrowserGatewaySocket,
+  SessionReplyParts,
+  startGatewayProbe,
+} from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
   GatewayRequestError,
@@ -178,6 +184,7 @@ export class GatewayBrowserClient {
   #helloFeatureCatalog?: GatewayHelloFeatureCatalog | false;
   #pendingFeatures?: GatewayHelloOk["features"];
   #connectionHello: GatewayHelloOk | null = null;
+  #replyParts?: SessionReplyParts;
   #lastInboundActivityAt = watchTime();
   #silenceCheckedAt = watchTime();
   #silentSendAt: WatchTime | null = null;
@@ -230,7 +237,25 @@ export class GatewayBrowserClient {
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
         this.#reachabilityProbe = null;
-        return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
+        const webchat = (this.#opts.mode ?? "webchat") === "webchat";
+        if (!this.#controlUiHandshake || !webchat || isNativeMobileHost()) {
+          return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
+        }
+        const parts = new SessionReplyParts();
+        this.#replyParts = parts;
+        const message = (raw: string) => {
+          if (parts !== this.#replyParts) {
+            return;
+          }
+          const frame = parts.receive(raw);
+          if (frame === false) {
+            this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
+            this.#clearInboundSilenceProbe();
+          } else if (frame !== undefined) {
+            handlers.message(frame);
+          }
+        };
+        return createBrowserGatewaySocket(this.#opts.url, { ...handlers, message }, timeoutMs);
       },
       createRequestId: generateUUID,
       createRequestError: (error) => new GatewayRequestError(error),
@@ -252,6 +277,9 @@ export class GatewayBrowserClient {
           remoteIngress: this.#remoteIngress,
           pendingDeviceTokenRetry: this.#deviceTokenRetry === "pending",
         });
+        if (this.#replyParts && plan.params.client.mode === "webchat") {
+          (plan.params.caps ??= []).push(SESSION_REPLY_PARTS);
+        }
         if (this.#helloFeatureCatalog) {
           plan.params.caps = this.#helloFeatureCatalog.offer(plan.params.caps);
         } else if (this.#helloFeatureCatalog !== false) {
@@ -376,7 +404,10 @@ export class GatewayBrowserClient {
           }
         }
       },
-      onRequestTiming: (timing) => this.#opts.onRequestTiming?.(timing),
+      onRequestTiming: (timing) => {
+        this.#replyParts?.retire(timing.id);
+        this.#opts.onRequestTiming?.(timing);
+      },
       traceRequest: traceGatewayRequest,
       onTiming: ({ phase }) => {
         if (phase === "request-sent") {
@@ -569,6 +600,10 @@ export class GatewayBrowserClient {
       this.#pendingFeatures = features?.catalogRevision ? structuredClone(features) : undefined;
     }
     this.#connectionHello = hello;
+    if (this.#replyParts) {
+      this.#replyParts.confirmed =
+        hello.features?.capabilities?.includes(SESSION_REPLY_PARTS) === true;
+    }
     this.#recovery.value = hello.auth?.recoveryScope ?? "";
     this.#opts.offlineRecoveryScope = hello.auth?.recoveryScope;
     this.#offlineStorageRetired = false;
@@ -815,6 +850,8 @@ export class GatewayBrowserClient {
     this.#catalogRetryAbort?.abort();
     this.#catalogRetryAbort = undefined;
     this.#pendingPairing = null;
+    this.#replyParts?.dispose();
+    this.#replyParts = undefined;
     this.#connectionHello = null;
     this.#chatEvents.clear();
     this.#recovery = { ...this.#recovery, generation, resolved: false };
@@ -984,6 +1021,9 @@ export class GatewayBrowserClient {
         }
         const now = watchTime();
         this.#silentSendAt ??= now;
+        if (method === "sessions.messages.subscribe") {
+          this.#replyParts?.track(requestId);
+        }
         if (
           !options?.background &&
           ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
