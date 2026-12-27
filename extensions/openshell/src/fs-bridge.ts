@@ -52,7 +52,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string | null> {
+  ): Promise<string | { policyPath: string; pinnedPath: string; pinnedBytes: Uint8Array } | null> {
     const target = this.resolveTarget(params);
     const result = await this.backend.runRemoteShellScript({
       script: `set -eu
@@ -87,6 +87,9 @@ fi`,
       throw new Error(
         `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
       );
+    }
+    if (!result.stdout.equals(Buffer.from(canonical))) {
+      return { policyPath: canonical, pinnedPath: canonical, pinnedBytes: result.stdout };
     }
     return canonical;
   }

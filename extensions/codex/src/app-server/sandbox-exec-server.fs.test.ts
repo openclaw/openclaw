@@ -328,6 +328,27 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readFile).not.toHaveBeenCalled();
   });
 
+  it("checks every logical mount spelling before guest enumeration", async () => {
+    const runShellCommand = vi.fn(async () => ({
+      code: 0,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+    }));
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => ({
+        policyPath: "/workspace/public",
+        pinnedPath: "/guest/docs",
+        additionalPolicyPaths: ["/workspace/private/docs"],
+      }),
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "public", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(runShellCommand).not.toHaveBeenCalled();
+  });
+
   it("denies a bridge-resolved directory listing without exposing the canonical path", async () => {
     const runShellCommand = vi.fn(async () => ({
       stdout: Buffer.from("fsecret.txt\0"),

@@ -131,6 +131,27 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     await expect(resolve("none")).rejects.toThrow(/escapes allowed mounts/);
   });
 
+  it("retains outer and nested mount policy names for the same guest directory", async () => {
+    const { root, workspaceDir, remoteDir, at } = await createFixture(true);
+    await fs.mkdir(at("nested/docs"), { recursive: true });
+    const logical = path.join(root, "agent");
+    await fs.symlink(at("nested"), logical);
+    const { runtime } = createLocalRemoteRuntime({
+      remoteWorkspaceDir: remoteDir,
+      remoteAgentWorkspaceDir: logical,
+    });
+    const bridge = createWorkspaceBridge(workspaceDir, runtime, {
+      agentWorkspaceDir: path.join(root, "local-agent"),
+      workspaceAccess: "ro",
+    });
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "nested/docs" }),
+    ).resolves.toMatchObject({
+      policyPath: path.join(logical, "docs"),
+      additionalPolicyPaths: [at("nested/docs")],
+    });
+  });
+
   it("does not include physical paths in remote permission failures", async () => {
     const { runtime, bridge, remoteDir } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({

@@ -3,6 +3,7 @@ import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
 } from "./backend-handle.types.js";
+import type { AdmittedDirectory } from "./fs-bridge.types.js";
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import { normalizeContainerPath } from "./remote-fs-bridge-paths.js";
 
@@ -72,7 +73,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   roots: string[];
   signal?: AbortSignal;
   runRemoteShellScript(command: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
-}): Promise<{ policyPath: string; pinnedPath: string } | null> {
+}): Promise<AdmittedDirectory | null> {
   const result = await params.runRemoteShellScript({
     script: [
       "set -eu",
@@ -84,7 +85,8 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       '  if [ -x "${parent:-/}" ]; then printf missing; else printf denied; fi',
       "  exit 0",
       "fi",
-      'if [ -d "$1" ] && { [ ! -r "$1" ] || [ ! -x "$1" ]; }; then',
+      'if [ ! -d "$1" ]; then printf link; exit 0; fi',
+      'if [ ! -r "$1" ] || [ ! -x "$1" ]; then',
       "  printf denied; exit 0",
       "fi",
       'for entry in "$@"; do',
@@ -111,21 +113,30 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   ) {
     throw new Error("Permission denied");
   }
+  const matches = new Set<string>();
   let bestRoot = "";
   let policyPath: string | undefined;
   for (const [index, root] of params.roots.entries()) {
     const physical = physicalRoots[index];
-    if (
-      physical?.startsWith("/") &&
-      physical.length > bestRoot.length &&
-      isPathInsideContainerRoot(physical, pinnedPath)
-    ) {
+    if (!physical?.startsWith("/") || !isPathInsideContainerRoot(physical, pinnedPath)) {
+      continue;
+    }
+    const logical = path.posix.join(root, path.posix.relative(physical, pinnedPath));
+    matches.add(logical);
+    if (physical.length > bestRoot.length) {
       bestRoot = physical;
-      policyPath = path.posix.join(root, path.posix.relative(physical, pinnedPath));
+      policyPath = logical;
     }
   }
   if (!policyPath) {
     throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
   }
-  return { policyPath, pinnedPath };
+  matches.delete(policyPath);
+  const raw = result.stdout.subarray(0, result.stdout.indexOf(0));
+  return {
+    policyPath,
+    pinnedPath,
+    ...(matches.size ? { additionalPolicyPaths: [...matches] } : {}),
+    ...(!raw.equals(Buffer.from(pinnedPath)) ? { pinnedBytes: raw } : {}),
+  };
 }

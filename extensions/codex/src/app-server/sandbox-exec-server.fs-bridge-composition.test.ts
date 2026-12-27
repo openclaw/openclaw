@@ -144,6 +144,20 @@ it.runIf(process.platform !== "win32")(
         sandbox: workspacePolicy,
       });
 
+    if (process.platform === "linux") {
+      const raw = Buffer.concat([Buffer.from(mountDir + "/"), Buffer.from([255])]);
+      const child = Buffer.concat([raw, Buffer.from("/child")]);
+      await fs.mkdir(child, { recursive: true });
+      await fs.writeFile(Buffer.concat([child, Buffer.from("/ok")]), "ok");
+      await fs.symlink(raw, local("byte-alias"));
+      await expect(
+        rpc(socket, "fs/readDirectory", {
+          path: "file:///workspace/byte-alias/child",
+          sandbox: workspacePolicy,
+        }),
+      ).resolves.toEqual({ entries: [{ fileName: "ok", isFile: true, isDirectory: false }] });
+    }
+
     await expect(write("alias/config", "blocked")).rejects.toThrow(
       "Codex fs sandbox denied write access",
     );

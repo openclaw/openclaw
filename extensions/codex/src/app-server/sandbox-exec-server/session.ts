@@ -109,7 +109,7 @@ async function authorizeDirectoryReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   filePath: string,
   signal?: AbortSignal,
-): Promise<{ pinnedPath?: string } | null> {
+): Promise<{ pinnedPath?: string; pinnedBytes?: Uint8Array } | null> {
   if (!policy || policy.unrestricted || !fsBridge.resolveDirectoryReadPolicyPath) {
     return {};
   }
@@ -128,11 +128,14 @@ async function authorizeDirectoryReadPath(
   const { policyPath, pinnedPath } =
     typeof target === "string" ? { policyPath: target, pinnedPath: target } : target;
   try {
-    assertResolvedFsSandboxAccess(policy, [{ path: policyPath, access: "read" }]);
+    const extra = typeof target === "string" ? [] : (target.additionalPolicyPaths ?? []);
+    for (const path of [policyPath, ...extra]) {
+      assertResolvedFsSandboxAccess(policy, [{ path, access: "read" }]);
+    }
   } catch {
     throw new Error(`Codex fs sandbox denied read access to ${filePath}`);
   }
-  return { pinnedPath };
+  return { pinnedPath, pinnedBytes: typeof target === "string" ? undefined : target.pinnedBytes };
 }
 
 function parseDirectoryListing(stdout: Buffer): DirectoryEntry[] {
@@ -152,9 +155,8 @@ const SANDBOX_FIND_DIRECTORY_SCRIPT =
 
 export const SANDBOX_ADMITTED_DIRECTORY_SCRIPT = [
   "set -eu",
-  'if [ -L "$1" ]; then exit 0; fi',
-  'if [ -f "$1" ] || [ -p "$1" ] || [ -b "$1" ] || [ -c "$1" ] || [ -S "$1" ]; then exit 0; fi',
-  'if [ ! -e "$1" ]; then echo >&2 "No such file or directory"; exit 1; fi',
+  'if [ "${3:-}" = octal ]; then expected=$(printf "%b" "$2" && printf x) || exit 1; set -- "$1" "${expected%x}"; fi',
+  'if [ -L "$1" ] || [ ! -d "$1" ]; then echo >&2 "Sandbox directory changed after authorization"; exit 0; fi',
   'CDPATH= cd -P "$1" 2>/dev/null || { echo >&2 "Permission denied"; exit 1; }',
   "opened=$(pwd -P && printf x) || exit 1",
   "opened=${opened%??}",
@@ -583,7 +585,7 @@ export class CodexSandboxExecSession {
     if (!readPolicy) {
       return null;
     }
-    const { pinnedPath } = readPolicy;
+    const { pinnedPath, pinnedBytes } = readPolicy;
     const resolved = fsBridge.resolvePath({
       filePath,
     });
@@ -596,10 +598,25 @@ export class CodexSandboxExecSession {
         pinnedPath === undefined
           ? SANDBOX_FIND_DIRECTORY_SCRIPT
           : SANDBOX_ADMITTED_DIRECTORY_SCRIPT,
-      args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
+      args:
+        pinnedPath === undefined
+          ? [resolved.containerPath]
+          : pinnedBytes
+            ? [
+                guestPath,
+                Array.from(pinnedBytes, (byte) => "\\0" + byte.toString(8).padStart(3, "0")).join(
+                  "",
+                ),
+                "octal",
+              ]
+            : [guestPath, pinnedPath],
       allowFailure: true,
     });
-    if (result.code !== 0) {
+    if (
+      result.code !== 0 ||
+      (pinnedPath !== undefined &&
+        result.stderr.includes("Sandbox directory changed after authorization"))
+    ) {
       const stderr = result.stderr.toString("utf8").trim();
       if (pinnedPath !== undefined) {
         throw directoryFailure(stderr, filePath);

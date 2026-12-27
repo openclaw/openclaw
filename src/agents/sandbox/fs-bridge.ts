@@ -23,7 +23,12 @@ import {
   type PinnedSandboxEntry,
 } from "./fs-bridge-path-safety.js";
 import { parseSandboxStatMtimeMs, parseSandboxStatSize } from "./fs-bridge-stat-parse.js";
-import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+import type {
+  AdmittedDirectory,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 import {
   buildSandboxFsMounts,
   resolveSandboxFsMount,
@@ -119,7 +124,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<string | { policyPath: string; pinnedPath: string } | null> {
+  ): Promise<string | AdmittedDirectory | null> {
     return this.pathGuard.resolveDirectoryReadPolicyPath(
       this.resolveResolvedPath(params),
       params.signal,

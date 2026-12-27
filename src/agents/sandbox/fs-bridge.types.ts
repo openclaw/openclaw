@@ -1,6 +1,13 @@
 import type { DirectoryEntry } from "../../infra/directory-entries.js";
 
-type DirectoryReadTarget = string | { policyPath: string; pinnedPath: string } | null;
+export type AdmittedDirectory = {
+  policyPath: string;
+  pinnedPath: string;
+  pinnedBytes?: Uint8Array;
+  additionalPolicyPaths?: string[];
+};
+
+type DirectoryReadTarget = string | AdmittedDirectory | null;
 
 export type ReadOnlyWorkspaceSkillMount = {
   hostPath: string;

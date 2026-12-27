@@ -6,7 +6,7 @@ import { FsSafeError } from "../../infra/fs-safe.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { assertNotOpenClawIdKey } from "../openclaw-id-key-path.js";
-import type { SandboxFsMount } from "./fs-bridge.types.js";
+import type { AdmittedDirectory, SandboxFsMount } from "./fs-bridge.types.js";
 import { resolveSandboxFsMount, type SandboxResolvedFsPath } from "./fs-paths.js";
 import {
   getSandboxHostPathPolicyKey,
@@ -205,7 +205,7 @@ export class SandboxFsPathGuard {
   async resolveDirectoryReadPolicyPath(
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
-  ): Promise<string | { policyPath: string; pinnedPath: string } | null> {
+  ): Promise<string | AdmittedDirectory | null> {
     const script = [
       'if [ -L "$1" ]; then printf link',
       'elif [ ! -e "$1" ]; then',
@@ -242,6 +242,10 @@ export class SandboxFsPathGuard {
       await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
       target.containerPath,
     );
+    const raw = result.stdout.subarray(0, -1);
+    if (!raw.equals(Buffer.from(physical))) {
+      return { policyPath, pinnedPath: physical, pinnedBytes: raw };
+    }
     return policyPath === physical ? policyPath : { policyPath, pinnedPath: physical };
   }
 

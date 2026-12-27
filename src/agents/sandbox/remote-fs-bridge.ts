@@ -25,7 +25,12 @@ import {
   parseSandboxStatMtimeMs,
   parseSandboxStatSize,
 } from "./fs-bridge-stat-parse.js";
-import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
+import type {
+  AdmittedDirectory,
+  SandboxFsBridge,
+  SandboxFsStat,
+  SandboxResolvedPath,
+} from "./fs-bridge.types.js";
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
 import {
   resolveRemoteCanonicalPath,
@@ -109,7 +114,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
 
   async resolveDirectoryReadPolicyPath(
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
-  ): Promise<{ policyPath: string; pinnedPath: string } | null> {
+  ): Promise<AdmittedDirectory | null> {
     const target = this.resolveTarget(params);
     return await resolveRemoteDirectoryReadTarget({
       containerPath: target.containerPath,
