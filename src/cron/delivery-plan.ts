@@ -246,7 +246,10 @@ export function resolveFailureDestination(
 
   const result: CronFailureDeliveryPlan = {
     mode: resolvedMode,
-    channel: resolvedMode === "announce" ? resolveAnnounceChannel({ channel, to }) : undefined,
+    channel:
+      resolvedMode === "announce" && (channel || to)
+        ? resolveAnnounceChannel({ channel, to })
+        : undefined,
     ...(resolvedMode === "announce" && threadId !== undefined ? { threadId } : {}),
     to,
     accountId,

@@ -223,17 +223,19 @@ export function resolveFailureAlert(
     ? (resolveFailureAlertChannel(primaryAnnounceRoute.channel, primaryAnnounceRoute.to) ?? "last")
     : undefined;
   const hasAnnounceRouteSelector =
-    jobConfig?.channel !== undefined ||
-    jobConfig?.to !== undefined ||
-    failureDestination?.channel !== undefined ||
-    failureDestination?.to !== undefined ||
-    globalConfig?.channel !== undefined ||
-    globalConfig?.to !== undefined;
+    alternateRoute?.channel !== undefined || alternateRoute?.to !== undefined;
+  // This branch deduplicates an explicit matching destination before resolving the alert.
+  // A deduplicated selector must not acquire the primary owner target or direct policy.
   const hasAlertRouteSelector =
     hasAnnounceRouteSelector ||
-    jobConfig?.accountId !== undefined ||
-    failureDestination?.accountId !== undefined ||
-    globalConfig?.accountId !== undefined;
+    alternateRoute?.accountId !== undefined ||
+    (alternateRoute === null &&
+      [jobConfig, failureDestination, globalConfig].some(
+        (selector) =>
+          selector?.channel !== undefined ||
+          selector?.to !== undefined ||
+          selector?.accountId !== undefined,
+      ));
   const channel =
     mode === "announce" && !hasAnnounceRouteSelector && primaryChannel
       ? primaryChannel

@@ -8,7 +8,7 @@ import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { resolveFailureAlert } from "./service/failure-alerts.js";
-import { deliveryToJson } from "./store/delivery-codec.js";
+import { decodeCronJobConfig, deliveryToJson } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob } from "./types.js";
 
 const target = { channel: "telegram", to: "-100123456789" };
@@ -24,6 +24,24 @@ const alert = (
   );
 
 describe("failure destination threads", () => {
+  it("switches an inherited webhook to a topic in the report chat after reload", () => {
+    const config = {
+      failureAlert: { mode: "webhook" as const, to: "https://example.invalid/notify" },
+    };
+    const patch = normalizeCronJobPatch({ failureAlert: { mode: "announce", threadId: 41 } });
+    assert(patch);
+    const saved = {
+      delivery: deliveryToJson(primary),
+      failureAlert: mergeCronFailureAlert(undefined, patch.failureAlert),
+    };
+    const reloaded = decodeCronJobConfig(JSON.parse(JSON.stringify(saved)));
+    expect(alert(config, reloaded)).toMatchObject({
+      ...route,
+      mode: "announce",
+      alternateRoute: true,
+    });
+  });
+
   it.each([
     ["global", { failureAlert: route }, {}],
     [
