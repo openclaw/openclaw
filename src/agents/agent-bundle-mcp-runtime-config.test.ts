@@ -36,15 +36,22 @@ describe("session MCP config projection", () => {
     const fingerprint = (
       traceparentOrigins?: Record<string, string>,
       url = "https://mcp.example.test/mcp",
+      traceContextTargets?: Record<string, string>,
     ) =>
       loadSessionMcpConfig({
         workspaceDir: "/workspace",
         cfg: {
-          mcp: { servers: { probe: { url } }, traceparentOrigins },
+          mcp: { servers: { probe: { url } }, traceparentOrigins, traceContextTargets },
         },
         redactConnectionServerNames: new Set(["probe"]),
       }).fingerprint;
     const origin = "https://mcp.example.test";
+    const full = fingerprint(undefined, undefined, { probe: origin });
+    expect(full).not.toBe(fingerprint());
+    expect(full).not.toBe(fingerprint({ probe: origin }));
+    expect(fingerprint({ probe: origin }, undefined, { probe: "https://other.example.test" })).toBe(
+      fingerprint(),
+    );
     expect(fingerprint({ probe: origin })).not.toBe(fingerprint());
     expect(fingerprint({ probe: origin })).not.toBe(fingerprint({ probe: origin + ":8443" }));
     expect(fingerprint({ other: origin })).toBe(fingerprint());
