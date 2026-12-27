@@ -277,7 +277,7 @@ export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string):
     }
   }
   if (failure !== undefined) {
-    throw failure;
+    throw failure instanceof Error ? failure : new Error(formatErrorMessage(failure));
   }
   return false;
 }

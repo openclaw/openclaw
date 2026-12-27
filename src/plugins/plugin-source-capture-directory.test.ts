@@ -120,34 +120,34 @@ it.each(["generation-first", "native-first"] as const)(
       return result;
     };
     const first = order === "native-first" ? native() : undefined;
-    const source = createPluginSourceCaptureRoot(
+    const generation = createPluginSourceCaptureRoot(
       state,
       "plugin-preparation-",
       "state",
       "module-preparation",
     );
-    sourceOwner.defer(() => source.release());
+    sourceOwner.defer(() => generation.release());
     const admission = first ?? native();
     const managed = fs.realpathSync(capturePlacement.resolvePluginSourceCapturesDirectory(state));
     expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
-    const instance = path.dirname(path.dirname(source.directory));
+    const instance = path.dirname(path.dirname(generation.directory));
     if (process.platform === "win32") {
       expect(path.dirname(instance)).toBe(
         fs.realpathSync(capturePlacement.resolvePluginGenerationDirectory(state)),
       );
       expect(path.basename(instance)).toMatch(/^[0-9a-z]{25}$/u);
-      expect(path.basename(source.directory)).toMatch(/^p[a-zA-Z0-9]{6}$/u);
+      expect(path.basename(generation.directory)).toMatch(/^p[a-zA-Z0-9]{6}$/u);
     } else {
       expect(path.dirname(instance)).toBe(managed);
-      expect(path.basename(source.directory)).toMatch(/^plugin-preparation-.{6}$/u);
+      expect(path.basename(generation.directory)).toMatch(/^plugin-preparation-.{6}$/u);
     }
-    expect(source.managedRoot).toBe(path.dirname(instance));
+    expect(generation.managedRoot).toBe(path.dirname(instance));
     expect(fs.statSync(path.join(instance, "owner.sqlite")).isFile()).toBe(true);
     const allocateBuild = () =>
       withPluginSourceCaptureDirectory(
-        source.directory,
+        generation.directory,
         createPluginSourceCapture,
-        source.managedRoot,
+        generation.managedRoot,
         "module-preparation",
       );
     const firstBuild = allocateBuild();
@@ -157,7 +157,7 @@ it.each(["generation-first", "native-first"] as const)(
     const expectedLeaf =
       process.platform === "win32" ? /^b[a-zA-Z0-9]{6}$/u : /^openclaw-plugin-build-/u;
     expect(path.basename(firstBuild.directory)).toMatch(expectedLeaf);
-    expect(path.dirname(firstBuild.directory)).toBe(source.directory);
+    expect(path.dirname(firstBuild.directory)).toBe(generation.directory);
     expect(firstBuild.directory).not.toBe(otherBuild.directory);
     await firstBuild.disposeAsync();
     expect(fs.existsSync(firstBuild.directory)).toBe(false);

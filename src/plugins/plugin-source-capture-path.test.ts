@@ -16,18 +16,17 @@ const temp = useAutoCleanupTempDirTracker(afterEach);
 
 it("preserves the logical UUID and fits the installed SDK beneath the state owner", () => {
   const state = path.win32.join("C:\\", "s".repeat(94));
-  const temp = path.win32.join("C:\\", "t".repeat(52), "oc-vt-aBc123");
+  const nestedTemp = path.win32.join("C:\\", "t".repeat(52), "oc-vt-aBc123");
   expect(state).toHaveLength(97);
-  expect(temp).toHaveLength(68);
+  expect(nestedTemp).toHaveLength(68);
   const uuid = "c8106fcc-d152-474b-84a7-c7061c1e9611";
   const id = compactPluginGenerationId(uuid);
   expect(id).toHaveLength(25);
-  expect(
-    [...id]
-      .reduce((value, digit) => value * 36n + BigInt(Number.parseInt(digit, 36)), 0n)
-      .toString(16)
-      .padStart(32, "0"),
-  ).toBe(uuid.replaceAll("-", ""));
+  let decoded = 0n;
+  for (const digit of id) {
+    decoded = decoded * 36n + BigInt(Number.parseInt(digit, 36));
+  }
+  expect(decoded.toString(16).padStart(32, "0")).toBe(uuid.replaceAll("-", ""));
   const suffix = [
     "node_modules",
     "@openclaw",
@@ -52,7 +51,7 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
   );
   expect(stateBefore).toHaveLength(318);
   const temporaryQualification = path.win32.join(
-    temp,
+    nestedTemp,
     "ocpc-" + "f".repeat(32) + "-dEf456",
     "captures",
     "p-gHi789",
