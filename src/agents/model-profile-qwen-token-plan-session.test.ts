@@ -153,6 +153,97 @@ function captureCompletion(
   return { host, send, checkCopiedClear };
 }
 
+it.each(["host", "plain", "opted in"] as const)(
+  "keeps configured field order for the %s path",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "proxy",
+      provider: "example",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const transport = createOpenAICompletionsTransportStreamFn();
+    const patchedStream: StreamFn = (target, context, options) =>
+      streamWithPayloadPatch(
+        transport,
+        target,
+        context,
+        options,
+        (payload) => {
+          payload.provider_option = true;
+        },
+        undefined,
+        { preserveCopiedClear: style === "opted in" },
+      );
+    const { send } = captureCompletion(model, "high");
+    for (const clearFirst of [true, false]) {
+      const controls = clearFirst
+        ? { reasoning_effort: null, enable_thinking: true }
+        : { enable_thinking: true, reasoning_effort: null };
+      const stream = createOpenAICompletionsPayloadPolicyWrapper(
+        style === "host" ? transport : patchedStream,
+        [{ extra_body: { ...controls, temperature: 0.2 } }],
+      );
+      const sent = await send(stream, (body) => {
+        assert(body && typeof body === "object");
+        const copy: Record<string, unknown> = { ...body, temperature: 1 };
+        Object.defineProperty(copy, "enable_thinking", {
+          enumerable: true,
+          get: () => true,
+          set: () => {
+            copy.reasoning_effort = "high";
+          },
+        });
+        return copy;
+      });
+      expect(sent).toMatchObject({
+        enable_thinking: true,
+        temperature: 0.2,
+        reasoning_effort: clearFirst && style !== "opted in" ? "high" : null,
+      });
+    }
+  },
+);
+
+it.each(["data", "getter"])(
+  "keeps the receiver of a copied switch with a %s effort",
+  async (style) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "deepseek-v4-pro",
+      provider: "deepseek",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+      reasoning: true,
+    });
+    const stream = configuredTransport(model, "high", { extra_body: { reasoning_effort: null } });
+    const { send } = captureCompletion(model, "high");
+    class Replacement {
+      #thinking: unknown;
+      constructor(body: object) {
+        Object.assign(this, body);
+        Object.defineProperty(this, "thinking", {
+          enumerable: true,
+          get(this: Replacement) {
+            return this.#thinking;
+          },
+          set(this: Replacement, value: unknown) {
+            this.#thinking = value;
+          },
+        });
+        if (style === "getter") {
+          Object.defineProperty(this, "reasoning_effort", { get: () => null, enumerable: true });
+        }
+      }
+    }
+    const sent = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      return new Replacement(body);
+    });
+    expect(sent).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: null });
+  },
+);
+
 it.each(["same", "shallow", "deep", "explicit reset"])(
   "respects provider reconciliation for %s",
   async (style) => {

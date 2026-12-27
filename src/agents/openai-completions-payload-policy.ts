@@ -149,6 +149,7 @@ function createCopiedClearPolicy(
   >();
   const copies = new WeakMap<object, { prepare?: () => void }>();
   const thinking = asOptionalRecord(body.thinking) ? new WeakMap<object, object>() : undefined;
+  const state = { copies, thinking, enabled: false };
   return {
     // Both merges must use the same request-local controls. Cloning again
     // on a replacement would undo edits the hook made before copying.
@@ -182,7 +183,7 @@ function createCopiedClearPolicy(
     },
     options: {
       ...options,
-      [copiedPayloadOverrides]: { copies, thinking },
+      [copiedPayloadOverrides]: state,
       onPayload: wrapProviderPayloadHook(
         options.onPayload,
         (input, result) => {
@@ -195,7 +196,10 @@ function createCopiedClearPolicy(
           if (!replacement || replacement === input) {
             return result;
           }
-          const scalar = Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
+          // The configured key order also applies to utility completions.
+          // Only a provider that validates copied clears can override it.
+          const scalar =
+            state.enabled && Object.getOwnPropertyDescriptor(replacement, "reasoning_effort");
           const retained = original && scalar && replacement.reasoning_effort === null;
           // A switch setter can share state with the scalar getter. Snapshot
           // the clear before any provider writes a switch or removes a tier.

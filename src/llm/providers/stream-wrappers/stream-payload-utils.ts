@@ -25,10 +25,21 @@ export const copiedPayloadOverrides = Symbol.for("openclaw.copiedPayloadOverride
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   [copiedPayloadOverrides]?: {
+    enabled: boolean;
     thinking?: WeakMap<object, object>;
     copies: WeakMap<object, { prepare?: () => void }>;
   };
 };
+
+// Opt in before the transport calls the outer payload policy. The policy
+// must leave other providers' merge order and replacement fields alone.
+export function enableCopiedClear(options: Parameters<StreamFn>[2]) {
+  const patchOptions: PatchOptions | undefined = options;
+  const state = patchOptions?.[copiedPayloadOverrides];
+  if (state) {
+    state.enabled = true;
+  }
+}
 
 // Each provider checks that the copy still owns the clear. Replaying nested
 // edits more than once would undo the previous provider's cleanup.
@@ -87,14 +98,22 @@ export function reasoningResponseOptions(source: Record<string, unknown> | undef
 // descriptors so a provider patch does not read unrelated lazy hook fields.
 export function copyWithClearedEffort(target: Record<string, unknown>): Record<string, unknown> {
   const descriptors = Object.getOwnPropertyDescriptors(target);
-  // A copied setter can share storage with the real request. Validate the
-  // confirmed null as plain data so a generated tier cannot escape the draft.
+  // A scalar getter can share storage with the switch. Snapshot only the
+  // scalar and keep other accessors on the instance that owns their fields.
   descriptors.reasoning_effort = {
     value: null,
     writable: true,
     configurable: true,
     enumerable: descriptors.reasoning_effort?.enumerable,
   };
+  for (const descriptor of Object.values(descriptors)) {
+    if (descriptor.get) {
+      descriptor.get = descriptor.get.bind(target);
+    }
+    if (descriptor.set) {
+      descriptor.set = descriptor.set.bind(target);
+    }
+  }
   return Object.create(Object.getPrototypeOf(target), descriptors);
 }
 
@@ -102,18 +121,32 @@ function patchCopiedPayload(
   target: Record<string, unknown>,
   patchPayload: (payload: Record<string, unknown>) => void,
 ) {
-  const draft = copyWithClearedEffort(target);
-  patchPayload(draft);
-  const updates = Object.getOwnPropertyDescriptors(draft);
-  // The provider may delete a whole reasoning object. Only the retained
-  // scalar survives the patch, and reconciliation can still reset it.
-  for (const key of Object.keys(target)) {
-    if (key !== "reasoning_effort" && !Object.hasOwn(updates, key)) {
-      delete target[key];
-    }
-  }
-  delete updates.reasoning_effort;
-  Object.defineProperties(target, updates);
+  // The provider can write or remove a generated tier. Isolate that field
+  // alone, keeping each switch getter and setter on its original receiver.
+  let effort: unknown = null;
+  patchPayload(
+    new Proxy(target, {
+      get(object, key) {
+        return key === "reasoning_effort" ? effort : Reflect.get(object, key);
+      },
+      set(object, key, value: unknown) {
+        if (key !== "reasoning_effort") {
+          return Reflect.set(object, key, value);
+        }
+        effort = value;
+        return true;
+      },
+      deleteProperty(object, key) {
+        if (key !== "reasoning_effort") {
+          return Reflect.deleteProperty(object, key);
+        }
+        effort = undefined;
+        return true;
+      },
+    }),
+  );
+  // A switch setter may have written directly to the original instance.
+  target.reasoning_effort = null;
 }
 
 export function streamWithPayloadPatch(
@@ -130,6 +163,7 @@ export function streamWithPayloadPatch(
   const patchOptions: PatchOptions | undefined = copyPolicy.preserveCopiedClear
     ? options
     : undefined;
+  enableCopiedClear(patchOptions);
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
     ...options,
