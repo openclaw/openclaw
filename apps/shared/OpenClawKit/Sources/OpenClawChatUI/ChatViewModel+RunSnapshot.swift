@@ -62,7 +62,9 @@ extension OpenClawChatViewModel {
     private func unsavedStreamingText(for runID: String) -> String {
         guard self.pendingRuns == [runID], self.streamingAssistantRunID == runID,
               let text = self.streamingAssistantText else { return "" }
-        var unsaved = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var source = text
+        if let held = self.heldReply, held.runID == runID, held.unsaved == text { source = held.source }
+        var unsaved = source.trimmingCharacters(in: .whitespacesAndNewlines)
         for message in self.messages
             where message.role.lowercased() == "assistant" && message.workRunID == runID &&
             !self.streamingPriorMessageIDs.contains(message.id)
@@ -73,6 +75,7 @@ extension OpenClawChatViewModel {
                 unsaved = unsaved.dropFirst(saved.count).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
+        self.heldReply = (runID, source, unsaved)
         return unsaved
     }
 

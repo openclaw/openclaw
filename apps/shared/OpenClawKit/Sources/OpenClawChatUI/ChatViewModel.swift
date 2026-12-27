@@ -564,6 +564,7 @@ public final class OpenClawChatViewModel {
     /// reaches the user. A route change or reconnect clears them.
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
+    @ObservationIgnored var heldReply: (runID: String, source: String, unsaved: String)?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000

@@ -3935,8 +3935,8 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: [
-        ("run-a", "before", "the gap"), ("run-a", "before the gap and after it", nil),
-        ("run-b", "before", "before the gap"), (nil, "before", "before the gap"),
+        ("run-a", "before", "before the gap"), ("run-a", "before before the gap and after it", nil),
+        ("run-b", "before", "before before the gap"), (nil, "before", "before before the gap"),
     ] as [(String?, String, String?)])
     @MainActor func `a snapshot without text keeps the reply until history saves it`(
         missedRunID: String?, missedText: String, expected: String?) async
@@ -3948,18 +3948,45 @@ struct ChatViewModelTests {
         ]
         if let missedRunID { missedRow["__openclaw"] = ["runId": missedRunID] }
         let (_, vm) = await makeViewModel(historyResponses: [
-            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before before the gap")),
             historyPayload(
                 messages: [AnyCodable(missedRow)],
                 inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
         ])
         vm.load()
         await vm.bootstrapTask?.value
-        #expect(vm.streamingAssistantText == "before the gap")
+        #expect(vm.streamingAssistantText == "before before the gap")
 
-        await vm.handleTransportEvent(.seqGap)?.value
-        #expect(vm.pendingRuns == ["run-a"])
-        #expect(vm.streamingAssistantText == expected)
+        for _ in 1...2 {
+            await vm.handleTransportEvent(.seqGap)?.value
+            #expect(vm.pendingRuns == ["run-a"])
+            #expect(vm.streamingAssistantText == expected)
+        }
+    }
+
+    @Test @MainActor func `stop during recovery reaches the reply that replaced the one on screen`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-b", text: "")),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        _ = await gaps.increment()
+        vm.updateActiveSessionRunIDs(["run-b", "run-c"])
+        vm.abort()
+        await waitForObservedState { !vm.isAborting }
+        #expect(await transport.calls.abortedRunIds == ["run-b"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapHistory.release()
+        await recovery?.value
     }
 
     @Test @MainActor func `text that streams under the session ID during recovery stays on screen`() async {
