@@ -128,6 +128,9 @@ class ChatHistoryReaderLayoutTest {
   fun newerRowsCanPushTheSavedEntryPastAFullPage() = checkOlderPageRestore(firstAvailable = 26, newest = 55, expectedLoads = 2, expectedRow = 20)
 
   @Test
+  fun offlineUserBoundaryStillRecognizesNewArrivalsInLiveHistory() = checkOlderPageRestore(firstAvailable = 26, newest = 55, expectedLoads = 2, expectedRow = 20, savedOffline = true)
+
+  @Test
   fun restoreOfAMissingEntryDoesNotWalkTheEntireTranscript() = checkOlderPageRestore(firstAvailable = 60, newest = 89, expectedLoads = 1, expectedRow = 89)
 
   private fun checkOlderPageRestore(
@@ -135,6 +138,7 @@ class ChatHistoryReaderLayoutTest {
     newest: Int,
     expectedLoads: Int,
     expectedRow: Int,
+    savedOffline: Boolean = false,
   ) {
     var restarted = false
     var loads by mutableStateOf(0)
@@ -142,11 +146,11 @@ class ChatHistoryReaderLayoutTest {
     fun message(index: Int) = row(index, if (index == 30) "user" else "assistant")
 
     val restoration =
-      pausedReader(loadOlder = { loads++ }) {
+      pausedReader(loadOlder = { loads++ }, fromCache = { savedOffline && !restarted }) {
         if (restarted) {
           (firstAvailable - loads * 5..newest).map { message(it).copy(id = "loaded-$it") }
         } else {
-          (1..30).map(::message)
+          (1..30).map { if (savedOffline) message(it).copy(entryId = null) else message(it) }
         }
       }
     restarted = true

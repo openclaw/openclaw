@@ -362,6 +362,13 @@ class ChatReaderScrollControllerTest {
     assertEquals(40, recreated.readingOffset)
     assertEquals(0, loaded.readingIndex(recreated))
 
+    val timedLive = timeline(assistant("timed", text = "answer").copy(timestampMs = 5L, entryId = "entry", content = liveContent))
+    val timedCache = timeline(assistant("cached", text = "answer").copy(timestampMs = 5L))
+    val savedLive = timedLive.restoreAt("timed")
+    assertEquals(0, timedCache.readingIndex(savedLive))
+    assertEquals(-1, cached.readingIndex(savedLive))
+    assertEquals(0, loaded.readingIndex(savedLive))
+
     val savedOffline = cached.restoreAt("cached")
     assertEquals(0, loaded.readingIndex(savedOffline))
     val ambiguous =

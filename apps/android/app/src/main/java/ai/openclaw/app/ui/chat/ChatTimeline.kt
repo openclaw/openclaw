@@ -417,10 +417,15 @@ internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
 internal fun ChatTimeline.indexOfUserMessageVersion(version: String): Int =
   items.indexOfFirst { item ->
     val message = (item as? ChatTimelineItem.Message)?.message ?: return@indexOfFirst false
-    message.role.trim().equals("user", ignoreCase = true) && stableMessageVersion(message) == version
+    message.role.trim().equals("user", ignoreCase = true) &&
+      (stableMessageVersion(message) == version || (message.entryId != null && chatTimelineItemVersion(item) == version))
   }
 
-internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = (item as? ChatTimelineItem.Message)?.message?.let { stableMessageVersion(it.copy(entryId = null)) }
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? {
+  val message = (item as? ChatTimelineItem.Message)?.message ?: return null
+  if (message.timestampMs != null) chatTimelineItemWithoutInlineImagesVersion(item)?.let { return it }
+  return stableMessageVersion(message.copy(entryId = null))
+}
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? {
   val message = (item as? ChatTimelineItem.Message)?.message ?: return null
