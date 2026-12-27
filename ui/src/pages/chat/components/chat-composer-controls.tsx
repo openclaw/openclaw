@@ -510,7 +510,7 @@ export function renderChatPrimaryActionsSolid(
         when={
           props.waitingForState &&
           props.canStop &&
-          hasSendableContent() &&
+          hasComposedContent() &&
           !props.voiceActive &&
           !props.readDictation?.()?.active
         }
