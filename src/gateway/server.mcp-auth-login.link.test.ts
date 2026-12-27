@@ -159,6 +159,7 @@ describe("registered mcp.authLogin shared links", () => {
     "settings",
     "chat",
     "chat with all plugins",
+    "chat that turned it on",
     "Incognito chat that turned it on",
   ] as const)(
     "completes a plugin server without a config entry only while its plugin declares it: %s",
@@ -175,12 +176,17 @@ describe("registered mcp.authLogin shared links", () => {
           ],
         });
       const metadata = declare();
-      const incognito = path === "Incognito chat that turned it on";
+      const sessionKey =
+        path === "chat that turned it on"
+          ? "agent:main:plugin-chat"
+          : path === "Incognito chat that turned it on"
+            ? "agent:main:dashboard:incognito-owner-chat"
+            : undefined;
       const runMetadata =
-        path === "chat" || incognito
+        path === "chat" || sessionKey
           ? projectPluginMetadataSnapshot(metadata, ["another-plugin"])
           : metadata;
-      const toolOverrides = incognito ? { mcpServers: { docs: true } } : undefined;
+      const toolOverrides = sessionKey ? { mcpServers: { docs: true } } : undefined;
       const settings = (enabled: boolean): OpenClawConfig => ({
         gateway: { port: gateway.port, reload: { mode: "off" } },
         plugins: { entries: { "docs-plugin": { enabled } } },
@@ -188,7 +194,7 @@ describe("registered mcp.authLogin shared links", () => {
       const cfg = settings(true);
       const runtime = await getOrCreateSessionMcpRuntime({
         sessionId: randomUUID(),
-        ...(incognito ? { sessionKey: "agent:main:dashboard:incognito-owner-chat" } : {}),
+        ...(sessionKey ? { sessionKey } : {}),
         workspaceDir: resolveStateDir(),
         cfg,
         manifestRegistry: metadata.manifestRegistry,
@@ -269,6 +275,19 @@ describe("registered mcp.authLogin shared links", () => {
 
         publish(metadata);
         const republished = await start();
+        expect((await startLink()).href).toBe(republished.href);
+        const delegated = await startOperatorMcpOAuthLink({
+          cfg,
+          metadata,
+          serverName: "docs",
+          serverEnabled: true,
+          session: { agentId: "main", sessionKey: "agent:main:delegating-chat" },
+        });
+        expect(delegated).toMatchObject({
+          authorizationUrl: expect.stringContaining(
+            `state=${republished.searchParams.get("state")}`,
+          ),
+        });
         duringExchange(() => publish(declare()));
         expect(await finish(republished)).toBe(true);
         expect((await store()).tokens?.access_token).toBe("fixture-access");
@@ -297,7 +316,6 @@ describe("registered mcp.authLogin shared links", () => {
           toolOverrides: { mcpServers: { docs: enabled } },
         });
       const disabled = { ...suite.config, enabled: false };
-      const issued = path === "settings" ? suite.config : disabled;
       const finish = async (redirect: URL) => {
         if (path === "browser") {
           return (await fetch(redirect)).status === 200;
@@ -327,7 +345,7 @@ describe("registered mcp.authLogin shared links", () => {
       };
       await clearMcpOAuthCredentials(identity());
       expect((await rpcReq(owner, "mcp.authLogin", { serverName: "docs" })).ok).toBe(true);
-      await suite.configure(issued);
+      await suite.configure(disabled);
       const cfg = expectDefined(getRuntimeConfigSnapshot() ?? undefined, "runtime config");
       const toolOverrides = { mcpServers: { docs: true } };
       const runtime = await getOrCreateSessionMcpRuntime({
@@ -340,7 +358,7 @@ describe("registered mcp.authLogin shared links", () => {
       try {
         for (const kept of [false, true]) {
           await clearMcpOAuthCredentials(identity());
-          await suite.configure(issued);
+          await suite.configure(disabled);
           await runtime.getCatalog();
           select(true);
           const link = await startOperatorMcpOAuthLink({
@@ -351,6 +369,9 @@ describe("registered mcp.authLogin shared links", () => {
           });
           if (link.status !== "redirect") {
             throw new Error("Expected a sign-in link");
+          }
+          if (path === "settings") {
+            await suite.configure();
           }
           suite.effects.endpoint = async (request) => {
             if (request.url === "/token") {
@@ -554,6 +575,25 @@ describe("registered mcp.authLogin shared links", () => {
       expect(await runInTerminal(...login)).toMatchObject({ ok: true });
     } finally {
       await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("gives the terminal and a second chat the link that a chat asked for first", async () => {
+    const first = chat("first-chat");
+    const second = chat("second-chat");
+    await clearMcpOAuthCredentials(identity());
+    try {
+      first.select(true);
+      second.select(true);
+      const redirect = await first.approve();
+      const started = await runInTerminal("mcp", "login", "docs");
+      const link = expectDefined(started.text.match(/^https:\S+$/m)?.[0], "sign-in URL");
+      expect(approvedRedirect(link).href).toBe(redirect.href);
+      expect((await second.approve()).href).toBe(redirect.href);
+      expect((await fetch(redirect)).status).toBe(200);
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
       await clearMcpOAuthCredentials(identity());
     }
   });

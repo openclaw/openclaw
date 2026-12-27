@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
@@ -27,25 +28,43 @@ function isCurrentMcpOAuthServer(
   );
 }
 
-export function resolveMcpOAuthSession(
+type McpOAuthAttemptAccess = { everyone: boolean; session?: McpOAuthSession };
+
+export function resolveMcpOAuthAttemptAccess(
   params: McpOAuthServer & {
     cfg: OpenClawConfig;
     readMetadata: McpOAuthMetadataReader;
-    session: { agentId?: string; sessionKey: string };
+    serverEnabled?: boolean;
+    session?: { agentId?: string; sessionKey: string };
   },
-): McpOAuthSession | undefined {
+): McpOAuthAttemptAccess {
   const { cfg, serverName } = params;
+  if (
+    params.serverEnabled !== true ||
+    isCurrentMcpOAuthServer(params, { config: cfg, metadata: params.readMetadata(cfg) })
+  ) {
+    return { everyone: true };
+  }
+  if (!params.session) {
+    return { everyone: false };
+  }
   const { agentId, canonicalKey } = resolveSessionStoreIdentity({ cfg, ...params.session });
   if (!isIncognitoSessionKey(canonicalKey)) {
-    return { agentId, sessionKey: canonicalKey };
-  }
-  if (isCurrentMcpOAuthServer(params, { config: cfg, metadata: params.readMetadata(cfg) })) {
-    return undefined;
+    return { everyone: false, session: { agentId, sessionKey: canonicalKey } };
   }
   throw new McpOAuthClientConfigError(
     `MCP server "${serverName}" is on only in this Incognito chat, so you cannot sign in from here. ` +
       "Sign in from an ordinary chat that has the server on, or turn the server on in Settings → MCP and sign in there. Then use it in this chat.",
   );
+}
+
+export function canReuseMcpOAuthAttempt(
+  { everyone, session }: McpOAuthAttemptAccess,
+  startedBy: McpOAuthSession | undefined,
+): boolean {
+  return everyone
+    ? !isIncognitoSessionKey(startedBy?.sessionKey)
+    : isDeepStrictEqual(startedBy, session);
 }
 
 export type McpOAuthSessionOverrides = {

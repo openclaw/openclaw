@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
@@ -10,8 +9,9 @@ import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { configuredMcpOAuthClient, reusableMcpOAuthDiscoveryState } from "./mcp-oauth-provider.js";
 import {
+  canReuseMcpOAuthAttempt,
   createMcpOAuthAdmission,
-  resolveMcpOAuthSession,
+  resolveMcpOAuthAttemptAccess,
   type McpOAuthMetadataReader,
   type McpOAuthSessionOverrides,
 } from "./mcp-oauth-session-admission.js";
@@ -90,16 +90,14 @@ export async function startOperatorMcpOAuthLink(
   const redirectUrl = resolveMcpOAuthLinkRedirectUrl(params.cfg);
   try {
     params.assertCurrent?.();
-    const session =
-      params.serverEnabled === true && params.session
-        ? resolveMcpOAuthSession({
-            cfg: params.cfg,
-            serverName: params.serverName,
-            storeKey: identity.storeKey,
-            readMetadata: params.readMetadata ?? (() => params.metadata),
-            session: params.session,
-          })
-        : undefined;
+    const access = resolveMcpOAuthAttemptAccess({
+      cfg: params.cfg,
+      serverName: params.serverName,
+      storeKey: identity.storeKey,
+      readMetadata: params.readMetadata ?? (() => params.metadata),
+      serverEnabled: params.serverEnabled,
+      session: params.session,
+    });
     const stored = await readMcpOAuthStore(identity.storeKey);
     const pendingUrl = URL.parse(stored.lastAuthorizationUrl ?? "");
     const state = pendingUrl?.searchParams.get("state");
@@ -112,7 +110,7 @@ export async function startOperatorMcpOAuthLink(
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
-      isDeepStrictEqual(readMcpOAuthAttemptSession(stored), session) &&
+      canReuseMcpOAuthAttempt(access, readMcpOAuthAttemptSession(stored)) &&
       isMcpOAuthStoreBoundToClient(stored, configuredMcpOAuthClient(config.oauth)) &&
       stored.codeVerifier &&
       (config.oauth?.clientSecret === undefined ||
@@ -125,7 +123,7 @@ export async function startOperatorMcpOAuthLink(
         : await startMcpOAuthAuthorization(
             identity,
             await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
-            { redirectUrl, session },
+            { redirectUrl, session: access.session },
           );
     params.assertCurrent?.();
     return result.status === "authorized"
