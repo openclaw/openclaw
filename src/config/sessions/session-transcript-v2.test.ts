@@ -9,7 +9,11 @@ import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { copySqliteSessionGenerationRows } from "./session-accessor.sqlite-generation-copy.js";
+import {
+  copySqliteSessionGenerationRows,
+  readSqliteSessionGenerationComparison,
+  readSqliteSessionGenerationWindows,
+} from "./session-accessor.sqlite-generation-copy.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
@@ -164,23 +168,43 @@ it("replaces a bounded V2 suffix without changing a sibling's shared messages", 
     expect(await loadTranscriptEvents(child)).toEqual(fork);
   }));
 
-it("rejects a legacy V2 generation copy before writing navigation-only destination rows", () =>
-  withTranscriptDatabase("copy-source", async ({ database, scope }) => {
-    append(database, scope, initialEvents(scope.sessionId), { transcriptStorage: "v2" });
-    const destination = openOpenClawAgentDatabase({ agentId: "destination", env: scope.env });
-    expect(() =>
+it("copies a shared fork to another database with its whole history", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    const child = transcriptScope(parent.env, "child", database.path);
+    const inherited = initialEvents(child.sessionId);
+    append(database, parent, initialEvents(parent.sessionId), { transcriptStorage: "v2" });
+    appendSharedFork(database, parent.sessionId, child, inherited[0]!, inherited.length - 1);
+    const tail = messageEvent("tail", "answer", { role: "user", content: "Why blue?" });
+    append(database, child, [tail]);
+
+    const destination = openOpenClawAgentDatabase({ agentId: "destination", env: parent.env });
+    const inDestination = (sessionId: string) => ({
+      ...transcriptScope(parent.env, sessionId, destination.path),
+      agentId: "destination",
+      sessionKey: `agent:destination:${sessionId}`,
+    });
+    const copied = inDestination(child.sessionId);
+    const borrower = inDestination("borrower");
+    const borrowed = initialEvents(borrower.sessionId);
+    append(destination, copied, inherited, { transcriptStorage: "v2" });
+    appendSharedFork(destination, copied.sessionId, borrower, borrowed[0]!, borrowed.length - 1);
+
+    runSqliteImmediateTransactionSync(destination.db, () =>
       copySqliteSessionGenerationRows({
         source: database,
         destination,
-        sessionId: scope.sessionId,
+        sessionId: child.sessionId,
         sourceWindowPresent: true,
       }),
-    ).toThrow("do not support legacy generation copies");
-    const db = getNodeSqliteKysely<Pick<DB, "transcript_events">>(destination.db);
-    expect(
-      executeSqliteQuerySync(destination.db, db.selectFrom("transcript_events").select("seq")).rows,
-    ).toEqual([]);
-    expect(await loadTranscriptEvents(scope)).toEqual(initialEvents(scope.sessionId));
+    );
+    expect(await loadTranscriptEvents(copied)).toEqual([...inherited, tail]);
+    expect(await loadTranscriptEvents(borrower)).toEqual(borrowed);
+    expect(await loadTranscriptEvents(child)).toEqual([...inherited, tail]);
+    const fingerprint = (source: OpenClawAgentDatabase) =>
+      readSqliteSessionGenerationWindows(source, [], [child.sessionId]).map(
+        (window) => readSqliteSessionGenerationComparison(source, window).contentFingerprint,
+      );
+    expect(fingerprint(destination)).toEqual(fingerprint(database));
   }));
 
 it("rewrites a shared message with logical conflict detection and releases only its owner", () =>

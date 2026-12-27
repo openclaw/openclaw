@@ -11,6 +11,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import {
@@ -48,8 +49,12 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
-import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
+import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
+
+const getGenerationTranscriptKysely = (database: Pick<OpenClawAgentDatabase, "db">) =>
+  getTranscriptKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database.db);
 
 export function readSqliteSessionGenerationWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -100,7 +105,7 @@ function readSqliteSessionGenerationRows(
   return {
     identities: iterateSqliteQuerySync(
       database.db,
-      db
+      getGenerationTranscriptKysely(database)
         .selectFrom("transcript_event_identities")
         .selectAll()
         .where("session_id", "=", sessionId)
@@ -180,7 +185,7 @@ function readSqliteSessionGenerationFacts(
       }
     }
   };
-  const events = getSessionKysely(database.db)
+  const events = getGenerationTranscriptKysely(database)
     .selectFrom("transcript_events")
     .where("session_id", "=", window.session_id)
     .orderBy("seq");
@@ -293,20 +298,9 @@ export function copySqliteSessionGenerationRows(params: {
   ) {
     return;
   }
-  if (
-    hasTranscriptV2Storage(params.source.db) &&
-    executeSqliteQueryTakeFirstSync(
-      params.source.db,
-      getTranscriptKysely<TranscriptV2Database>(params.source.db)
-        .selectFrom("transcript_v2_heads")
-        .select("session_id")
-        .where("session_id", "=", params.sessionId),
-    )
-  ) {
-    throw new Error("Experimental V2 transcripts do not support legacy generation copies");
-  }
   assertSessionTranscriptHot(params.source.db, params.sessionId);
   assertSessionTranscriptHot(params.destination.db, params.sessionId);
+  assertTranscriptV2Coverage(params.source.db, params.sessionId);
   const sourceDb = getSessionKysely(params.source.db);
   const tables = [
     "transcript_event_identities",
@@ -333,13 +327,22 @@ export function copySqliteSessionGenerationRows(params: {
   const { identities, rewriteWatermarks, trajectoryEvents, parentStreamEvents, log } =
     readSqliteSessionGenerationRows(params.source, params.sessionId);
   const destinationDb = getSessionKysely(params.destination.db);
+  releaseTranscriptRows(params.destination.db, params.sessionId);
+  if (hasTranscriptV2Storage(params.destination.db)) {
+    executeSqliteQuerySync(
+      params.destination.db,
+      getTranscriptKysely<TranscriptV2Database>(params.destination.db)
+        .deleteFrom("transcript_v2_heads")
+        .where("session_id", "=", params.sessionId),
+    );
+  }
   for (const table of tables) {
     executeSqliteQuerySync(
       params.destination.db,
       destinationDb.deleteFrom(table).where("session_id", "=", params.sessionId),
     );
   }
-  const eventQuery = sourceDb
+  const eventQuery = getGenerationTranscriptKysely(params.source)
     .selectFrom("transcript_events")
     .where("session_id", "=", params.sessionId)
     .orderBy("seq");

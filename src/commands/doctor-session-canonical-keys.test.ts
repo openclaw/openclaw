@@ -3,10 +3,15 @@ import {
   replaceSessionEntrySync,
   listCanonicalSessionRepairFacts,
   loadCanonicalSessionRepairEntries,
+  loadTranscriptEvents,
 } from "../config/sessions/session-accessor.js";
+import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { readStoredCanonicalSessionMainKey } from "../config/sessions/session-canonical-key.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
+import { appendSharedFork } from "../config/sessions/transcript-v2-fork.test-support.js";
 import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
 import { resolvePlacementIdentity } from "../gateway/worker-environments/worker-turn-admission.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   readSessionProgressCard,
   writeSessionProgressCard,
@@ -333,6 +338,48 @@ describe("doctor canonical session-key repair", () => {
         });
         expect(load("agent:main:misplaced", "ops")).toBeUndefined();
         await transcript("agent:main:misplaced", "misplaced", "misplaced history");
+      },
+      "work",
+      ["main", "ops"],
+    );
+  });
+
+  it("moves a shared fork out of the wrong agent database with its whole history", async () => {
+    await withFixture(
+      async ({ load, scope, database, expectRepair }) => {
+        const source = { ...scope("ops"), sessionKey: "agent:ops:source", sessionId: "source" };
+        const fork = { ...source, sessionKey: "agent:ops:misplaced", sessionId: "misplaced" };
+        for (const { sessionId, ...target } of [source, fork]) {
+          replaceSessionEntrySync(target, { sessionId, updatedAt: 10 });
+        }
+        const header = (id: string) => ({ type: "session", version: 3, id });
+        const messages = [
+          messageEvent("question", null, { role: "user", content: "Which plan is cheaper?" }),
+          messageEvent("answer", "question", { role: "assistant", content: "The first one." }),
+        ];
+        const ops = database("ops");
+        runSqliteImmediateTransactionSync(ops.db, () =>
+          appendTranscriptEventsInTransaction(ops, source, [header("source"), ...messages], {
+            transcriptStorage: "v2",
+          }),
+        );
+        appendSharedFork(ops, "source", fork, header("misplaced"), messages.length);
+        const misplacedKey = "agent:main:misplaced";
+        runSqliteImmediateTransactionSync(ops.db, () => {
+          ops.db.exec("PRAGMA defer_foreign_keys = ON");
+          for (const table of ["session_nodes", "session_windows"]) {
+            ops.db
+              .prepare(`UPDATE ${table} SET session_key = ? WHERE session_key = ?`)
+              .run(misplacedKey, fork.sessionKey);
+          }
+        });
+
+        await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
+        expect(load(misplacedKey, "ops")).toBeUndefined();
+        expect(
+          await loadTranscriptEvents({ ...fork, ...scope(), sessionKey: misplacedKey }),
+        ).toEqual([header("misplaced"), ...messages]);
+        expect(await loadTranscriptEvents(source)).toEqual([header("source"), ...messages]);
       },
       "work",
       ["main", "ops"],
