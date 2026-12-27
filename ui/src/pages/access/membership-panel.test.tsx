@@ -723,3 +723,43 @@ it.each<AccessParams>([
     );
   });
 });
+
+it.each([
+  ["removing a person", { member: "acct-a" }, ["Remove acct-a", "Remove"], false],
+  ["turning off a kit", { member: "other-account" }, ["Turn off recovery kit", "Turn off"], false],
+  ["approving a join request", { request: "member:inv-a" }, ["Codes match, approve"], false],
+  ["denying a join request", { request: "member:inv-a" }, ["Deny"], false],
+  ["a removal that fails", { member: "acct-a" }, ["Remove acct-a", "Remove"], true],
+] as const)("moves the keyboard to the outcome after %s", async (_name, params, steps, fails) => {
+  for (const phone of [true, false]) {
+    const view = setup(false, params);
+    const { container, inventory, mutate } = view;
+    mutate.mockImplementation(async () => {
+      if (fails) {
+        throw new Error("unavailable");
+      }
+      inventory.members = [];
+      inventory.invites = [];
+      return { ok: true };
+    });
+    const act = async () => {
+      await waitForSolid(() => expect(button(container, steps[0])).toBeDefined());
+      for (const step of steps) {
+        button(container, step)!.focus();
+        button(container, step)!.click();
+        flush();
+      }
+      await waitForSolid(() => expect(view.list).toHaveBeenCalledTimes(2));
+      const outcome = () => container.querySelector('.access-page__messages > [tabindex="-1"]');
+      await waitForSolid(() => expect(outcome()).not.toBeNull());
+      await waitForSolid(() => expect(document.activeElement).toBe(outcome()));
+    };
+    if (phone) {
+      await onPhone(view, act);
+    } else {
+      document.body.append(container);
+      await act();
+      container.remove();
+    }
+  }
+});

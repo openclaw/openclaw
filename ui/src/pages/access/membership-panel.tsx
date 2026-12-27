@@ -221,19 +221,37 @@ export function MembershipPanel(props: {
         if (heading?.isConnected) {
           focusProgrammatically(heading, { preventScroll: true });
         }
-      } else if (!next && !detail?.checkVisibility()) {
+      } else if (
+        !next &&
+        !detail?.checkVisibility() &&
+        !messages?.contains(document.activeElement)
+      ) {
         scroller()?.scrollTo({ top: listScroll });
         const row = rows.get(left);
         const target =
           row?.isConnected && !row.matches(":disabled")
             ? row
             : list?.closest<HTMLElement>(".ocid-access");
-        if (target && !messages?.contains(document.activeElement)) {
+        if (target) {
           focusProgrammatically(target, { preventScroll: true });
         }
       }
     },
   });
+
+  /** Moves focus to how an action went, unless the person has moved on since starting it. */
+  const followOutcome = (from: string) => {
+    const focused = document.activeElement;
+    if (explicit() !== from || (focused !== document.body && !detail?.contains(focused))) {
+      return;
+    }
+    onSettled(() => {
+      const message = messages?.querySelector<HTMLElement>('[tabindex="-1"]');
+      if (message) {
+        focusProgrammatically(message);
+      }
+    });
+  };
 
   const run: AccessModel["run"] = async (action, options = {}) => {
     if (active || disposed || disabled() || props.host.signal.aborted) {
@@ -243,6 +261,7 @@ export function MembershipPanel(props: {
     setBusy(true);
     setNotice("");
     setError(undefined);
+    const from = explicit();
     const current = props.host.connection;
     const { client, revision } = current;
     const valid = () =>
@@ -256,10 +275,12 @@ export function MembershipPanel(props: {
       const value = await action(props.host.bindRequest(), props.inventory);
       result = value;
       if (valid()) {
+        followOutcome(from);
         options.done?.(value);
       }
     } catch (failure) {
       if (valid()) {
+        followOutcome(from);
         setError(peopleError(failure, options.approval ? "approve" : "update", props.host.redact));
         onSettled(() => messages?.scrollIntoView?.({ block: "nearest" }));
       }
@@ -381,7 +402,13 @@ export function MembershipPanel(props: {
           />
         </header>
         <div class="access-page__messages" ref={(element) => (messages = element)}>
-          <OperationError error={error()} page />
+          <Show when={error()}>
+            {(failure) => (
+              <div tabindex="-1">
+                <OperationError error={failure()} page />
+              </div>
+            )}
+          </Show>
           <Show when={props.deviceReview.failed()}>
             <OperationError
               error={{ message: roleText("deviceRequestFailed"), diagnostic: "" }}
@@ -389,7 +416,7 @@ export function MembershipPanel(props: {
             />
           </Show>
           <Show when={notice()}>
-            <p role="status" class="callout success">
+            <p role="status" class="callout success" tabindex="-1">
               {notice()}
             </p>
           </Show>
