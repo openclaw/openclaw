@@ -6,9 +6,11 @@ import * as ts from "typescript/ast";
 import { createFileSystem } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
 import { API, type Checker } from "typescript/sync";
+import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
+import { escapeRegExp } from "./lib/regexp.mjs";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
@@ -364,18 +366,34 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
   const logicalLines = text.replace(/\\[ \t]*\r?\n(?:[ \t]*(?:#[^\n]*)?\r?\n)*/gu, (continuation) =>
     " ".repeat(continuation.length),
   );
-  for (const { 0: line, index } of logicalLines.matchAll(/^.+$/gmu)) {
-    if (
-      /^[ \t]*(?:#[ \t]*escape[ \t]*=[ \t]*`|(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s+.*<<)/iu.test(line)
-    ) {
+  const instructions = /^.+$/gmu;
+  for (let match; (match = instructions.exec(logicalLines));) {
+    const [line] = match;
+    if (/^[ \t]*#[ \t]*escape[ \t]*=[ \t]*`/iu.test(line)) {
       break;
+    }
+    if (/^[ \t]*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s+.*<</iu.test(line)) {
+      const words = /(?:[^\s"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*')+/gu;
+      for (const [word] of line.matchAll(words)) {
+        const marker = /^\d*<<(-?)([^<]+)$/u.exec(word);
+        if (!marker) {
+          continue;
+        }
+        const [tag] = splitPromptArgs(marker[2]!);
+        const end = new RegExp(`^${marker[1] ? "\\t*" : ""}${escapeRegExp(tag!)}$`, "gmu");
+        end.lastIndex = instructions.lastIndex + 1;
+        if (!end.test(text)) {
+          return offsets;
+        }
+        instructions.lastIndex = end.lastIndex;
+      }
     }
     const prefix = /^[ \t]*(?:RUN|CMD|ENTRYPOINT|HEALTHCHECK(?:\s+--\S+)*\s+CMD)\s+/iu.exec(line);
     if (!prefix) {
       continue;
     }
-    const start = index + prefix[0].length;
-    const body = text.slice(start, index + line.length);
+    const start = match.index + prefix[0].length;
+    const body = line.slice(prefix[0].length);
     let argv;
     if (body.startsWith("[")) {
       if (!/^\[\s*(?:"[^"\\]*"\s*,\s*)*"[^"\\]*"\s*\]\s*$/u.test(body)) {

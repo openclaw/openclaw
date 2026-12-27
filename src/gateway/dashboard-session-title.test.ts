@@ -623,46 +623,60 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it("settles joined dashboard naming at the title deadline while checkout custody is busy", async () => {
-    vi.useFakeTimers();
-    const transcript = createDeferredCore<null>();
-    mocks.readTranscript.mockReturnValueOnce(transcript.promise);
-    const checkout = createDeferredCore();
-    const withSource: WorktreeSourceStage = async (run, { waitMs = 30_000 } = {}) => {
-      await withTestTimeout(checkout.promise, waitMs, "Checkout is busy");
-      return run({ assertCurrent: vi.fn<() => void>() });
-    };
-    const params = {
-      ...titleParams(),
-      cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
-    };
-    const waitBudget = { remainingMs: 3_000 };
-    const worktree = generateWorktreeSessionTitle({
-      ...params,
-      withSource,
-      waitBudget,
-      onError: vi.fn(),
-    });
-    const dashboard = maybeGenerateDashboardSessionTitle(params);
-    try {
-      await vi.advanceTimersByTimeAsync(300);
-      transcript.resolve(null);
-      await vi.advanceTimersByTimeAsync(699);
-      expect(sessionTitleRequests.isPending(params)).toBe(true);
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(Promise.race([dashboard, Promise.resolve("still waiting")])).resolves.toBe(
-        false,
-      );
-      await vi.advanceTimersByTimeAsync(1_500);
-    } finally {
-      transcript.resolve(null);
-      checkout.resolve();
-      await Promise.all([worktree, dashboard]);
-    }
-    await expect(worktree).resolves.toBeUndefined();
-    expect(waitBudget.remainingMs).toBe(1_500);
-    expectCalls(0, mocks.generate, mocks.patch);
-  });
+  it.each(["model start", "persistence"] as const)(
+    "settles joined dashboard naming at the title deadline while checkout custody is busy before %s",
+    async (stage) => {
+      vi.useFakeTimers();
+      const transcript = createDeferredCore<null>();
+      mocks.readTranscript.mockReturnValueOnce(transcript.promise);
+      const naming = pendingLabel();
+      const checkout = createDeferredCore();
+      let busy = stage === "model start";
+      const withSource: WorktreeSourceStage = async (run, { waitMs = 30_000 } = {}) => {
+        if (busy) {
+          await withTestTimeout(checkout.promise, waitMs, "Checkout is busy");
+        }
+        return run({ assertCurrent: vi.fn<() => void>() });
+      };
+      const params = {
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      };
+      const waitBudget = { remainingMs: 3_000 };
+      const worktree = generateWorktreeSessionTitle({
+        ...params,
+        withSource,
+        waitBudget,
+        onError: vi.fn(),
+      });
+      const dashboard = maybeGenerateDashboardSessionTitle(params);
+      try {
+        await vi.advanceTimersByTimeAsync(300);
+        transcript.resolve(null);
+        if (stage === "persistence") {
+          await naming.started;
+          busy = true;
+          naming.resolve("Release Planning");
+        }
+        await vi.advanceTimersByTimeAsync(699);
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(Promise.race([dashboard, Promise.resolve("still waiting")])).resolves.toBe(
+          false,
+        );
+        await vi.advanceTimersByTimeAsync(1_500);
+      } finally {
+        transcript.resolve(null);
+        naming.resolve("Release Planning");
+        checkout.resolve();
+        await Promise.all([worktree, dashboard]);
+      }
+      await expect(worktree).resolves.toBeUndefined();
+      expect(waitBudget.remainingMs).toBe(1_500);
+      expectCalls(stage === "model start" ? 0 : 1, mocks.generate);
+      expectCalls(0, mocks.patch);
+    },
+  );
 
   it("does not start another model call from a read overtaken by a successful title write", async () => {
     const naming = pendingLabel();

@@ -562,6 +562,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : false;
   }
 
+  let deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
+  const sourceAcquisition = () =>
+    deadline === undefined
+      ? undefined
+      : { waitMs: Math.max(0, Math.ceil(remainingMonotonicMs(deadline))) };
   const finish = async (entry: SessionEntry, title: string | null, fallbackReady: boolean) => {
     const displayName =
       title ?? (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
@@ -599,12 +604,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return persisted;
     };
     return params.withSource
-      ? await params.withSource((source) => persist(source.assertCurrent))
+      ? await params.withSource((source) => persist(source.assertCurrent), sourceAcquisition())
       : await persist();
   };
 
   const run = async (markStarted: (started?: boolean) => void) => {
-    let deadline = params.deadline ?? sessionTitleModelDeadline(params.cfg);
     const entry = await awaitWithinDeadline(
       () => readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
       deadline,
@@ -764,23 +768,19 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     return await runWithAsyncWorkResources(
       async () => {
         const runInGenerationContext = AsyncLocalStorage.snapshot();
-        const waitMs =
-          deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
-        if (waitMs !== undefined && waitMs <= 0) {
+        const acquisition = sourceAcquisition();
+        if (acquisition?.waitMs === 0) {
           return false;
         }
-        const pending = await withSource(
-          (source) => {
-            params.commitGuard?.();
-            source.assertCurrent();
-            const completion = runInGenerationContext(() =>
-              trackAsyncWork(() => generate(getAsyncWorkSignal())),
-            );
-            void completion.catch(() => undefined);
-            return { completion };
-          },
-          waitMs === undefined ? undefined : { waitMs },
-        );
+        const pending = await withSource((source) => {
+          params.commitGuard?.();
+          source.assertCurrent();
+          const completion = runInGenerationContext(() =>
+            trackAsyncWork(() => generate(getAsyncWorkSignal())),
+          );
+          void completion.catch(() => undefined);
+          return { completion };
+        }, acquisition);
         return await finish(entry, await pending.completion, fallbackReady);
       },
       { cancelOnError: true },
