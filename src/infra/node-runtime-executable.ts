@@ -8,7 +8,7 @@ import {
   createRuntimeProcessScriptFile,
   createRuntimeProcessScriptFileAsync,
 } from "../../runtime-process-scripts.generated.mjs";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.ts";
 
 const getNodeRuntimeProbeTimeoutMs = () =>
   resolveTimeoutMs("infra.node-runtime-executable.node-runtime-probe", 5_000);

@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { listProcesses } from "@openclaw/proc-safe/inspect";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.ts";
 import { isErrno } from "../infra/errno.ts";
 import { resolveDiagnosticProcessEnv } from "../infra/process-env.ts";
 import { readWindowsProcessStartTimeSync } from "../infra/windows-process-start.ts";

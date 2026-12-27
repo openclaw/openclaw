@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.ts";
 import { resolveDiagnosticProcessEnv, resolveEnvironmentValue } from "./process-env.ts";
 
 const getDefaultTimeoutMs = () => resolveTimeoutMs("infra.windows-process-start.query", 5_000);
