@@ -1,4 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { assert, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
@@ -7,7 +11,14 @@ import {
   captureProfileDefaultSources,
   prepareProviderManifestModelDefaults,
 } from "../../plugins/provider-manifest-defaults.js";
-import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
+import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  PLUGIN_MODEL_CATALOG_GENERATED_BY,
+  replacePersistedPluginModelCatalogs,
+  loadPersistedPluginModelCatalogsReadOnly,
+  encodePluginModelCatalogRelativePath,
+} from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { readGeneratedPluginModelCatalogProviders } from "./model-registry-sources.js";
 import { ModelRegistry } from "./model-registry.js";
@@ -330,3 +341,202 @@ describe("ModelRegistry generated catalog description", () => {
     },
   );
 });
+
+it.each([
+  {
+    label: "other route absent saved cap",
+    expectedSource: undefined,
+    sameRoute: false,
+    savedLimit: undefined,
+    hostedLimit: 65_536,
+    configuredLimit: undefined,
+    expectedWire: [32_000, 48_384],
+  },
+  {
+    label: "same route absent saved cap",
+    expectedSource: "discovered",
+    sameRoute: true,
+    savedLimit: undefined,
+    hostedLimit: 65_536,
+    configuredLimit: undefined,
+    expectedWire: [65_536, 65_536],
+  },
+  {
+    label: "saved cap is selected",
+    expectedSource: "discovered",
+    sameRoute: false,
+    savedLimit: 65_536,
+    hostedLimit: undefined,
+    configuredLimit: undefined,
+    expectedWire: [65_536, 65_536],
+  },
+  {
+    label: "different saved cap loses to hosted",
+    expectedSource: undefined,
+    sameRoute: false,
+    savedLimit: 8192,
+    hostedLimit: 65_536,
+    configuredLimit: undefined,
+    expectedWire: [32_000, 48_384],
+  },
+  {
+    label: "equal saved cap loses to hosted",
+    expectedSource: undefined,
+    sameRoute: false,
+    savedLimit: 65_536,
+    hostedLimit: 65_536,
+    configuredLimit: undefined,
+    expectedWire: [32_000, 48_384],
+  },
+  {
+    label: "authored config cap wins",
+    expectedSource: "configured",
+    sameRoute: false,
+    savedLimit: undefined,
+    hostedLimit: 65_536,
+    configuredLimit: 8192,
+    expectedWire: [8192, 8192],
+  },
+])(
+  "keeps the winning catalog budget declaration on its route: $label",
+  async ({
+    label: _label,
+    sameRoute,
+    savedLimit,
+    hostedLimit,
+    configuredLimit,
+    expectedWire,
+    expectedSource,
+  }) => {
+    const state = await createOpenClawTestState({ label: "late-catalog-budget" });
+    try {
+      const agentDir = state.agentDir();
+      await fs.mkdir(agentDir, { recursive: true });
+      const provider = "late-compatible";
+      const pluginId = "late-owner";
+      const id = "late-model";
+      const api = "anthropic-messages" as const;
+      const routeA = "https://catalog.example.test/v1";
+      const routeB = sameRoute ? routeA : "https://saved.example.test/v1";
+      const sourceRow = {
+        id,
+        name: "Saved model",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 128_000,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        ...(savedLimit === undefined ? {} : { maxTokens: savedLimit }),
+      };
+      const contents = JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: { [provider]: { api, baseUrl: routeB, models: [sourceRow] } },
+      });
+      await replacePersistedPluginModelCatalogs({
+        agentDir,
+        env: state.env,
+        pluginCatalogWrites: { [encodePluginModelCatalogRelativePath(pluginId)]: contents },
+      });
+      const saved = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+      expect(saved).toHaveLength(1);
+      const [savedCatalog] = saved;
+      assert(savedCatalog);
+      const persisted = JSON.parse(savedCatalog.contents).providers[provider].models[0];
+      expect(Object.hasOwn(persisted, "maxTokens")).toBe(savedLimit !== undefined);
+      if (savedLimit !== undefined) {
+        expect(persisted.maxTokens).toBe(savedLimit);
+      }
+      const metadata = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: pluginId,
+            providers: [provider],
+            modelCatalog: {
+              discovery: { [provider]: "refreshable" },
+              providers: { [provider]: { api, baseUrl: routeA, models: [] } },
+            },
+          },
+        ],
+      });
+      const config =
+        configuredLimit === undefined
+          ? undefined
+          : {
+              models: {
+                providers: {
+                  [provider]: {
+                    api,
+                    baseUrl: routeB,
+                    models: [
+                      { ...sourceRow, input: ["text" as const], maxTokens: configuredLimit },
+                    ],
+                  },
+                },
+              },
+            };
+      const model: ProviderRuntimeModel | undefined = withRemoteModelCatalogSnapshot(
+        {
+          sourceUrl: resolveRemoteCatalogUrl({}),
+          generatedAt: 1,
+          revision: "late-fixture",
+          recommendations: {},
+          providers: {
+            [provider]: {
+              api,
+              baseUrl: routeA,
+              models: [
+                {
+                  id,
+                  name: "Hosted model",
+                  reasoning: true,
+                  input: ["text"],
+                  contextWindow: 128_000,
+                  cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+                  ...(hostedLimit === undefined ? {} : { maxTokens: hostedLimit }),
+                },
+              ],
+            },
+          },
+          pricing: {},
+          upstreamPricing: {},
+        },
+        () => {
+          const registry = ModelRegistry.fromCapturedSources(
+            AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+            path.join(agentDir, "models.json"),
+            {
+              config,
+              modelsJsonContents: null,
+              pluginCatalogs: saved,
+              pluginMetadataSnapshot: metadata,
+            },
+          );
+          expect(registry.getError()).toBeUndefined();
+          return registry.find(provider, id);
+        },
+      );
+      assert(model);
+      const selectedLimit = configuredLimit ?? hostedLimit ?? savedLimit;
+      expect(model).toMatchObject({ id, api, baseUrl: routeB, maxTokens: selectedLimit });
+      expect(model.maxTokensSource).toBe(expectedSource);
+      const budgets: number[] = [];
+      for (const reasoning of ["off", "max"] as const) {
+        const selected = { ...model, api };
+        const { params } = await buildAnthropicRequest(
+          selected,
+          { messages: [] },
+          resolveAnthropicTransportOptions(selected, { reasoning }),
+          "transport",
+          false,
+          false,
+        );
+        assert(params.max_tokens !== undefined);
+        budgets.push(params.max_tokens);
+      }
+      const after = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+      expect(after).toEqual(saved);
+      expect(budgets).toEqual(expectedWire);
+    } finally {
+      await state.cleanup();
+    }
+  },
+);

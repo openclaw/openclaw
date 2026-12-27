@@ -702,7 +702,7 @@ it.each([
   },
 );
 
-it("honors the documented dynamic hook's numeric declaration before host completion", async () => {
+it("honors a declared dynamic hook budget before host completion", async () => {
   const registry = ModelRegistry.fromCapturedSources(
     AuthStorage.inMemory(),
     "/synthetic/models.json",
@@ -723,6 +723,7 @@ it("honors the documented dynamic hook's numeric declaration before host complet
       runProviderDynamicModel: () => ({
         ...budgetRow(),
         id: "dynamic-model",
+        maxTokensSource: "discovered",
         provider: budgetProvider,
         api: budgetApi,
         baseUrl: budgetBaseUrl,

@@ -926,7 +926,7 @@ it.each([
       const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
         modelsJsonContents: written,
         pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
-        pluginMetadataSnapshot: metadata,
+        pluginMetadataSnapshot: createMetadata(),
       });
       const model = registry.find("fixture", "native-model");
       assert(model);

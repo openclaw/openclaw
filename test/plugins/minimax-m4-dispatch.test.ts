@@ -8,18 +8,24 @@ import {
 import { MINIMAX_OAUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import minimax from "../../extensions/minimax/index.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../packages/ai/src/transports/openai-completions-transport.js";
 import {
   buildInlineProviderModels,
   completeInlineProviderModel,
 } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
+import { createProviderRuntimeTestMock } from "../../src/agents/embedded-agent-runner/model.provider-runtime.test-support.js";
+import { resolveModelWithPreparedRegistry } from "../../src/agents/embedded-agent-runner/model.registry-resolution.js";
 import { applyPreparedRuntimeAuthToModel } from "../../src/agents/provider-request-config.js";
+import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import {
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
 } from "../../src/auto-reply/thinking.js";
+import { validateConfigObjectRaw } from "../../src/config/validation-core.js";
+import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 
 let apiProvider: ProviderPlugin;
@@ -136,6 +142,7 @@ async function captureM4Request(
   let body: unknown;
   const http: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
+    expect(new URL(request.url).origin).toBe(new URL(model.baseUrl).origin);
     expect(new URL(request.url).pathname).toBe(
       model.api === "openai-completions" ? "/v1/chat/completions" : "/anthropic/v1/messages",
     );
@@ -374,5 +381,133 @@ it.each([
     });
     expect(model.contextTokens).toBeUndefined();
     expect(profile.defaultLevel).toBe("max");
+  },
+);
+
+it.each<{
+  label: string;
+  id?: string;
+  baseUrl?: string;
+  providerLimit?: number;
+  requestLimit?: number;
+  expectedNumeric: number;
+  expectedWire: number;
+  expectedHookSource?: "discovered";
+  expectedSource?: "configured" | "discovered";
+}>([
+  { label: "Flash connection-only proxy", expectedNumeric: 131_072, expectedWire: 48_384 },
+  {
+    label: "Flash connection-only native",
+    baseUrl: "https://api.minimax.io/anthropic",
+    expectedNumeric: 131_072,
+    expectedWire: 48_384,
+  },
+  {
+    label: "M4 explicit catalog policy",
+    id: "MiniMax-M4",
+    expectedNumeric: 131_072,
+    expectedWire: 131_072,
+    expectedHookSource: "discovered",
+    expectedSource: "discovered",
+  },
+  {
+    label: "Flash configured provider cap",
+    providerLimit: 65_536,
+    expectedNumeric: 65_536,
+    expectedWire: 65_536,
+    expectedSource: "configured",
+  },
+  {
+    label: "Flash request override",
+    requestLimit: 4096,
+    expectedNumeric: 131_072,
+    expectedWire: 4096,
+  },
+])(
+  "keeps runtime budget declarations for $label",
+  async ({
+    label: _label,
+    id = "MiniMax-M3.1-Flash",
+    baseUrl = "https://proxy.example.test/anthropic",
+    providerLimit,
+    requestLimit,
+    expectedNumeric,
+    expectedWire,
+    expectedHookSource,
+    expectedSource,
+  }) => {
+    const parsed = validateConfigObjectRaw({
+      models: {
+        mode: "replace",
+        providers: {
+          minimax: {
+            api: "anthropic-messages",
+            baseUrl,
+            models: [],
+            ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
+          },
+        },
+      },
+    });
+    assert(parsed.ok);
+    const cfg = parsed.config;
+    const registry = ModelRegistry.fromCapturedSources(
+      AuthStorage.inMemory(),
+      "/synthetic/runtime-models.json",
+      {
+        config: cfg,
+        modelsJsonContents: null,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
+      },
+    );
+    let returned: ProviderRuntimeModel | null | undefined;
+    const resolved: ProviderRuntimeModel | undefined = await resolveModelWithPreparedRegistry({
+      provider: "minimax",
+      modelId: id,
+      modelRegistry: registry,
+      cfg,
+      manifestAlias: { provider: "minimax" },
+      preparedAuthProfile: {},
+      runtimeHooks: {
+        ...createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
+        runProviderDynamicModel: ({ context }) => {
+          returned = apiProvider.resolveDynamicModel?.(context);
+          return returned;
+        },
+      },
+    });
+    assert(returned && resolved);
+    expect(returned).toMatchObject({ id, api: "anthropic-messages", baseUrl, maxTokens: 131_072 });
+    expect(returned.maxTokensSource).toBe(expectedHookSource);
+    expect(resolved).toMatchObject({
+      id,
+      api: "anthropic-messages",
+      baseUrl,
+      maxTokens: expectedNumeric,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+    });
+    expect(resolved.cost).toEqual(returned.cost);
+    expect(resolved.maxTokensSource).toBe(expectedSource);
+    const catalog = await apiProvider.staticCatalog?.run({
+      config: cfg,
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: undefined }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    const staticRow =
+      catalog && "providers" in catalog
+        ? catalog.providers.minimax?.models.find((row) => row.id === id)
+        : undefined;
+    assert(staticRow);
+    expect(staticRow.maxTokens).toBe(131_072);
+    const body = await captureM4Request(apiProvider, resolved, "max", requestLimit);
+    expect(body).toMatchObject({
+      max_tokens: expectedWire,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "max" },
+    });
   },
 );

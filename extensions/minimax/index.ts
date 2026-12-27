@@ -35,6 +35,7 @@ import {
 import {
   isMiniMaxModernModelId,
   MINIMAX_DEFAULT_MODEL_ID,
+  MINIMAX_TEXT_MODEL_CATALOG,
   MINIMAX_TEXT_MODEL_ORDER,
 } from "./api.js";
 import { buildMinimaxImageGenerationProvider } from "./image-generation-provider.js";
@@ -185,8 +186,10 @@ function resolveMinimaxDynamicModel(params: {
   if (!catalogModelId) {
     return undefined;
   }
+  const catalogModel = MINIMAX_TEXT_MODEL_CATALOG[catalogModelId];
   return normalizeModelCompat({
     ...buildMinimaxApiModelDefinition(catalogModelId),
+    ...("maxTokens" in catalogModel ? { maxTokensSource: "discovered" as const } : {}),
     provider: params.providerId,
     api: "anthropic-messages",
     baseUrl:

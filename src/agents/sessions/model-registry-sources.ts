@@ -1,7 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { modelOutputLimitSource } from "../../config/model-provider-rows.js";
+import {
+  modelOutputLimitSource,
+  recordModelOutputLimit,
+} from "../../config/model-provider-rows.js";
 import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errno.js";
@@ -324,7 +327,7 @@ export function readGeneratedPluginModelCatalogProviders<
             input = [...input, "audio"];
           }
         }
-        return {
+        const described = {
           ...discovered,
           ...metadata,
           ...(input ? { input } : {}),
@@ -343,6 +346,14 @@ export function readGeneratedPluginModelCatalogProviders<
           ...(row.cost ? {} : { cost: model.cost }),
           ...(inference ? { inference } : {}),
         };
+        return recordModelOutputLimit(
+          described,
+          metadata.maxTokens !== undefined
+            ? sameRoute
+              ? modelOutputLimitSource(catalogModel)
+              : {}
+            : modelOutputLimitSource(model),
+        );
       });
       return [providerKey, { ...provider, models }];
     }),
