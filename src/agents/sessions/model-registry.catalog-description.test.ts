@@ -3,6 +3,7 @@ import path from "node:path";
 import { assert, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
+import { copyModelOutputLimit } from "../../config/model-provider-rows.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
@@ -20,7 +21,11 @@ import {
   encodePluginModelCatalogRelativePath,
 } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
-import { readGeneratedPluginModelCatalogProviders } from "./model-registry-sources.js";
+import { parseRegistryRuntimeModels } from "./model-registry-runtime-model.js";
+import {
+  captureProviderSource,
+  readGeneratedPluginModelCatalogProviders,
+} from "./model-registry-sources.js";
 import { ModelRegistry } from "./model-registry.js";
 
 vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
@@ -342,7 +347,16 @@ describe("ModelRegistry generated catalog description", () => {
   );
 });
 
-it.each([
+it.each<{
+  label: string;
+  expectedSource?: "configured" | "discovered";
+  sameRoute: boolean;
+  savedLimit?: number;
+  hostedLimit?: number;
+  configuredLimit?: number;
+  authored?: { route: "same" | "foreign"; maxTokens?: number; models?: false };
+  expectedWire: number[];
+}>([
   {
     label: "other route absent saved cap",
     expectedSource: undefined,
@@ -397,6 +411,37 @@ it.each([
     configuredLimit: 8192,
     expectedWire: [8192, 8192],
   },
+  {
+    label: "authored foreign route borrows cap",
+    sameRoute: true,
+    savedLimit: 65_536,
+    authored: { route: "foreign" },
+    expectedWire: [32_000, 48_384],
+  },
+  {
+    label: "authored same route inherits cap",
+    sameRoute: true,
+    savedLimit: 65_536,
+    authored: { route: "same" },
+    expectedSource: "discovered",
+    expectedWire: [65_536, 65_536],
+  },
+  {
+    label: "authored foreign cap wins",
+    sameRoute: true,
+    savedLimit: 65_536,
+    authored: { route: "foreign", maxTokens: 8192 },
+    expectedSource: "configured",
+    expectedWire: [8192, 8192],
+  },
+  {
+    label: "provider override retains model route",
+    sameRoute: true,
+    savedLimit: 65_536,
+    authored: { route: "foreign", models: false },
+    expectedSource: "discovered",
+    expectedWire: [65_536, 65_536],
+  },
 ])(
   "keeps the winning catalog budget declaration on its route: $label",
   async ({
@@ -405,6 +450,7 @@ it.each([
     savedLimit,
     hostedLimit,
     configuredLimit,
+    authored,
     expectedWire,
     expectedSource,
   }) => {
@@ -444,6 +490,25 @@ it.each([
       expect(Object.hasOwn(persisted, "maxTokens")).toBe(savedLimit !== undefined);
       if (savedLimit !== undefined) {
         expect(persisted.maxTokens).toBe(savedLimit);
+      }
+      const authoredBaseUrl =
+        authored?.route === "foreign" ? "https://authored.example.test/v1" : routeB;
+      const authoredContents = authored
+        ? JSON.stringify({
+            providers: {
+              [provider]: {
+                api,
+                baseUrl: authoredBaseUrl,
+                models:
+                  authored.models === false
+                    ? []
+                    : [{ ...sourceRow, maxTokens: authored.maxTokens }],
+              },
+            },
+          })
+        : null;
+      if (authoredContents !== null) {
+        await fs.writeFile(path.join(agentDir, "models.json"), authoredContents);
       }
       const metadata = createPluginMetadataSnapshotFixture({
         plugins: [
@@ -505,36 +570,69 @@ it.each([
             path.join(agentDir, "models.json"),
             {
               config,
-              modelsJsonContents: null,
+              modelsJsonContents: authoredContents,
               pluginCatalogs: saved,
               pluginMetadataSnapshot: metadata,
             },
           );
           expect(registry.getError()).toBeUndefined();
-          return registry.find(provider, id);
+          return authored
+            ? registry.fork(AuthStorage.inMemory()).find(provider, id)
+            : registry.find(provider, id);
         },
       );
       assert(model);
-      const selectedLimit = configuredLimit ?? hostedLimit ?? savedLimit;
-      expect(model).toMatchObject({ id, api, baseUrl: routeB, maxTokens: selectedLimit });
+      const selectedLimit = configuredLimit ?? authored?.maxTokens ?? hostedLimit ?? savedLimit;
+      const selectedBaseUrl = authored && authored.models !== false ? authoredBaseUrl : routeB;
+      expect(model).toMatchObject({ id, api, baseUrl: selectedBaseUrl, maxTokens: selectedLimit });
       expect(model.maxTokensSource).toBe(expectedSource);
-      const budgets: number[] = [];
-      for (const reasoning of ["off", "max"] as const) {
-        const selected = { ...model, api };
-        const { params } = await buildAnthropicRequest(
-          selected,
-          { messages: [] },
-          resolveAnthropicTransportOptions(selected, { reasoning }),
-          "transport",
-          false,
-          false,
+      const candidates = [model];
+      if (authored) {
+        const { headers, ...recaptureModel } = model;
+        expect(headers).toBeUndefined();
+        copyModelOutputLimit(model, recaptureModel);
+        const [recaptured] = parseRegistryRuntimeModels(
+          {
+            [provider]: captureProviderSource(
+              { api, baseUrl: selectedBaseUrl, models: [recaptureModel] },
+              "static",
+            ),
+          },
+          new Map(),
         );
-        assert(params.max_tokens !== undefined);
-        budgets.push(params.max_tokens);
+        assert(recaptured);
+        expect(recaptured).toMatchObject({
+          api,
+          baseUrl: selectedBaseUrl,
+          maxTokens: selectedLimit,
+        });
+        candidates.push(recaptured);
       }
-      const after = loadPersistedPluginModelCatalogsReadOnly(agentDir);
-      expect(after).toEqual(saved);
-      expect(budgets).toEqual(expectedWire);
+      for (const candidate of candidates) {
+        const budgets: number[] = [];
+        for (const reasoning of ["off", "max"] as const) {
+          expect(candidate.api).toBe(api);
+          const selected = { ...candidate, api };
+          const { params } = await buildAnthropicRequest(
+            selected,
+            { messages: [] },
+            resolveAnthropicTransportOptions(selected, { reasoning }),
+            "transport",
+            false,
+            false,
+          );
+          assert(params.max_tokens !== undefined);
+          budgets.push(params.max_tokens);
+        }
+        const after = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+        expect(after).toEqual(saved);
+        expect(budgets).toEqual(expectedWire);
+      }
+      if (authoredContents !== null) {
+        expect(await fs.readFile(path.join(agentDir, "models.json"), "utf8")).toBe(
+          authoredContents,
+        );
+      }
     } finally {
       await state.cleanup();
     }

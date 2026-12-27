@@ -5,6 +5,7 @@ import {
   type ModelTransportRoute,
 } from "../agents/model-compat-catalog.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { mergeModelCost } from "./model-cost.js";
 import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
@@ -25,10 +26,14 @@ type ModelOutputLimitSource = ModelOutputLimit & {
   source?: "configured" | "discovered";
   route?: { api?: string; baseUrl?: string };
 };
-const outputLimitSources = new WeakMap<
-  object,
-  { source: Readonly<ModelOutputLimitSource>; materialized: ModelOutputLimit }
->();
+const outputLimitSources = resolveGlobalSingleton(
+  Symbol.for("openclaw.modelOutputLimitSources"),
+  () =>
+    new WeakMap<
+      object,
+      { source: Readonly<ModelOutputLimitSource>; materialized: ModelOutputLimit }
+    >(),
+);
 
 function modelOutputLimit(row: object): ModelOutputLimit {
   const value = asOptionalRecord(row)?.maxTokens;
@@ -174,6 +179,7 @@ export function projectModelThinkingDefaults<T extends ThinkingRow>(
     }
     if (result === row) {
       result = { ...row };
+      copyModelOutputLimit(row, result);
     }
     const authored = authoredField(field);
     if (authored === undefined) {
@@ -321,7 +327,6 @@ export function materializeConfiguredProviderModelRows<
     }
     const projected = providerId ? projectModelThinkingDefaults(row, providerId, provider) : row;
     if (projected !== row) {
-      copyModelOutputLimit(row, projected);
       if (defaultedReasoningRows.has(row)) {
         defaultedReasoningRows.add(projected);
       }

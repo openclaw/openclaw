@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelRef } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeProviderCatalogModelIdForConfig } from "../config/model-input.js";
 import {
+  copyModelOutputLimit,
   getProviderModelId,
   materializeConfiguredProviderModelRows,
   mergeNormalizedProviderModel,
@@ -41,6 +42,7 @@ function normalizeProviderModelsForConfig(
     const normalizedModel =
       normalizedId && normalizedId !== rawId ? { ...model, id: normalizedId } : model;
     if (normalizedModel !== model) {
+      copyModelOutputLimit(model, normalizedModel);
       mutated = true;
     }
     const id = getProviderModelId(normalizedModel);
@@ -62,6 +64,7 @@ function normalizeProviderModelsForConfig(
   for (const [index, model] of nextModels.entries()) {
     const normalized = normalizeModelCostForCatalog(model);
     if (normalized !== model) {
+      copyModelOutputLimit(model, normalized);
       nextModels[index] = normalized;
       mutated = true;
     }

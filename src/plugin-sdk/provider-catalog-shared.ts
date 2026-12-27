@@ -1,6 +1,7 @@
 import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import { resolveProviderRequestCapabilities } from "../agents/provider-attribution.js";
+import { recordModelOutputLimit } from "../config/model-provider-rows.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
@@ -31,6 +32,12 @@ export {
   resolveFirstProviderCatalogAuth,
   type ManifestProviderCatalogEntry,
 } from "../plugins/provider-catalog.js";
+
+export function markProviderModelOutputLimitDefault<
+  T extends Pick<ModelDefinitionConfig, "maxTokens">,
+>(model: T): T {
+  return recordModelOutputLimit(model, {});
+}
 
 export type ConfiguredProviderCatalogEntry = {
   id: string;

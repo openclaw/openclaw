@@ -392,6 +392,10 @@ Track explicit choices from the account response, not from a catalog fallback. D
 helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared` module; set `compat.pluginApi` to a host that
 provides them.
 
+First-party static catalogs can use `markProviderModelOutputLimitDefault(row)` from that private module when
+`row.maxTokens` is a generated recommendation rather than a declared ceiling. It returns the same row without
+changing its serialized fields. Saving and reloading the numeric value makes it declared.
+
 ### Onboarding presets
 
 Use `openclaw/plugin-sdk/provider-onboard` when setup must patch `models.providers.*`, aliases, and the default model:

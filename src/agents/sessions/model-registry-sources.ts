@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
+  copyModelOutputLimit,
   modelOutputLimitSource,
   recordModelOutputLimit,
 } from "../../config/model-provider-rows.js";
@@ -66,17 +67,25 @@ export function captureProviderSource(
             : source === "static"
               ? "discovered"
               : (outputLimit.source ?? "configured");
-      return Object.assign(source === "authored" ? model : inventory, {
+      const captured = Object.assign(source === "authored" ? model : inventory, {
         ...route,
         maxTokensSource,
         compat: source === "composed" ? model.compat : mergeCompat(provider.compat, model.compat),
       });
+      copyModelOutputLimit(model, captured);
+      return captured;
     }),
   };
 }
 
 export function cloneMapValues<T extends object>(source: ReadonlyMap<string, T>): Map<string, T> {
-  return new Map([...source].map(([key, value]) => [key, { ...value }]));
+  return new Map(
+    [...source].map(([key, value]) => {
+      const clone = { ...value };
+      copyModelOutputLimit(value, clone);
+      return [key, clone];
+    }),
+  );
 }
 
 export function storeModelHeaders(

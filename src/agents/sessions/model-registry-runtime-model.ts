@@ -1,6 +1,10 @@
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
 import { normalizeModelFamily } from "@openclaw/model-catalog-core/model-catalog-types";
 import { ModelInferenceCapabilitiesSchema } from "@openclaw/model-catalog-core/model-inference-capabilities";
+import {
+  modelOutputLimitSource,
+  recordModelOutputLimit,
+} from "../../config/model-provider-rows.js";
 import type { Api, Model } from "../../llm/types.js";
 import type { ProviderModelCatalog } from "../models-config.merge.js";
 import { storeModelHeaders, type RegistryProviderSources } from "./model-registry-sources.js";
@@ -17,7 +21,7 @@ export function createRegistryRuntimeModel(
     model.inference === undefined
       ? undefined
       : ModelInferenceCapabilitiesSchema.safeParse(model.inference);
-  return {
+  const runtime = {
     id: model.id,
     name: catalog ? (model.name ?? model.id) : model.name,
     // SAFETY: both callers skip or reject rows with neither a model nor provider API.
@@ -41,13 +45,20 @@ export function createRegistryRuntimeModel(
     contextWindowDefault: model.contextWindowDefault,
     maxTokens: catalog ? (model.maxTokens ?? 16384) : model.maxTokens,
     ...(model.maxTokens !== undefined
-      ? { maxTokensSource: catalog ? model.maxTokensSource : "discovered" }
+      ? {
+          maxTokensSource: catalog
+            ? model.maxTokensSource
+            : modelOutputLimitSource(model).maxTokens === undefined
+              ? undefined
+              : "discovered",
+        }
       : {}),
     params: model.params,
     headers: undefined,
     compat: model.compat,
     ...(model.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
   } as Model; // SAFETY: registration validates required fields; persisted rows use `catalog`.
+  return recordModelOutputLimit(runtime, modelOutputLimitSource(model));
 }
 
 export function parseRegistryRuntimeModels(

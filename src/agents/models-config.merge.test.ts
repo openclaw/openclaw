@@ -1,8 +1,12 @@
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
-import "../test-utils/prepare-compiled-subprocesses.js";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import type { ExistingProviderConfig, ProviderModelCatalog } from "./models-config.merge.js";
+import { parseRegistryRuntimeModels } from "./sessions/model-registry-runtime-model.js";
+import { captureProviderSource } from "./sessions/model-registry-sources.js";
 
 let merge: typeof import("./models-config.merge.js");
 beforeAll(async () => {
@@ -592,4 +596,74 @@ describe("models-config merge", () => {
     expect(byId.get("same-endpoint")?.input).toEqual(["text", "audio"]);
     expect(byId.get("declared-dest")?.input).toEqual(["text", "image", "audio"]);
   });
+});
+
+it.each([
+  {
+    label: "other provider route",
+    to: "https://other.example.test/v1",
+    modelRoute: false,
+    expected: [32_000, 48_384],
+  },
+  {
+    label: "same provider route",
+    to: "https://catalog.example.test/v1",
+    modelRoute: false,
+    expected: [65_536, 65_536],
+  },
+  {
+    label: "model route wins",
+    to: "https://other.example.test/v1",
+    modelRoute: true,
+    expected: [65_536, 65_536],
+  },
+])("keeps implicit-only output ownership on $label", async ({ to, modelRoute, expected }) => {
+  const api = "anthropic-messages" as const;
+  const baseUrl = "https://catalog.example.test/v1";
+  const original: ProviderModelCatalog = {
+    api,
+    baseUrl,
+    models: [
+      {
+        id: "implicit-model",
+        contextWindow: 128_000,
+        maxTokens: 65_536,
+        reasoning: true,
+        input: ["text"],
+        ...(modelRoute ? { api, baseUrl } : {}),
+      },
+    ],
+  };
+  const bytes = JSON.stringify(original);
+  const moved = merge.mergeProviderModels(original, { baseUrl: to, models: [] });
+  const back = merge.mergeProviderModels(moved, { baseUrl, models: [] });
+  for (const [catalog, url, budgets] of [
+    [moved, modelRoute ? baseUrl : to, expected],
+    [original, baseUrl, [65_536, 65_536]],
+    [back, baseUrl, [65_536, 65_536]],
+  ] as const) {
+    const [selected] = parseRegistryRuntimeModels(
+      { custom: captureProviderSource(catalog, "static") },
+      new Map(),
+    );
+    assert(selected);
+    expect(selected).toMatchObject({ api, baseUrl: url, maxTokens: 65_536 });
+    const actual: number[] = [];
+    for (const reasoning of ["off", "max"] as const) {
+      expect(selected.api).toBe(api);
+      const requestModel = { ...selected, api };
+      const { params } = await buildAnthropicRequest(
+        requestModel,
+        { messages: [] },
+        resolveAnthropicTransportOptions(requestModel, { reasoning }),
+        "transport",
+        false,
+        false,
+      );
+      assert(params.max_tokens !== undefined);
+      actual.push(params.max_tokens);
+    }
+    expect(actual).toEqual(budgets);
+  }
+  expect(JSON.stringify(original)).toBe(bytes);
 });

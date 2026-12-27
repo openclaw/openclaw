@@ -1,4 +1,5 @@
 import type { ProviderPrepareRuntimeAuthContextV2 } from "openclaw/plugin-sdk/plugin-entry";
+import { markProviderModelOutputLimitDefault } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { MINIMAX_DEFAULT_MODEL_ID, MINIMAX_TEXT_MODEL_CATALOG } from "./provider-models.js";
 import {
@@ -120,13 +121,14 @@ export function applyMinimaxRequestPricing({
 
 export function buildMinimaxApiModelDefinition(modelId: string): MinimaxTextModelDefinition {
   const catalog = MINIMAX_TEXT_MODEL_CATALOG[modelId as MinimaxCatalogId];
-  return buildMinimaxModelDefinition({
+  const hasDeclaredLimit = catalog && "maxTokens" in catalog;
+  const model = buildMinimaxModelDefinition({
     id: modelId,
     cost: /^minimax-m4(?:$|[.-])/iu.test(modelId.trim())
       ? MINIMAX_UNPRICED_COST
       : (MINIMAX_API_COSTS.get(modelId) ?? MINIMAX_API_COST),
     contextWindow: catalog?.contextWindow ?? DEFAULT_MINIMAX_CONTEXT_WINDOW,
-    maxTokens:
-      catalog && "maxTokens" in catalog ? catalog.maxTokens : MINIMAX_RECOMMENDED_MAX_TOKENS,
+    maxTokens: hasDeclaredLimit ? catalog.maxTokens : MINIMAX_RECOMMENDED_MAX_TOKENS,
   });
+  return hasDeclaredLimit ? model : markProviderModelOutputLimitDefault(model);
 }

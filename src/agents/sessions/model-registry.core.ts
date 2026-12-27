@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { modelOutputLimitSource } from "../../config/model-provider-rows.js";
+import { copyModelOutputLimit, modelOutputLimitSource } from "../../config/model-provider-rows.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -83,15 +83,24 @@ const log = createSubsystemLogger("agents/model-registry");
 function cloneRegistryModels(models: Model[]): Model[] {
   const targets = models.map((model) => model.compat);
   const sources = captureProfileDefaultSources(targets);
+  let clones: Model[];
   if (sources.length === 0) {
-    return structuredClone(models);
+    clones = structuredClone(models);
+  } else {
+    const cloned = structuredClone({
+      models,
+      bindings: captureProfileDefaultBindings(targets, sources),
+    });
+    restoreProfileDefaultBindings(sources, cloned.bindings);
+    clones = cloned.models;
   }
-  const cloned = structuredClone({
-    models,
-    bindings: captureProfileDefaultBindings(targets, sources),
+  clones.forEach((model, index) => {
+    const source = models[index];
+    if (source) {
+      copyModelOutputLimit(source, model);
+    }
   });
-  restoreProfileDefaultBindings(sources, cloned.bindings);
-  return cloned.models;
+  return clones;
 }
 
 type ModelRegistryOptions = {

@@ -5,6 +5,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeModelCost } from "../config/model-cost.js";
 import {
   authoredModelThinking,
+  copyModelOutputLimit,
+  modelOutputLimitSource,
+  recordModelOutputLimit,
   hasDefaultedInput,
   projectModelThinkingDefaults,
 } from "../config/model-provider-rows.js";
@@ -18,6 +21,7 @@ import { mergeConfiguredRequestThinking } from "./model-catalog-metadata.js";
 import {
   modelTransportRoutesMatch,
   modelTransportRoutesPhysicallyMatch,
+  type ModelTransportRoute,
 } from "./model-compat-catalog.js";
 import {
   hasDeclaredModelReasoningEfforts,
@@ -126,7 +130,30 @@ export function withoutRouteAudio<
     const { audioInput: _audioInput, ...inference } = model.inference;
     next.inference = inference;
   }
+  copyModelOutputLimit(model, next);
   return next;
+}
+
+function projectMergedOutputLimit<T extends NonNullable<ProviderModelCatalog["models"]>[number]>(
+  source: NonNullable<ProviderModelCatalog["models"]>[number],
+  target: T,
+  route: ModelTransportRoute,
+  origin: Pick<ProviderModelCatalog, "api" | "baseUrl"> | undefined,
+  owners: PluginMetadataSnapshotOwnerMaps | undefined,
+): T {
+  const fact = modelOutputLimitSource(source);
+  const kind = fact.source ?? source.maxTokensSource;
+  recordModelOutputLimit(target, {
+    ...fact,
+    maxTokens: fact.maxTokens === undefined ? undefined : target.maxTokens,
+    source: kind,
+    ...(origin && kind !== "configured" && !fact.route ? { route: origin } : {}),
+  });
+  if ("maxTokensSource" in source || "maxTokensSource" in target) {
+    target.maxTokensSource =
+      modelOutputLimitSource(target, route, owners).maxTokens === undefined ? undefined : kind;
+  }
+  return target;
 }
 
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
@@ -245,9 +272,6 @@ export function mergeProviderModels(
       useListing && contextWindow && selectedLimit
         ? Math.min(contextWindow, selectedLimit)
         : selectedLimit;
-    const maxTokensSource = useListedLimit
-      ? implicitModel.maxTokensSource
-      : explicitModel.maxTokensSource;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -289,7 +313,7 @@ export function mergeProviderModels(
               configured.thinkingLevelMap ?? (catalogRouteMatches ? inheritedMap : undefined),
             compat: resolvedCompat,
           };
-    return Object.assign(
+    const merged = Object.assign(
       {},
       implicitMetadata,
       ...(implicitCatalogReasoningEfforts && catalogRouteMatches && !configDeclaresEfforts
@@ -314,7 +338,6 @@ export function mergeProviderModels(
       parameterCount === undefined ? {} : { parameterCount },
       family === undefined ? {} : { family },
       maxTokens === undefined ? {} : { maxTokens },
-      maxTokensSource === undefined ? {} : { maxTokensSource },
       { compat },
       {
         inference:
@@ -330,6 +353,13 @@ export function mergeProviderModels(
         contextWindows: contextSelection?.contextWindows,
         contextWindowDefault: contextSelection?.contextWindowDefault,
       },
+    );
+    return projectMergedOutputLimit(
+      useListedLimit ? implicitModel : explicitModel,
+      merged,
+      configuredRoute,
+      useListedLimit ? catalogRoute : undefined,
+      options?.owners,
     );
   });
 
@@ -351,15 +381,18 @@ export function mergeProviderModels(
       mergedModels.push(implicitModel);
       continue;
     }
-    const moved = withoutRouteAudio(implicitModel);
+    const withoutAudio = withoutRouteAudio(implicitModel);
+    const moved = withoutAudio === implicitModel ? { ...implicitModel } : withoutAudio;
     if (
       (moved.parameterCount !== undefined || moved.family !== undefined) &&
       !modelTransportRoutesMatch(from, to, options?.owners)
     ) {
       const { parameterCount: _count, family: _family, ...inventory } = moved;
-      mergedModels.push(inventory);
+      mergedModels.push(
+        projectMergedOutputLimit(implicitModel, inventory, to, from, options?.owners),
+      );
     } else {
-      mergedModels.push(moved);
+      mergedModels.push(projectMergedOutputLimit(implicitModel, moved, to, from, options?.owners));
     }
   }
 

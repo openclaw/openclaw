@@ -5,6 +5,7 @@ import { MODEL_APIS } from "../../config/model-config-vocabulary.js";
 import { resolveMergedModelProviderModels } from "../../config/model-provider-config.js";
 import {
   modelOutputLimitSource,
+  recordModelOutputLimit,
   hasDefaultedReasoning,
   projectModelThinkingDefaults,
 } from "../../config/model-provider-rows.js";
@@ -154,7 +155,7 @@ export function buildInlineProviderModels(
         { api: requestConfig.api ?? api, baseUrl: requestConfig.baseUrl ?? baseUrl },
         options.providerMetadataOwners,
       );
-      return attachModelProviderRequestRouteFacts(
+      const runtimeModel = attachModelProviderRequestRouteFacts(
         attachModelProviderLocalService(
           attachModelProviderRequestTransport(
             {
@@ -185,6 +186,10 @@ export function buildInlineProviderModels(
         ),
         options.providerMetadataOwners,
       );
+      return recordModelOutputLimit(
+        runtimeModel,
+        modelOutputLimitSource(model.maxTokens !== undefined ? model : entry),
+      );
     });
   });
 }
@@ -193,18 +198,21 @@ export function completeInlineProviderModel(
   model: InlineModelEntry,
   providerConfig: ModelProviderConfig,
 ): ProviderRuntimeModel {
-  return {
-    ...model,
-    name: model.name || model.id,
-    input: model.input ?? ["text"],
-    api: model.api ?? providerConfig.api ?? "openai-responses",
-    baseUrl: model.baseUrl ?? "",
-    reasoning: model.reasoning ?? false,
-    cost: model.cost ?? normalizeResolvedPricing({}),
-    contextWindow: resolveRuntimeContextWindow(model),
-    ...(model.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
-    contextTokens: model.contextTokens,
-    maxTokens: model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
-    ...(providerConfig.authHeader !== undefined ? { authHeader: providerConfig.authHeader } : {}),
-  };
+  return recordModelOutputLimit(
+    {
+      ...model,
+      name: model.name || model.id,
+      input: model.input ?? ["text"],
+      api: model.api ?? providerConfig.api ?? "openai-responses",
+      baseUrl: model.baseUrl ?? "",
+      reasoning: model.reasoning ?? false,
+      cost: model.cost ?? normalizeResolvedPricing({}),
+      contextWindow: resolveRuntimeContextWindow(model),
+      ...(model.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
+      contextTokens: model.contextTokens,
+      maxTokens: model.maxTokens ?? DEFAULT_CONTEXT_TOKENS,
+      ...(providerConfig.authHeader !== undefined ? { authHeader: providerConfig.authHeader } : {}),
+    },
+    modelOutputLimitSource(model),
+  );
 }
