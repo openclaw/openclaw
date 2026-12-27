@@ -41,6 +41,7 @@ import {
   resolveOwningPluginIdsForModelRefs,
   resolveOwningPluginIdsForProviderRef,
 } from "../plugins/providers.js";
+import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig,
@@ -678,6 +679,60 @@ export async function hasCurrentSystemAgentOwnerPluginArtifacts(
   }
 }
 
+export async function withSystemAgentHarness<T>(
+  binding: SystemAgentVerifiedInferenceBinding,
+  run: () => Promise<T>,
+): Promise<T> {
+  const route = binding.execution;
+  if (route.runner !== "embedded" || route.agentHarnessRuntimeOverride === "openclaw") {
+    return await run();
+  }
+  const { loadAgentRuntimePluginRegistryHandle } = await import("../agents/runtime-plugins.js");
+  const { withPluginLifecycleLeaseAsync } = await import("../plugins/plugin-lifecycle-lease.js");
+  const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
+  const { getPluginRegistryForContext, withPluginRuntimeRegistryScope } =
+    await import("../plugins/runtime/gateway-request-scope.js");
+  const { getPluginRuntimeLoadContext } = await import("../plugins/runtime/load-context.js");
+  const preferBuiltPluginArtifacts = getPluginRuntimeLoadContext(
+    getPluginRegistryForContext() ?? undefined,
+  )?.preferBuiltPluginArtifacts;
+  await using cache = createPluginCache();
+  const { readConfigFileSnapshot } = await import("../config/config.js");
+  const registry = await withPluginLifecycleLeaseAsync({}, async (lease) => {
+    const snapshot = await readConfigFileSnapshot();
+    const currentArtifacts = await hasCurrentSystemAgentOwnerPluginArtifacts(binding, snapshot);
+    if (!currentArtifacts) {
+      throw new SystemAgentInferenceUnavailableError("conversation", [], "route-changed");
+    }
+    const config = snapshot.runtimeConfig ?? snapshot.config;
+    const workspaceDir = resolveAgentWorkspaceDir(config, route.agentId);
+    await lease.assertOwned();
+    return withPluginCache(cache, () =>
+      loadAgentRuntimePluginRegistryHandle({
+        basePluginIds: [],
+        preferBuiltPluginArtifacts,
+        getConfiguredHarnessRuntimes: () => [],
+        config,
+        workspaceDir,
+        selections: [
+          {
+            provider: route.provider,
+            modelId: route.model,
+            runtime: route.agentHarnessRuntimeOverride,
+            agentId: route.agentId,
+          },
+        ],
+      }),
+    );
+  });
+  return await withPluginRuntimeRegistryScope(registry, async () => {
+    if (!getRegisteredAgentHarness(route.agentHarnessRuntimeOverride)) {
+      throw new SystemAgentInferenceUnavailableError("conversation", [], "route-changed");
+    }
+    return await run();
+  });
+}
+
 export async function resolveSystemAgentVerifiedInferenceState(
   binding: SystemAgentVerifiedInferenceBinding,
 ): Promise<SystemAgentVerifiedInferenceState | null> {
@@ -727,6 +782,22 @@ export async function resolveSystemAgentVerifiedInferenceState(
   ) {
     return null;
   }
+  const verify = () => verifyExecutionOwner(binding, currentExecution, config);
+  if (
+    currentExecution.runner === "embedded" &&
+    currentExecution.agentHarnessRuntimeOverride !== "openclaw" &&
+    !getRegisteredAgentHarness(currentExecution.agentHarnessRuntimeOverride)
+  ) {
+    return await withSystemAgentHarness(binding, verify).catch(() => null);
+  }
+  return await verify();
+}
+
+async function verifyExecutionOwner(
+  binding: SystemAgentVerifiedInferenceBinding,
+  currentExecution: SystemAgentVerifiedExecutionRoute,
+  config: OpenClawConfig,
+): Promise<SystemAgentVerifiedInferenceState | null> {
   let currentRuntimeArtifactFingerprint: string | undefined;
   if (binding.execution.runner === "cli") {
     currentRuntimeArtifactFingerprint = await resolveCliRuntimeArtifactFingerprint({
