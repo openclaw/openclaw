@@ -52,7 +52,7 @@ Connects to a remote server with HTTP Server-Sent Events. This is the default fo
 | `clientCert`, `clientKey`   | Certificate and key paths for mutual TLS.                                                   |
 | `supportsParallelToolCalls` | The server can handle several tool calls at once.                                           |
 
-For [trace propagation from the built-in agent](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls), set `mcp.traceparentOrigins` in the Gateway config, not in the server record.
+For [trace propagation from the built-in agent](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls), set `mcp.traceparentOrigins` for HTTP trace IDs only or `mcp.traceContextTargets` for full HTTP or stdio trace context in the Gateway config, not in the server record.
 
 Do not write tokens directly in the config. Use `${MCP_TOKEN}` and set the
 environment variable. `openclaw mcp doctor` warns about literal secrets in `headers`

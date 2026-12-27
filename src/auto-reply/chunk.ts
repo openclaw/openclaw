@@ -436,7 +436,7 @@ function pickSafeBreakIndex(
     text,
     start,
     end,
-    spans.length > 0
+    fence && fence.start < end
       ? (index) => {
           while (fence && fence.end <= index) {
             fenceIndex += 1;
