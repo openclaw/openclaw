@@ -2399,6 +2399,18 @@ describe("Barnacle maintainer handoffs", () => {
     assert.equal((await scan()).reason, "unknown-ci-authorization");
     wait.pull_requests = [{ number: 12 }];
     assert.equal((await scan()).action, "close");
+    Object.assign(queued, { status: "completed", conclusion: "failure" });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    queued.pull_requests = [{ number: 12 }];
+    assert.equal((await scan()).action, "close");
+    Object.assign(queued, {
+      status: "queued",
+      conclusion: null,
+      pull_requests: [],
+      run_attempt: 2,
+    });
+    assert.equal((await scan()).reason, "unknown-ci-authorization");
+    queued.run_attempt = 1;
     wait.pull_requests = [{ number: 10 }];
     assert.equal((await scan()).task, "authorize CI");
     h.state.workflowRuns.push({

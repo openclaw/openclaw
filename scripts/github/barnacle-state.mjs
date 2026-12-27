@@ -579,11 +579,17 @@ export function ciHandoff({ pr, workflowRuns, timeline = [], uniqueSource = fals
     : (confirmed.released ?? 0);
   if (
     !confirmed.task &&
-    unattributed.some((run) =>
-      !sameRepository && !boundary
-        ? !singleSkip(run)
-        : approvalCapable(run) && time(run.created_at) >= boundary,
-    )
+    unattributed.some((run) => {
+      const created = time(run.created_at);
+      if (created && created < boundary) {
+        return false;
+      }
+      if (sameRepository) {
+        return approvalCapable(run);
+      }
+      const queued = run.status === "queued" && !run.conclusion && (run.run_attempt ?? 1) === 1;
+      return !singleSkip(run) && (!boundary || !queued);
+    })
   ) {
     return { ...unknown, needsSourceCheck: true };
   }
