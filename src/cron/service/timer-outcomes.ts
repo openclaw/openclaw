@@ -91,19 +91,27 @@ function learningLimitOutcome(
   if (!/\b(?:(?:tokens?|requests?) per (?:min(?:ute)?|sec(?:ond)?)|[tr]pm)\b/i.test(detail)) {
     return pause;
   }
-  const limit = /\blimit\s*[:=]?\s*([\d,]+)/i.exec(detail);
-  const requested = /\brequested\s*[:=]?\s*([\d,]+)/i.exec(detail);
-  if (limit || requested || /\brequested\b/i.test(detail)) {
-    const max = Number(limit?.[1]?.replaceAll(",", ""));
-    const size = Number(requested?.[1]?.replaceAll(",", ""));
-    if (!(max > 0 && size > 0 && size <= max)) {
+  const counts = [...detail.matchAll(/\b(limit|requested)\s*[:=]?\s*(\d[\d,]*)/gi)];
+  if (counts.length || /\brequested\b/i.test(detail)) {
+    const [limit, requested] = counts;
+    const max = Number(limit?.[2]?.replaceAll(",", ""));
+    const size = Number(requested?.[2]?.replaceAll(",", ""));
+    if (
+      counts.length !== 2 ||
+      limit?.[1]?.toLowerCase() !== "limit" ||
+      requested?.[1]?.toLowerCase() !== "requested" ||
+      !(max > 0 && size > 0 && size <= max)
+    ) {
       return pause;
     }
   }
   let due = Math.max(rateLimitResetAt ?? 0, endedAt + errorBackoffMs(attempts));
-  for (const [, value] of detail.matchAll(new RegExp(RETRY_AFTER_TEXT_RE, "gi"))) {
-    const duration = value?.trim().split(/\.(?:\s|$)|\s+\|/u, 1)[0];
-    if (!duration || !/^\d+(?:\.\d+)?\s*[a-z]*$/i.test(duration)) {
+  for (const sentence of detail.split(/\.(?=[\s;]|$)|[\r\n;]|\s+\|/u)) {
+    const duration = RETRY_AFTER_TEXT_RE.exec(sentence)?.[1]?.trim();
+    if (duration === undefined) {
+      continue;
+    }
+    if (/^\d/.test(duration) && !/^\d+(?:\.\d+)?\s*[a-z]*$/i.test(duration)) {
       return pause;
     }
     const seconds = parseRetryAfterTextSeconds(duration, endedAt);
