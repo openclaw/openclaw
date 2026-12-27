@@ -61,6 +61,7 @@ describe("prepareClaudeCliSkillsPlugin", () => {
       baseDir: agentsDir,
       source: "openclaw-extra",
     });
+    agent.resourceScope = "file";
     const nodeDir = "node://node-a/skills/remote-demo";
     const remote = {
       ...createCanonicalFixtureSkill({

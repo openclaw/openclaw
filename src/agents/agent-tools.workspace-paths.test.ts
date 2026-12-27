@@ -74,6 +74,7 @@ async function skillWorkspace(layout: "directory" | "standalone" = "directory") 
     source: layout === "standalone" ? "openclaw-extra" : "test",
   });
   skill.resourceRootIdentity = captureSkillReadRoot(skillDir).identity;
+  skill.resourceScope = layout === "standalone" ? "file" : undefined;
   const tools = workspaceTools(workspaceDir, {
     skillsSnapshot: {
       prompt: "",
