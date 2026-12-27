@@ -341,12 +341,15 @@ export function startOpenClawStateReadOperation(
       }
     }
     if (!snapshot && !independentWarmSource) {
-      const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
+      const ownedMetadataRead =
+        context.liveStateReads &&
+        stateAccess?.role === "gateway" &&
+        (command.type === "plugins.metadata.read" || command.type === "config.health.read");
       const currentMetadata =
         !isStatePostgres() &&
         metadataRead &&
         !privateMetadata &&
-        !(command.type === "plugins.metadata.read" && ownedPluginRead) &&
+        !ownedMetadataRead &&
         !context.existingSchemaPath &&
         !context.maintenanceScope &&
         !getStateDatabaseSchemaLease(pathname) &&
