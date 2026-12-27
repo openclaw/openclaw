@@ -33,6 +33,7 @@ import {
 import { SESSION_SEARCH_SCAN_WINDOW } from "../../config/sessions/session-transcript-search-policy.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "../../config/sessions/session-transcript-search.types.js";
+import { searchSessionTranscriptsReadOnlySync } from "../../config/sessions/session-transcript-search.worker.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   disposeSessionReadContexts,
@@ -50,6 +51,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { dropPostgresTestSchemas } from "../postgres-sync/schema-cleanup.test-support.js";
+import { observeStatementEvents } from "../postgres-sync/sql.test-support.js";
 import { createSqliteWalReclamationResult } from "../sqlite-wal-reclamation.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { installDatabaseEngineSelection } from "./context.js";
@@ -361,6 +363,18 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
 
     expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
+
+    const stations = Array.from({ length: 129 }, (_, i) => `駅${i}`);
+    const query = [...stations, "京都駅から出発", "乗車予定時刻", "新幹線の座席指定"].join(" ");
+    using reads = observeStatementEvents();
+    const result = withEngineStoreAdmission(() =>
+      searchSessionTranscriptsReadOnlySync({ ...travel, ...options, query }),
+    );
+    expect(result).toMatchObject({ hits: [], truncated: true });
+    const lookups = reads.events.filter(isRecord).map((event) => String(event.sql));
+    expect(lookups.some((sql) => sql.includes("@@"))).toBe(true);
+    const perRowExpansion = /EXISTS \(SELECT \? FROM json_array_elements_text/i;
+    expect(lookups.some((sql) => perRowExpansion.test(sql))).toBe(false);
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
