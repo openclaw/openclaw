@@ -548,6 +548,35 @@ test("reuses and verifies committed tokens while writes wait, then rejects commi
   await expect(verifyOperator()).resolves.toEqual({ ok: false, reason: "token-revoked" });
 });
 
+test("records first use after rotation and resumes throttling after a clock correction", async () => {
+  const corrected = Date.now();
+  const ahead = corrected + 600_000;
+  using clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+  await expect(verifyOperator(baseDir)).resolves.toEqual({ ok: true });
+  await withDevicePairingLock(async () => {});
+  clock.mockReturnValue(ahead + 1);
+  const rotated = await rotateDeviceToken({ ...operator, baseDir });
+  assert(rotated.ok);
+  expect(rotated.entry.lastUsedAtMs).toBe(ahead);
+  const afterRotation = revision();
+  const reconnect = async (at: number) => {
+    clock.mockReturnValue(at);
+    await expect(
+      verifyDeviceToken({ ...operator, token: rotated.entry.token, baseDir }),
+    ).resolves.toEqual({ ok: true });
+    await withDevicePairingLock(async () => {});
+  };
+  await reconnect(ahead + 2);
+  expect((await paired())?.tokens?.operator?.lastUsedAtMs).toBe(ahead + 2);
+  await reconnect(corrected);
+  await reconnect(corrected + 1);
+  expect(await paired()).toMatchObject({
+    lastSeenAtMs: corrected,
+    tokens: { operator: { lastUsedAtMs: corrected, rotatedAtMs: ahead + 1 } },
+  });
+  expect(revision()).toBe(afterRotation);
+});
+
 test("keeps queued token rotation before revocation in the pairing owner", async () => {
   const params = { deviceId: "paired-rich", role: "operator", baseDir };
   const originalRevision = revision();

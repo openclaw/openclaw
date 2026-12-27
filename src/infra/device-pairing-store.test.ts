@@ -119,6 +119,7 @@ test("records token use once per role per minute without changing the pairing re
     expect(verify(node, nowMs)).toEqual({ ok: true });
   }
   expect(writes.counts).toEqual({ device: 2, revision: 0 });
+  expect(verify(node, 159_999)).toEqual({ ok: true });
   expect(verify(operator, 160_001)).toEqual({ ok: true });
   expect(verify({ ...node, token: "wrong" }, 220_000)).toEqual({
     ok: false,

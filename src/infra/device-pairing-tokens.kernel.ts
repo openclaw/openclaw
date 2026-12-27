@@ -47,14 +47,16 @@ export function verifyDeviceTokenInWorker(params: {
       return { value };
     }
     const role = params.role.trim();
-    if (!shouldRecordDeviceTokenUse(device.tokens![role]!, params.nowMs)) {
+    const nowMs = Date.now();
+    if (!shouldRecordDeviceTokenUse(device.tokens![role]!, params.nowMs, nowMs)) {
       return { value };
     }
+    const lastSeen = device.lastSeenAtMs ?? 0;
     return {
       value,
       patch: {
         tokenUse: { role, atMs: params.nowMs },
-        ...((device.lastSeenAtMs ?? 0) <= params.nowMs && {
+        ...((lastSeen <= params.nowMs || lastSeen > nowMs) && {
           lastSeenAtMs: params.nowMs,
           lastSeenReason: "device-token-auth",
         }),
