@@ -64,17 +64,18 @@ export function hasAgentFileContent(
 }
 
 function matchesTextareaInput(baseline: string, input: string): boolean {
-  let offset = 0;
-  for (let i = 0; i < input.length; i++) {
-    const char = baseline[offset++];
-    if (char === "\r" && baseline[offset] === "\n") {
-      offset++;
+  let baselineOffset = 0;
+  let inputOffset = 0;
+  while (inputOffset < input.length) {
+    const char = baseline[baselineOffset++];
+    if (char === "\r" && baseline[baselineOffset] === "\n") {
+      baselineOffset++;
     }
-    if (input[i] !== (char === "\r" ? "\n" : char)) {
+    if (input[inputOffset++] !== (char === "\r" ? "\n" : char)) {
       return false;
     }
   }
-  return offset === baseline.length;
+  return baselineOffset === baseline.length;
 }
 
 function agentFileDraftFromInput(input: string, baseline: string | undefined): string {

@@ -109,6 +109,7 @@ describe("agent file requests", () => {
     ["CR", "alpha\rbeta\rgamma", "xalpha\rbeta\rgamma"],
     ["CR then CRLF", "alpha\rbeta\r\ngamma", "xalpha\rbeta\rgamma"],
     ["CRLF then LF", "alpha\r\nbeta\ngamma", "xalpha\r\nbeta\r\ngamma"],
+    ["CRLF then LF with emoji", "alpha\r\n🦞beta\ngamma", "xalpha\r\n🦞beta\r\ngamma"],
     ["LF then CRLF", "alpha\nbeta\r\ngamma", "xalpha\nbeta\ngamma"],
   ])("preserves textarea line endings for %s", async (_style, raw, expected) => {
     const name = "AGENTS.md";
@@ -124,7 +125,7 @@ describe("agent file requests", () => {
       textarea.value = value;
       actions.onFileDraftChange(name, textarea.value);
     };
-    expect(textarea.value).toBe("alpha\nbeta\ngamma");
+    expect(textarea.value).toBe(raw.replace(/\r\n?/g, "\n"));
     change(`x${textarea.value}`);
     expect(isAgentFileDirty(editor())).toBe(true);
     change(textarea.value.slice(1));
