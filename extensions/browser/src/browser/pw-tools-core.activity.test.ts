@@ -108,11 +108,19 @@ it("reports a missing selector locator timeout as an extraction failure", async 
   });
 });
 
-it("returns a selector syntax error as a coded input error", async () => {
-  const syntaxError = new Error(
+it.each([
+  [
+    "#timeout{",
     'locator.innerText: Unsupported token "{" while parsing css selector "#timeout{". ' +
-      "Did you mean to CSS.escape it?\nCall log:\n  - waiting for #timeout{ >> nth=0",
-  );
+      "Did you mean to CSS.escape it?",
+  ],
+  [
+    "123, #timeout",
+    'locator.innerText: Error while parsing css selector "123, #timeout". ' +
+      "Did you mean to CSS.escape it?",
+  ],
+])("returns a selector syntax error for %s as a coded input error", async (selector, detail) => {
+  const syntaxError = new Error(`${detail}\nCall log:\n  - waiting for ${selector} >> nth=0`);
   installTextPage(
     {},
     {
@@ -121,15 +129,12 @@ it("returns a selector syntax error as a coded input error", async () => {
       },
     },
   );
-  const error = await readText({ ...target, selector: "#timeout{" }).catch(
-    (caught: unknown) => caught,
-  );
+  const error = await readText({ ...target, selector }).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(BrowserActionError);
   expect(error).toMatchObject({
     code: "ACT_OPERATION_FAILED",
     message:
-      'Invalid selector "#timeout{": locator.innerText: Unsupported token "{" while ' +
-      'parsing css selector "#timeout{". Did you mean to CSS.escape it? Fix the ' +
+      `Invalid selector ${JSON.stringify(selector)}: ${detail} Fix the ` +
       "selector syntax or take a fresh snapshot to pick another selector.",
   });
 });

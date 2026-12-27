@@ -110,9 +110,17 @@ export async function getPageTextViaPlaywright(
                 error instanceof Error ? (error.message.split("\n", 1)[0]?.trim() ?? "") : "";
               if (
                 opts.selector &&
-                /\b(?:unsupported|unexpected) token\b.*\bwhile parsing (?:css )?selector\b/i.test(
+                (/\b(?:unsupported|unexpected) token\b.*\bwhile parsing (?:css )?selector\b/i.test(
                   detail,
-                )
+                ) ||
+                  // Playwright's top-level CSS list check (e.g. a numeric or string
+                  // list entry like `123, #timeout`) reports only this generic
+                  // diagnostic, echoing the exact selector. Require that echo plus
+                  // the parser's escape advice so a browser failure whose call log
+                  // merely mentions the selector is not reclassified as bad input.
+                  detail.includes(
+                    `while parsing css selector "${opts.selector}". Did you mean to CSS.escape it?`,
+                  ))
               ) {
                 const separator = /[.!?]$/.test(detail) ? " " : ". ";
                 throw new BrowserActionError(
