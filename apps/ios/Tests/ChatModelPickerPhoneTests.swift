@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct ChatModelPickerPhoneTests {
     private struct OpeningTransport: OpenClawChatTransport {
+        var catalog: AsyncTestGate?
         let checking = AsyncTestGate()
         let release = AsyncTestGate()
         let listing = AsyncTestGate()
@@ -22,7 +23,8 @@ struct ChatModelPickerPhoneTests {
         }
 
         func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
-            [
+            await self.catalog?.wait()
+            return [
                 .init(modelID: "atlas", name: "Atlas", provider: "fixture", contextWindow: nil),
                 .init(modelID: "nova", name: "Nova", provider: "fixture", contextWindow: nil),
             ]
@@ -52,6 +54,25 @@ struct ChatModelPickerPhoneTests {
         func events() -> AsyncStream<OpenClawChatTransportEvent> {
             AsyncStream { $0.finish() }
         }
+    }
+
+    @Test func `a policy refresh keeps the model pending after startup`() async {
+        let catalog = AsyncTestGate()
+        let transport = OpeningTransport(catalog: catalog)
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:notes", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await transport.checking.wait()
+        let replacement = model.handleTransportEvent(.modelSelectionChanged)
+        transport.release.open()
+        transport.publish.open()
+        await model.bootstrapTask?.value
+        #expect(!model.isLoading)
+        #expect(model.isWaitingForComposerModelName)
+        catalog.open()
+        await replacement?.value
+        #expect(!model.isWaitingForComposerModelName)
+        #expect(model.composerInlineModelLabel == "Nova")
     }
 
     @Test func `chat starts the model read before health finishes`() async {

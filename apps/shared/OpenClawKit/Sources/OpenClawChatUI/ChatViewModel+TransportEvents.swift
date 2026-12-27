@@ -35,7 +35,7 @@ extension OpenClawChatViewModel {
             Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
         case .chatMetadataChanged, .modelSelectionChanged:
             if case .modelSelectionChanged = evt {
-                self.invalidateModelChoices()
+                self.invalidateModelChoices(forPolicyChange: true)
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()

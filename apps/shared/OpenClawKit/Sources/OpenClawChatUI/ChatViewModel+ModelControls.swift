@@ -24,9 +24,10 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
-    func invalidateModelChoices() {
+    func invalidateModelChoices(forPolicyChange: Bool = false) {
         #if os(iOS)
         self.refreshingConfirmedModel = false
+        self.isRefreshingModelPolicy = forPolicyChange
         #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
@@ -75,6 +76,13 @@ extension OpenClawChatViewModel {
     }
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+        #if os(iOS)
+        defer {
+            if self.isRefreshingModelPolicy, requestID == self.nextModelCatalogRequestID {
+                self.isRefreshingModelPolicy = false
+            }
+        }
+        #endif
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
@@ -442,6 +450,7 @@ extension OpenClawChatViewModel {
 
     #if os(iOS)
     var isWaitingForComposerModelName: Bool {
+        if self.isRefreshingModelPolicy { return true }
         guard self.isLoading else { return false }
         guard self.hasCurrentSessionMetadata || self.refreshingConfirmedModel else { return true }
         return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
