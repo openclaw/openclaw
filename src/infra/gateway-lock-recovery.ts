@@ -118,7 +118,7 @@ function readLegacyObservedFile(pathname: string): {
 } {
   const skipped = (reason: string) => ({
     observed: null,
-    note: `Legacy Gateway lock ${pathname} was not inspected because ${reason}. Check that entry as the Gateway service account with the Gateway stopped, then inspect again; once no Gateway uses this state, remove it by hand.`,
+    note: `Legacy Gateway lock ${pathname} was not inspected because ${reason}. Check that entry as the Gateway service account, then inspect again; once you have confirmed that no Gateway uses this state, remove it by hand.`,
   });
   try {
     fs.lstatSync(pathname);

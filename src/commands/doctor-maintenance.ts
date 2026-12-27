@@ -22,6 +22,7 @@ import {
   findUnconfirmedStateOwnerError,
 } from "../infra/gateway-state-owner-errors.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorUnreadableStateDatabaseError } from "../infra/state-repair-message.js";
@@ -561,7 +562,20 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             if (state.owner || hasCommandProcessCleanupError(error)) {
               return { error };
             }
-            const servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
+            let servingOwner: Awaited<ReturnType<typeof readDoctorGatewayOwnerLease>>;
+            try {
+              servingOwner = await readDoctorGatewayOwnerLease(state.env, observationSignal);
+            } catch (leaseError) {
+              observationSignal.throwIfAborted();
+              if (
+                !findUnconfirmedStateOwnerError(error) ||
+                leaseError instanceof SqliteSnapshotCleanupError ||
+                hasCommandProcessCleanupError(leaseError)
+              ) {
+                throw leaseError;
+              }
+              return { error };
+            }
             const legacyGatewayLock = servingOwner
               ? undefined
               : await readActiveGatewayLockIdentity({

@@ -52,6 +52,7 @@ const native = vi.hoisted(() => ({
   root: "",
   realOwner: false,
   leaseMissing: false,
+  leaseError: undefined as Error | undefined,
   blockCode: undefined as string | undefined,
 }));
 vi.mock("../../config/paths.js", async (original) => ({
@@ -72,10 +73,14 @@ vi.mock("../../infra/gateway-owner-lease.js", async (original) => ({
 }));
 vi.mock("../../commands/doctor-maintenance-inspection.js", async (original) => ({
   ...(await original<typeof import("../../commands/doctor-maintenance-inspection.js")>()),
-  readDoctorGatewayOwnerLease: async () =>
-    native.inspecting && !native.stopped && !native.leaseMissing
+  readDoctorGatewayOwnerLease: async () => {
+    if (native.leaseError) {
+      throw native.leaseError;
+    }
+    return native.inspecting && !native.stopped && !native.leaseMissing
       ? { state: "live", mode: "supervised", pid: 4242 }
-      : undefined,
+      : undefined;
+  },
 }));
 vi.mock("../../infra/gateway-state-owner.js", async (original) => {
   const actual = await original<typeof import("../../infra/gateway-state-owner.js")>();
@@ -211,6 +216,7 @@ beforeEach(async () => {
   native.root = path.join(base, "package");
   native.realOwner = false;
   native.leaseMissing = false;
+  native.leaseError = undefined;
   native.blockCode = undefined;
   await fs.mkdir(native.root);
   await prepareFinalizationPackage(native.root);
@@ -375,8 +381,7 @@ function printedOutput() {
     .join("\n");
 }
 
-it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", async () => {
-  native.leaseMissing = true;
+function refuseUnconfirmedHolder() {
   vi.spyOn(gatewayLock, "acquireGatewayLock").mockRejectedValue(
     new gatewayLock.GatewayLockError(
       "lock",
@@ -389,6 +394,22 @@ it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", a
       ),
     ),
   );
+}
+
+it("keeps the unconfirmed refusal when Doctor cannot read the Gateway owner lease", async () => {
+  refuseUnconfirmedHolder();
+  native.leaseError = Object.assign(new Error("permission denied"), { code: "EACCES" });
+
+  await expect(updateRepairCommand(repairOptions)).rejects.toEqual(new ExitError(2));
+
+  expect(native.stopped).toBe(false);
+  expect(printedOutput()).toContain("recovery steps");
+  expect(printedOutput()).not.toMatch(/gateway stop|stop the gateway/iu);
+});
+
+it("keeps the unconfirmed refusal when Doctor cannot reread the Gateway lock", async () => {
+  native.leaseMissing = true;
+  refuseUnconfirmedHolder();
   const reread = vi
     .spyOn(gatewayLock, "readActiveGatewayLockIdentity")
     .mockRejectedValue(new gatewayLock.GatewayLockError("identity could not be verified"));
