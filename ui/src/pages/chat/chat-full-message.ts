@@ -6,6 +6,7 @@ import {
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
+import { resolveAssistantReplyPhase } from "./chat-assistant-reply.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import {
   isOversized,
@@ -68,7 +69,7 @@ export async function loadFullMessage(
     }
     return result;
   };
-  let partial: unknown[] | undefined;
+  let prefix: unknown[] | undefined;
   if (owned && sessionId && !params.sessionId && identity) {
     const anchor = { sessionId, messageId, maxChars: 500_000 };
     const result = await requestOlderChatHistoryPage(client, sessionKey, agentId, anchor, current);
@@ -88,7 +89,7 @@ export async function loadFullMessage(
     if (!rows.some(cappedId)) {
       return accept(rows.length === 1 ? rows[0] : rows);
     }
-    partial = rows;
+    prefix = rows.slice(0, -1);
   }
   const result = await client.request<Awaited<ReturnType<SidebarFullMessageLoader>>>(
     "chat.message.get",
@@ -98,19 +99,13 @@ export async function loadFullMessage(
     return null;
   }
   const message = result?.ok ? asOptionalRecord(result.message) : undefined;
-  if (partial && partial.length > 1 && message?.role === "assistant") {
-    if (!Array.isArray(message.content) || cappedId(message)) {
-      return result;
-    }
-    const prefix = partial.slice(0, -1);
+  const verified = identity && savedReplyIdentity(message) === identity;
+  if (prefix?.length && verified && Array.isArray(message?.content) && !cappedId(message)) {
     if (prefix.every((row) => isKeyedAssistantStreamFallbackMessage(row) && !cappedId(row))) {
       const offset = prefix.flatMap((row) => asOptionalRecord(row)?.content ?? []).length;
-      const content = message.content.slice(offset);
-      const meta = { ...asOptionalRecord(asOptionalRecord(partial.at(-1))?.["__openclaw"]) };
-      delete meta.truncated;
-      delete meta.reason;
-      if (content.length) {
-        return accept([...prefix, { ...message, content, __openclaw: meta }]);
+      const tail = { ...message, content: message.content.slice(offset) };
+      if (tail.content.length && resolveAssistantReplyPhase(tail) === "final_answer") {
+        return accept([...prefix, tail]);
       }
     }
   }

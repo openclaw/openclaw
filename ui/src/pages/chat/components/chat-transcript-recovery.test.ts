@@ -323,16 +323,22 @@ describe("chat transcript full-message recovery", () => {
         const read = () => load!({ ...detail, source: messages[0] });
         expect(await read()).toBeNull();
         const block = (text: string) => ({ type: "text", text });
-        const message = { ...base, content: [block(commentary), block(final)] };
-        const combined = { ...base, content: [...message.content, block("more")] };
-        for (const group of [messages, [...messages, ...messages], [...messages, parts[1]]]) {
+        const combined = { ...base, content: [block(commentary), block(final), block("more")] };
+        const marker = messages[0];
+        const partial = [parts[0], marker];
+        for (const group of [messages, [marker, marker], [marker, parts[1]], partial]) {
           request.mockReturnValueOnce({ sessionId, messages: group });
           request.mockReturnValueOnce({ ok: true, message: combined });
           expect((await read())?.message).toEqual(combined);
         }
-        request.mockReturnValueOnce({ sessionId, messages: [parts[0], messages[0]] });
+        const media = [{ path: "media://inbound/preview", contentType: "image/png" }];
+        const textSignature = JSON.stringify({ v: 1, id: "output", phase: "final_answer" });
+        const signed = { ...block(final), textSignature };
+        const tail = { ...base, __openclaw: { ...meta, media }, content: [signed] };
+        const message = { ...tail, content: [block(commentary), signed] };
+        request.mockReturnValueOnce({ sessionId, messages: partial });
         request.mockReturnValueOnce({ ok: true, message });
-        expect((await read())?.message).toEqual([parts[0], { ...base, content: [block(final)] }]);
+        expect((await read())?.message).toEqual([parts[0], tail]);
         const sessionInfo = { sessionId: "successor", activeLeafEntryId: "successor-leaf" };
         state.sessionsResult.sessions[0]!.sessionId = sessionInfo.sessionId;
         request.mockReturnValueOnce({ sessionId, sessionInfo, messages: parts });
