@@ -3688,6 +3688,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
 
   const generationExhausted =
     "agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts";
+  const quotedCode =
+    "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota";
   const wrappedInvalidArgument =
     "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
   it.each([
@@ -3711,8 +3713,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     },
     {
       name: "a wrapped HTTP 400 that quotes another code",
-      notice:
-        "agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example: RESOURCE_EXHAUSTED (code 429): quota",
+      notice: quotedCode,
       error: {
         status: 400,
         code: "INVALID_ARGUMENT",
@@ -3796,14 +3797,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
       };
     }),
-    {
-      name: "before a code quoted in a wrapped HTTP 400",
-      chunks: [
-        "\n⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Bad request.: INVALID_ARGUMENT (code 400): Example:",
-        " RESOURCE_EXHAUSTED (code 429): quota",
-      ],
-      message: "INVALID_ARGUMENT (code 400): Example",
-    },
+    ...[" RESOURCE", "_EXHAUSTED", " (code 429)", " 429)", ": quota"].map((start) => {
+      const at = quotedCode.lastIndexOf(start);
+      return {
+        name: `before "${start}" in a code quoted in a wrapped HTTP 400`,
+        chunks: [`\n⚠ ${quotedCode.slice(0, at)}`, quotedCode.slice(at)],
+        message: "INVALID_ARGUMENT (code 400): Example",
+      };
+    }),
     {
       name: "after a space inside a wrapped HTTP 400",
       chunks: [
@@ -3979,6 +3980,40 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(assistantTexts).toEqual([reply]);
   });
 
+  it("keeps text that ends in an ordinary tag before a tool call", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: "<file" });
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          title: "Read notes.md",
+          text: "Read notes.md",
+          status: "completed",
+        });
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "output",
+          text: "The tests pass.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onCommentaryText = vi.fn();
+    const { terminal, assistantTexts } = await runAttempt(
+      makeInput({ onCommentaryText }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(terminal).toEqual({ kind: "ok" });
+    expect(assistantTexts).toEqual(["The tests pass."]);
+    expect(onCommentaryText.mock.calls.map(([{ text }]) => text)).toEqual(["<file"]);
+  });
+
   it.each([503, 429])("leaves a wrapped HTTP %i to the shared retry", async (status) => {
     streamMock.consume.mockImplementation(
       async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
@@ -4095,6 +4130,17 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       chunks: [
         { text: `⚠ ${wrappedInvalidArgument.replaceAll("argument.", "argument")}` },
         { text: "try another model." },
+      ],
+    },
+    ...["The tests pass.", "try another model."].map((text) => ({
+      name: `"${text}" follows a finished warning that quotes another code`,
+      chunks: [{ text: `⚠ ${quotedCode}` }, { text }],
+    })),
+    {
+      name: "a sentence follows a warning whose copies differ",
+      chunks: [
+        { text: `⚠ ${quotedCode.slice(0, quotedCode.indexOf(" RESOURCE"))}` },
+        { text: "The tests pass." },
       ],
     },
     ...["1. The tests pass.", "the tests pass.", "(The tests pass.)"].map((text) => ({
