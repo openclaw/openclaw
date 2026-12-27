@@ -362,7 +362,7 @@ describe("authenticated profile avatar cache", () => {
       }
     }
     expect(fetchAvatar).toHaveBeenCalledTimes(requests);
-    expect([...data.values()].join()).not.toContain("profile-ada");
+    expect([...data.values()].join("\n")).not.toContain("profile-ada");
   });
 
   it.each([
