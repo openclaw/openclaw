@@ -351,6 +351,44 @@ it.each([
   },
 );
 
+it("resumes offline input while a moved request is still running", async () => {
+  const [item] = await saveOffline("anchor", "Check stock");
+  const sessionId = "original";
+  const runId = "orders";
+  const sessionInfo = {
+    ...idleChatHistory().sessionInfo,
+    sessionId,
+    activeLeafEntryId: "anchor",
+    hasActiveRun: true,
+    activeRunIds: [runId],
+    status: "running" as const,
+  };
+  const host = makeChatHost({
+    currentSessionId: sessionId,
+    sessionsResult: sessionsResult([sessionInfo]),
+    requestHandlers: {
+      "chat.history": {
+        sessionId,
+        sessionInfo,
+        backgroundRuns: [{ runId, label: "Check orders" }],
+        messages: [],
+      },
+      "chat.send": ack("started"),
+    },
+  });
+  await loadChatHistory(host);
+  host.connectionEpoch += 1;
+  await subscribeAndResumeIdle(host);
+  const sends = requestCalls(host.request, "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toMatchObject({
+    idempotencyKey: item!.sendRunId,
+    expectedSessionId: sessionId,
+    expectedLeafEntryId: "anchor",
+  });
+  expect(sends[0]?.[1]).not.toHaveProperty("requireIdle");
+});
+
 it("does not request ordinary idle admission for an offline bang command", async () => {
   const [item] = await saveOffline("anchor", "!echo");
   const history = idleChatHistory();

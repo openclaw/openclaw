@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
@@ -12,13 +13,25 @@ import {
 } from "../agents/embedded-agent-runner/runs.js";
 import { testing as nativeTesting } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionControllerAdmissionRequiredError } from "../agents/harness/errors.js";
+import { createDispatchReplyOperationCoordinator } from "../auto-reply/reply/dispatch-from-config.lifecycle.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { bindReplySourceInput } from "../auto-reply/reply/reply-source-binding.js";
+import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withSessionTurn } from "./session-controller.admission.js";
+import {
+  canMoveSessionOperationToBackground,
+  moveSessionOperationToBackground,
+} from "./session-controller.background.js";
+import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import type { ReplyBackendHandle, ReplyOperation } from "./session-controller.contracts.js";
 import { abortActiveReplyRuns } from "./session-controller.js";
 import { captureSessionTarget } from "./session-controller.lifecycle.js";
 import {
+  abortSessionControllerInput,
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "./session-controller.mailbox.js";
@@ -36,7 +49,12 @@ import {
   getSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "./session-controller.state.js";
+import {
+  captureSessionControllerInterruptBefore,
+  supersedeReplyRunByRunId,
+} from "./session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "./session-controller.test-support.js";
+import { SESSION_WATCHDOG_CLEANUP_MS } from "./session-controller.watchdog-state.js";
 
 function handle(runId: string): EmbeddedAgentQueueHandle & ReplyBackendHandle {
   return {
@@ -199,6 +217,124 @@ describe("controller/native admission boundary", () => {
     await Promise.all([first, second]);
     expect(secondStarted).toHaveBeenCalledOnce();
     expect(isSessionRunActive(sessionId)).toBe(false);
+  });
+
+  it("admits a second chat turn while the original runs in the background", async () => {
+    const source = () =>
+      reserveSessionControllerSource(sessionKey, { policy: { mode: "followup" } });
+    const input = source();
+    const started = createDeferredCore<ReplyOperation>();
+    const finish = createDeferredCore();
+    const native = {
+      ...handle("original"),
+      canMoveToBackground: () => true,
+      moveToBackground: () => true,
+    };
+    const admission = { sessionKey, sessionId, controllerInput: input };
+    const first = withSessionTurn(admission, async (operation) => {
+      attachActiveEmbeddedRun(sessionId, native, sessionKey, undefined, "main", operation);
+      started.resolve(operation!);
+      await finish.promise;
+      detachActiveEmbeddedRun(sessionId, native);
+    });
+    try {
+      const operation = await started.promise;
+      expect(canMoveSessionOperationToBackground(operation)).toBe(true);
+      expect(moveSessionOperationToBackground(operation, "original", "Count boxes")).toBe(true);
+      const next = source();
+      expect(captureSessionControllerInterruptBefore(next)).toBeUndefined();
+      expect(supersedeReplyRunByRunId("original", vi.fn())).toBe(false);
+      await withSessionTurn({ sessionKey, sessionId, controllerInput: next }, async (current) => {
+        expect(input.claim?.operation).toBe(operation);
+        expect(getActiveSessionRunCount()).toBe(2);
+        finish.resolve();
+        await first;
+        expect(getSessionControllerOperation(sessionKey)).toBe(current);
+        expect(operation.result?.kind).toBe("completed");
+      });
+    } finally {
+      finish.resolve();
+      await first;
+    }
+  });
+
+  it("resumes dispatch after a foreground handoff while a background turn runs", async () => {
+    const reserve = () =>
+      reserveSessionControllerSource(sessionKey, { policy: { mode: "followup" } });
+    const mailboxClaim = await claimSessionControllerTask(reserve(), () => {});
+    const turn = { sessionKey, sessionId, resetTriggered: false };
+    const original = createReplyOperation({ ...turn, mailboxClaim });
+    const native = { ...handle("original"), moveToBackground: () => true };
+    attachActiveEmbeddedRun(sessionId, native, sessionKey, undefined, "main", original);
+    const handoff = createDeferredCore();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    try {
+      expect(moveSessionOperationToBackground(original, "original", "Count boxes")).toBe(true);
+      const foreground = createReplyOperation(turn);
+      registerReplyOperationSuccessorBarrier({
+        operation: foreground,
+        sessionId,
+        sessionKeys: [sessionKey],
+        start: () => handoff.promise,
+        deferUntilClear: true,
+      });
+      foreground.complete();
+      await foreground.ownerSettlement;
+      const next = reserve();
+      const coordinator = createDispatchReplyOperationCoordinator({
+        agentId: "main",
+        cfg: {},
+        ctx: buildTestCtx({ SessionKey: sessionKey, Provider: "webchat", Body: "Next question" }),
+        dispatcher,
+        dispatchOperationSessionKey: sessionKey,
+        operationSessionStoreEntry: { entry: { sessionId, updatedAt: 1 } },
+        resolveOperationExpectedSessionId: () => sessionId,
+        replyOptions: bindReplySourceInput({}, next),
+        allowActiveQueueResolution: true,
+      });
+      const dispatch = coordinator.ensureDispatchReplyOperation("dispatch");
+      try {
+        await nextTurn();
+        expect(next.claim).toBeUndefined();
+        handoff.resolve();
+        await nextTurn();
+        expect(next.claim).toBeDefined();
+        await expect(dispatch).resolves.toEqual({ status: "ready" });
+      } finally {
+        if (!next.claim) {
+          abortSessionControllerInput(next, "test cleanup");
+        }
+        await dispatch;
+        coordinator.completeDispatchReplyOperation();
+      }
+    } finally {
+      handoff.resolve();
+      detachActiveEmbeddedRun(sessionId, native);
+      original.complete();
+      releaseSessionControllerClaim(mailboxClaim);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  });
+
+  it("recognizes a background turn's lane wait and retires it after a fenced stop", async () => {
+    const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+    const native = { ...handle("original"), moveToBackground: () => true };
+    attachActiveEmbeddedRun(sessionId, native, sessionKey, undefined, "main", operation);
+    operation.registerTerminalProducerFence(async () => true);
+    try {
+      expect(moveSessionOperationToBackground(operation, "original", "Count boxes")).toBe(true);
+      operation.markWaitingForGlobalLane();
+      const deadline = operation.watchdog.snapshot().semanticDeadlineAtMs;
+      expect(operation.watchdog.decide(deadline).reason).toBe("global_capacity");
+      operation.markGlobalLaneWaitEnded();
+      operation.abortByUser();
+      await operation.watchdog.tick(Date.now() + SESSION_WATCHDOG_CLEANUP_MS + 1);
+      expect(getActiveSessionRunCount()).toBe(0);
+    } finally {
+      detachActiveEmbeddedRun(sessionId, native);
+      operation.complete();
+    }
   });
 
   it("refuses unadmitted or stale registration even when native run IDs match", () => {

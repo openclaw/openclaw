@@ -129,6 +129,7 @@ export type EmbeddedRunAttemptInternalParams<
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true;
+    promptHistoryBranch?: string;
     summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;

@@ -17,6 +17,7 @@ import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
 import { recoverStuckDiagnosticSession } from "../../logging/diagnostic-stuck-session-recovery.runtime.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
+import { moveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { type ReplyOperation, createReplyOperation } from "../../sessions/session-controller.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -403,6 +404,26 @@ describe("embedded run ownership", () => {
     expect(resolveActiveEmbeddedRunOwnerByRunId("second")).toBeUndefined();
     expect(second?.abort()).toBe(false);
     unused(firstAbort, secondAbort);
+  });
+
+  it("keeps Stop scoped to the selected request after a move", () => {
+    const abort = vi.fn();
+    const first = {
+      ...createRunHandle({ runId: "first", abort }),
+      moveToBackground: () => true,
+    };
+    const moved = setActiveEmbeddedRun(sessionId, first, sessionKey, sessionKey);
+    expect(moveSessionOperationToBackground(moved, "first", "Inventory")).toBe(true);
+    expect(resolveRunByFile(sessionKey)).toBeUndefined();
+    const second = createRunHandle({ runId: "second" });
+    const current = setActiveEmbeddedRun(sessionId, second, sessionKey, sessionKey);
+    expect(resolveActiveEmbeddedRunOwnerByRunId("first")?.stop()).toBe("aborted");
+    expect(abort).toHaveBeenCalledOnce();
+    clearActiveEmbeddedRun(sessionId, first);
+    moved.complete();
+    expect(resolveActiveEmbeddedRunOwnerByRunId("first")).toBeUndefined();
+    expect(current.abortSignal.aborted).toBe(false);
+    expect(resolveActiveEmbeddedRunOwner(sessionId)?.runId).toBe("second");
   });
 
   it("joins the original producer after replacement even if the observer releases", async () => {

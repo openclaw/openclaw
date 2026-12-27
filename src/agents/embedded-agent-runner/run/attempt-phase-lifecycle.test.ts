@@ -6,6 +6,7 @@ import {
   readActiveTranscriptEntryAnchor,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { moveSessionOperationToBackground } from "../../../sessions/session-controller.background.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
@@ -20,6 +21,11 @@ import { installSessionToolResultGuard } from "../../session-tool-result-guard.j
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
+import {
+  clearTestEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+} from "../runs.test-support.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
@@ -679,6 +685,54 @@ describe("embedded attempt phase lifecycle state", () => {
       for (const read of reads) {
         read.mockRestore();
       }
+    }
+  });
+
+  it("reports a moved answer to agent_end and the context engine once", async () => {
+    const sessionId = "moved-hook";
+    const runId = "inventory";
+    const handle = { ...createEmbeddedRunHandle({ runId }), moveToBackground: () => true };
+    const replyOperation = registerTestEmbeddedRun(sessionId, handle);
+    const admission = prepareSystemAgentRunAdmission({}, runId, "main", "test");
+    const afterTurn = vi.fn(async () => {});
+    const runAgentEnd = vi.fn(async () => {});
+    hoisted.runAgentEndSideEffects.mockImplementation(awaitAgentHarnessAgentEndHook);
+    const answer = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Inventory checked." }],
+    });
+    try {
+      expect(moveSessionOperationToBackground(replyOperation, runId, "Inventory")).toBe(true);
+      await completeEmbeddedAttemptAfterTurn(
+        {
+          ...finalizationInput(
+            prepared(SessionManager.inMemory(), false, [], { hasHooks: () => true, runAgentEnd }),
+          ),
+          activeContextEngine: createContextEngine({ afterTurn }),
+          attempt: {
+            ...streamInput().input.attempt,
+            sessionId,
+            runId,
+            sessionKey: replyOperation.key,
+            replyOperation,
+            admittedRunContext: await admission.admit("embedded"),
+            contextTokenBudget: 180_000,
+          },
+        } as never,
+        settled(sessionId, { messagesSnapshot: [answer] }) as never,
+        prompt(),
+      );
+      expect(runAgentEnd).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ success: true, messages: [answer] }),
+        expect.objectContaining({ runId, sessionId }),
+        expect.anything(),
+      );
+      expect(afterTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId, messages: [answer] }),
+      );
+    } finally {
+      admission.close();
+      clearTestEmbeddedRun(sessionId, handle);
+      replyOperation.complete();
     }
   });
 

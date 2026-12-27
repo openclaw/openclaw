@@ -34,6 +34,7 @@ export type ChatSessionAbortParams = {
   assertCurrent?: () => void;
   announceRunStopped?: true;
   preserveSideRuns?: boolean;
+  preserveBackground?: boolean;
   cascadeDescendants?: true;
   keepQueued?: true;
   yieldedRequesterRunId?: string;

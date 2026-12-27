@@ -16,7 +16,9 @@ export type ShellCallReceipt = {
   runId: string;
   callId: string;
   key: string;
+  onPoll?: (toolCallId: string) => void;
   recordDeferredOutcome?: RecordDeferredShellOutcome;
+  recordBackgroundOutcome?: RecordDeferredShellOutcome;
 };
 const receipts = new WeakMap<object, ShellCallReceipt>();
 export function bindShellResultObservation<T extends object>(

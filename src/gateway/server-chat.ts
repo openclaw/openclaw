@@ -22,6 +22,10 @@ import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agen
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
+import {
+  canMoveChatRunToBackground,
+  type RpcSourceRef,
+} from "../sessions/session-controller.rpc-sources.js";
 import { STALLED_TURN_NOTICE_TEXT } from "../sessions/session-controller.watchdog-error.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
@@ -80,6 +84,7 @@ import type {
 import { createAgentToolEventDelivery } from "./server-chat-tool-delivery.js";
 import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.js";
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
+import { canShowChatBackgroundAction } from "./server-methods/chat-abort-authorization.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
@@ -158,6 +163,7 @@ export type AgentEventHandlerOptions = {
     persistence: Promise<void>;
   }) => void;
   resolveActiveLifecycleGenerationForRun?: (runId: string) => string | undefined;
+  resolveChatRunSource?: (clientRunId: string) => RpcSourceRef | undefined;
   updateRunToolErrorSummary?: (params: {
     runId: string;
     clientRunId: string;
@@ -213,6 +219,7 @@ export function createAgentEventHandler({
   settleTrackedTerminal,
   trackTrackedRunTerminalPersistence,
   resolveActiveLifecycleGenerationForRun = () => undefined,
+  resolveChatRunSource,
   updateRunToolErrorSummary,
   resolveSessionActiveRunState,
 }: AgentEventHandlerOptions): AgentEventHandler {
@@ -855,6 +862,21 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (event === "agent" && "stream" in payload && payload.stream === "run_status") {
+      const source = resolveChatRunSource?.(payload.runId);
+      if (source) {
+        const available = canMoveChatRunToBackground(source);
+        broadcastOpts.prepareSessionProjection = () => (client) => ({
+          payload: {
+            ...payload,
+            data: {
+              ...payload.data,
+              canMoveToBackground: available && canShowChatBackgroundAction(source, client),
+            },
+          },
+        });
+      }
+    }
     if (opts?.targetConnIds) {
       broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
       return;
@@ -963,6 +985,16 @@ export function createAgentEventHandler({
       isAborted,
       unownedStatus,
     } = resolveEventSession(evt);
+    const source = resolveChatRunSource?.(clientRunId);
+    const background = source?.adapter.background;
+    if (
+      background &&
+      evt.stream !== "tool" &&
+      lifecyclePhase !== "end" &&
+      lifecyclePhase !== "error"
+    ) {
+      return;
+    }
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
     const eventForClients = prepareAgentWirePayload(
@@ -1027,7 +1059,7 @@ export function createAgentEventHandler({
     const publishLifecycle =
       (evt.admitLifecyclePublication?.() ?? true) && canPublishToSession(chatDelivery);
     const last = unownedStatus ? 0 : (agentRunSeq.get(evt.runId) ?? 0);
-    const hasSequenceGap = publishLifecycle && last > 0 && evt.seq !== last + 1;
+    const hasSequenceGap = !background && publishLifecycle && last > 0 && evt.seq !== last + 1;
     const isToolEvent = evt.stream === "tool";
     const isItemEvent = evt.stream === "item";
     const outputOnly = isToolEvent && evt.data.phase === "update" && evt.data.outputOnly === true;
@@ -1106,11 +1138,11 @@ export function createAgentEventHandler({
         ...(explanation ? { explanation } : {}),
       };
     }
-    if (recordsInFlightProgress && !isAborted && publishLifecycle) {
+    if (recordsInFlightProgress && !background && !isAborted && publishLifecycle) {
       chatRunState.recordProgressEvent(clientRunId, agentPayload, chatLink ? "full" : "summary");
     }
     if (evt.stream === "run_status" && chatLink && isControlUiVisible && sessionKey && !isAborted) {
-      const payload = projectChatStatusEvent(evt, {
+      const payload = projectChatStatusEvent(agentPayload, {
         runId: clientRunId,
         sessionKey,
         agentId: sessionAgentId,
@@ -1263,6 +1295,7 @@ export function createAgentEventHandler({
         sendNodeToolPayload(evt, sessionKey, sessionAgentId, agentPayload);
       }
     } else if (
+      !background &&
       publishLifecycle &&
       (isControlUiVisible ||
         (hasSessionMessageSubscribers &&

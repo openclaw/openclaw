@@ -1,13 +1,19 @@
 import { constants, existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
 import { getSession, waitForExecSession } from "../agents/bash-process-registry.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
 import { createShellCallAdmission } from "../agents/embedded-agent-runner/run/attempt-shell-call.js";
+import {
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
+} from "../agents/embedded-agent-runner/runs.js";
+import { createEmbeddedRunHandle } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import { markShellCallResult } from "../agents/shell-call-receipt.js";
+import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
@@ -17,11 +23,17 @@ import {
 } from "../config/sessions/session-accessor.sqlite-read.js";
 import { readCommittedShellReceipts } from "../config/sessions/session-accessor.sqlite-transcript-identity.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import {
   shellCallReceipt,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
 import { runExec } from "../process/exec.js";
+import {
+  prepareBackgroundShellMove,
+  moveSessionOperationToBackground,
+} from "../sessions/session-controller.background.js";
+import { assertSessionControllerOperation } from "../sessions/session-controller.identity.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
@@ -485,6 +497,121 @@ it.each([
     expect(createShellCallAdmission({ ...attempt, oneShotCliRun: true })).toBeUndefined();
   }),
 );
+
+function backgroundShellSession() {
+  const session = seedShellSession("original");
+  const { sessionId, sessionKey } = session.target;
+  const moved = createTestReplyOperation({ sessionId, sessionKey });
+  const original = createShellCallAdmission({ ...session.attempt, replyOperation: moved })!;
+  assert("setBackground" in original && original.setBackground);
+  const save = original.setBackground;
+  const handle = {
+    ...createEmbeddedRunHandle({ runId: "original" }),
+    backgroundShellWriter: () => save,
+    moveToBackground: () => true,
+  };
+  attachActiveEmbeddedRun(sessionId, handle, sessionKey, undefined, "main", moved);
+  onTestFinished(() => {
+    detachActiveEmbeddedRun(sessionId, handle);
+    moved.complete();
+  });
+  const move = async () => {
+    const commit = async () =>
+      moveSessionOperationToBackground(moved, "original-chat", "Inventory");
+    const prepare = prepareBackgroundShellMove(moved, "question");
+    expect(await (prepare ? prepare(commit) : commit())).toBe(true);
+  };
+  return { ...session, moved, move, original, saveMove: save };
+}
+
+it("keeps a running command's receipt across a move and a second command", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { target, attempt, original, saveMove, move, db, seed, pendingShellCalls } =
+      backgroundShellSession();
+    const pending = await original("first");
+    await saveMove(true);
+    await saveMove(false);
+    expect(loadSessionEntryReadOnly(target)?.pendingShellCalls).toEqual({
+      runId: "original",
+      calls: [{ callId: "first", key: pending.key }],
+    });
+    await move();
+    const replyOperation = createTestReplyOperation({ sessionId: target.sessionId });
+    onTestFinished(() => replyOperation.complete());
+    const runId = "foreground";
+    const foreground = { ...seed, activeWriterRunId: runId };
+    writeSessionEntry(db, target.sessionKey, foreground);
+    const admit = createShellCallAdmission({
+      ...attempt,
+      runId,
+      admittedRunContext: createTestAdmittedRunContext(runId),
+      replyOperation,
+      sessionTarget: { ...target, expectedWriterRunId: runId },
+    })!;
+    const second = await admit("second");
+    expect(await pendingShellCalls()).toMatchObject({
+      runId,
+      calls: [{ callId: "second", key: second.key }],
+      otherRuns: [{ runId: "original", calls: [{ callId: "first", key: pending.key }] }],
+    });
+    const sessions = await import("../config/sessions/session-accessor.js");
+    const persist = sessions.persistSessionTranscriptTurn;
+    using save = vi
+      .spyOn(sessions, "persistSessionTranscriptTurn")
+      .mockImplementationOnce((...args) => {
+        writeSessionEntry(db, target.sessionKey, { ...foreground, status: "done" });
+        return persist(...args);
+      });
+    await pending.recordBackgroundOutcome!({ kind: "exited", exitCode: 0 });
+    expect(save).toHaveBeenCalledOnce();
+    const pendingReply = { runId: "original", background: true, replyToId: "question", calls: [] };
+    expect(await pendingShellCalls()).toEqual({
+      runId,
+      calls: [{ callId: "second", key: second.key }],
+      otherRuns: [pendingReply],
+    });
+    await second.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
+    const cleared = await applySessionEntryOperation(target, { kind: "shell-call", runId });
+    expect(cleared?.pendingShellCalls).toEqual(pendingReply);
+  }));
+
+it.each(["before the first command", "after command exit"])("keeps the moved question %s", (when) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { original, move, storedShellCalls } = backgroundShellSession();
+    if (when === "after command exit") {
+      const receipt = await original("finished");
+      await receipt.recordDeferredOutcome(
+        { kind: "exited", exitCode: 0 },
+        { requireAdmittingWriter: true },
+      );
+    }
+    await move();
+    expect(storedShellCalls()).toEqual({
+      runId: "original",
+      calls: [],
+      background: true,
+      replyToId: "question",
+    });
+  }),
+);
+
+it("admits a background command while the foreground writer changes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { target, moved, move, db, seed, pendingShellCalls } = backgroundShellSession();
+    await move();
+    const receipt = await admitSessionShellCall({
+      target,
+      fallbackFence: target,
+      runId: "original",
+      callId: "first",
+      assertBackgroundOwner: () => assertSessionControllerOperation(moved),
+      captureNotice: async () => {
+        writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "foreground" });
+        return undefined;
+      },
+    });
+    expect((await pendingShellCalls())?.calls).toEqual([{ callId: "first", key: receipt.key }]);
+  }));
 
 it("keeps pending approvals uncertain and records a deferred outcome only for its original call", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

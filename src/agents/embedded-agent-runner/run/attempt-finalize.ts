@@ -3,6 +3,7 @@ import { createAbortError } from "../../../infra/abort-signal.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import { buildTrajectoryArtifacts } from "../../../trajectory/metadata.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import {
@@ -303,7 +304,11 @@ export async function completeEmbeddedAttemptAfterTurn(
       !compactionOccurredThisAttempt
     );
   };
-  if (!beforeAgentFinalizeRevisionReason && shouldPersistBootstrapCompletion()) {
+  if (
+    !beforeAgentFinalizeRevisionReason &&
+    !getBackgroundSessionOperation(attempt.replyOperation) &&
+    shouldPersistBootstrapCompletion()
+  ) {
     await withOwnedTranscriptWrite(() =>
       withSessionManagerAppend(sessionManager, async () => {
         if (!shouldPersistBootstrapCompletion()) {

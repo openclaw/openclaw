@@ -141,6 +141,7 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
   } = {
     sessionFile,
     sessionKey,
+    replyOperation,
     sessionTarget: fencedSessionTarget,
     sessionReader: getReplyOperationSessionReader(replyOperation),
     ...(initialWriter ? { initialWriter } : {}),

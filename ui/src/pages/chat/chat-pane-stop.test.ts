@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -9,10 +10,23 @@ import { createTestSessionCapability } from "../../lib/sessions/session-capabili
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
-import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
+import { resetChatViewState } from "./chat-view-state.test-support.ts";
+import { getComposerTextarea, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
+import {
+  installTranscriptDomMocks,
+  resetTranscriptTestDom,
+} from "./components/chat-transcript.test-support.ts";
+import {
+  handleAbortChat,
+  hasAbortableSessionRun,
+  hasDirectSessionRun,
+  replayPendingChatAbort,
+} from "./run-lifecycle.ts";
+import { handleStreamStatus } from "./tool-stream-status.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
   return { ...createSessionsListResult(), sessions };
@@ -122,6 +136,125 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
+  it("offers Stop for a helper but leaves independent chats to their own Stop", () => {
+    const { state, session } = createStopFixture();
+    state.chatRunId = null;
+    const child = {
+      ...session,
+      status: "done" as const,
+      hasActiveRun: false,
+      activeRunIds: [],
+      hasActiveSubagentRun: true,
+    };
+    state.sessionsResult = sessionsWith({
+      ...child,
+      childSessions: ["agent:main:dashboard:independent"],
+    });
+    expect(hasAbortableSessionRun(state)).toBe(false);
+    state.sessionsResult = sessionsWith({
+      ...child,
+      childSessions: ["agent:main:subagent:helper"],
+    });
+    expect(hasAbortableSessionRun(state)).toBe(true);
+  });
+
+  it("keeps the draft and stops only the moved request while another reply streams", async () => {
+    const { state, session, callbacks, reconnect, request } = createStopFixture();
+    reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
+    state.currentSessionId = session.sessionId;
+    const runId = "original-run";
+    const target = { sessionKey: session.key, sessionId: session.sessionId, runId };
+    const backgroundRuns = [
+      { runId: "other-run", label: "North inventory", canStop: false },
+      { runId, label: "South inventory" },
+    ];
+    request.mockImplementation(async (method) => {
+      if (method === "chat.background") {
+        return { moved: true };
+      }
+      if (method === "chat.history") {
+        const later = state.chatRunId === "later-run";
+        return {
+          sessionInfo: {
+            ...session,
+            hasActiveRun: true,
+            hasActiveSubagentRun: true,
+            activeRunIds: later ? ["later-run"] : backgroundRuns.map((run) => run.runId),
+          },
+          messages: [],
+          backgroundRuns: later ? undefined : backgroundRuns,
+        };
+      }
+      return { aborted: true };
+    });
+    handleStreamStatus(state, {
+      sessionKey: session.key,
+      runId,
+      seq: 1,
+      ts: Date.now(),
+      stream: "run_status",
+      data: { phase: "starting_model", canMoveToBackground: true },
+    });
+    installTranscriptDomMocks();
+    onTestFinished(() => {
+      resetChatViewState();
+      resetTranscriptTestDom();
+    });
+    const props = () => ({
+      ...callbacks(),
+      sessionKey: session.key,
+      draft: state.chatMessage,
+    });
+    const view = renderChatView(props());
+    const draft = getComposerTextarea(view);
+    const move = await waitForSolid(() =>
+      expectDefined(
+        Array.from(view.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Run in background",
+        ),
+        "Move a running reply",
+      ),
+    );
+    expect(move.closest(".chat-footer__context")).not.toBeNull();
+    move.click();
+    await waitForSolid(() => expect(state.chatRunId).toBeNull());
+    expect(request).toHaveBeenCalledWith("chat.background", target);
+    expect(hasDirectSessionRun(state)).toBe(false);
+    expect(hasAbortableSessionRun(state)).toBe(false);
+    expect(state.chatMessage).toBe("keep this draft");
+    await state.handleSendChat("/stop");
+    expect(request).toHaveBeenCalledWith("sessions.abort", {
+      key: session.key,
+      userInitiated: true,
+    });
+    expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
+    request.mockClear();
+    state.chatRunId = "later-run";
+    state.chatStream = "Answer in progress";
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledWith("sessions.abort", {
+      key: session.key,
+      userInitiated: true,
+    });
+    expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
+    renderChatInto(view, props());
+    const stop = await waitForSolid(() =>
+      expectDefined(
+        view.querySelector<HTMLButtonElement>('button[aria-label="Stop South inventory"]'),
+        "Stop the second request",
+      ),
+    );
+    expect(view.textContent).toContain("North inventory");
+    expect(view.querySelector('button[aria-label="Stop North inventory"]')).toBeNull();
+    expect(getComposerTextarea(view)).toBe(draft);
+    expect(draft.value).toBe("keep this draft");
+    stop.click();
+    await waitForSolid(() => expect(callbacks().backgroundRequests).toBeUndefined());
+    expect(request).toHaveBeenCalledWith("chat.abort", { ...target, userInitiated: true });
+    expect(state.chatRunId).toBe("later-run");
+    expect(state.chatStream).toBe("Answer in progress");
+  });
+
   it("stops the session like /stop even with a local run and keeps the draft", async () => {
     const fixture = createStopFixture();
     fixture.callbacks().onAbort?.();

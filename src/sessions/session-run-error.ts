@@ -54,6 +54,7 @@ type GatewaySessionRunFailure = {
   notice?: string;
   summaryAsTitle?: true;
   desktopNotice?: string;
+  requestLabel?: string;
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
@@ -154,6 +155,10 @@ export async function recordGatewaySessionRunFailure(
         names,
       })
     : undefined;
+  const desktopNotice =
+    params.desktopNotice && !keepProviderDetails
+      ? stripProviderErrorDetails(params.desktopNotice)
+      : params.desktopNotice;
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
     content,
@@ -164,13 +169,9 @@ export async function recordGatewaySessionRunFailure(
       error,
       ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
       ...(presentation ? { presentation } : {}),
-      ...(params.desktopNotice
-        ? {
-            desktopNotice: keepProviderDetails
-              ? params.desktopNotice
-              : stripProviderErrorDetails(params.desktopNotice),
-          }
-        : {}),
+      ...(params.requestLabel
+        ? { desktopNotice: `“${params.requestLabel}” — ${desktopNotice || content}` }
+        : desktopNotice && { desktopNotice }),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),
     },

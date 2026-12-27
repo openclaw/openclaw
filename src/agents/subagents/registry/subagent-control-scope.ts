@@ -206,6 +206,7 @@ export function captureExecRequestSubagentSelection(params: {
   cfg: OpenClawConfig;
   controller: ResolvedSubagentController;
   requesterTurnRunId?: string;
+  preserveRequesterTurn?: (runId: string) => boolean;
   owners: readonly ExecRequestOwner[];
   acceptsRequest?: (identity: Readonly<ExecRequestIdentity>) => boolean;
   sessionOrigin?: SubagentRequestSessionOrigin;
@@ -249,6 +250,9 @@ export function captureExecRequestSubagentSelection(params: {
     controller: SubagentExecRequestController,
     acceptsOwner?: (owner: ExecRequestOwner) => boolean,
   ) => {
+    if (entry.requesterTurnRunId && params.preserveRequesterTurn?.(entry.requesterTurnRunId)) {
+      return false;
+    }
     const key = getSubagentRunRuntimeKey(entry);
     const existing = selected.get(key);
     if (existing) {

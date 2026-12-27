@@ -31,7 +31,6 @@ import {
   readProjectedContinuation,
   type ProjectedContinuationSource,
 } from "../chat-turn-boundary.ts";
-import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
 import {
@@ -51,6 +50,9 @@ import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
 
+const ChatContinuationActivity = lazy(() => import("./chat-handoff-sessions.tsx"), {
+  export: "ChatContinuationActivity",
+});
 const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
   export: "ChatSourcePreviews",
 });
@@ -404,7 +406,9 @@ function RunFrame(props: FrameProps) {
           <>
             <Show when={standaloneResume()}>
               {(display) => (
-                <ChatContinuationActivity source={display().source} elapsed={display().elapsed} />
+                <ChatLazyBoundary>
+                  <ChatContinuationActivity source={display().source} elapsed={display().elapsed} />
+                </ChatLazyBoundary>
               )}
             </Show>
             <Switch>

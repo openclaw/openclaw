@@ -5,6 +5,7 @@ import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-glob
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { resolveToolCallArgumentsEncoding } from "../../../plugins/provider-model-compat.js";
+import { sessionToolCallIds } from "../../../sessions/session-controller.background.js";
 import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
@@ -154,6 +155,9 @@ export function installEmbeddedAttemptStreamGuards(
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey,
       promptCacheKey: attempt.promptCacheKey,
+      get promptHistoryBranch() {
+        return attempt.promptHistoryBranch;
+      },
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
@@ -294,6 +298,7 @@ export function installEmbeddedAttemptStreamGuards(
     liveAllowedToolNames,
     toolCallGuard,
     replayToolCallIdMode,
+    sessionToolCallIds(attempt.replyOperation),
   );
 
   if (

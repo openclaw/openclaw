@@ -82,6 +82,7 @@ export function applySessionMetadataAppendInTransaction(
           event.parentId,
           input.view?.admission?.entryId,
           input.view?.questionAnswers,
+          message.validateTurn,
         )
       ) {
         throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);

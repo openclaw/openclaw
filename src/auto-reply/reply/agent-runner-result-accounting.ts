@@ -18,6 +18,7 @@ import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
@@ -139,7 +140,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     shouldInjectGroupIntro,
   } = context;
   let { activeSessionEntry } = context;
-  const completion = context.completion;
+  const completion = getBackgroundSessionOperation(context.replyOperation)
+    ? undefined
+    : context.completion;
   activeSessionEntry = completion?.current() ?? activeSessionEntry;
   const patchBookkeeping = (entry: SessionEntry | undefined, reducers: SessionActorReducer[]) => {
     if (completion) {
@@ -477,21 +480,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     preserveFreshTotalTokensOnStaleUsage: preflightCompactionApplied,
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
+  const { admittedGoalBudget } = context;
+  if (
+    admittedGoalBudget &&
+    hasRunEntryGoalUsage(execution) &&
+    !preserveUserFacingSessionState &&
+    !followupRun.run.scheduledAutomation
+  ) {
+    context.completion?.patch({
+      kind: "goal-usage",
+      admitted: admittedGoalBudget,
+      tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+      updatedAt: Date.now(),
+    });
+  }
   if (completion) {
-    const { admittedGoalBudget } = context;
-    if (
-      admittedGoalBudget &&
-      hasRunEntryGoalUsage(execution) &&
-      !preserveUserFacingSessionState &&
-      !followupRun.run.scheduledAutomation
-    ) {
-      completion.patch({
-        kind: "goal-usage",
-        admitted: admittedGoalBudget,
-        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
-        updatedAt: Date.now(),
-      });
-    }
     if (
       !usageParams.preserveRuntimeModel &&
       !preserveUserFacingSessionState &&

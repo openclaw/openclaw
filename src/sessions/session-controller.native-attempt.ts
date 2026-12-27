@@ -1,3 +1,4 @@
+import { getSessionAttachmentOwner } from "./session-controller.background.js";
 import type { EmbeddedRunAttachment, ReplyOperation } from "./session-controller.contracts.js";
 import {
   getSessionControllerEntryForOperation,
@@ -20,18 +21,19 @@ export function attachControllerNativeAttempt(
   attachment: EmbeddedRunAttachment,
 ): void {
   assertSessionControllerOperation(operation);
-  if (attachment.operation !== operation) {
+  const slot = getSessionAttachmentOwner(operation);
+  if (!slot || attachment.operation !== operation) {
     throw new Error("Native attachment does not match its controller operation");
   }
-  getSessionControllerEntryForOperation(operation).attachment = attachment;
+  slot.attachment = attachment;
 }
 
 export function detachControllerNativeAttempt(
   operation: ReplyOperation,
   attachment: EmbeddedRunAttachment,
 ): void {
-  const entry = getSessionControllerEntryForOperation(operation);
-  if (entry.attachment === attachment) {
+  const entry = getSessionAttachmentOwner(operation);
+  if (entry?.attachment === attachment) {
     entry.attachment =
       attachment.backend || attachment.projectSessionActive !== undefined
         ? {

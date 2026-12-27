@@ -15,6 +15,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { isToolBatchBoundarySafe } from "../../context-pressure.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
+import { hasPendingSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -170,6 +171,29 @@ export async function runEmbeddedAttemptExecutionPhase(
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
+    background: {
+      available: () => {
+        const manager = sessionRuntime.sessionManager;
+        let pending = manager.getPendingIds?.() ?? [];
+        const nested = toolBase.nestedToolActivityState.pending;
+        if (nested?.size) {
+          const owners = new Set(Array.from(nested.values(), (owner) => owner.toolCallId));
+          pending = pending.filter((id) => !owners.has(id));
+          pending.push(...nested.keys());
+        }
+        return (
+          Boolean(attempt.replyOperation) &&
+          !attempt.sessionManager &&
+          !attempt.nativePlacementSandbox &&
+          manager.isPersisted() &&
+          !hasPendingSessionManagerWrite(manager) &&
+          (pending.length
+            ? pending.every((id) => toolBase.admittedShellCalls.has(id))
+            : isModelCallActive())
+        );
+      },
+      backgroundShellWriter: () => toolBase.shellWriter,
+    },
     runAbortController: input.runAbortController,
     abortRun,
     markExternalAbort: () => mergeTerminal({ kind: "aborted", source: "external" }),

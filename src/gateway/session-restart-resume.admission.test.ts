@@ -16,6 +16,7 @@ import {
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   loadExactSessionEntry,
   readLatestSessionTranscriptReport,
   replaceSessionEntry,
@@ -24,6 +25,7 @@ import {
   applySessionEntryOperation,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -82,6 +84,118 @@ const restartConfig = () => ({
   agents: { entries: { main: {} } },
   commands: { ownerAllowFrom: ["discord:111"] },
 });
+
+it.for([
+  "before follow-up",
+  "during follow-up",
+  "after background exit",
+  "before reply cleanup",
+  "after background reply",
+])("reports only interrupted chat commands without replay (%s)", (scenario, { signal }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:commands",
+      sessionId: "commands",
+    };
+    const sourceRunId = scenario === "before follow-up" ? "background" : "current";
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      activeWriterRunId: sourceRunId,
+    });
+    await applySessionEntryOperation(target, {
+      kind: "fields",
+      patch: {
+        resumeAfterRestart: { sourceRunId, operatorSource: recordedRestartSource },
+      },
+    });
+    const runs = sourceRunId === "current" ? ["current", "background"] : ["background"];
+    for (const runId of runs) {
+      await applySessionEntryOperation(target, {
+        kind: "shell-call",
+        runId,
+        background: runId === "background" ? true : undefined,
+        replyToId: runId === "background" ? "request" : undefined,
+        call: { callId: "same-call-id", key: runId },
+      });
+    }
+    if (scenario === "after background reply") {
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        expectedWriter: { sessionId: target.sessionId, runId: "background" },
+        event: { runId: "background", ts: 2, data: { phase: "end" } },
+      });
+      expect(loadExactSessionEntry(target)?.entry?.pendingShellCalls).toEqual({
+        runId: "current",
+        calls: [{ callId: "same-call-id", key: "current" }],
+      });
+      return;
+    }
+    const answered = scenario === "before reply cleanup";
+    if (scenario === "after background exit" || answered) {
+      await appendTranscriptMessage(target, {
+        message: {
+          role: "toolResult",
+          toolName: "exec",
+          toolCallId: "same-call-id",
+          content: [{ type: "text", text: "Finished" }],
+          idempotencyKey: "background/0",
+          timestamp: Date.now(),
+        },
+      });
+    }
+    if (answered) {
+      await appendTranscriptMessage(target, {
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "All 37 checks passed." }],
+          stopReason: "stop",
+          __openclaw: { runId: "background" },
+          openclawDelivery: { replyToId: "request" },
+          timestamp: Date.now(),
+        },
+      });
+    }
+    using resume = spyOnResumeSources("restart-commands").resume;
+    const boot = () =>
+      resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal,
+        log: { warn: vi.fn() },
+      });
+    await boot();
+    const events = await loadSessionTranscriptEvents(target);
+    const replies = events
+      .map(readTranscriptEventMessage)
+      .filter((row) => row?.role === "assistant");
+    const expected = answered
+      ? "All 37 checks passed."
+      : scenario === "after background exit"
+        ? "interrupted the reply"
+        : "background command";
+    expect(replies).toMatchObject([
+      {
+        content: [{ text: expect.stringContaining(expected) }],
+        openclawDelivery: { replyToId: "request" },
+      },
+    ]);
+    expect(loadExactSessionEntry(target)?.entry?.resumeAfterRestart).toBeUndefined();
+    await boot();
+    expect(await loadSessionTranscriptEvents(target)).toEqual(events);
+    if (sourceRunId === "current") {
+      expect(resume).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("A shell command has no saved terminal result"),
+        expect.objectContaining({ sourceRunId }),
+      );
+    } else {
+      expect(resume).not.toHaveBeenCalled();
+      expect(loadExactSessionEntry(target)?.entry?.pendingShellCalls).toBeUndefined();
+    }
+  }),
+);
 
 it("logs pendingShellCalls for resumed and early admission-failed turns, summing per agent without leaking call ids", ({
   signal,

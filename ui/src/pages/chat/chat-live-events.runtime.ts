@@ -23,6 +23,7 @@ import {
   readInjectedChatMessageId,
   type ChatEventPayload,
 } from "./chat-gateway.ts";
+import { chatBackgroundRuns } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
@@ -33,7 +34,7 @@ import {
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { readRetainedReconnectReply, retainSilentReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
   retireDeliveredQueuedUserTurn,
   reportChatQueueStorageFailure,
@@ -194,6 +195,7 @@ function applyPageGatewayEvent(
       (incoming.state === "final" || incoming.state === "aborted" || incoming.state === "error")
         ? incoming
         : undefined;
+    const injected = readInjectedChatMessageId(terminalPayload);
     const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
@@ -205,6 +207,41 @@ function applyPageGatewayEvent(
             incoming?.state === "final" && sessionMatches
               ? separateBoundedNotice(state, incoming)
               : incoming;
+          if (terminalPayload && sessionMatches && !injected) {
+            if (
+              payload?.state === "final" &&
+              finalAssistantReplyHasPullRequestLink(state, payload)
+            ) {
+              refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
+            }
+            if (isPresented()) {
+              refreshSessionWorkspace(
+                state,
+                isSidebarSlotVisible(state.sidebarLayout, "workspace"),
+              );
+            } else {
+              retireSessionWorkspaceCheckout(state);
+            }
+            if (chatBackgroundRuns(state)?.some((run) => run.runId === terminalPayload.runId)) {
+              const sessionId = state.currentSessionId;
+              void loadChatHistory(state, {
+                deferBranches: !isPresented(),
+                reconcileBeforeSend: true,
+                supersedeInFlight: true,
+              }).then((history) => {
+                if (
+                  resumeOutbox &&
+                  history &&
+                  state.currentSessionId === sessionId &&
+                  state.connectionEpoch === connectionEpoch &&
+                  ownerIsCurrent()
+                ) {
+                  void flushChatQueueForEvent(state);
+                }
+              });
+              return;
+            }
+          }
           const matchingRunId =
             sessionMatches &&
             typeof payload?.runId === "string" &&
@@ -229,10 +266,6 @@ function applyPageGatewayEvent(
           ) {
             refreshPullRequestsForStreamedLinks(state, payload.runId, payload.deltaText);
           }
-          const shouldRefreshPullRequests =
-            sessionMatches &&
-            payload?.state === "final" &&
-            finalAssistantReplyHasPullRequestLink(state, payload);
           const activeRunId = state.chatRunId;
           const priorFinals =
             recoveryRunId && recoveryScope && activeRunId === recoveryRunId
@@ -246,9 +279,6 @@ function applyPageGatewayEvent(
           if (terminalPayload && sessionMatches) {
             clearPendingQueueItemsForRun(state, terminalPayload.runId);
             void refreshChatModelAuthStatus(state, terminalPayload.runId);
-          }
-          if (shouldRefreshPullRequests && payload) {
-            refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
           }
           let shouldRecoverMissingTerminal = false;
           let completedRunId: string | undefined;
@@ -292,20 +322,8 @@ function applyPageGatewayEvent(
                 : undefined,
             });
           }
-          if (terminalPayload) {
-            if (resumeOutbox) {
-              void resumeStoredChatOutboxes(state, event);
-            }
-            if (sessionMatches) {
-              if (isPresented()) {
-                refreshSessionWorkspace(
-                  state,
-                  isSidebarSlotVisible(state.sidebarLayout, "workspace"),
-                );
-              } else {
-                retireSessionWorkspaceCheckout(state);
-              }
-            }
+          if (terminalPayload && resumeOutbox) {
+            void resumeStoredChatOutboxes(state, event);
           }
           if (sessionMatches) {
             chatRunPresentation(state).publish(
@@ -322,7 +340,7 @@ function applyPageGatewayEvent(
         },
         incoming?.state === "delta" ? "animation-frame" : "immediate",
       );
-    if (readInjectedChatMessageId(terminalPayload)) {
+    if (injected) {
       apply(false);
       return;
     }

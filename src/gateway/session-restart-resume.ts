@@ -19,6 +19,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import {
   readQueuedWriterInputForYieldedSession,
@@ -27,12 +28,15 @@ import {
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
+  recordInterruptedShellNotice,
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  findPendingShellRun,
   isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
+  pendingShellRuns,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
   selectPendingRestartShellCalls,
@@ -696,10 +700,11 @@ async function resumeRestartStore(
         const resumed = await applySessionEntryReplacements<
           | {
               entry: InternalSessionEntry;
-              marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              marker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
+              backgroundShell: boolean;
             }
           | undefined
         >({
@@ -761,7 +766,13 @@ async function resumeRestartStore(
               retained:
                 skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
             });
-            const { orphanedRun, marker, reason } = resolved;
+            const { orphanedRun, reason } = resolved;
+            const marker = findPendingShellRun(
+              selected.pendingShellCalls,
+              resolved.marker?.sourceRunId,
+            )?.background
+              ? undefined
+              : resolved.marker;
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             skipReason = reason ?? skipReason;
@@ -788,8 +799,16 @@ async function resumeRestartStore(
                   ? { status: "done" as const, abortedLastRun: false }
                   : {}),
             };
+            const backgroundShell =
+              !skip &&
+              !isRestartResumeEntryOutOfScope(selected) &&
+              isSameSessionOccurrence(selected, snapshotEntry) &&
+              pendingShellRuns(selected.pendingShellCalls).some((run) => run.background);
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result:
+                marker || backgroundShell
+                  ? { entry, marker, parked, skip, childResume, backgroundShell }
+                  : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -810,6 +829,25 @@ async function resumeRestartStore(
           return undefined;
         }
         const { entry, marker, parked, skip, childResume } = resumed;
+        if (resumed.backgroundShell) {
+          for (const run of pendingShellRuns(entry.pendingShellCalls)) {
+            if (!run.background) {
+              continue;
+            }
+            await recordInterruptedShellNotice({
+              target: { ...target, agentId, sessionKey },
+              entry,
+              marker: entry.resumeAfterRestart,
+              chatRunId: run.runId,
+              assertCurrent: assertRecoveryCurrent,
+              text: "A restart interrupted the background command. Check its result before trying again.",
+            });
+          }
+        }
+        if (!marker) {
+          summary.record(agentId, sessionKey, skipReason);
+          return undefined;
+        }
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {

@@ -70,6 +70,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 export type { ChatProps } from "./chat-view-frame.ts";
 
 const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
+const BackgroundRequests = lazy(() => import("./components/chat-background-requests.tsx"));
 const loadFooterNotices = () => import("./chat-footer-session-notices.tsx");
 const ChatFooterSessionNotices = lazy(loadFooterNotices, {
   export: "ChatFooterSessionNotices",
@@ -122,6 +123,13 @@ function ChatFooterContent(
 
   return (
     <>
+      <Show when={input.props.backgroundRequests}>
+        {(requests) => (
+          <ChatLazyBoundary>
+            <BackgroundRequests controls={requests()} />
+          </ChatLazyBoundary>
+        )}
+      </Show>
       <Show
         when={
           input.presented &&

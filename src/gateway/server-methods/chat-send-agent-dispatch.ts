@@ -157,6 +157,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
+    isBackground: () => Boolean(activeRunAbort.entry.adapter.background),
     isRunCurrent,
     abortSignal: activeRunAbort.controller.signal,
     commandTurn: isInternalTextSlashCommandTurn,

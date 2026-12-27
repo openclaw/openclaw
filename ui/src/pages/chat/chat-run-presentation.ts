@@ -6,6 +6,8 @@ const RUN_FIELDS = [
   "chatMessages",
   "chatPendingInputs",
   "chatRunId",
+  "chatBackgroundReadyRunId",
+  "chatBackgroundWork",
   "chatRunUsageById",
   "chatStream",
   "chatStreamStartedAt",

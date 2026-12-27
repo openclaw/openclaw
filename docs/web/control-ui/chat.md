@@ -533,13 +533,13 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ## Stop and abort
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
-- You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
+- You can stop your own work from any device. Use **Stop** beside a background request to cancel just that request.
 - **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-- **Queue** waits until the reply ends. If you use Queue, a message you type while a [question](/tools/ask-user) from the current reply is open is sent as **Steer** instead.
+- **Queue** sends messages in order when the reply ends or you choose **Run in background**. While a [question](/tools/ask-user) is open, messages use **Steer** instead.
 - **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is

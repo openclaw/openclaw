@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { PersonName } from "../../../components/person-activity-link-solid.tsx";
 import { personActivityLink } from "../../../components/person-activity-link.ts";
@@ -21,7 +21,6 @@ import {
 import { isActivityMessageGroup } from "../chat-turn-presentation.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { ForwardedAttribution } from "./chat-forwarded-attribution.tsx";
-import { ChatHandoffResume } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -58,7 +57,13 @@ import {
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
 import { ChatSessionActivity } from "./chat-session-activity.solid.tsx";
-import { ChatSubagentCompletion } from "./chat-subagent-completion.tsx";
+
+const ChatHandoffResume = lazy(() => import("./chat-handoff-sessions.tsx"), {
+  export: "ChatHandoffResume",
+});
+const ChatSubagentCompletion = lazy(() => import("./chat-subagent-completion.tsx"), {
+  export: "ChatSubagentCompletion",
+});
 
 export type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 
@@ -183,29 +188,33 @@ function PreparedMessage(props: {
           />
         }
       >
-        <ChatSubagentCompletion
-          completions={messageSubagentCompletions(props.item.message)}
-          elapsed={props.completionDelay}
-          onOpenSession={
-            props.options.subagents?.onOpenSession ?? props.options.subagents?.onOpenSubagent
-          }
-        />
+        <ChatLazyBoundary>
+          <ChatSubagentCompletion
+            completions={messageSubagentCompletions(props.item.message)}
+            elapsed={props.completionDelay}
+            onOpenSession={
+              props.options.subagents?.onOpenSession ?? props.options.subagents?.onOpenSubagent
+            }
+          />
+        </ChatLazyBoundary>
       </Show>
       <Show when={resumed()}>
         {(handoff) => (
-          <ChatHandoffResume
-            handoff={handoff()}
-            links={props.options.handoffSessionLinks}
-            sessions={
-              props.options.sessionKey && props.options.subagents
-                ? listResumedHandoffSessions(
-                    props.options.sessionKey,
-                    props.options.subagents,
-                    handoff(),
-                  )
-                : []
-            }
-          />
+          <ChatLazyBoundary>
+            <ChatHandoffResume
+              handoff={handoff()}
+              links={props.options.handoffSessionLinks}
+              sessions={
+                props.options.sessionKey && props.options.subagents
+                  ? listResumedHandoffSessions(
+                      props.options.sessionKey,
+                      props.options.subagents,
+                      handoff(),
+                    )
+                  : []
+              }
+            />
+          </ChatLazyBoundary>
         )}
       </Show>
     </>

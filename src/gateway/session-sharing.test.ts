@@ -72,6 +72,39 @@ function isListed(
 }
 
 describe("session sharing policy", () => {
+  it("allows an invited sender with write access to move a request", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      const invited = cfg.gateway?.roles?.definitions?.invited;
+      assert(invited);
+      invited.sessions = {
+        others: "invited",
+        maxInvitedAccess: "send",
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const owner = roleClient("none", "owner");
+      const member = roleClient("invited");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const ownerId = owner.authenticatedUserProfile!.profileId;
+      const scope = { agentId: "main", sessionKey: "agent:main:invited" };
+      await seedSharedProfileSession(scope.sessionKey, "invited", ownerId);
+      addSessionMember(scope, {
+        identityId: member.authenticatedUserProfile!.profileId,
+        addedBy: ownerId,
+        expectedSessionId: "invited",
+        access: "send",
+      });
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const result = await captureMutationAuthorization({
+        client: member,
+        method: "chat.background",
+        requestParams: { ...scope, sessionId: "invited", runId: "request" },
+        context,
+      });
+      expect(result.error).toBeNull();
+    });
+  });
+
   it("reserves communication changes for the direct human creator or administrator", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = rolePolicyConfig();

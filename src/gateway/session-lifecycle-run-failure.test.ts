@@ -46,6 +46,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
+import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -1012,6 +1013,108 @@ describe("durable pre-reply run failure", () => {
       });
       expect(visible.at(-1)).not.toHaveProperty("details.error");
       expect(report?.content).toBe("Your request couldn't be completed.");
+    });
+  });
+
+  it.each([
+    {
+      name: "specific failure",
+      data: {
+        errorNotice: "Choose another model.",
+        desktopErrorNotice: "Change the model.",
+        errorObservation: { provider: "openai", failoverReason: "model_not_found" },
+      },
+      content: "Choose another model.",
+      details: {
+        desktopNotice: "“Check inventory” — Change the model.",
+        cause: { provider: "openai", failoverReason: "model_not_found" },
+      },
+    },
+    { name: "suppressed failure", data: { suppressErrorNotice: true }, display: false },
+    {
+      name: "manual stop",
+      data: { phase: "end", aborted: true, stopReason: "rpc", error: undefined },
+    },
+    {
+      name: "restart interruption",
+      data: { phase: "end", aborted: true, stopReason: "restart", error: undefined },
+      content: "A restart interrupted “Check inventory”. Check for changes before trying again.",
+    },
+    {
+      name: "timeout",
+      data: { phase: "end", aborted: true, stopReason: "timeout", error: undefined },
+      content: renderAssistantRequestFailureCopy({ reason: "timeout" }),
+      details: { desktopNotice: expect.stringContaining("Check inventory") },
+    },
+  ])("records a background $name once and preserves the foreground writer", async (sample) => {
+    const { data, content, details, display = true } = sample;
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const foreground = loadSessionEntry(target);
+      assert(foreground);
+      const moved = "background-run";
+      if (data.stopReason === "restart") {
+        const receipt = await admitSessionShellCall({
+          target: { ...target, storePath: captureRpcTargetForTest(target).storeScope },
+          fallbackFence: {
+            ...target,
+            expectedWriterRunId: moved,
+            expectedLifecycleRevision: foreground.lifecycleRevision,
+          },
+          runId: moved,
+          callId: "finished",
+          captureNotice: async () => undefined,
+          assertBackgroundOwner: () => {},
+        });
+        await receipt.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
+        expect(loadSessionEntry(target)?.pendingShellCalls?.runId).toBe(moved);
+      }
+      const owner = createSessionLifecyclePersistenceOwner();
+      const failure = {
+        ...target,
+        background: {
+          runId: moved,
+          label: "Check inventory",
+          replyToId: "user-turn",
+          sessionId: target.sessionId,
+          lifecycleRevision: foreground.lifecycleRevision,
+        },
+        event: {
+          ...event,
+          runId: moved,
+          stream: "lifecycle",
+          seq: 2,
+          ts: 2_000,
+          data: { ...event.data, ...data },
+        },
+      };
+      await owner.observe(failure);
+      await owner.observe({ ...failure, event: { ...failure.event } });
+      if (data.stopReason === "rpc") {
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+        );
+        expect(history).toMatchObject([
+          { role: "user" },
+          {
+            role: "assistant",
+            stopReason: "aborted",
+            content: [],
+            openclawAbort: { runId: moved },
+            openclawDelivery: { replyToId: "user-turn" },
+          },
+        ]);
+      } else {
+        expect(await reports()).toMatchObject([
+          { display, ...(content && { content }), details: { runId: moved, ...details } },
+        ]);
+      }
+      expect(loadSessionEntry(target)).toMatchObject({
+        activeWriterRunId: runId,
+        lifecycleRunId: runId,
+        goal: foreground.goal,
+      });
     });
   });
 

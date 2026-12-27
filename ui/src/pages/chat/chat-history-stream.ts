@@ -8,6 +8,7 @@ import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
+import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -20,6 +21,7 @@ import {
 import {
   adoptStartedChatRun,
   reconcileChatRunFromSessionRow,
+  reconcileChatRunLifecycle,
   setChatRunError,
 } from "./run-lifecycle.ts";
 import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
@@ -86,9 +88,13 @@ export function applyHistoryRun(
   state: ChatHistoryHost,
   {
     inFlightRun: run,
+    backgroundRuns,
     sessionInfo,
     observation: { run: historyRun },
-  }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
+  }: Pick<
+    ObservedChatHistoryResult,
+    "inFlightRun" | "backgroundRuns" | "sessionInfo" | "observation"
+  >,
   [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
@@ -98,12 +104,21 @@ export function applyHistoryRun(
   applyStream?: ReturnType<typeof prepareHistoryStream>,
   observedRunActivity?: boolean,
 ): void {
+  const previous = state.chatRunId;
+  if (previous && backgroundRuns?.some(({ runId }) => runId === previous)) {
+    reconcileChatRunLifecycle(state, {
+      runId: previous,
+      clearRunStatus: true,
+      clearLocalRun: true,
+    });
+    clearPendingQueueItemsForRun(state, previous);
+  }
   const hasOtherSendingRun = (runId: string) =>
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
   const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
+    ? sessionInfo.activeRunIds.filter((id) => !backgroundRuns?.some(({ runId }) => runId === id))
     : undefined;
   const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
   const inFlightRunId =
@@ -239,6 +254,7 @@ export function applyHistoryRun(
   if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
+  state.chatBackgroundReadyRunId = run.canMoveToBackground ? inFlightRunId : undefined;
   const live = runProjectionsBeforeApply[inFlightRunId];
   applyStream?.(
     state,

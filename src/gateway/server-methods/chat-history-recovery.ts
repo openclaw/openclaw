@@ -115,6 +115,7 @@ export function selectEmbeddedAgentRecoveryRun(
 export function captureHistoryRunCut(
   scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
     chatRunState: ChatRunState;
+    client?: GatewayRequestHandlerOptions["client"];
     captureEventSeq?: Parameters<typeof projectInFlightRunSnapshot>[0]["captureEventSeq"];
   },
 ) {

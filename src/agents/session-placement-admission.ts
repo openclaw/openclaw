@@ -81,6 +81,7 @@ export type SessionPlacementAdmissionProvider = {
     claim: LocalTurnPlacementClaim,
     runLocal: () => Promise<T>,
     assertCurrent?: () => void,
+    operation?: ReplyOperation,
   ) => Promise<T>;
   executeTurn: (
     claim: LocalTurnPlacementClaim,
@@ -303,6 +304,7 @@ async function executeAdmittedSessionPlacementTurn(
         sessionId: claim.sessionId,
         sessionKeys: [params.replyOperation.key],
         start: settle,
+        deferUntilClear: true,
       });
     }
     assertPlacementCurrent?.();
@@ -445,7 +447,7 @@ export async function withLocalSessionPlacementTurnSettlement(
         const result = await withPlacementTurnCallerScope(options, () =>
           withoutSessionPlacementForcedTerminalSettlement(() =>
             provider
-              ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
+              ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent, operation)
               : runLocal(),
           ),
         );

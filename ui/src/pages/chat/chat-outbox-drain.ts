@@ -31,7 +31,11 @@ import {
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  chatBackgroundRuns,
+  type ChatRefreshSendTarget,
+  getChatHistoryLoadState,
+} from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -204,7 +208,9 @@ async function reconcileStoredChatOutboxHead(
   if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
-  if (requiresIdle && !reconcileActiveRun) {
+  const canCheckIdle =
+    !host.chatBackgroundWork && visibleDeliverySessionMatches(host, outbox, routingSessionKey);
+  if (requiresIdle && !reconcileActiveRun && canCheckIdle) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
@@ -226,7 +232,7 @@ async function reconcileStoredChatOutboxHead(
     !item.localCommandName &&
     !/^\s*[!/]/u.test(item.text) &&
     !host.chatRunId &&
-    visibleDeliverySessionMatches(host, outbox, routingSessionKey),
+    canCheckIdle,
   );
   if (anchored && isGatewayCapabilityAdvertised(host, CHAT_SEND_REQUIRE_IDLE)) {
     return isChatBusy(host) ? "blocked" : { status: "send", item, admission: "guarded" };
@@ -447,7 +453,12 @@ async function drainStoredChatOutbox(
     if (item.localCommandName) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
-      if (!commandVisible || isChatBusy(host)) {
+      if (
+        !commandVisible ||
+        isChatBusy(host) ||
+        ((item.localCommandName === "reset" || item.localCommandName === "clear") &&
+          chatBackgroundRuns(host)?.length)
+      ) {
         if (!commandVisible) {
           // A shared frame is deduped across panes; retain every destination awaiting its owner.
           (lane.waitingForVisibleOwner ??= new Set()).add(route);

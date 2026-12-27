@@ -33,6 +33,7 @@ import {
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { getBackgroundSessionOperation } from "../sessions/session-controller.background.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
@@ -252,13 +253,18 @@ export async function selectLiveRestartResumeSessions(
         children.size === 1 ? operatorSource : { kind: "unavailable", reason: "no-source" };
     }
   };
-  const resetRunIds = new Set<string>();
+  const excludedRunIds = new Set<string>();
   for (const operation of activeSessionOperations()) {
+    const background = getBackgroundSessionOperation(operation);
     const reset = isAgentRunResetAbortReason(operation.abortSignal.reason);
-    if (reset) {
+    if (background || reset) {
       for (const runId of getOperationBackendRunIds(operation) ?? []) {
-        resetRunIds.add(runId);
+        excludedRunIds.add(runId);
       }
+    }
+    if (background) {
+      excludedRunIds.add(background.runId);
+      continue;
     }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
     if (operation.abortSignal.aborted && !restartAborted && !reset) {
@@ -322,7 +328,7 @@ export async function selectLiveRestartResumeSessions(
   const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
     JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
-    if (resetRunIds.has(runId) || !hasAgentRunContextExecutionOwner(runId)) {
+    if (excludedRunIds.has(runId) || !hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
     const run = getAgentRunContext(runId);

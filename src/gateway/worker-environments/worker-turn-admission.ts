@@ -20,11 +20,18 @@ import {
 import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { currentSessionOperation } from "../../sessions/session-controller.background.js";
+import type {
+  ReplyOperation,
+  SessionControllerEntry,
+} from "../../sessions/session-controller.contracts.js";
+import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.identity.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { placementTurnOwner } from "./placement-record.js";
@@ -34,6 +41,7 @@ import type {
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
 import { isExactAttachedEnvironment, matchesWorkerPlacementTarget } from "./placement-target.js";
+import { ActiveTurnClaimError } from "./placement-turn-claims.js";
 import type { WorkerRuntimeRefreshInFlight } from "./provider-runtime-refresh.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
@@ -376,12 +384,22 @@ export async function releaseClaimIfOwned(
   await placements.releaseTurnIfOwned(turnClaim);
 }
 
+const localTurnClaims = new WeakMap<
+  SessionControllerEntry,
+  {
+    claim: WorkerSessionTurnClaim;
+    placements: WorkerSessionPlacementStore;
+    operations: Set<ReplyOperation>;
+  }
+>();
+
 export async function executeLocalTurn<T>(params: {
   claim: LocalTurnPlacementClaim;
   placements: WorkerSessionPlacementStore;
   runLocal: () => Promise<T>;
   assertCurrent?: () => void;
   preparedPlacement?: Awaited<ReturnType<WorkerSessionPlacementStore["prepareRuntimeRefresh"]>>;
+  operation?: ReplyOperation;
   sessionReader?: SessionEntryCohortReader;
 }): Promise<T> {
   let identity: ReturnType<typeof resolvePlacementIdentity>;
@@ -436,21 +454,52 @@ export async function executeLocalTurn<T>(params: {
   } finally {
     params.preparedPlacement?.release();
   }
-  const turnClaim = await params.placements.claimTurn(
-    {
-      ...identity,
-      sessionKey: claimSessionKey,
-      claimId: randomUUID(),
-      runId: params.claim.runId,
-      owner: { kind: "local" },
-    },
-    params.assertCurrent,
-  );
-  let closed = false;
+  const operation = params.operation;
+  const owner = operation && getSessionControllerEntryForOperation(operation);
+  const held = owner && localTurnClaims.get(owner);
+  if (
+    held &&
+    (!operation ||
+      !currentSessionOperation(operation) ||
+      held.operations.has(operation) ||
+      held.placements !== params.placements ||
+      !selectBySessionId(held.claim, identity.sessionId) ||
+      ![...held.operations].every(currentSessionOperation) ||
+      !params.placements.validateTurnClaim(held.claim))
+  ) {
+    throw new ActiveTurnClaimError(identity.sessionId);
+  }
+  const turnClaim =
+    held?.claim ??
+    (await params.placements.claimTurn(
+      {
+        ...identity,
+        sessionKey: claimSessionKey,
+        claimId: randomUUID(),
+        runId: params.claim.runId,
+        owner: { kind: "local" },
+      },
+      params.assertCurrent,
+    ));
+  const operations = held?.operations ?? new Set<ReplyOperation>();
+  if (owner && operation) {
+    operations.add(operation);
+    localTurnClaims.set(owner, { claim: turnClaim, placements: params.placements, operations });
+  }
   let settlement: Promise<void> | undefined;
   const settle = () => {
-    closed = true;
-    return (settlement ??= releaseClaimIfOwned(params.placements, turnClaim));
+    if (!settlement) {
+      if (owner && operation) {
+        operations.delete(operation);
+        if (!operations.size) {
+          localTurnClaims.delete(owner);
+        }
+      }
+      settlement = operations.size
+        ? Promise.resolve()
+        : releaseClaimIfOwned(params.placements, turnClaim);
+    }
+    return settlement;
   };
   let authority:
     | Awaited<ReturnType<WorkerSessionPlacementStore["prepareTurnClaimAuthority"]>>
@@ -461,7 +510,7 @@ export async function executeLocalTurn<T>(params: {
     return await withSessionPlacementForcedTerminalSettlement(
       settle,
       () => {
-        if (closed || !authority?.isCurrent()) {
+        if (settlement || !authority?.isCurrent()) {
           throw createSessionPlacementSettlementClosedAbortError();
         }
       },

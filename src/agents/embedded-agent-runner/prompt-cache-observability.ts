@@ -30,7 +30,12 @@ import { describeProviderPrefix } from "./prompt-cache-provider-prefix.js";
 import type { ProviderPromptState } from "./provider-prompt-state.js";
 
 type PromptHistoryRewriteReason = "compaction" | "pruning";
-type PromptCacheIdentity = { sessionId: string; promptCacheKey?: string; sessionKey?: string };
+type PromptCacheIdentity = {
+  sessionId: string;
+  promptCacheKey?: string;
+  sessionKey?: string;
+  promptHistoryBranch?: string;
+};
 
 export type { PromptCacheChange };
 
@@ -57,6 +62,7 @@ type PromptCacheSnapshot = {
 };
 
 type PromptCacheTracker = {
+  promptHistoryBranch?: string;
   sessionId: string;
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
@@ -130,7 +136,19 @@ function buildTrackerKey(params: PromptCacheIdentity): string {
   return JSON.stringify([
     params.sessionId,
     params.promptCacheKey?.trim() || params.sessionKey?.trim() || params.sessionId,
+    params.promptHistoryBranch,
   ]);
+}
+
+export function detachPromptCacheObservation(params: PromptCacheIdentity & { runId: string }) {
+  const key = buildTrackerKey(params);
+  const tracker = trackers.get(key);
+  params.promptHistoryBranch = params.runId;
+  if (tracker) {
+    trackers.delete(key);
+    tracker.promptHistoryBranch = params.promptHistoryBranch;
+    trackers.set(buildTrackerKey(params), tracker);
+  }
 }
 
 function diffSnapshots(
@@ -371,6 +389,7 @@ export function beginPromptCacheObservation(
     immediate.length === 0 &&
     !previous.declaredRewrites?.has("compaction");
   const tracker: PromptCacheTracker = {
+    promptHistoryBranch: params.promptHistoryBranch,
     sessionId: params.sessionId,
     minimumAnchorIndex: prefixUnchanged ? previous.minimumAnchorIndex : history.length,
     sessionKey: params.sessionKey?.trim(),
@@ -440,6 +459,7 @@ function markSessionTrackers(
 ): void {
   for (const tracker of trackers.values()) {
     if (
+      tracker.promptHistoryBranch === params.promptHistoryBranch &&
       tracker.sessionId === params.sessionId &&
       tracker.sessionKey === params.sessionKey?.trim()
     ) {

@@ -813,6 +813,7 @@ export function createUserTurnTranscriptRecorder(
     receipt: () => admissionReceipt,
     message: () => admittedMessage,
     blocked: () => blocked || confirmedSteerTargetRunId !== undefined,
+    originalInputCommitted: () => originalInputCommitted,
     sentToProvider: () => sentToProvider,
     refresh: refreshAdmission,
   });

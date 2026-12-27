@@ -17,7 +17,7 @@ import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pa
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
 import type { ChatDraftWithRecall, ChatInputHistoryState } from "./input-history.ts";
-import type { LocalTerminalReconcile } from "./run-lifecycle.ts";
+import type { ChatBackgroundWork, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
 import type {
@@ -64,6 +64,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatHistoryPagination: ChatHistoryPagination;
   chatMessages: unknown[];
   chatPendingInputs?: ChatPendingInputView;
+  chatBackgroundWork?: ChatBackgroundWork;
   chatMessagesBySession?: ChatMessageCache;
   chatHistoryCursor?: ChatHistoryCursor;
   chatDisplayedLeafEntryId?: string | null;

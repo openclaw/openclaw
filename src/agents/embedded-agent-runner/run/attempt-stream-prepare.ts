@@ -39,7 +39,9 @@ import {
   createAgentRunSupersededAbortError,
   isAgentRunRestartAbortReason,
 } from "../../run-termination.js";
+import { getSteeringMessageIdentity } from "../../sessions/steering-message-identity.js";
 import { log } from "../logger.js";
+import { detachPromptCacheObservation } from "../prompt-cache-observability.js";
 import { readSessionForkContext } from "../provider-prompt-state.js";
 import {
   getEmbeddedRunAttachment,
@@ -73,6 +75,7 @@ import {
   createEmbeddedAttemptDeferredLifecycleOwner,
   type EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
+import { prepareBackgroundCapacityMove } from "./execution-capacity.js";
 import {
   resolveFinalAssistantRawText,
   resolveFinalAssistantVisibleText,
@@ -105,6 +108,8 @@ function prepareStream(
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
+  const pendingSteers = new Set<string>();
+  const moved = new AbortController();
   const isRunStoppedState = (state: ReturnType<typeof input.getRunState>) =>
     !admission.accepting || state.aborted || input.runAbortController.signal.aborted;
   const isRunStopped = () => isRunStoppedState(input.getRunState());
@@ -516,7 +521,8 @@ function prepareStream(
     return isCurrentRegistration();
   };
   const ceiling = readRunOperatorAuthority(attempt)?.participationCeiling;
-  const canInject = () => !ceiling && isSteeringAdmissionOpen() && hasCurrentRegistration();
+  const canInject = () =>
+    !moved.signal.aborted && !ceiling && isSteeringAdmissionOpen() && hasCurrentRegistration();
   const instance = attempt.admittedRunContext?.operationalRunInstance;
   const runContext = getAgentRunContext(attempt.runId);
   const supportsUserReplyPromotion =
@@ -585,6 +591,13 @@ function prepareStream(
     if (!canInjectMessage()) {
       throw new MessageInjectionClosedError();
     }
+    const steer =
+      options?.isInboundUserMessage && options.waitForTranscriptCommit
+        ? (options.queueIdentity ?? crypto.randomUUID())
+        : undefined;
+    if (steer) {
+      pendingSteers.add(steer);
+    }
     activeQueueAdmissions++;
     try {
       if (options?.steeringMode) {
@@ -593,15 +606,23 @@ function prepareStream(
       return await steerActiveSessionWithOptionalDeliveryWait(
         activeSession,
         text,
-        options,
+        steer ? { ...options, queueIdentity: steer } : options,
         attempt.sessionKey,
         canInjectMessage,
         questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
         prepareCurrent,
         supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
-        admission,
+        steer
+          ? {
+              closedSignal: AbortSignal.any([admission.closedSignal, moved.signal]),
+              withdrawnMail: admission.withdrawnMail,
+            }
+          : admission,
       );
     } finally {
+      if (steer) {
+        pendingSteers.delete(steer);
+      }
       activeQueueAdmissions--;
     }
   };
@@ -659,9 +680,33 @@ function prepareStream(
   } satisfies NonNullable<AttemptStreamQueueHandle["messageInjectionV2"]>;
   const canApplyPermissionMode = () =>
     admission.accepting && !input.runAbortController.signal.aborted && isCurrentRegistration();
+  const backgroundCapacity = prepareBackgroundCapacityMove();
+  const canMoveToBackground = () =>
+    isSteeringAdmissionOpen() &&
+    isCurrentRegistration() &&
+    activeQueueAdmissions === pendingSteers.size &&
+    (pendingSteers.size
+      ? Array.from(pendingSteers).every((id) =>
+          activeSession.agent.hasPendingSteeringMessage(
+            (message) => getSteeringMessageIdentity(message) === id,
+          ),
+        )
+      : !activeSession.agent.hasQueuedMessages()) &&
+    !subscription.isCompacting() &&
+    input.background?.available() === true &&
+    backgroundCapacity.available();
   const queueHandle: AttemptStreamQueueHandle = {
     kind: "embedded",
     runId: attempt.runId,
+    canMoveToBackground,
+    backgroundShellWriter: input.background?.backgroundShellWriter,
+    moveToBackground: () =>
+      canMoveToBackground() &&
+      backgroundCapacity.move(() => {
+        detachPromptCacheObservation(attempt);
+        moved.abort();
+        return true;
+      }),
     permissionChangeOwner: attempt.permissionChange?.owner,
     diagnosticOwner: input.diagnosticOwner,
     closeDiagnostics: () => closeDiagnosticEmbeddedRunOwner(input.diagnosticOwner),

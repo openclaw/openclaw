@@ -48,6 +48,12 @@ export type PrepareEmbeddedAttemptStreamInput = {
   runAbortController: AbortController;
   abortRun: (isTimeout?: boolean, reason?: unknown) => void;
   markExternalAbort: () => void;
+  background?: {
+    available: () => boolean;
+    backgroundShellWriter: () =>
+      | ((background: boolean, replyToId?: string) => Promise<void>)
+      | undefined;
+  };
   recoverStalledModelCall?: () => boolean;
   getRunState: () => StreamRunState;
   onBlockReply: EmbeddedRunAttemptParams["onBlockReply"];

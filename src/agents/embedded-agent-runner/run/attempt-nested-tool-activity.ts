@@ -10,10 +10,12 @@ import {
   readOwnNestedToolActivity,
   type NestedToolActivity,
 } from "../../../sessions/nested-tool-activity.js";
+import type { ToolTurnHandoffRow } from "../../agent-tools.abort.js";
 import type { SessionManager } from "../../sessions/session-manager.js";
 
 export type AttemptNestedToolActivityState = {
   scopeId: string;
+  pending?: Map<string, Readonly<ToolTurnHandoffRow>>;
   successfulToolNames: Set<string>;
   accepted?: {
     firstEntryId: string;

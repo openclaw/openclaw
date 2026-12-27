@@ -13,6 +13,7 @@ import {
   readActiveTranscriptEntryAnchor,
 } from "../../config/sessions/session-accessor.js";
 import { readClosedTranscriptTurnInDatabase } from "../../config/sessions/session-accessor.transcript-range.worker.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -185,7 +186,7 @@ async function createAcceptedTurnFixture(
 }
 
 describe("accepted context-engine turn finalization", () => {
-  it("commits a running turn once after confirming a persisted steer", async () => {
+  it("commits each overlapping turn once with its own steer and tool output", async () => {
     setRuntimeConfigSnapshot({});
     const target = {
       agentId: "main",
@@ -218,12 +219,61 @@ describe("accepted context-engine turn finalization", () => {
     });
     await steer.persistApproved();
     await steer.confirmSteerTargetRunIdForPersistence?.("running-turn");
+    const newer = createUserTurnTranscriptRecorder({
+      target,
+      input: { text: "New question" },
+      updateMode: "none",
+    });
+    const newerLease = createTurnLease(lease.engine);
+    await drainPendingContextEngineTurnsBeforeRun({
+      admission: undefined,
+      recorder: newer,
+      sessionTarget: target,
+      lease: newerLease,
+      warn: vi.fn(),
+    });
+    await newer.persistApproved();
+    const question = newer.getAdmissionReceipt();
+    assert(question);
+    await appendTranscriptMessage(target, {
+      message: { role: "user", content: "Use UTC" },
+    });
+    await appendTranscriptMessage(target, {
+      message: {
+        role: "toolResult",
+        content: "Command finished",
+        __openclaw: { runId: "running-turn" },
+      },
+    });
+    const answer = await appendTranscriptMessage(target, {
+      message: { role: "assistant", content: "New answer", __openclaw: { runId: "newer" } },
+    });
+    assert(answer?.anchor);
+    const warn = vi.fn();
+    await finalizeAcceptedContextEngineTurn({
+      facts: createTurnFacts({ admission: question, terminal: answer.anchor }, target),
+      lease: newerLease,
+      warn,
+    });
+    await rewritePreparedTranscriptMessageAtAnchor(
+      answer.anchor,
+      () => ({
+        role: "assistant",
+        content: "\u001b[32mRevised answer" + "x".repeat(16 * 1024),
+        __openclaw: { runId: "newer" },
+      }),
+      { active: "sequence" },
+    );
     const terminal = await appendTranscriptMessage(target, {
-      message: { role: "assistant", content: "Corrected answer" },
+      message: {
+        role: "assistant",
+        content: "Corrected answer",
+        __openclaw: { runId: "running-turn" },
+        openclawDelivery: { replyToId: admission.entryId },
+      },
     });
     assert(terminal?.anchor, "expected terminal transcript anchor");
     const facts = createTurnFacts({ admission, terminal: terminal.anchor }, target);
-    const warn = vi.fn();
     await finalizeAcceptedContextEngineTurn({ facts, lease, warn });
     await drainPendingContextEngineTurnsBeforeRun({
       admission: undefined,
@@ -233,16 +283,38 @@ describe("accepted context-engine turn finalization", () => {
       warn,
     });
 
+    const completed = commitTurn.mock.calls.at(-1)?.[0];
+    assert(completed);
+    const database = openOpenClawAgentDatabase({
+      agentId: target.agentId,
+      path: admission.storePath,
+    });
+    using parses = vi.spyOn(JSON, "parse");
+    expect(
+      readClosedTranscriptTurnInDatabase(database.db, {
+        boundary: completed,
+        maxEvents: 100,
+        maxBytes: 8192,
+      }).kind,
+    ).toBe("ok");
+    expect(parses.mock.calls.some(([json]) => json.includes("Revised answer"))).toBe(false);
     expect(warn).not.toHaveBeenCalled();
-    expect(commitTurn).toHaveBeenCalledOnce();
-    expect(commitTurn.mock.calls[0]?.[0].messages).toEqual([
-      expect.objectContaining({ role: "user", content: "Start the answer" }),
-      expect.objectContaining({
-        role: "user",
-        content: "Include the correction",
-        __openclaw: expect.objectContaining({ steerTargetRunId: "running-turn" }),
-      }),
-      expect.objectContaining({ role: "assistant", content: "Corrected answer" }),
+    expect(commitTurn.mock.calls.map(([turn]) => turn.messages)).toEqual([
+      [
+        expect.objectContaining({ role: "user", content: "New question" }),
+        expect.objectContaining({ role: "user", content: "Use UTC" }),
+        expect.objectContaining({ role: "assistant", content: "New answer" }),
+      ],
+      [
+        expect.objectContaining({ role: "user", content: "Start the answer" }),
+        expect.objectContaining({
+          role: "user",
+          content: "Include the correction",
+          __openclaw: expect.objectContaining({ steerTargetRunId: "running-turn" }),
+        }),
+        expect.objectContaining({ role: "toolResult", content: "Command finished" }),
+        expect.objectContaining({ role: "assistant", content: "Corrected answer" }),
+      ],
     ]);
   });
 

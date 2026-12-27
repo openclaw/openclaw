@@ -704,9 +704,13 @@ export function authorizeSessionMutationTargetPolicy(
   return authorizeSessionSharingTarget(
     {
       ...params,
-      participation: ["chat.send", "chat.abort", "chat.videoUpload", "session.typing"].includes(
-        params.method,
-      ),
+      participation: [
+        "chat.send",
+        "chat.abort",
+        "chat.background",
+        "chat.videoUpload",
+        "session.typing",
+      ].includes(params.method),
     },
     policy
       ? {

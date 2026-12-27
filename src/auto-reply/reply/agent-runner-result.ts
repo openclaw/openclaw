@@ -7,6 +7,7 @@ import {
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -279,7 +280,10 @@ export async function finalizeReplyAgentRun(
                 normalizePendingFinalDeliveryPayloads([payload]).length > 0
               );
             });
-        if (sendableFinalPayloads.length > 0) {
+        if (
+          sendableFinalPayloads.length > 0 &&
+          !getBackgroundSessionOperation(current.replyOperation)
+        ) {
           const commandOwner = getCommandOwnerAuthority(followupRun.run);
           const commandOwnerReference = commandOwner
             ? (commandOwner.recoveryReference ?? null)

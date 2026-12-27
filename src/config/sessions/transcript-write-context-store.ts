@@ -50,7 +50,17 @@ export type SessionTranscriptWriteTarget = {
   expectedOwner?: SessionTranscriptWriteScope["expectedOwner"];
 };
 
+export function matchesTranscriptWriter(
+  target: SessionTranscriptWriteTarget,
+  writer: { sessionId?: string; backendRunId?: string },
+) {
+  return (
+    target.sessionId === writer.sessionId && target.expectedWriterRunId === writer.backendRunId
+  );
+}
+
 export type OwnedSessionTranscriptWriteContext = {
+  replyOperation?: import("../../sessions/session-controller.contracts.js").ReplyOperation;
   sessionFile?: string;
   sessionKey?: string;
   sessionTarget?: SessionTranscriptWriteTarget;

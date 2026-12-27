@@ -256,6 +256,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
+  const admittedShellCalls = new Set<string>();
+  const admitShellCall = createShellCallAdmission(attempt, (id) => admittedShellCalls.add(id));
   const codeModeSkills = toolPolicyRestrictsTools(toolGrantPolicy(grant))
     ? []
     : params.codeModeSkills;
@@ -459,7 +461,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         },
         exec: {
           ...attempt.execOverrides,
-          admitShellCall: createShellCallAdmission(attempt),
+          admitShellCall,
           ...(sessionPermissionPolicy
             ? { mode: resolveSessionPermissionExecMode(sessionPermissionPolicy) }
             : {}),
@@ -687,6 +689,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,
+      admittedShellCalls,
+      shellWriter:
+        admitShellCall && "setBackground" in admitShellCall
+          ? admitShellCall.setBackground
+          : undefined,
       toolsEnabled,
       toolsRaw,
     };

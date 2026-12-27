@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { ChatBackgroundListResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
@@ -26,6 +27,7 @@ import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/i
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
   createUiSessionRowMatcher,
+  isDashboardSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
@@ -235,40 +237,75 @@ export function setChatRunError(
   });
 }
 
+export type ChatBackgroundWork = ChatBackgroundListResult & {
+  hasForegroundSubagent?: boolean;
+  sessionId: string;
+  sessionKey: string;
+};
+
 type SessionRunHost = {
+  chatBackgroundWork?: ChatBackgroundWork;
+  currentSessionId?: string | null;
   chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
   chatRunId?: string | null;
   sessionKey: string;
   sessionsResult?: SessionsListResult | null;
 };
 
-function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean {
+export function occupiesForeground(
+  ids?: readonly string[],
+  moved?: ChatBackgroundListResult["runs"],
+  parked?: NonNullable<SessionRunHost["chatPendingInputs"]>["queuedInputs"],
+) {
+  return (
+    !ids?.length ||
+    ids.some(
+      (id) =>
+        !moved?.some((run) => run.runId === id) &&
+        !parked?.some((input) => input.waitingFor && input.runId === id),
+    )
+  );
+}
+
+function hasSessionRun(
+  host: SessionRunHost,
+  includeSubagents: boolean,
+  refreshed?: Pick<GatewaySessionRow, "hasActiveRun" | "activeRunIds">,
+): boolean {
   if (host.chatRunId) {
     return true;
   }
   const { sessionKey, chatPendingInputs } = host;
+  const history = host.chatBackgroundWork;
+  const moved =
+    history && history.sessionId === host.currentSessionId && history.sessionKey === sessionKey
+      ? history.runs
+      : undefined;
   const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
   const parked =
     chatPendingInputs?.sessionKey === sessionKey ? chatPendingInputs.queuedInputs : undefined;
   return Boolean(
-    key &&
-    host.sessionsResult?.sessions.some(
-      (session) =>
-        ((isSessionRunStateActive(session) &&
-          !(
-            session.activeRunIds?.length &&
-            session.activeRunIds.every((id) =>
-              parked?.some((input) => input.waitingFor && input.runId === id),
-            )
-          )) ||
-          (includeSubagents && session.hasActiveSubagentRun === true)) &&
-        normalizeDefaultMainSessionAliasForUi(session.key) === key,
-    ),
+    (refreshed?.hasActiveRun && occupiesForeground(refreshed.activeRunIds, moved, parked)) ||
+    (key &&
+      host.sessionsResult?.sessions.some(
+        (session) =>
+          ((isSessionRunStateActive(session) &&
+            occupiesForeground(session.activeRunIds, moved, parked)) ||
+            (includeSubagents &&
+              session.hasActiveSubagentRun === true &&
+              (!session.childSessions?.length ||
+                !session.childSessions.every(isDashboardSessionKey)) &&
+              (!moved?.length || history?.hasForegroundSubagent))) &&
+          normalizeDefaultMainSessionAliasForUi(session.key) === key,
+      )),
   );
 }
 
-export function hasDirectSessionRun(host: SessionRunHost): boolean {
-  return hasSessionRun(host, false);
+export function hasDirectSessionRun(
+  host: SessionRunHost,
+  refreshed?: Pick<GatewaySessionRow, "hasActiveRun" | "activeRunIds">,
+): boolean {
+  return hasSessionRun(host, false, refreshed);
 }
 
 export function hasAbortableSessionRun(host: SessionRunHost): boolean {

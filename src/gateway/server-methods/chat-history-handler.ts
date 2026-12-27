@@ -33,6 +33,7 @@ import {
   measureDiagnosticsTimelineSpanSync,
 } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import { resolveEffectiveChatHistoryMaxChars } from "../chat-display-projection.js";
 import {
@@ -56,10 +57,10 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-a
 import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
-import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
+import { listBackgroundChatRuns } from "./chat-background.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPendingInputs } from "./chat-history-pending-inputs.js";
 import {
@@ -185,6 +186,17 @@ export async function handleChatHistoryRequest({
     const describesPage = (candidate: typeof entry) => sessionId === candidate?.sessionId;
     const isCurrentSession =
       describesPage(entry) && (!retainedSessionId || describesPage(selection.currentRecord?.entry));
+    const liveTarget =
+      isCurrentSession && !retainedTranscript && sessionId
+        ? captureSessionTarget({
+            storeScope: storePath,
+            physicalPaths: runtimeScope.physicalPaths,
+            sessionKey: canonicalKey,
+            aliases: [sessionKey],
+            agentId: sessionAgentId,
+            incarnation: sessionId,
+          })
+        : undefined;
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
       selectBySessionId(selection.currentRecord?.facts?.pendingFailure(), sessionId);
@@ -249,6 +261,7 @@ export async function handleChatHistoryRequest({
       );
     const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const readInFlightRun = captureHistoryRunCut({
+      client,
       ...runtimeScope,
       chatRunState: context.chatRunState,
       captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
@@ -292,7 +305,19 @@ export async function handleChatHistoryRequest({
         pendingInputs: typeof pendingInputs;
       },
     ) => {
-      const projected = projectOperatorModelRead(modelReadScope, payload);
+      const background =
+        liveTarget &&
+        (deltaCursor === undefined ||
+          hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_BACKGROUND_RUNS))
+          ? listBackgroundChatRuns(context, liveTarget, client, {
+              ok: true,
+              value: selectedSession,
+            })
+          : undefined;
+      const projected = projectOperatorModelRead(
+        modelReadScope,
+        background ? { ...payload, ...background } : payload,
+      );
       if (knownState === undefined) {
         return projected;
       }
@@ -648,23 +673,19 @@ export async function handleChatHistoryRequest({
       }
       if (
         method === "chat.history" &&
-        isCurrentSession &&
+        liveTarget &&
         sessionId &&
         boundedInFlightRun &&
         inFlightRun &&
         params.resumeToolEventsForRun
       ) {
-        const target = captureRuntimeSessionTarget(
-          { storePath, physicalPaths: read.physicalPaths },
-          { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
-        );
         resumeHistoryToolEvents(
           context,
           client,
           params.resumeToolEventsForRun,
           inFlightRun.runId,
           sessionId,
-          target,
+          liveTarget,
         );
       }
       respond(true, presentHistory(payload));

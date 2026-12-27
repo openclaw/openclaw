@@ -1,21 +1,32 @@
 import { toUSVString } from "node:util";
-import { sql } from "kysely";
+import { expressionBuilder, sql } from "kysely";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import {
+  jsonLastStringValue,
+  jsonNativeFieldsValid,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { assertSqliteJsonlReadBudget } from "../../infra/sqlite-jsonl-budget.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readTranscriptInputRunId } from "../../sessions/user-turn-transcript.metadata.js";
 import {
-  selectActiveTranscriptEventRows,
+  selectMessageRows,
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { TranscriptEntryAnchor, TranscriptTurnBoundary } from "./transcript-entry-anchor.js";
-import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
+import {
+  transcriptEventJsonSql,
+  transcriptEventNavigationSql,
+  transcriptEventRunIdSql,
+  transcriptPredicateSql,
+} from "./transcript-payload.js";
 
 export type ClosedTranscriptTurnReadResult =
   | {
@@ -41,7 +52,6 @@ function validateAnchorRow(
   anchor: TranscriptEntryAnchor,
   row:
     | {
-        event_json: string;
         generation: string;
         message_position: number | null;
         parent_id: string | null;
@@ -195,6 +205,48 @@ export function readClosedTranscriptTurnInDatabase(
       ) {
         return { kind: "projection-unavailable" } as const;
       }
+      const fields = expressionBuilder();
+      const postgres = isPostgresSqlConnection(connection);
+      const eventJson = transcriptEventJsonSql(connection, "event");
+      const navigation = postgres
+        ? fields
+            .case()
+            .when(jsonNativeFieldsValid(connection, eventJson))
+            .then(eventJson)
+            .else(
+              fields.fn<string>("regexp_replace", [
+                fields.fn<string>("replace", [
+                  eventJson,
+                  fields.val("\\\\"),
+                  fields.val("\\u005c"),
+                ]),
+                fields.val(String.raw`\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})`),
+                fields.val("\ufffd"),
+                fields.val("g"),
+              ]),
+            )
+            .end()
+        : transcriptEventNavigationSql(connection, "event");
+      const role = transcriptPredicateSql(connection, "message_role", "event");
+      const ownership = [
+        role.as("role"),
+        (postgres
+          ? jsonLastStringValue(connection, navigation, ["message", "__openclaw", "runId"])
+          : transcriptEventRunIdSql(connection, "event")
+        ).as("runId"),
+        fields
+          .case()
+          .when(role, "=", "user")
+          .then(
+            jsonLastStringValue(connection, navigation, [
+              "message",
+              "__openclaw",
+              "steerTargetRunId",
+            ]),
+          )
+          .end()
+          .as("steerTargetRunId"),
+      ] as const;
       const readAnchor = (anchor: TranscriptEntryAnchor) =>
         executeSqliteQueryTakeFirstSync(
           connection,
@@ -207,12 +259,28 @@ export function readClosedTranscriptTurnInDatabase(
                 .onRef("event.session_id", "=", "identity.session_id")
                 .onRef("event.seq", "=", "identity.seq"),
             )
-            .select([
+            .select((eb) => [
               "identity.seq",
               "identity.parent_id",
               "active.message_position",
               "rewrite.generation",
-              transcriptEventNavigationSql(connection, "event").as("event_json"),
+              ...ownership,
+              transcriptPredicateSql(connection, "navigation_type", "event").as("type"),
+              anchor === params.boundary.terminal
+                ? eb
+                    .case()
+                    .when("event.event_utf8_bytes", ">", params.maxBytes)
+                    .then(eb.val(null))
+                    .else(
+                      jsonLastStringValue(connection, postgres ? navigation : eventJson, [
+                        "message",
+                        "openclawDelivery",
+                        "replyToId",
+                      ]),
+                    )
+                    .end()
+                    .as("replyToId")
+                : eb.val(null).as("replyToId"),
             ])
             .where("identity.session_id", "=", target.sessionId)
             .where("identity.event_id", "=", anchor.entryId)
@@ -226,11 +294,7 @@ export function readClosedTranscriptTurnInDatabase(
       ) {
         return { kind: "stale" } as const;
       }
-      const admissionEvent = JSON.parse(admissionRow!.event_json) as {
-        message?: { role?: unknown };
-        type?: unknown;
-      };
-      if (admissionEvent.type !== "message" || admissionEvent.message?.role !== "user") {
+      if (admissionRow?.type !== "message" || admissionRow.role !== "user") {
         return { kind: "stale" } as const;
       }
       const ancestry = validateTerminalAncestry({
@@ -244,12 +308,35 @@ export function readClosedTranscriptTurnInDatabase(
       if (ancestry !== "descendant") {
         return { kind: ancestry } as const;
       }
-      const selected = selectActiveTranscriptEventRows({ db: connection })
-        .where("active.session_id", "=", target.sessionId)
-        .where("active.message_position", "is not", null)
-        .where("active.message_position", ">=", params.boundary.admission.activeMessagePosition)
-        .where("active.message_position", "<=", params.boundary.terminal.activeMessagePosition)
-        .orderBy("active.message_position", "asc");
+      const start = target.activeMessagePosition;
+      const end = params.boundary.terminal.activeMessagePosition;
+      const database = { db: connection };
+      let selected = selectMessageRows(database, target.sessionId, {
+        start,
+        endExclusive: end + 1,
+      });
+      const ownerOf = (row: {
+        role: string | null;
+        runId: string | null;
+        steerTargetRunId: string | null;
+      }) => readTranscriptInputRunId({ role: row.role, __openclaw: row });
+      const writer = ownerOf(terminalRow!);
+      if (writer && end > start + 1) {
+        const moved = terminalRow?.role === "assistant" && terminalRow.replyToId;
+        const positions = [start];
+        const middle = selected
+          .where("active.message_position", ">", start)
+          .where("active.message_position", "<", end)
+          .select(["active.message_position", ...ownership]);
+        for (const row of iterateSqliteQuerySync(connection, middle)) {
+          const owner = ownerOf(row);
+          if (row.message_position !== null && (owner ? owner === writer : !moved)) {
+            positions.push(row.message_position);
+          }
+        }
+        positions.push(end);
+        selected = selectMessageRows(database, target.sessionId, { positions });
+      }
       try {
         assertSqliteJsonlReadBudget(
           connection,
@@ -269,7 +356,7 @@ export function readClosedTranscriptTurnInDatabase(
       }
       const rows = executeSqliteQuerySync(
         connection,
-        selected.select(transcriptEventJsonSql(connection, "event").as("event_json")),
+        selected.select(eventJson.as("event_json")),
       ).rows;
       const messages = rows.flatMap((row) => {
         const event = JSON.parse(row.event_json) as { message?: unknown; type?: unknown };

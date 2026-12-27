@@ -55,6 +55,7 @@ type AdmissionOwner = {
   captureSubmittedText: (message: PersistedUserTurnMessage | undefined) => void;
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
+  originalInputCommitted: () => boolean;
   sentToProvider: () => boolean;
   queuedRecordingRevision?: Promise<string | undefined>;
   promptProjection?: "captures" | "external";

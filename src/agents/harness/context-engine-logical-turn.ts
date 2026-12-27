@@ -1,4 +1,6 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
+import type { retainCompletedTurnTranscriptAnchor } from "../../config/sessions/session-transcript-authority.js";
+import type { TranscriptTurnAdmission } from "../../config/sessions/transcript-entry-anchor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   evaluateContextEngineHostSupport,
@@ -26,6 +28,10 @@ type EffectiveContextEngineRef = Readonly<{
 }>;
 
 export type ContextEngineLogicalTurnLease = {
+  retainedAdmission?: {
+    source: TranscriptTurnAdmission;
+    prefix: ReturnType<typeof retainCompletedTurnTranscriptAnchor>;
+  };
   readonly engine: ContextEngine;
   readonly effectiveEngine: ContextEngine;
   readonly effectiveEngineId: string;
@@ -269,6 +275,7 @@ export async function createContextEngineLogicalTurnLease(params: {
       }
       const ownsEngines = state !== "handed-over";
       state = "disposed";
+      lease.retainedAdmission?.prefix.release();
       resolution.fallbackLifetime?.abort();
       await Promise.all(
         [...settlements.values()].map((cleanup) =>

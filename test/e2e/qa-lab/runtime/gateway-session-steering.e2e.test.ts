@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { checkpointText } from "../../../../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../../src/shared/assistant-error-format.js";
+import { closeHttpServer, listenLoopback } from "../../../helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred } from "../../../helpers/promise.js";
 import {
@@ -16,6 +18,7 @@ import {
   writeToolCall,
   type ProviderRequest,
   type SteeringGateway,
+  type SteeringSession,
 } from "./gateway-session-steering.test-support.js";
 
 const SUITE_TIMEOUT_MS = 180_000;
@@ -94,6 +97,146 @@ describe("session input lifecycle", () => {
         "The followup answer.",
       ]);
       expect(history.pendingInputs).toMatchObject({ total: 0 });
+    },
+  );
+
+  async function moveToBackground(session: SteeringSession, runId: string) {
+    expect(
+      await gateway.operator.request("chat.background", {
+        sessionKey: session.sessionKey,
+        sessionId: (await session.history()).sessionId,
+        runId,
+      }),
+    ).toMatchObject({ moved: true });
+  }
+
+  it(
+    "moves a running Code Mode command and answers a queued followup before it finishes",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session("coding");
+      const started = createDeferred<ServerResponse>();
+      const server = createServer((_request, response) => started.resolve(response));
+      const url = await listenLoopback(server);
+      try {
+        const command = `node -e "fetch('${url}').then(r => r.text()).then(console.log)"`;
+        gateway.model.script(
+          async (_request, response) =>
+            writeToolCall(
+              response,
+              "exec",
+              {
+                code: `return await exec(${JSON.stringify({ command })});`,
+                awaitResults: true,
+              },
+              "exec_0",
+            ),
+          async (_request, response) =>
+            writeToolCall(
+              response,
+              "exec",
+              {
+                code: 'return await exec({command: "echo notes-drafted"});',
+                awaitResults: true,
+              },
+              "exec_0",
+            ),
+          reply("Notes ready."),
+          reply("All 37 checks passed."),
+          reply("Both checks finished."),
+        );
+        const original = await session.send("Run checkout tests.");
+        const commandOutput = await started.promise;
+        const second = await session.send("/followup Are the release notes ready?");
+        await session.chat(second.runId);
+        await moveToBackground(session, original.runId);
+        expect(await session.wait(second.runId)).toMatchObject({ status: "ok" });
+        commandOutput.end("37 passed");
+        expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+        const request = session.requests().at(-1);
+        expect(request?.input.some((item) => item.output?.includes("37 passed"))).toBe(true);
+        expect(roleTexts(await session.history(), "assistant").filter(Boolean)).toEqual([
+          "Notes ready.",
+          "All 37 checks passed.",
+        ]);
+        const followup = await session.send("What did the two checks report?");
+        expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
+        const results = session
+          .requests()
+          .at(-1)
+          ?.input.filter((item) => item.type === "function_call_output");
+        expect(results?.some((item) => item.output?.includes("37 passed"))).toBe(true);
+        expect(results?.some((item) => item.output?.includes("notes-drafted"))).toBe(true);
+        expect(new Set(results?.map((item) => item.call_id)).size).toBe(2);
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
+
+  it(
+    "saves the reminder warning and context usage with a moved answer",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session();
+      const answer = gateway.held("I’ll remind you tomorrow.");
+      gateway.model.script(answer.turn);
+      const run = await session.send("Remind me to call tomorrow.");
+      await answer.entered;
+      await moveToBackground(session, run.runId);
+      answer.release();
+      expect(await session.wait(run.runId)).toMatchObject({ status: "ok" });
+      const history = await session.history();
+      expect(roleTexts(history, "assistant")).toEqual([
+        "I’ll remind you tomorrow.\n\nNote: This reply won’t trigger a reminder on its own.",
+      ]);
+      expect(history.messages.find((message) => message.role === "assistant")).toMatchObject({
+        usage: { contextUsage: { state: "available", promptTokens: 1 } },
+      });
+    },
+  );
+
+  it(
+    "retries a moved request with the earlier work in context and keeps the newer question separate",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session();
+      const prior = gateway.held("");
+      const packingRetry = gateway.held("The order is packed.");
+      const result = "The pickup code is CEDAR-42.";
+      const first = gateway.held("");
+      const hours = "The shop closes at six.";
+      gateway.model.script(
+        prior.turn,
+        first.turn,
+        packingRetry.turn,
+        reply(hours),
+        reply(result),
+        reply("Use the pickup code at the counter."),
+      );
+      const packing = await session.send("Pack my order.");
+      await prior.entered;
+      await moveToBackground(session, packing.runId);
+      const original = await session.send("Find my pickup code.");
+      await first.entered;
+      await moveToBackground(session, original.runId);
+
+      prior.release();
+      await packingRetry.entered;
+      expect(deliveries(session, "Find my pickup code.")).toEqual([0, 1, 0]);
+      const other = await session.send("When does the shop close?");
+      expect(await session.finalReply(hours)).toBe(other.runId);
+      first.release();
+      expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+      expect(deliveries(session, "Pack my order.")).toEqual([1, 1, 1, 1, 1]);
+      expect(deliveries(session, "When does the shop close?")).toEqual([0, 0, 0, 1, 0]);
+      expect(roleTexts(await session.history(), "assistant")).toEqual([hours, result]);
+
+      packingRetry.release();
+      expect(await session.wait(packing.runId)).toMatchObject({ status: "ok" });
+      const followup = await session.send("How do I use the code?");
+      expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
+      expect(JSON.stringify((await session.request(5)).input).match(/CEDAR-42/g)).toHaveLength(1);
     },
   );
 
@@ -357,16 +500,67 @@ describe("session input lifecycle", () => {
       ]);
     },
   );
+  async function longChat(topic: string) {
+    const session = gateway.session();
+    for (const n of [1, 2, 3, 4]) {
+      gateway.model.script(reply(`${topic} answer ${n} ${"r".repeat(4_096)}`));
+      const earlier = await session.send(`${topic} question ${n} ${"u".repeat(4_096)}`);
+      expect(await session.wait(earlier.runId)).toMatchObject({ status: "ok" });
+    }
+    return session;
+  }
+
+  it.each(["alone", "after a newer answer"])(
+    "recovers a moved request %s when the context overflows",
+    { timeout: TEST_TIMEOUT_MS },
+    async (scenario) => {
+      const session = await longChat(scenario);
+      const overlap = scenario !== "alone";
+      const release = createDeferred();
+      const newer = "What is the return deadline?";
+      const deadline = "Friday is the deadline.";
+      const result = "Order MOSS-9.";
+      const summaries = gateway.model.summaryRequests;
+      gateway.model.onSummary(async (_request, response) =>
+        replyText(response, checkpointText({ Done: "- Earlier questions were answered." })),
+      );
+      gateway.model.script(
+        async (_request, response) => {
+          await release.promise;
+          writeContextOverflow(response);
+        },
+        ...(overlap ? [reply(deadline)] : []),
+        reply(result),
+      );
+      const question = overlap ? "Find my order number." : "Check my order number.";
+      const original = await session.send(question);
+      try {
+        await session.request(4);
+        await moveToBackground(session, original.runId);
+        if (overlap) {
+          const other = await session.send(newer);
+          expect(await session.finalReply(deadline)).toBe(other.runId);
+          expect(await session.wait(other.runId)).toMatchObject({ status: "ok" });
+        }
+      } finally {
+        release.resolve();
+      }
+      expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+      expect(gateway.model.summaryRequests).toBeGreaterThan(summaries);
+      expect(deliveries(session, question).at(-1)).toBe(1);
+      expect(deliveries(session, newer).at(-1)).toBe(0);
+      const answers = overlap ? [deadline, result] : [result];
+      expect(roleTexts(await session.history(), "assistant").slice(-answers.length)).toEqual(
+        answers,
+      );
+    },
+  );
+
   it(
     "delivers a correction sent during recovery compaction to the same run once",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
-      const session = gateway.session();
-      for (const n of [1, 2, 3, 4]) {
-        gateway.model.script(reply(`Earlier answer ${n} ${"r".repeat(4_096)}`));
-        const earlier = await session.send(`Earlier question ${n} ${"u".repeat(4_096)}`);
-        expect(await session.wait(earlier.runId)).toMatchObject({ status: "ok" });
-      }
+      const session = await longChat("Correction");
       const summaryHeld = createDeferred();
       const releaseSummary = createDeferred();
       gateway.model.onSummary(async (_request, response) => {

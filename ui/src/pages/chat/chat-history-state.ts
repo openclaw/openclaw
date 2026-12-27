@@ -270,7 +270,11 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   read?.abort();
 }
 
-export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
+export function setChatHistoryLoad(
+  state: ChatState,
+  load: ChatHistoryLoadState,
+  history?: ChatHistoryResult,
+): void {
   const requests = chatHistoryRequests(state);
   const wasLoading = isChatHistoryLoading(requests.historyLoad);
   requests.historyLoad = load;
@@ -279,6 +283,15 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
     requests.acceptedHistory = load;
+    state.chatBackgroundWork =
+      load.sessionId && history?.backgroundRuns?.length
+        ? {
+            sessionId: load.sessionId,
+            sessionKey: load.sessionKey,
+            runs: history.backgroundRuns,
+            hasForegroundSubagent: history.hasForegroundSubagent,
+          }
+        : undefined;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
       requests.sendTarget = load;
@@ -452,6 +465,13 @@ export function getAcceptedChatHistorySession(state: ChatState) {
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
+export function chatBackgroundRuns(state: ChatState) {
+  const accepted = getAcceptedPaneHistory(state);
+  return state.currentSessionId && state.currentSessionId === accepted?.sessionId
+    ? state.chatBackgroundWork?.runs
+    : undefined;
+}
+
 export function getAcceptedChatRetryTarget(host: ChatState) {
   const session = getAcceptedChatHistorySession(host);
   if (
@@ -577,6 +597,7 @@ export function resetChatHistoryProjection(
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;
+  state.chatBackgroundWork = undefined;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });

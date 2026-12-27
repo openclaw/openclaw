@@ -81,6 +81,7 @@ type InjectedTranscriptAppendOptions = Pick<
     origin: ChatAbortOrigin;
     runId: string;
     producerSettled?: true;
+    replyToId?: string;
   };
   ttsSupplement?: GatewayInjectedTtsSupplementMarker;
   contextFreeCommand?: true;
@@ -159,6 +160,9 @@ export async function appendInjectedAssistantMessageToTranscript(
     ...(Object.keys(openclawMeta).length ? { __openclaw: openclawMeta } : {}),
     ...(params.abortMeta
       ? {
+          ...(params.abortMeta.replyToId
+            ? { openclawDelivery: { replyToId: params.abortMeta.replyToId } }
+            : {}),
           openclawAbort: {
             aborted: true,
             origin: params.abortMeta.origin,

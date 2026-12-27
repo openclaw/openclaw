@@ -15,6 +15,7 @@ import { i18n, t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
+import { isSessionTitlePending } from "../../lib/session-display.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
@@ -25,6 +26,7 @@ import {
   getChatBranchesQueryState,
   loadChatBranches,
 } from "./chat-history-branches.ts";
+import { chatBackgroundRuns } from "./chat-history-state.ts";
 import { createChatMobilePeopleMentions } from "./chat-mobile-people-mentions.ts";
 import { ChatPaneDiscussion } from "./chat-pane-discussion.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
@@ -463,6 +465,10 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const title =
       (catalog ? this.history.catalogSession?.name?.trim() : undefined) ||
       this.resolveHeaderSessionTitle(row);
+    const backgroundTitle =
+      !catalog && this.state && (!title || isSessionTitlePending(this.sessionKey, row))
+        ? chatBackgroundRuns(this.state)?.[0]?.label
+        : undefined;
     const branchQuery = this.state ? getChatBranchesQueryState(this.state) : undefined;
     const hasVersions =
       branchQuery?.status === "ready"
@@ -511,8 +517,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
           }),
-      title,
-      titlePending: !catalog && !title ? true : undefined,
+      title: backgroundTitle || title,
+      titlePending: backgroundTitle ? false : !catalog && !title ? true : undefined,
       agent:
         !catalog && this.state?.settings?.sidebarAgentsMode === "roster"
           ? resolveChatAgentIdentity(this.state, this.context)

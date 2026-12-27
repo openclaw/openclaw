@@ -6,6 +6,7 @@ import type { AgentSession } from "../../sessions/index.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type EmbeddedAttemptSessionPreparationInput = {
@@ -26,14 +27,16 @@ export type EmbeddedAttemptSessionPreparationInput = {
 };
 
 type SessionBoundaryAttempt = Pick<
-  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptInternalParams,
   | "config"
   | "inputProvenance"
   | "onUserMessagePersistenceInvalidated"
   | "operation"
   | "prompt"
   | "promptCacheKey"
+  | "promptHistoryBranch"
   | "replayCurrentTranscript"
+  | "replyOperation"
   | "sessionId"
   | "sessionKey"
   | "skipPreparedUserTurnMessage"

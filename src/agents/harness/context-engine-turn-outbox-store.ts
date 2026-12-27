@@ -3,6 +3,7 @@ import {
   captureSessionActorStorageOwner,
   type SessionActorStorageBinding,
 } from "../../config/sessions/session-actor-storage-binding.js";
+import type { TranscriptTurnAdmission } from "../../config/sessions/transcript-entry-anchor.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
@@ -21,9 +22,10 @@ import type {
 } from "./context-engine-turn-outbox.js";
 
 type OutboxCommand = SqliteWorkerCommand<ContextEngineTurnOutboxWorkerOperations>;
+type RetainAdmission = (admission: TranscriptTurnAdmission, databaseIdentity: string) => void;
 
 async function runContextEngineTurnOutboxCommand(
-  target: { agentId: string; path: string },
+  target: { agentId: string; path: string; retainAdmission?: RetainAdmission },
   command: OutboxCommand,
 ): Promise<unknown> {
   if (resolveExplicitIncognitoAgentSqliteTarget(target.path, { agentId: target.agentId })) {
@@ -48,6 +50,13 @@ async function runContextEngineTurnOutboxCommand(
         },
       );
     try {
+      if (
+        (command.type === "prepareRun" || command.type === "enqueueIntent") &&
+        command.input.admission &&
+        execution.fileIdentity
+      ) {
+        target.retainAdmission?.(command.input.admission, execution.fileIdentity.physicalIdentity);
+      }
       return await worker.execute(command, () => execution.assertCurrent());
     } finally {
       await worker.close();
@@ -63,6 +72,7 @@ export function openContextEngineTurnOutboxWorkerStore(target: {
   sessionKey?: string;
   sessionId?: string;
   sessionActor?: SessionActorStorageBinding;
+  retainAdmission?: RetainAdmission;
 }): ContextEngineTurnOutboxWorkerStore {
   const scope = { ...target, storePath: target.path };
   const memory = captureSessionActorStorageOwner(scope, { assertCurrent() {}, authorize() {} });

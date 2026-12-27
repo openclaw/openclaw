@@ -1,9 +1,18 @@
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
-import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
+import {
+  admitSessionShellCall,
+  captureSessionBackgroundWriter,
+} from "../../../config/sessions/session-shell-call.js";
+import type { DeferredShellOutcome } from "../../../config/sessions/transcript-shell-receipt.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { emitAgentRunStatusEvent } from "../../../infra/agent-run-status-events.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import {
-  getSessionControllerEntryForOperation,
+  getBackgroundSessionOperation,
+  getSessionOperationClaim,
+} from "../../../sessions/session-controller.background.js";
+import {
+  assertSessionControllerOperation,
   isCurrentSessionControllerOperation,
 } from "../../../sessions/session-controller.identity.js";
 import { isIncognitoSessionKey } from "../../../shared/incognito-session-key.js";
@@ -30,6 +39,7 @@ export function createShellCallAdmission(
     | "sourceReplyDeliveryMode"
     | "admittedRunContext"
   >,
+  onAdmitted?: (callId: string) => void,
 ) {
   if (
     attempt.oneShotCliRun ||
@@ -80,7 +90,7 @@ export function createShellCallAdmission(
     ) {
       return undefined;
     }
-    const claim = getSessionControllerEntryForOperation(replyOperation).mailbox?.claim;
+    const claim = getSessionOperationClaim(replyOperation);
     if (claim?.operation !== replyOperation || claim.released || claim.releaseRequested) {
       return undefined;
     }
@@ -139,6 +149,52 @@ export function createShellCallAdmission(
       ),
     };
   };
-  return (callId: string) =>
-    admitSessionShellCall({ target, fallbackFence, runId, callId, captureNotice });
+  const admit = async (callId: string) => {
+    const moved = getBackgroundSessionOperation(replyOperation);
+    if (moved && replyOperation) {
+      assertSessionControllerOperation(replyOperation);
+    }
+    const receipt = await admitSessionShellCall({
+      target,
+      fallbackFence,
+      runId,
+      callId,
+      captureNotice,
+      replyToId: moved?.replyToId,
+      assertBackgroundOwner:
+        moved && replyOperation
+          ? () => assertSessionControllerOperation(replyOperation)
+          : undefined,
+    });
+    if (moved && replyOperation) {
+      assertSessionControllerOperation(replyOperation);
+    }
+    const owner = getGatewayToolCallerIdentity()?.operationalRunInstance;
+    const running = (id: string) => {
+      if (!replyOperation || !onAdmitted || getBackgroundSessionOperation(replyOperation)) {
+        return;
+      }
+      onAdmitted(id);
+      emitAgentRunStatusEvent({ runId, sessionKey: target.sessionKey, phase: "running_tool" });
+    };
+    running(callId);
+    return {
+      ...receipt,
+      onPoll: (id: string) => {
+        if (owner && getGatewayToolCallerIdentity()?.operationalRunInstance === owner) {
+          running(id);
+        }
+      },
+      recordBackgroundOutcome: async (outcome: DeferredShellOutcome) => {
+        if (getBackgroundSessionOperation(replyOperation)) {
+          await receipt.recordDeferredOutcome(outcome);
+        }
+      },
+    };
+  };
+  return Object.assign(admit, {
+    setBackground: replyOperation
+      ? captureSessionBackgroundWriter({ target, runId, fallbackFence })
+      : undefined,
+  });
 }

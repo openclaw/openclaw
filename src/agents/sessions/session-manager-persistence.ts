@@ -19,12 +19,19 @@ import {
   sameSessionTranscriptTargetBinding,
 } from "../../config/sessions/transcript-target-binding.js";
 import {
+  matchesTranscriptWriter,
+  ownedTranscriptWriteContext,
+} from "../../config/sessions/transcript-write-context-store.js";
+import {
   assertSessionTranscriptInitialWriter,
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../llm/types.js";
+import { getBackgroundSessionOwner } from "../../sessions/session-controller.background.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -111,6 +118,21 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       ...writeTarget,
       storePath: database?.path ?? resolveOpenClawAgentSqlitePath(options),
     };
+    const operation = ownedTranscriptWriteContext.getStore()?.replyOperation;
+    const moved = operation && getBackgroundSessionOwner(operation);
+    const sharedAppend =
+      (message?.validateTurn ||
+        entry.type === "custom" ||
+        (entry.type === "custom_message" && entry.customType === RUNTIME_CONTEXT_CUSTOM_TYPE)) &&
+      appendIntent === "active-branch" &&
+      moved &&
+      matchesTranscriptWriter(captured, {
+        sessionId: moved.operation.sessionId,
+        backendRunId: moved.backendRunId,
+      });
+    if (sharedAppend) {
+      delete captured.expectedWriterRunId;
+    }
     const initialWriter = this.initialTranscriptWriter;
     const admission = resolveSessionTranscriptReadFence(captured);
     const questionAnswers = message?.validateTurn
@@ -133,6 +155,9 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     const assertCurrent = () => {
       writeAdmission.assertCurrent();
       assertBinding();
+      if (sharedAppend) {
+        assertSessionControllerOperation(moved.operation);
+      }
       assertNavigation?.();
       if (initialWriter) {
         assertSessionTranscriptInitialWriter(initialWriter, identity);
@@ -197,7 +222,8 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       ? {
           messageJson: message.prepared.messageJson,
           cwd: message.cwd,
-          validateTurn: message.validateTurn,
+          validateTurn:
+            sharedAppend && message.validateTurn ? ("background" as const) : message.validateTurn,
           idempotencyLookup: message.idempotencyLookup,
           mentionInvitation: message.mentionInvitation,
         }
@@ -346,9 +372,13 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           },
         });
       const authority = { assertCurrent, authorize: assertCurrent };
+      const mayRefresh = retryMutationConflicts && expectedMutationAt === undefined;
+      const followActiveBranch = mayRefresh && appendIntent === "active-branch" && !header;
       let mutationAt =
         expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt;
-      if (retryMutationConflicts && expectedMutationAt === undefined) {
+      if (followActiveBranch) {
+        mutationAt = undefined;
+      } else if (mayRefresh) {
         const current = actor.snapshot(authority);
         if (current) {
           mutationAt = current.transcript.version.updatedAt;
@@ -359,8 +389,8 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
         outcome = await append(mutationAt);
       } catch (error) {
         if (
-          !retryMutationConflicts ||
-          expectedMutationAt !== undefined ||
+          !mayRefresh ||
+          followActiveBranch ||
           !(error instanceof SqliteTranscriptMutationConflictError)
         ) {
           throw error;

@@ -26,7 +26,11 @@ import {
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
-import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
+import {
+  chatBackgroundRuns,
+  getAcceptedChatHistorySession,
+  isChatSessionProvenAbsent,
+} from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -54,7 +58,12 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
+  | "onAbort"
+  | "onCompact"
+  | "onForkMessage"
+  | "onRewindMessage"
+  | "onQueueCopy"
+  | "backgroundRequests"
 >;
 
 type PendingPermissionChange = {
@@ -571,6 +580,11 @@ export function createChatPaneSessionActionCallbacks(params: {
   const sessionId = selectedSession?.sessionId;
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
+  const backgroundRuns = chatBackgroundRuns(state);
+  const moveRunId =
+    runId && state.chatBackgroundReadyRunId === runId && !selectedSession?.archived
+      ? runId
+      : undefined;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
@@ -631,6 +645,21 @@ export function createChatPaneSessionActionCallbacks(params: {
     return false;
   };
   return {
+    backgroundRequests:
+      moveRunId || backgroundRuns?.length
+        ? {
+            runs: backgroundRuns,
+            moveRunId,
+            state,
+            getSession: () => selectedChatSessionRow(state),
+            sessionId,
+            agentId,
+            ownsActionTarget,
+            getSnapshot: params.getSnapshot,
+            onDenied: params.onDenied,
+            participationBlocked: params.sessionParticipationBlocked,
+          }
+        : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
         kind: "copy",

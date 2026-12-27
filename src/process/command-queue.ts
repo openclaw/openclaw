@@ -175,6 +175,10 @@ function resolveQueuePriority(priority: CommandQueueAdmissionOptions["priority"]
   }
 }
 
+function hasLaneCapacity(state: LaneState): boolean {
+  return state.activeTasks.size < state.maxConcurrent && canAdmitInGroup(state.lane);
+}
+
 function drainLane(
   lane: string,
   maxStarts = Number.POSITIVE_INFINITY,
@@ -191,12 +195,7 @@ function drainLane(
   state.draining = true;
   let started = 0;
   try {
-    while (
-      started < maxStarts &&
-      state.activeTasks.size < state.maxConcurrent &&
-      state.queue.length > 0 &&
-      canAdmitInGroup(lane)
-    ) {
+    while (started < maxStarts && state.queue.length > 0 && hasLaneCapacity(state)) {
       const entry = dequeueLaneQueue(state.queue) as QueueEntry;
       const waitedMs = Math.floor(performance.now()) - entry.enqueuedAt;
       const activeBeforeStart = state.activeTasks.size;
@@ -223,9 +222,10 @@ function drainLane(
           logLaneDequeue(lane, waitedMs, state.queue.length);
           return await Promise.resolve().then(() => entry.task());
         } finally {
-          if (taskGeneration === state.generation) {
-            state.activeTasks.delete(taskId);
-            drainReadyCommandLane(lane, state);
+          const owner = entry.lane === lane ? state : getQueueState().lanes.get(entry.lane);
+          if (owner?.activeTasks.get(taskId) === entry) {
+            owner.activeTasks.delete(taskId);
+            drainReadyCommandLane(owner.lane, owner);
           }
         }
       })()
@@ -290,6 +290,40 @@ function drainReadyCommandLane(lane: string, completedState?: LaneState): void {
     }
     drainLane(lane, Number.POSITIVE_INFINITY, completedState);
   });
+}
+
+export function captureMainLaneTransfer() {
+  const entry = runningLaneTask.getStore();
+  if (entry?.lane !== CommandLane.Main) {
+    return undefined;
+  }
+  return (lane: string, detach?: () => boolean) => {
+    const source = getLaneState(CommandLane.Main);
+    if (lane === source.lane || entry.abortSignal?.aborted) {
+      return false;
+    }
+    for (const [id, task] of source.activeTasks) {
+      if (task !== entry) {
+        continue;
+      }
+      if (!detach) {
+        return true;
+      }
+      if (!detach()) {
+        return false;
+      }
+      const target = getLaneState(lane);
+      if (target.queue.length || !hasLaneCapacity(target)) {
+        return true;
+      }
+      source.activeTasks.delete(id);
+      entry.lane = lane;
+      target.activeTasks.set(id, entry);
+      drainReadyCommandLane(source.lane, source);
+      return true;
+    }
+    return false;
+  };
 }
 
 function updateLaneConcurrency(lane: string, maxConcurrent: number): LaneState[] {

@@ -296,6 +296,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
         agentId: params.agentId,
         sessionId: params.sessionId,
         yieldedRequesterRunId: params.yieldedRequesterRunId,
+        preserveRequesterTurn: (runId) => plan.backgroundIds.has(runId),
         lifecycleRevision: params.session?.ok
           ? params.session.value.entry?.lifecycleRevision
           : undefined,

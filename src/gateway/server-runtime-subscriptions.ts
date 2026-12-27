@@ -258,6 +258,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
+            resolveChatRunSource: getScopedRpcSource,
             getIncognitoRowReader: (event) =>
               eventRowOwners.get(event)?.incognito ? () => getLifecycleEventRow(event) : undefined,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {
@@ -510,6 +511,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation.event = evt;
           }
           const persistence = sessionLifecyclePersistence.observe({
+            background: trackedEntry?.adapter.background,
             queuedCancellation:
               terminalEntries?.get(evt.runId)?.adapter.sessionLifecycleState ===
                 "cancelled-while-queued" && evt.data.startedAt === undefined,

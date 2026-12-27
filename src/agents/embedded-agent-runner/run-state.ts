@@ -9,6 +9,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { getSessionAttachmentOwner } from "../../sessions/session-controller.background.js";
 import type {
   ReplyOperation,
   SessionControllerEntry,
@@ -25,8 +26,8 @@ import {
   resolveControllerNativeAttempt,
   activeSessionOperations,
   resolveReplyRunForCurrentSessionId,
-  getSessionControllerEntryForOperation,
   getAttachedBackend,
+  isCurrentSessionControllerOperation,
 } from "../../sessions/session-controller.state.js";
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -84,7 +85,7 @@ const detachedAttempts = embeddedRunState.detachedAttempts;
 export function getControllerEmbeddedAttachment(
   operation: ReplyOperation,
 ): EmbeddedRunAttachment | undefined {
-  const attachment = getSessionControllerEntryForOperation(operation).attachment;
+  const attachment = getSessionAttachmentOwner(operation)?.attachment;
   return attachment && "handle" in attachment && attachment.operation === operation
     ? attachment
     : undefined;
@@ -401,7 +402,7 @@ function evictPriorLifecycleEmbeddedRuns(): void {
     if (
       attachment?.operation &&
       attachment.backend &&
-      getSessionControllerEntryForOperation(attachment.operation).active === attachment.operation &&
+      isCurrentSessionControllerOperation(attachment.operation) &&
       getAttachedBackend(attachment.operation) === attachment.backend.handle
     ) {
       controllerOwnedHandles.add(handle);

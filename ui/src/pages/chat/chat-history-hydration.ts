@@ -834,6 +834,8 @@ export async function hydrateChatHistory(
         pendingInputs: response.pendingInputs,
         inputReceipts: response.inputReceipts,
         sessionInfo: response.sessionInfo,
+        backgroundRuns: response.backgroundRuns,
+        hasForegroundSubagent: response.hasForegroundSubagent,
         ...(response.inFlightRun ? { inFlightRun: response.inFlightRun } : {}),
         ...(response.metadata ? { metadata: response.metadata } : {}),
         observation: response.observation,

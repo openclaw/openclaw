@@ -1,10 +1,18 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  applySessionEntryTargetOperation,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
+import { findPendingShellRun } from "../config/sessions/session-restart-resume-scope.js";
 import {
   matchesProviderReviewWriter,
+  projectLifecycleFailure,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
@@ -25,12 +33,14 @@ import {
   retainAgentDeletionTerminalWrite,
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import type { RpcSourceAdapter } from "../sessions/session-controller.rpc-sources.types.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
+import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -40,6 +50,7 @@ type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
   agentId?: string;
   clientRunId?: string;
+  background?: RpcSourceAdapter["background"];
   event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
   recordFailureNotice?: false;
@@ -66,8 +77,10 @@ export function captureSessionLifecycleContext(
   config = getRuntimeConfig(),
 ) {
   const runId = params.event.runId;
+  const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
+    !params.background &&
     !(
       runId &&
       isCronOwnedRestartRun(getAgentRunContext(runId)) &&
@@ -75,7 +88,6 @@ export function captureSessionLifecycleContext(
     )
       ? true
       : undefined;
-  const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const operation = resumeOnShutdown
     ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
@@ -250,7 +262,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
           visibleActivityAt,
-          expectedWriter: params.expectedWriter,
+          expectedWriter: params.expectedWriter ?? params.background,
           providerReview: providerReview
             ? {
                 target: providerReview.target,
@@ -296,37 +308,94 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
-  const { failedRun } = effects ?? {};
-  if (persisted && failedRun && params.recordFailureNotice !== false) {
-    const {
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
-    } = failedRun;
+  const { background } = params;
+  const entry = background ?? persisted;
+  let failedRun = effects?.failedRun;
+  if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
+    const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
+    if (terminal?.reason === "cancelled" && terminal.stopReason !== "restart") {
+      const { appendInjectedAssistantMessageToTranscript } =
+        await import("./server-methods/chat-transcript-inject.js");
+      const { runId, sessionId } = background;
+      const result = await appendInjectedAssistantMessageToTranscript({
+        config,
+        agentId: sessionEntry.agentId,
+        storePath: sessionEntry.storePath,
+        sessionKey: sessionEntry.canonicalKey,
+        sessionId,
+        ...sessionEntryViewPrecondition(background),
+        assertCurrent: params.assertCommitAllowed,
+        idempotencyKey: chatAbortMessageKey(runId),
+        message: "",
+        displayMessage: "",
+        stopReason: "aborted",
+        abortMeta: {
+          aborted: true,
+          origin: "rpc",
+          runId,
+          replyToId: background.replyToId,
+        },
+      });
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
+      return;
+    }
+    if (
+      terminal?.reason === "cancelled" &&
+      terminal.stopReason === "restart" &&
+      findPendingShellRun(previousEntry.pendingShellCalls, background.runId)
+    ) {
+      const checked = await applySessionEntryOperation(
+        {
+          agentId: sessionEntry.agentId,
+          storePath: sessionEntry.storePath,
+          sessionKey: sessionEntry.canonicalKey,
+        },
+        {
+          kind: "shell-call",
+          runId: background.runId,
+          expected: {
+            sessionId: background.sessionId,
+            lifecycleRevision: background.lifecycleRevision,
+          },
+        },
+        {
+          assertCommitAllowed: params.assertCommitAllowed,
+          skipMaintenance: true,
+          preserveActivity: true,
+          requireWriteSuccess: true,
+        },
+      );
+      if (findPendingShellRun(checked?.pendingShellCalls, background.runId)) {
+        return;
+      }
+    }
+    failedRun =
+      terminal?.reason === "cancelled" && terminal.stopReason === "restart"
+        ? {
+            runId: background.runId,
+            error: terminal.error,
+            notice: background.label
+              ? `A restart interrupted “${background.label}”. Check for changes before trying again.`
+              : "A restart interrupted the background request. Check for changes before trying again.",
+            summaryAsTitle: true,
+            suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
+          }
+        : projectLifecycleFailure(params.event, background.runId, status, terminal);
+  }
+  if (entry && failedRun && params.recordFailureNotice !== false) {
     const receipt = {
       target: {
         agentId: sessionEntry.agentId,
         storePath: sessionEntry.storePath,
         sessionKey: sessionEntry.canonicalKey,
-        sessionId: persisted.sessionId,
-        expectedLifecycleRevision: persisted.lifecycleRevision,
-        expectedWriterRunId: persisted.activeWriterRunId,
+        sessionId: entry.sessionId,
+        expectedLifecycleRevision: entry.lifecycleRevision,
+        expectedWriterRunId: background ? undefined : persisted?.activeWriterRunId,
       },
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
+      ...failedRun,
+      requestLabel: params.event.data?.stopReason === "restart" ? undefined : background?.label,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(

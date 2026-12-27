@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { ownsPendingShellCall } from "./session-restart-resume-scope.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -49,20 +50,17 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
     (expected.expectedOwner === undefined ||
       (selected.entry.lifecycleRevision === expected.expectedOwner.lifecycleRevision &&
         selected.entry.activeWriterRunId === expected.expectedOwner.activeWriterRunId)) &&
+    // Recovery clears this flag and a run start writes false; both mean "not aborted".
     (expectedState === undefined ||
-      ((expectedState.pendingShellCall === undefined ||
-        (selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
-          selected.entry.pendingShellCalls.calls.some(
-            (call) => call.key === expectedState.pendingShellCall?.key,
-          ))) &&
-        // Recovery clears this flag and a run start writes false; both mean "not aborted".
-        (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
-        (expectedState.pendingFinalDelivery === undefined ||
-          isDeepStrictEqual(
-            selected.entry.pendingFinalDelivery,
-            expectedState.pendingFinalDelivery ?? undefined,
-          )) &&
-        selected.entry.status === expectedState.status)),
+      ("pendingShellCall" in expectedState
+        ? ownsPendingShellCall(selected.entry.pendingShellCalls, expectedState.pendingShellCall)
+        : (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
+          (expectedState.pendingFinalDelivery === undefined ||
+            isDeepStrictEqual(
+              selected.entry.pendingFinalDelivery,
+              expectedState.pendingFinalDelivery ?? undefined,
+            )) &&
+          selected.entry.status === expectedState.status)),
   );
 }
 

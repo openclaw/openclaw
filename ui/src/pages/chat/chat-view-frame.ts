@@ -7,8 +7,11 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import type { ChatBackgroundListResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { t } from "../../i18n/index.ts";
@@ -21,6 +24,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import type { ChatErrorState } from "./chat-error-state.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
@@ -33,7 +37,7 @@ import {
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -55,6 +59,20 @@ import {
   workspaceResultConflictFromTranscript,
   type WorkspaceResultConflict,
 } from "./workspace-conflict.ts";
+
+export type BackgroundRequestControls = {
+  runs?: ChatBackgroundListResult["runs"];
+  moveRunId?: string;
+  state: ChatHistoryHost & ChatErrorState;
+  getSession: () => GatewaySessionRow | undefined;
+  sessionId?: string;
+  agentId?: string;
+  ownsActionTarget: () => boolean;
+  getSnapshot: () => ApplicationGatewaySnapshot;
+  onDenied: (reason: string) => void;
+  participationBlocked: boolean;
+};
+
 export type ChatProps = Omit<
   ChatThreadProps,
   | "pendingInputs"
@@ -121,6 +139,7 @@ export type ChatProps = Omit<
       notice: import("../../../../src/shared/run-failure-notice.js").RunFailureNotice,
     ) => boolean;
     historyState?: ChatState;
+    backgroundRequests?: BackgroundRequestControls;
     canDismissPendingInputs?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;

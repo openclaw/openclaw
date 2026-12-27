@@ -72,6 +72,11 @@ export function recordAcceptedSteeredInput(
   (readState(operation).accepted ??= new Set()).add(recorder);
 }
 
+export function lastCommittedSteeredInput(operation: object) {
+  const accepted = steeredInputByOperation.get(operation)?.accepted;
+  return accepted && Array.from(accepted).findLast((recorder) => recorder.hasPersisted());
+}
+
 export function readCommittedSteeredInputs(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
   return Array.from(accepted ?? []).flatMap((recorder) => recorder.getPersistedMessage?.() ?? []);

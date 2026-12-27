@@ -12,6 +12,11 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
+import {
+  otherBackgroundRequests,
+  backgroundRequestRunIds,
+  getBackgroundSessionOwner,
+} from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
@@ -69,6 +74,7 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
+import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -250,9 +256,30 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const { activeSession, attempt, isRawModelRun, recordPrepWait, sessionManager } = input;
   const preserveExactPrompt = isRawModelRun || attempt.operation === "settled-tool-finalization";
   const foreignStartedAt = Date.now();
+  const peers = preserveExactPrompt
+    ? []
+    : Array.from(otherBackgroundRequests(attempt.replyOperation));
+  const omittedRuns = [...new Set(peers.flatMap((peer) => peer.runIds))];
+  const instruction =
+    "These earlier requests were running in the background in this chat when the turn started. Refer to them when relevant. Do not repeat them. If the user asks to cancel one, suggest Stop beside that request if the button is available.";
+  const requests = peers.length ? JSON.stringify(peers.map((peer) => peer.text)) : undefined;
+  const running =
+    requests &&
+    buildRuntimeContextCustomMessage(instruction + "\n" + requests, [
+      { kind: "runtime-instruction", text: instruction },
+      { kind: "conversation-data", text: requests },
+    ]);
+  const moved = attempt.replyOperation && getBackgroundSessionOwner(attempt.replyOperation);
+  attempt.promptHistoryBranch =
+    moved?.backendRunId ?? (omittedRuns.length ? JSON.stringify(omittedRuns) : undefined);
   const reconcileForeign = preserveExactPrompt
     ? undefined
-    : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal);
+    : await prepareForeignPendingUserTurns(
+        sessionManager,
+        input.abortSignal,
+        omittedRuns,
+        moved && backgroundRequestRunIds(moved.operation),
+      );
   if (!preserveExactPrompt) {
     recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);
   }
@@ -345,7 +372,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           isRestartInput &&
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
-        const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
+        const foreignOrphan =
+          candidate &&
+          foreignInputs?.ownsEntry(
+            candidate.messageEntry.id,
+            candidate.messageEntry.message.idempotencyKey,
+          );
         // An internal continuation reads saved session mail in place; merging would repeat it.
         const savedMail =
           attempt.skipPreparedUserTurnMessage === true &&
@@ -426,7 +458,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
   const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
   activeSession.agent.convertToLlm = async (messages) => {
-    const source = foreignInputs?.omitInput(messages) ?? messages;
+    let source = foreignInputs?.omitInput(messages) ?? messages;
+    if (running) {
+      const index = findActiveUserMessageIndex(source);
+      if (index >= 0) {
+        source = source.toSpliced(index, 0, running);
+      }
+    }
     if (
       currentUserTimestampOverride &&
       currentUserTimestampOverride.runtimeTimestamp === undefined

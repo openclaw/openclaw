@@ -43,6 +43,7 @@ type GuardedSessionManager = SessionManager &
   Partial<
     Pick<
       ReturnType<typeof installSessionToolResultGuard>,
+      | "getPendingIds"
       | "hasPendingToolResults"
       | "flushPendingToolResults"
       | "flushPendingToolResultsAsync"
@@ -399,6 +400,7 @@ export function guardSessionManager(
   setSessionToolResultPreparer(guardedSessionManager, {
     bound: (result, spill) => boundToolResult(result, contextWindowTokens, spill),
   });
+  guardedSessionManager.getPendingIds = guard.getPendingIds;
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;
   guardedSessionManager.flushPendingToolResultsAsync = guard.flushPendingToolResultsAsync;

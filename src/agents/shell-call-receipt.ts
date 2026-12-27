@@ -67,6 +67,10 @@ export async function recordShellProcessExit(
   } catch {}
 }
 
+export function beginShellPoll(session: ProcessSession, toolCallId: string): void {
+  processReceipts.get(session)?.receipt.onPoll?.(toolCallId);
+}
+
 export function markShellPollResult<T extends object>(
   result: T,
   session: ProcessSession,

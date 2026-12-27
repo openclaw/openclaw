@@ -25,8 +25,10 @@ import {
   projectSessionEntryUsageUpdate,
   type SessionEntryUsageUpdate,
 } from "./session-entry-usage.js";
+import { packPendingShellRuns, pendingShellRuns } from "./session-restart-resume-scope.js";
 import {
   projectSessionLifecyclePatch,
+  resolveSessionLifecycleTerminal,
   type SessionLifecyclePatchInput,
   type SessionLifecyclePatchEffects,
 } from "./session-run-lifecycle-projection.js";
@@ -88,10 +90,12 @@ type SessionEntryPatchStep = (
   | {
       kind: "shell-call";
       runId: string;
+      background?: boolean;
+      replyToId?: string;
       call?: { callId: string; key: string };
       notice?: NonNullable<SessionEntry["pendingShellCalls"]>["notice"];
       acknowledged?: {
-        marker: NonNullable<SessionEntry["resumeAfterRestart"]>;
+        marker: SessionEntry["resumeAfterRestart"];
         pending: NonNullable<SessionEntry["pendingShellCalls"]>;
       };
     }
@@ -215,7 +219,11 @@ export function projectSessionEntryPatch(
     if (patch === null) {
       continue;
     }
-    if (params.writeIntent && operation.kind === "shell-call") {
+    if (
+      params.writeIntent &&
+      (operation.kind === "shell-call" ||
+        (operation.kind === "lifecycle" && Object.hasOwn(patch, "pendingShellCalls")))
+    ) {
       params.writeIntent.shellCallMutation = true;
     }
     if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
@@ -311,19 +319,36 @@ export function reduceSessionEntryPatch(
         return null;
       }
       const pending = entry.pendingShellCalls;
-      const previous = pending?.runId === runId ? pending : undefined;
+      const runs = pendingShellRuns(pending);
+      const previous = runs.find((run) => run.runId === runId);
+      const others = runs.filter((run) => run.runId !== runId);
       if (operation.acknowledged) {
         if (
           !previous ||
-          !isDeepStrictEqual(previous, operation.acknowledged.pending) ||
+          !isDeepStrictEqual(pending, operation.acknowledged.pending) ||
           !isDeepStrictEqual(entry.resumeAfterRestart, operation.acknowledged.marker)
         ) {
           throw new Error("The interrupted shell no longer owns this restart marker");
         }
-        return { pendingShellCalls: undefined, resumeAfterRestart: undefined };
+        return {
+          pendingShellCalls: packPendingShellRuns(others),
+          ...(previous.background ? {} : { resumeAfterRestart: undefined }),
+        };
       }
       if (!call) {
-        return pending?.runId === runId ? { pendingShellCalls: pending } : null;
+        if (operation.background !== undefined) {
+          const run = {
+            runId,
+            calls: previous?.calls ?? [],
+            notice: previous?.notice,
+            ...(operation.background && {
+              background: true as const,
+              replyToId: operation.replyToId,
+            }),
+          };
+          return { pendingShellCalls: packPendingShellRuns([run, ...others]) };
+        }
+        return previous ? { pendingShellCalls: pending } : null;
       }
       if (!call.callId) {
         throw new Error("The shell invocation ID cannot be saved; the command was not started.");
@@ -344,8 +369,18 @@ export function reduceSessionEntryPatch(
           ? operation.notice
           : undefined;
       const pendingCall = callIdDigest === undefined ? call : { key: call.key, callIdDigest };
+      const run = {
+        runId,
+        calls: [...(previous?.calls ?? []), pendingCall],
+        notice,
+        ...(operation.background && { background: true as const, replyToId: operation.replyToId }),
+      };
       return {
-        pendingShellCalls: { runId, calls: [...(previous?.calls ?? []), pendingCall], notice },
+        pendingShellCalls: packPendingShellRuns(
+          operation.background
+            ? [...others, run]
+            : [run, ...others.filter((other) => other.background)],
+        ),
       };
     }
     case "writer-claim": {
@@ -421,6 +456,29 @@ export function reduceSessionEntryPatch(
     case "lifecycle": {
       const projection = projectSessionLifecyclePatch(entry, operation.lifecycle);
       onLifecycleProjection?.(projection.patch ? projection.effects : undefined);
+      const { event, expectedWriter } = operation.lifecycle;
+      if (
+        entry.pendingShellCalls &&
+        expectedWriter &&
+        expectedWriter.sessionId === entry.sessionId &&
+        expectedWriter.lifecycleRevision === entry.lifecycleRevision &&
+        expectedWriter.runId === event.runId
+      ) {
+        const { terminal } = resolveSessionLifecycleTerminal(event);
+        const runs = pendingShellRuns(entry.pendingShellCalls);
+        if (
+          terminal &&
+          terminal.stopReason !== "restart" &&
+          runs.some((run) => run.background && run.runId === event.runId)
+        ) {
+          return {
+            ...projection.patch,
+            pendingShellCalls: packPendingShellRuns(
+              runs.filter((run) => run.runId !== event.runId),
+            ),
+          };
+        }
+      }
       return projection.patch;
     }
     case "inbound-metadata": {

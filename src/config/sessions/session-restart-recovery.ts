@@ -8,6 +8,7 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
+  findPendingShellRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
@@ -15,6 +16,7 @@ import {
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
 import { derivePersistedSessionLifecyclePatch } from "./session-run-lifecycle-projection.js";
+import { findTranscriptEvent } from "./session-transcript-match.js";
 import type { InternalSessionEntry } from "./types.js";
 type Target = { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv };
 type Marker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
@@ -99,7 +101,8 @@ export async function acknowledgeRestartResumeMarker(
 type InterruptedShellTarget = {
   target: Target;
   entry: InternalSessionEntry;
-  marker: Marker;
+  marker: Marker | undefined;
+  chatRunId?: string;
   assertCurrent: () => void;
 };
 
@@ -107,17 +110,18 @@ export async function reconcileInterruptedShellCalls({
   target,
   entry,
   marker,
+  chatRunId,
   assertCurrent,
 }: InterruptedShellTarget) {
-  const selected = selectPendingRestartShellCalls(entry, marker);
-  if (!selected) {
+  const runId = chatRunId ?? (marker && selectPendingRestartShellCalls(entry, marker)?.runId);
+  if (!runId) {
     return undefined;
   }
   const checked = await applySessionEntryOperation(
     target,
     {
       kind: "shell-call",
-      runId: selected.runId,
+      runId,
       expected: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
     },
     {
@@ -161,11 +165,12 @@ export async function recordInterruptedShellNotice(
 ): Promise<number> {
   const { target, entry, marker, assertCurrent } = params;
   const checked = await reconcileInterruptedShellCalls(params);
-  if (!checked?.pendingShellCalls?.calls.length) {
+  const pending = checked?.pendingShellCalls;
+  const runId = params.chatRunId ?? marker?.sourceRunId;
+  const run = findPendingShellRun(pending, runId);
+  if (!checked || !pending || !runId || !run || (!run.background && !run.calls.length)) {
     return 0;
   }
-  const pending = checked.pendingShellCalls;
-  const { runId } = pending;
   const expected = { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision };
   const scope = sha256Base64Url(
     JSON.stringify([target.agentId, target.sessionKey, entry.sessionId, runId]),
@@ -187,21 +192,44 @@ export async function recordInterruptedShellNotice(
       prepared.assertCurrent();
     };
     check();
-    const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
-    const saved = await appendAssistantMessageToSessionTranscript({
-      ...target,
-      expectedSessionId: entry.sessionId,
-      expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-      text: params.text,
-      idempotencyKey,
-      assertCurrent: check,
-    });
-    if (!saved.ok) {
-      throw new Error(saved.reason);
-    }
-    const route = resolveInterruptedShellNoticeRoute(pending, marker);
-    if (route) {
-      await params.deliver?.(route, idempotencyKey, check);
+    const answered =
+      run.background &&
+      !run.calls.length &&
+      (await findTranscriptEvent(
+        { ...target, sessionId: entry.sessionId },
+        { kind: "visible-final", runId },
+        undefined,
+        "background-result",
+      ));
+    if (!answered) {
+      const { appendAssistantMessageToSessionTranscript } = await import("./transcript.js");
+      const saved = await appendAssistantMessageToSessionTranscript({
+        ...target,
+        expectedSessionId: entry.sessionId,
+        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+        text: run.calls.length
+          ? params.text
+          : "A restart interrupted the reply. Ask me to check the result before trying again.",
+        runId: params.chatRunId,
+        beforeMessageWrite: run.replyToId
+          ? ({ message }) =>
+              message.role === "assistant"
+                ? {
+                    ...message,
+                    openclawDelivery: { ...message.openclawDelivery, replyToId: run.replyToId },
+                  }
+                : message
+          : undefined,
+        idempotencyKey,
+        assertCurrent: check,
+      });
+      if (!saved.ok) {
+        throw new Error(saved.reason);
+      }
+      const route = marker && !params.chatRunId && resolveInterruptedShellNoticeRoute(run, marker);
+      if (route) {
+        await params.deliver?.(route, idempotencyKey, check);
+      }
     }
     check();
     const acknowledged = await applySessionEntryOperation(
@@ -218,12 +246,12 @@ export async function recordInterruptedShellNotice(
       !acknowledged ||
       acknowledged.sessionId !== expected.sessionId ||
       acknowledged.lifecycleRevision !== expected.lifecycleRevision ||
-      acknowledged.resumeAfterRestart ||
-      acknowledged.pendingShellCalls
+      (!run.background && acknowledged.resumeAfterRestart) ||
+      findPendingShellRun(acknowledged.pendingShellCalls, runId)
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }
-    return pending.calls.length;
+    return run.calls.length;
   } finally {
     await prepared.release?.();
   }

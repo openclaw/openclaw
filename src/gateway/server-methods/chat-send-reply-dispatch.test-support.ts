@@ -131,8 +131,10 @@ export async function createReplyTranscriptFixture(
       loaded.capturedReadSources,
     ));
   let current = true;
+  let moved = false;
   const abortController = new AbortController();
   const dispatch = createReplyDispatch(runId, {
+    isBackground: () => moved,
     isRunCurrent: () => current,
     assertWorkCurrent: qualified
       ? () => {
@@ -164,6 +166,7 @@ export async function createReplyTranscriptFixture(
     rewriteSync,
     dispatch,
     abortController,
+    move: () => void (moved = true),
     release: () => void (current = false),
     retire: () => void (current = false),
   };

@@ -70,12 +70,14 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
     assertCompactionSuccessorAllowed: ({ currentTarget }) =>
       assertWorkerPlacementCompactionAllowed(options.placements.get(currentTarget.sessionId)),
     prepareSandbox: (params) => prepareWorkerTurnSandbox(options, params),
-    executeLocalTurn: (claim, runLocal, assertCurrent) => {
+    executeLocalTurn: (claim, runLocal, assertCurrent, operation) => {
       requiredAdmission.assertLocalAllowed();
       return executeLocalTurn({
         claim,
         placements: options.placements,
         runLocal,
+        operation,
+        sessionReader: getReplyOperationSessionReader(operation),
         assertCurrent,
       });
     },
@@ -123,6 +125,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               placements: options.placements,
               runLocal,
               preparedPlacement,
+              operation: inputTurn.replyOperation,
               sessionReader: getReplyOperationSessionReader(inputTurn.replyOperation),
               assertCurrent,
             });

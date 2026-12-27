@@ -208,6 +208,9 @@ export function createSessionActorMemoryEvents(options: {
     ) {
       return false;
     }
+    if (input.message?.validateTurn === "background") {
+      return true;
+    }
     const prepared = parentId === null ? undefined : navigation.byId.get(parentId);
     const admitted = admittedUserId ? navigation.byId.get(admittedUserId) : undefined;
     if ((parentId !== null && !prepared) || (admittedUserId && !admitted)) {
