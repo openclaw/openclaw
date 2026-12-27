@@ -469,14 +469,65 @@ describe("diagnostic support redaction", () => {
       channels: {
         modelByChannel: {
           googlechat: "<redacted>",
-          slack: { "<identifier#1>": "openai/gpt-5.5" },
+          slack: { "<identifier#3>": "openai/gpt-5.5" },
         },
-        slack: { channels: { "<identifier#2>": { requireMention: false } }, users: "<redacted>" },
+        slack: { channels: { "<identifier#4>": { requireMention: false } }, users: "<redacted>" },
         madeup: {
-          users: { "<identifier#3>": { enabled: true }, "<identifier#4>": { enabled: false } },
+          users: { "<identifier#1>": { enabled: true }, "<identifier#2>": { enabled: false } },
         },
       },
     });
+  });
+
+  it("hides at least as much in channel settings as in other settings", () => {
+    type Schema = Record<string, unknown>;
+    const redaction = { env: {}, stateDir: tempDir };
+    const wrongValues = ["Zebra", 424242, ["Zebra"], [{ note: "Zebra" }], { note: "Zebra" }, null];
+    const exposed = new Set<string>();
+    let checked = 0;
+    const visit = (schema: Schema, trail: string[], wrap: (value: unknown) => unknown) => {
+      for (const value of wrongValues) {
+        const isHidden = (section: string) =>
+          !/Zebra|424242/u.test(
+            JSON.stringify(sanitizeSupportConfigValue({ [section]: wrap(value) }, redaction)),
+          );
+        checked += 1;
+        // A chat may be called "chat". Its settings stay readable like those of any other chat.
+        if (trail.at(-1)?.endsWith("chat") && typeof value === "object" && !Array.isArray(value)) {
+          continue;
+        }
+        if (isHidden("other") && !isHidden("channels")) {
+          exposed.add(`${trail.join(".")} = ${JSON.stringify(value)}`);
+        }
+      }
+      if (trail.length > 8) {
+        return;
+      }
+      const options = [schema, schema.anyOf, schema.oneOf, schema.allOf].flat() as Schema[];
+      for (const option of options.filter(Boolean)) {
+        for (const [key, child] of Object.entries(option.properties ?? {})) {
+          visit(child, [...trail, key], (value) => wrap({ [key]: value }));
+        }
+        const free = option.additionalProperties;
+        for (const name of free && typeof free === "object" ? ["lobby", "chat", "users"] : []) {
+          const entry = name === "lobby" ? (free as Schema) : {};
+          visit(entry, [...trail, name], (value) => wrap({ [name]: value }));
+        }
+      }
+    };
+    const map = (additionalProperties: Schema) => ({ type: "object", additionalProperties });
+    visit(map(map({ type: "string" })), ["modelByChannel"], (value) => ({ modelByChannel: value }));
+    for (const { channelId, schema } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
+      for (const id of [channelId, "madeup"]) {
+        visit(schema, [id], (value) => ({ [id]: value }));
+      }
+    }
+    visit({}, ["modelByChannel", "googlechat"], (value) => ({
+      modelByChannel: { googlechat: value },
+    }));
+
+    expect(checked).toBeGreaterThan(10_000);
+    expect([...exposed]).toEqual([]);
   });
 
   it("covers every free-form name in the bundled channel schemas", () => {
@@ -485,6 +536,9 @@ describe("diagnostic support redaction", () => {
       "providers", // Speech provider names.
       "stickerSets", // Sticker collections, no people or chats.
     ]);
+    // Hidden as a whole: channels named like message content, sign-in settings, tool rules, aliases.
+    const hiddenWhole =
+      /^(?:googlechat|imessage|synology-chat)\b|\.authorization\.|\.(?:toolsBySender|(?:mentionA|a)liases)$/u;
     const uncovered = new Set<string>();
     const withoutSettings = new Set<string>();
     let covered = 0;
@@ -522,8 +576,11 @@ describe("diagnostic support redaction", () => {
           if (JSON.stringify(sanitized).includes("Zebra")) {
             uncovered.add(trail.join("."));
           }
-          if (!JSON.stringify(sanitized).includes('"enabled":true')) {
-            withoutSettings.add(name);
+          if (
+            !hiddenWhole.test(trail.join(".")) &&
+            !/"enabled":true|<truncated>/u.test(JSON.stringify(sanitized))
+          ) {
+            withoutSettings.add(trail.join("."));
           }
         }
         visit(free as Record<string, unknown>, [...trail, "*"], (value) => wrap({ "1": value }));
@@ -535,7 +592,7 @@ describe("diagnostic support redaction", () => {
 
     expect(covered).toBeGreaterThan(50);
     expect([...uncovered]).toEqual([]);
-    expect([...withoutSettings].toSorted()).toEqual([]);
+    expect([...withoutSettings]).toEqual([]);
   });
 
   it("retains config value sanitization around credential argument pairs", () => {
