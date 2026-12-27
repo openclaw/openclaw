@@ -44,6 +44,7 @@ export async function commitBackgroundResultToSession(params: {
   displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
+  onCommitAttempt?: () => void;
   assertCurrent?: () => void;
 }): Promise<BackgroundSessionResultCommit> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
@@ -141,6 +142,7 @@ export async function commitBackgroundResultToSession(params: {
           };
           owner.assertCurrent();
           params.assertCurrent?.();
+          params.onCommitAttempt?.();
           const committed = await persistSessionTranscriptTurn(scope, {
             cwd: current.spawnedCwd,
             expectedSessionId: sessionId,

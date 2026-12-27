@@ -598,13 +598,16 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
             conversation: { sessionKey: conversationKey },
             displayOnly: params.displayOnly,
+            onCommitAttempt: () => onDeliveryState("unknown"),
             payloads: [payload],
             signal: abortController.signal,
             deliveryAttemptFence: null,
           });
           if (!committed.ok) {
+            onDeliveryState("not-delivered");
             throw new Error(committed.reason);
           }
+          onDeliveryState("delivered");
           return { status: "sent" as const };
         }
         return await sendCronAnnouncePayloadStrict({

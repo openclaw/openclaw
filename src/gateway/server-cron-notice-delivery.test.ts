@@ -8,10 +8,12 @@ import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-e
 import * as messageRuntime from "../channels/message/runtime.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as deliveryInfo from "../config/sessions/delivery-info.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import * as transcript from "../config/sessions/transcript.runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as conversationResult from "../cron/conversation-result.js";
 import { readCronRunHistoryPageForTests } from "../cron/run-history.test-support.js";
 import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
@@ -520,6 +522,100 @@ it.each([
   },
 );
 
+async function createRenewalAlertFixture() {
+  const detail = {
+    kind: "missing-creator-channel",
+    requiresGatewayAuthorization: false,
+  } as const;
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
+    sendGatewayCronFailureAlert({
+      ...params,
+      deps: {},
+      logger: { warn: vi.fn() },
+      resolveCronAgent: () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! }),
+    }),
+  );
+  const { context, job, resolver } = await createNoticeFixture({
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      executionStarted: false,
+      error: new MissingCronCreatorChannelError("scheduled").message,
+      errorClassification: detail,
+      failureNotificationDetail: detail,
+    }),
+    enqueueSessionEvent: enqueue,
+    sendCronFailureAlert: send,
+  });
+  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+  return { context, job, resolver, enqueue, send };
+}
+
+it.each([
+  ["read failed", "conversation lookup failed"],
+  ["refused", "session-rebound"],
+  ["lost acknowledgement", "lost acknowledgement after commit"],
+] as const)(
+  "settles a last-route renewal after a conversation failure (%s)",
+  async (failure, error) => {
+    const { context, job, enqueue, send } = await createRenewalAlertFixture();
+    await context.cron.update(job.id, { failureAlert: { after: 1, channel: "last" } });
+    const uncertain = failure === "lost acknowledgement";
+    const commit = conversationResult.commitCronConversationResult;
+    const persist = sessionAccessor.persistSessionTranscriptTurn;
+    const attempted = vi.fn();
+    using conversation = vi.spyOn(conversationResult, "commitCronConversationResult");
+    conversation.mockImplementationOnce(async (params) => {
+      using read = vi.spyOn(sessionReads, "withSessionEntryReadOnlyInWorker");
+      using write = vi.spyOn(sessionAccessor, "persistSessionTranscriptTurn");
+      if (failure === "read failed") {
+        read.mockRejectedValueOnce(new Error(error));
+      } else {
+        write.mockImplementationOnce(async (...args) => {
+          attempted();
+          if (failure === "refused") {
+            return { messages: [], rejectedReason: "session-rebound", sessionEntry: undefined };
+          }
+          await persist(...args);
+          throw new Error(error);
+        });
+      }
+      return await commit(params);
+    });
+    const run = async () => {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+      await waitForGatewayRootWorkIdle({});
+    };
+    await run();
+    expect(send).toHaveBeenCalledOnce();
+    await expect(send.mock.results[0]?.value).rejects.toThrow(error);
+    expect(attempted).toHaveBeenCalledTimes(failure === "read failed" ? 0 : 1);
+    await Promise.all(enqueue.mock.results.map((result) => result.value));
+    if (!uncertain) {
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(enqueue.mock.calls[0]?.[1]).toMatchObject({
+        sessionKey: SESSION,
+        requireExactSessionKey: true,
+        noticeMode: "owner-post",
+        deliver: false,
+      });
+    }
+    const expectedPosts = uncertain ? 0 : 1;
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(enqueue).toHaveBeenCalledTimes(expectedPosts);
+    await vi.waitFor(() =>
+      expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        uncertain ? "unknown" : "delivered",
+      ),
+    );
+    await run();
+    expect(conversation).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledTimes(expectedPosts);
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  },
+);
+
 it.each([
   "origin unavailable",
   "job target unavailable",
@@ -680,34 +776,13 @@ it.each([
 it.each(["delivered", "unknown", "not-delivered"] as const)(
   "settles a rejected recurring webhook from the %s owner post before deciding to retry",
   async (outcome) => {
-    const detail = {
-      kind: "missing-creator-channel",
-      requiresGatewayAuthorization: false,
-    } as const;
-    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
     const url = "https://example.invalid/renewal";
     using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: new Response(null, { status: 400 }),
       finalUrl: url,
       release: async () => {},
     }));
-    const { context, job, resolver } = await createNoticeFixture({
-      runIsolatedAgentJob: async () => ({
-        status: "error",
-        executionStarted: false,
-        error: new MissingCronCreatorChannelError("scheduled").message,
-        errorClassification: detail,
-        failureNotificationDetail: detail,
-      }),
-      enqueueSessionEvent: enqueue,
-      sendCronFailureAlert: (params) =>
-        sendGatewayCronFailureAlert({
-          ...params,
-          deps: {},
-          logger: { warn: vi.fn() },
-          resolveCronAgent: () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! }),
-        }),
-    });
+    const { context, job, resolver, enqueue } = await createRenewalAlertFixture();
     await context.cron.update(job.id, { failureAlert: { after: 1, mode: "webhook", to: url } });
     const gate = Promise.withResolvers<void>();
     enqueue.mockImplementation(async (text, opts) => {

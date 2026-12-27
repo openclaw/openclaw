@@ -68,6 +68,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   const payloadCount = params.preparedBatch?.sourcePayloadCount ?? params.payloads.length;
   const ownsAuditTerminal = params.deliveryQueueId === undefined;
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
+  type FailedOutcome = Extract<OutboundPayloadDeliveryOutcome, { status: "failed" }>;
+  const failedOutcomes: { recorded: FailedOutcome; reported: FailedOutcome }[] = [];
   const reusableProducerClaimId = params.reusePendingDeliveryIntent ? producerClaimId : undefined;
   const queuePolicy = params.queuePolicy ?? "best_effort";
   const platformQueueId = queueId ?? params.deliveryQueueId;
@@ -297,16 +299,23 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       params.onError?.(err, payload);
     },
     onPayloadDeliveryOutcome: (outcome: OutboundPayloadDeliveryOutcome) => {
-      if (
-        outcome.status === "failed" &&
-        platformDispatchedPayloads.has(outcome.index) &&
-        !isProvenDeliveryNotSentError(outcome.error)
-      ) {
-        outcome.sentBeforeError = true;
+      if (outcome.status === "failed") {
+        if (
+          platformDispatchedPayloads.has(outcome.index) &&
+          !isProvenDeliveryNotSentError(outcome.error)
+        ) {
+          outcome.sentBeforeError = true;
+        }
+        const recorded = { ...outcome };
+        failedOutcomes.push({ recorded, reported: outcome });
+        payloadOutcomes.push(recorded);
+      } else {
+        payloadOutcomes.push(
+          outcome.status === "sent"
+            ? { ...outcome, results: [...outcome.results] }
+            : { ...outcome },
+        );
       }
-      payloadOutcomes.push(
-        outcome.status === "sent" ? { ...outcome, results: [...outcome.results] } : { ...outcome },
-      );
       decideDeliveryBatch();
       params.onPayloadDeliveryOutcome?.(outcome);
     },
@@ -362,7 +371,6 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     } finally {
       decideDeliveryBatch(true);
     }
-    const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
       results.length === 0 && areOutboundPayloadsIntentionallySuppressed(payloadOutcomes);
     if (deliveredResults.length === 0) {
@@ -400,9 +408,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     }
     if (queueOwner) {
       if (failedOutcomes.length > 0) {
-        const partialFailuresAreProvenNotSent = failedOutcomes.every((outcome) =>
-          isProvenDeliveryNotSentError(outcome.error),
-        );
+        const failures = failedOutcomes.map(({ recorded }) => recorded.error);
+        const partialFailuresAreProvenNotSent = failures.every(isProvenDeliveryNotSentError);
         const partialSendEvidence =
           results.length > 0 ||
           payloadOutcomes.some((outcome) =>
@@ -416,7 +423,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
           (partialSendEvidence ? await persistPostSendState(queueOwner) : undefined);
         const permanentRejection =
           !partialSendEvidence && postSendState === undefined
-            ? findTerminalBatchRejection(failedOutcomes.map((outcome) => outcome.error))
+            ? findTerminalBatchRejection(failures)
             : undefined;
         if (permanentRejection) {
           await finishPermanentRejection(queueOwner, permanentRejection);
@@ -653,9 +660,13 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   } finally {
     writer?.release();
     generation?.release();
-    for (const outcome of payloadOutcomes) {
-      if (outcome.status === "failed" && params.deliveryQueueOwner) {
-        outcome.error = params.deliveryQueueOwner.project(outcome.error);
+    if (params.deliveryQueueOwner) {
+      for (const { recorded, reported } of failedOutcomes) {
+        recorded.error = params.deliveryQueueOwner.project(recorded.error);
+        // Live callers use this receipt to decide whether to retry. Recovery settles its own batch later.
+        if (queueOwner) {
+          reported.error = recorded.error;
+        }
       }
     }
   }
