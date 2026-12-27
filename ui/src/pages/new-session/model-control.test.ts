@@ -310,7 +310,8 @@ function setupRemembered(agent: GatewayAgentRow = rememberedAgent) {
     replaceBrowserPreference(gatewayUrl, "main", preference);
   const offered = () =>
     control.renderProps({ context: state.context, agent, agentId: "main", sending: false });
-  return { ...state, control, load, publish, choose, stored, save, offered };
+  const saved = () => loadNewSessionPreference(gatewayUrl, "main");
+  return { ...state, control, load, publish, choose, stored, save, offered, saved };
 }
 
 it.each(["stored", "chosen in this tab"])(
@@ -920,6 +921,75 @@ it.each(["no switch", "a switch to the default model", "another agent"])(
     expect(stored()).toBe("high");
   },
 );
+
+it.each([
+  { models: effortModels, pendingProviders: ["openai"] },
+  { models: effortModels, refreshFailed: true },
+  { models: [], refreshFailed: true },
+])("keeps a saved model and effort that a partial answer omits %#", async (partial) => {
+  const { control, load, request, publish, emitCatalogChanged, stored, save, offered, saved } =
+    setupRemembered();
+  save({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  await publish(rememberedCatalog(["low", "medium"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe(""));
+
+  request.mockResolvedValue(partial);
+  emitCatalogChanged();
+
+  await waitForFast(() => expect(offered().modelCatalog).toHaveLength(partial.models.length));
+  flush();
+  expect(control.selected).toBe("openai/gpt-5.6-sol");
+  expect(control.thinkingLevel).toBe("high");
+  offered().onFastModeSelect?.("on", "new-session:main");
+  expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+  expect(stored()).toBe("high");
+  await publish(rememberedCatalog(["low", "medium", "high"]));
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+  expect(control.selected).toBe("openai/gpt-5.6-sol");
+});
+
+it.each([{ pendingProviders: ["openai"] }, { refreshFailed: true }])(
+  "does not repair a saved model from a partial first answer %#",
+  async (partial) => {
+    const { control, load, request, publish, save, saved } = setupRemembered();
+    request.mockResolvedValue({ models: effortModels, ...partial });
+    save({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+
+    load();
+
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    await waitForFast(() => expect(request).toHaveBeenCalled());
+    flush();
+    expect(control.selected).toBe("openai/gpt-5.6-sol");
+    expect(control.thinkingLevel).toBe("high");
+    expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+    await publish(effortModels);
+    await waitForFast(() => expect(control.selected).toBe(""));
+    expect(saved()?.model).toBeUndefined();
+  },
+);
+
+it("keeps a restricted selection that a partial answer omits", async () => {
+  const { control, load, request, emitCatalogChanged, save, offered, saved } = setupRemembered();
+  save({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+  load();
+  await waitForFast(() => expect(control.thinkingLevel).toBe("high"));
+
+  request.mockResolvedValue({
+    models: effortModels,
+    modelSelectionPolicy: { restricted: true, defaultModel: "demo/low" },
+    pendingProviders: ["openai"],
+  });
+  emitCatalogChanged();
+
+  await waitForFast(() => expect(offered().modelCatalog).toHaveLength(effortModels.length));
+  flush();
+  expect(control.selected).toBe("openai/gpt-5.6-sol");
+  expect(control.thinkingLevel).toBe("high");
+  expect(saved()).toMatchObject({ model: "openai/gpt-5.6-sol", thinkingLevel: "high" });
+});
 
 it.each([{ pendingProviders: ["openai"] }, { refreshFailed: true }])(
   "treats a partial answer without the inherited runtime row as unanswered %#",

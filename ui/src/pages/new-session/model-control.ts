@@ -147,6 +147,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 fastMode: this.fastMode,
                 modelSelectionPolicy: result.modelSelectionPolicy,
                 catalog: result.models,
+                keepUnlisted: !this.canCatalogDecide(
+                  {
+                    modelSelectionPolicy: result.modelSelectionPolicy,
+                    catalog: result.models,
+                    metadata: this.metadataState,
+                  },
+                  this.selected,
+                  this.agentRuntime,
+                ),
               });
               this.applyModelSelection(selection);
               if (!selection.model) {

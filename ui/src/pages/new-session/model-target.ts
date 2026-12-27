@@ -428,6 +428,7 @@ export function resolveDraftAgentRuntime(params: {
 export function reconcileDraftModelSelection(params: {
   model: string;
   linkedModel?: string;
+  keepUnlisted?: boolean;
   agentRuntime?: string;
   thinkingLevel: string;
   fastMode?: FastMode;
@@ -454,7 +455,11 @@ export function reconcileDraftModelSelection(params: {
       selectedTarget.entry.available === false ||
       selectedTarget.entry.manualSelectionAllowed === false)
   ) {
-    if (params.linkedModel || (params.agentRuntime && params.agentRuntime !== "openclaw")) {
+    if (
+      params.linkedModel ||
+      (params.keepUnlisted && !selectedTarget?.entry) ||
+      (params.agentRuntime && params.agentRuntime !== "openclaw")
+    ) {
       return {
         model: requestedModel,
         agentRuntime: params.agentRuntime,

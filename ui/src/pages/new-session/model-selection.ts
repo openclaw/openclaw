@@ -309,14 +309,16 @@ export abstract class NewSessionModelSelection {
     if (!preference) {
       return false;
     }
+    const model =
+      options.linkedModel ?? restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog);
+    const answered = this.canCatalogDecide(options, model, preference.agentRuntime);
     const selection = reconcileDraftModelSelection({
-      model:
-        options.linkedModel ??
-        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+      model,
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,
       ...options,
+      keepUnlisted: !answered,
     });
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
@@ -324,7 +326,7 @@ export abstract class NewSessionModelSelection {
     const modelDropped = !selection.model && Boolean(preference.model?.trim());
     this.withheldThinkingLevel = modelDropped ? "" : (preference.thinkingLevel ?? "");
     this.reconcileThinkingLevel(options);
-    if (selection.repaired && persistRepair) {
+    if (selection.repaired && persistRepair && answered) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
     return changed;
@@ -335,28 +337,34 @@ export abstract class NewSessionModelSelection {
     this.withheldThinkingLevel = "";
   }
 
+  protected canCatalogDecide(
+    options: ThinkingReconcileOptions,
+    model: string,
+    agentRuntime: string | undefined,
+  ): boolean {
+    const inherited = !model && !options.modelSelectionPolicy?.restricted;
+    return isDraftCatalogAnswered(
+      options.metadata,
+      model
+        ? resolveDraftModelTarget(model, undefined, options.catalog, agentRuntime)
+        : resolveDraftDefaultModelTarget(options),
+      inherited ? options.agent : undefined,
+      inherited ? options.defaults : undefined,
+    );
+  }
+
   protected reconcileThinkingLevel(options: ThinkingReconcileOptions, model = this.selected): void {
     const remembered = this.rememberedThinkingLevel;
-    const target = model
-      ? resolveDraftModelTarget(model, undefined, options.catalog, this.agentRuntime)
-      : resolveDraftDefaultModelTarget(options);
-    const restricted = options.modelSelectionPolicy?.restricted;
     if (!remembered) {
       return;
     }
-    if (
-      !isDraftCatalogAnswered(
-        options.metadata,
-        target,
-        model || restricted ? undefined : options.agent,
-        model || restricted ? undefined : options.defaults,
-      )
-    ) {
+    if (!this.canCatalogDecide(options, model, this.agentRuntime)) {
       const roster = reconcileDraftModelSelection({
         ...options,
         model,
         agentRuntime: this.agentRuntime,
         thinkingLevel: remembered,
+        keepUnlisted: true,
       }).thinkingLevel;
       if (this.withheldThinkingLevel) {
         this.thinkingLevel = roster;
