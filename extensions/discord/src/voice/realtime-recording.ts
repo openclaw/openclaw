@@ -21,7 +21,7 @@ export class DiscordRealtimeRecordingInput {
   startedAt: number | undefined;
   hasAudio = false;
   eligible = true;
-  participantWrite?: Promise<void>;
+  participantWrite?: { throughInput: number; done: Promise<void> };
   unavailable: boolean;
   private readonly completion = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
@@ -162,6 +162,10 @@ export class DiscordRealtimeRecording {
     changed();
   }
 
+  get inputBoundary(): number {
+    return this.nextInput;
+  }
+
   transcript(text: string, candidates: readonly DiscordRealtimeRecordingInput[]): void {
     if (this.stopped || !this.capture?.isCurrent() || !this.params.isCurrent()) {
       return;
@@ -179,11 +183,12 @@ export class DiscordRealtimeRecording {
     }
     this.bytes += bytes;
     const stored = createDeferred<void>();
+    const write = { throughInput: this.nextInput, done: stored.promise };
     for (const input of candidates) {
-      input.participantWrite ??= stored.promise;
+      input.participantWrite ??= write;
     }
     if (this.latestInput) {
-      this.latestInput.participantWrite = stored.promise;
+      this.latestInput.participantWrite = write;
     }
     this.finals.push({
       stored,

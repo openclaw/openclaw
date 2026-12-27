@@ -702,8 +702,8 @@ export class DiscordRealtimeSpeakerSession {
     const speech = this.playback.takeSpeechSource(text);
     const started = this.responseStartedAt !== undefined;
     const observedInput = started ? this.responseInput : this.latestInput;
-    const input = speech?.source.input ?? observedInput;
-    const throughInput = this.latestInput;
+    const input = speech?.confirmed ? (speech.source.input ?? observedInput) : observedInput;
+    const throughInput = this.recording.inputBoundary;
     const acceptedWrite = input?.participantWrite;
     const trusted = speech
       ? speech.confirmed || speech.source.capture === this.recordingOrigin
@@ -743,9 +743,10 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      const write = throughInput === this.latestInput ? input?.participantWrite : acceptedWrite;
+      const pending = input?.participantWrite;
+      const write = pending && pending.throughInput <= throughInput ? pending : acceptedWrite;
       if (write) {
-        await write;
+        await write.done;
       }
       if (capture.isCurrent()) {
         await publishRecordingUtterance(

@@ -1956,6 +1956,98 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-1-96000", "First answer."]);
   });
 
+  it("does not let an unfinished notice on an active speaker bypass a new question", async () => {
+    const { DiscordRealtimeSpeakerSession } = await import("./realtime-speaker-session.js");
+    const begin = vi.spyOn(DiscordRealtimeSpeakerSession.prototype, "beginSpeakerTurn");
+    const f = await fixture("bidi");
+    const batch = createDeferred<void>();
+    await startTranscripts(f.manager, f.sink);
+    try {
+      await f.audio(OWNER, 1);
+      const speaker = begin.mock.contexts[0];
+      assert(speaker instanceof DiscordRealtimeSpeakerSession);
+      speaker.notify("Notice.");
+      const provider = lastRealtimeBridgeParams();
+      await vi.waitFor(() =>
+        expect(
+          harness
+            .sentUserMessages(harness.lastRealtimeBridge().session)
+            .some((text) => text.includes("Notice.")),
+        ).toBe(true),
+      );
+      provider.onResponseDone?.({ status: "completed", responseId: "notice" });
+      transcribeAudioFileMock.mockImplementationOnce(async () => {
+        await batch.promise;
+        return { text: "Next?" };
+      });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, 2));
+      await receiving;
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      provider.onEvent?.({ direction: "server", type: "response.created", responseId: "next" });
+      provider.onTranscript?.("assistant", "Next answer.", true);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["audio-1-96000"]);
+    } finally {
+      begin.mockRestore();
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await f.manager.leave({ guildId: "g1" });
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual([
+      "audio-1-96000",
+      "Next?",
+      "Next answer.",
+    ]);
+  });
+
+  it("keeps a question queued before the next input ahead of its answer", async () => {
+    const f = await fixture("bidi");
+    const gate = createDeferred<void>();
+    const batch = createDeferred<void>();
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    const texts = () => f.sink.mock.calls.map(([u]) => u.text);
+    f.sink.mockImplementationOnce(() => gate.promise);
+    provider.onTranscript?.("user", "Earlier.", true);
+    await vi.waitFor(() => expect(texts()).toEqual(["Earlier."]));
+    transcribeAudioFileMock.mockImplementationOnce(async () => {
+      await batch.promise;
+      return unavailable;
+    });
+    const send = async (marker: number) => {
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96_000, marker));
+      await receiving;
+    };
+    try {
+      await send(2);
+      await vi.waitFor(() => expect(transcribeAudioFileMock).toHaveBeenCalledTimes(2));
+      provider.onTranscript?.("assistant", "Reply.", true);
+      provider.onTranscript?.("user", "Question?", true);
+      await send(3);
+      batch.resolve();
+      await f.entry.processingQueue;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(texts()).toEqual(["Earlier."]);
+    } finally {
+      gate.resolve();
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() => expect(texts()).toEqual(["Earlier.", "Question?", "Reply."]));
+  });
+
   it("reuses a warm connection that spoke in the same recording", async () => {
     const f = await fixture("bidi");
     await startTranscripts(f.manager, f.sink);
