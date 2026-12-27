@@ -1,3 +1,9 @@
+import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   registerDiscordComponentEntries,
@@ -62,18 +68,32 @@ it("refuses a retired owner's click and leaves the control for its replacement",
   await expect(resolveDiscordComponentEntryWithPersistence({ id: "once" })).resolves.toBeNull();
 });
 
-it("still hands out a control when only its delete fails", async () => {
-  const rows = new Map<string, unknown>();
-  const live = runtime(rows);
-  live.state.openKeyedStore().delete = async () => {
-    throw new Error("disk full");
-  };
-  runtimes.current = live;
-  await registerDiscordComponentEntries({
-    entries: [{ id: "once", kind: "button", label: "Once" }],
-    modals: [],
-  });
-  await expect(resolveDiscordComponentEntryWithPersistence({ id: "once" })).resolves.toMatchObject({
-    id: "once",
+it("still hands out a control when the live store only fails its delete", async () => {
+  await withOpenClawTestState({ label: "discord-component-delete-failure" }, async () => {
+    let deletes = 0;
+    try {
+      runtimes.current = {
+        state: {
+          openKeyedStore: (options: OpenKeyedStoreOptions) => {
+            const store = createPluginStateKeyedStoreForTests("discord", options);
+            store.delete = async () => {
+              deletes += 1;
+              throw new Error("disk full");
+            };
+            return store;
+          },
+        },
+      };
+      await registerDiscordComponentEntries({
+        entries: [{ id: "once", kind: "button", label: "Once" }],
+        modals: [],
+      });
+      await expect(
+        resolveDiscordComponentEntryWithPersistence({ id: "once" }),
+      ).resolves.toMatchObject({ id: "once" });
+      expect(deletes).toBe(1);
+    } finally {
+      resetPluginStateStoreForTests();
+    }
   });
 });

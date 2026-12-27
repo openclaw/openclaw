@@ -232,6 +232,7 @@ function persistentRuntimeRetired(): boolean {
     getOptionalDiscordRuntime()?.state.openKeyedStore({
       namespace: PERSISTENT_COMPONENT_NAMESPACE,
       maxEntries: PERSISTENT_REGISTRY_MAX_ENTRIES,
+      defaultTtlMs: DEFAULT_COMPONENT_TTL_MS,
     });
     return false;
   } catch {
