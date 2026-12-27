@@ -31,6 +31,26 @@ it("runs CLI probes through standalone identity without a loose entry", async ()
   );
 });
 
+it.each([["--timeout", "60000"], ["--timeout=60000"]])(
+  "keeps explicit %s ahead of the probe preference in the child and parent",
+  async (...flags) => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///standalone/runtime/");
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway.live-probe":1000}');
+    const args = ["cron", "list", ...flags];
+    runExecMock.mockResolvedValueOnce({ stdout: "{}", stderr: "" });
+    try {
+      await runOpenClawCliJson(args, {});
+      expect(runExecMock).toHaveBeenLastCalledWith(
+        process.execPath,
+        args,
+        expect.objectContaining({ timeoutMs: 105_000 }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it.each([
   [false, "scripts/run-node.mjs"],
   [true, "openclaw.mjs"],
