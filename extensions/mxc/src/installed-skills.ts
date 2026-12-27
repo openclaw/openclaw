@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { isPathInside, root, sha256File } from "openclaw/plugin-sdk/file-access-runtime";
+import {
+  isPathInside,
+  root as openSkillRoot,
+  sha256File,
+} from "openclaw/plugin-sdk/file-access-runtime";
 import type { SandboxBackendExecSpec, SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
 import { normalizeMxcPathForComparison } from "./path-comparison.js";
 
@@ -19,7 +23,7 @@ function inside(root: string, file: string) {
 }
 
 async function digestPrivateInstallation(directory: string) {
-  const tree = await root(directory);
+  const tree = await openSkillRoot(directory);
   const digest = createHash("sha256");
   const pending = ["."];
   let entries = 0;
@@ -146,7 +150,7 @@ export function createMxcInstalledSkillAttestation(
     recordCommandPolicy(token: object, policy: MxcFilesystemPolicy) {
       commands.set(token, { policy });
     },
-    async attest(candidate: Candidate) {
+    attest: async (candidate: Candidate) => {
       if (!readonlyWorkspace) {
         return null;
       }
