@@ -136,7 +136,7 @@ export function resolveDraftModelControls(params: {
   const recoveredLevels = recovered?.thinkingLevels?.filter(
     (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
   );
-  const nothingLeft = recoveredLevels?.length === 0 && Boolean(recovered?.thinkingLevels?.length);
+  const nothingLeft = recoveredLevels?.length === 0;
   const thinkingProfile = nothingLeft ? submissionProfile : recovered;
   const modelCatalogState: ChatModelCatalogState = {
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
